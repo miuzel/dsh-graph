@@ -4,9 +4,9 @@
  * 设计约束（单一真源，绝不另立第二套工具表或安全门禁）：
  * - 直接复用 `core/service/mcp.ts` 的 `handleMcpJsonRpcText` / `dispatchRpc`：与 HTTP `/mcp`
  *   共用 100% 同一工具注册表、参数校验、保留参数拒绝与 Human Gate fail-closed 拦截。
- * - **默认写模式**：stdio 属本机当前工作区直连，默认 `writeMode = { enabled: true }`（38 工具：
- *   11 只读 + 27 执行类写工具，actor 固定 `mcp:local-service`）；传 `--read-only` 切回 11 只读工具。
- * - **Human Gate 严格 fail-closed**：`graph_resolve_accept` / `graph_claim_supervisor` /
+ * - **默认写模式**：stdio 属本机当前工作区直连，默认 `writeMode = { enabled: true }`（42 工具：
+ *   11 只读 + 31 执行类写工具，actor 固定 `mcp:local-service`）；传 `--read-only` 切回 11 只读工具。
+ * - **Human Gate 严格 fail-closed**：`graph_resolve_accept` /
  *   `graph_start_attempt` 永不注册（`-32601`）；`graph_transition → delivered` 永远 `E_FORBIDDEN`；
  *   客户端传入保留参数（`actor/owner/human/approval/allowWrite/writeMode/mode` 等）永远被拒。
  * - **stdout 纯净**：`stdout` 只输出合法 JSON-RPC 响应行（NDJSON，每条一行 JSON + `\n`）；
@@ -430,7 +430,7 @@ export async function runMcpCommand(argv: readonly string[], io: RunMcpIo = {}):
     graphRoot: resolved.graphRoot,
     executionWorkspace: execWorkspace,
     authenticate: () => true,
-    // 默认开启执行类写工具（38 工具）；仅显式 --read-only 切回只读（11 工具）。
+    // 默认开启执行类写工具（42 工具）；仅显式 --read-only 切回只读（11 工具）。
     writeMode: Object.freeze({ enabled: !args.readOnly }),
     webOrigin: webHandle?.runtime.origin,
   };

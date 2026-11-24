@@ -2,7 +2,7 @@
 
 把本地 **goal-graph** 目标看板接入 Claude Code：零配置 stdio MCP + **外部宿主版**技能正文，装完打开工作区即可读写看板上的目标、判据、卡片与完成摘要。
 
-本插件**不复制**任何产品代码：MCP 能力来自你已安装的 `goal-graph` CLI（`goal-graph-cli`）自动拉起的 `goal-graph mcp`（默认 38 个读写工具，并按工作区以 `127.0.0.1:0` 自动分配空闲端口起/复用本地 Web 看板，退出自动回收），技能正文是专为外部宿主裁剪过的版本。
+本插件**不复制**任何产品代码：MCP 能力来自你已安装的 `goal-graph` CLI（`goal-graph-cli`）自动拉起的 `goal-graph mcp`（默认 42 个读写工具，并按工作区以 `127.0.0.1:0` 自动分配空闲端口起/复用本地 Web 看板，退出自动回收），技能正文是专为外部宿主裁剪过的版本。
 
 ## 安装
 
@@ -16,9 +16,9 @@ claude plugin install goal-graph@goal-graph -y
 
 ## 能力边界
 
-- **零配置 stdio 默认（`goal-graph mcp`）**：38 个工具（11 只读 + 27 执行类写工具，固定 actor `mcp:local-service`），可推进到 `review`。
+- **零配置 stdio 默认（`goal-graph mcp`）**：42 个工具（11 只读 + 31 执行类写工具，固定 actor `mcp:local-service`），可推进到 `review`。
 - **只读模式（`goal-graph mcp --read-only` / 显式 `goal-graph serve`）**：11 个查询工具。
-- **人工裁决保留**：`graph_resolve_accept`、`transition → delivered`、`graph_claim_supervisor`、`graph_start_attempt` 在任何模式下均不可达 —— 必须回 DSH 看板或本地 GUI 裁决。
+- **人工裁决保留**：`graph_resolve_accept`、`transition → delivered`、`graph_start_attempt` 在任何模式下均不可达 —— 必须回 DSH 看板或本地 GUI 裁决。
 
 ### 文档守卫的能力边界（请勿再试图穷尽）
 
@@ -44,3 +44,10 @@ LICENSE                         MIT
 ## License
 
 MIT © 2026 miuzel
+
+## 显式主管模式
+
+本插件同时提供 `goal-graph` 与 `goal-graph-supervisor` 两份技能。只有用户明确要求接管主管时才加载后者并调用 `graph_claim_supervisor`；平常查询不要抢占。
+写模式新增 `graph_claim_supervisor` / `graph_handoff` / `graph_write_results` / `graph_refresh_results`，共 42 个工具（11 只读 + 31 写工具）。接管与交接记录外部 MCP 身份并更新 project.yaml / HANDOFF.md（旧交接归档），不会授予 human 权限。结果摘要只用零 LLM，禁止 `llm: true`。
+常规执行与只读评审由宿主原生子代理承担并隔离工作树；轻量 patch/chore 可主管自做。完成后写 results.md 并停在 review，等人在浏览器看板裁决。详见 [主管技能](./skills/goal-graph-supervisor/SKILL.md)。
+安装后确认两份技能均被发现；Codex / OpenCode 的技能自动发现仍按上文未验证边界处理，可手工加载正文，不把 MCP 握手成功当成主管 E2E 通过。

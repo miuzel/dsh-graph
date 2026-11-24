@@ -11,7 +11,7 @@
  * ③ **token 绝不进配置**：所有插件配置文件里**不得**出现看起来像真实 token 的字面量；必须只写
  *    各宿主的原生变量引用（Claude `${VAR}` / Codex `bearer_token_env_var` / OpenCode `{env:VAR}`）。
  * ④ **技能正文不引用 MCP 未提供的工具**：外部宿主版技能正文里出现的每个 `graph_*` 工具名，
- *    都必须真实存在于「只读 11 + 写模式 27 = 38」的可达集合内；Human Gate 工具只允许以
+ *    都必须真实存在于「只读 11 + 写模式 31 = 42」的可达集合内；Human Gate 工具只允许以
  *    「不可用」的口径出现（不得写成可调用示例）。
  * ⑤ **技能正文与 MCP 能力一致**：正文必须明确「默认只读」「`--allow-write` 才可写」
  *    与「Human Gate 不可达」，且只读/写模式的工具名集合与 core 真源逐项一致。
@@ -190,7 +190,7 @@ test("g-633 ① 三宿主各有独立插件定义目录，清单字段齐全", (
       problems.push(`${dir}: 目录缺失`);
       continue;
     }
-    for (const required of ["INSTALL.md", "README.md", "LICENSE", "skills/goal-graph/SKILL.md"]) {
+    for (const required of ["INSTALL.md", "README.md", "LICENSE", "skills/goal-graph/SKILL.md", "skills/goal-graph-supervisor/SKILL.md"]) {
       if (!existsSync(join(repoRoot, dir, required))) problems.push(`${dir}: 缺少 ${required}`);
     }
   }
@@ -292,8 +292,8 @@ test("g-633 ③ 插件配置采用零配置 stdio，无 token 字面量、无硬
 
 test("g-633 ④ 技能正文引用的每个工具都真实可达（只读∪写模式），不引用 Human Gate 工具", () => {
   const problems: string[] = [];
-  for (const host of HOSTS) {
-    const rel = `plugins/${host}/skills/goal-graph/SKILL.md`;
+  for (const host of HOSTS) for (const skill of ["goal-graph", "goal-graph-supervisor"]) {
+    const rel = `plugins/${host}/skills/${skill}/SKILL.md`;
     const text = read(rel);
     const names = skillToolNames(text);
     if (names.length === 0) problems.push(`${rel}: 未引用任何 graph_* 工具（空正文？）`);
@@ -315,11 +315,11 @@ test("g-633 ④b 技能正文的只读/写模式工具清单与 core 真源逐�
     for (const name of READ_ONLY_COMMAND_NAMES) {
       if (!text.includes(name)) problems.push(`${rel}: 只读工具 ${name} 未在正文出现`);
     }
-    // 写模式小节必须点名全部 27 个写工具（正文可以换行/制表排版，故按整文包含判断）
+    // 写模式小节必须点名全部 31 个写工具（正文可以换行/制表排版，故按整文包含判断）
     for (const name of WRITE_MODE_COMMAND_NAMES) {
       if (!text.includes(name)) problems.push(`${rel}: 写模式工具 ${name} 未在正文出现`);
     }
-    // Human Gate 必须三个都点名并以不可用口径出现
+    // Human Gate 必须两个都点名并以不可用口径出现
     for (const gate of GATE_NAMES) {
       if (!text.includes(gate)) problems.push(`${rel}: 未说明人工裁决保留项 ${gate}`);
     }
@@ -349,8 +349,12 @@ test("g-633 ④c 负向对照：把 Human Gate 写成可调用形态、或引用
   assert.deepEqual(gateMisuseProblems("x.md", legit), [], "标注不可用的表格行不得误红");
 
   // 4) 带否定措辞的单行点名 ⇒ 不得误红
-  const legit2 = "    `graph_claim_supervisor`（主管身份）与 `graph_start_attempt`（派发）也不开放。\n";
+  const legit2 = "    `graph_resolve_accept`（裁决）与 `graph_start_attempt`（派发）也不开放。\n";
   assert.deepEqual(gateMisuseProblems("x.md", legit2), [], "带否定措辞的点名不得误红");
+
+  // g-638 正向对照：显式接管现为可用工具，不得仍误归为 Human Gate。
+  assert.ok(REACHABLE.has("graph_claim_supervisor"), "外部显式接管必须真实注册");
+  assert.deepEqual(gateMisuseProblems("x.md", "负责人明确要求后调用 `graph_claim_supervisor`。"), []);
 
   // 5) 引用 core 里根本不存在的工具 ⇒ 必须能被识别出来
   const unknown = "使用 `graph_do_something_magic` 即可。\n";
@@ -360,7 +364,7 @@ test("g-633 ④c 负向对照：把 Human Gate 写成可调用形态、或引用
 
 // ── ⑤ 正文与能力一致性（模式口径） ────────────────────────────────────────────
 
-test("g-633 ⑤ 三份技能正文口径一致：stdio 默认 38 工具、--read-only/serve 只读 11 工具、Human Gate 不可达", () => {
+test("g-633 ⑤ 三份技能正文口径一致：stdio 默认 42 工具、--read-only/serve 只读 11 工具、Human Gate 不可达", () => {
   const texts = HOSTS.map((h) => read(`plugins/${h}/skills/goal-graph/SKILL.md`));
   // 三份必须是同一份外部宿主版（内容逐字节一致，避免三处漂移出第二真源）
   for (let i = 1; i < texts.length; i += 1) {
@@ -371,7 +375,7 @@ test("g-633 ⑤ 三份技能正文口径一致：stdio 默认 38 工具、--read
     );
   }
   const t = texts[0];
-  for (const pat of [/goal-graph mcp/, /--read-only/, /11\b.*工具|工具.*11\b|\|\s*\*\*11\*\*/, /38\b/, /--allow-write/, /人工裁决/]) {
+  for (const pat of [/goal-graph mcp/, /--read-only/, /11\b.*工具|工具.*11\b|\|\s*\*\*11\*\*/, /42\b/, /--allow-write/, /人工裁决/]) {
     assert.match(t, pat, `技能正文缺少必要口径：${pat}`);
   }
 });

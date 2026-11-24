@@ -3,7 +3,7 @@
 把本地 goal-graph 目标看板接入 Codex CLI。本目录提供 Codex 可识别的插件清单、**零配置 stdio MCP** 配置与外部宿主版技能正文。
 
 > **零配置开箱即用**：装好 `goal-graph-cli` 与本插件后，在任意工作区启动 Codex 即可使用（无需手动跑 `goal-graph serve`、无需固定端口 `7788`、无需 `export GOAL_GRAPH_MCP_TOKEN`）。
-> Codex 直接读取 `.claude-plugin/marketplace.json` / `plugin.json` 与 `.mcp.json`，自动在当前工作区拉起 `goal-graph mcp`（默认 38 个读写工具，并按工作区以 `127.0.0.1:0` 自动分配空闲端口起/复用本地 Web 看板，退出自动回收）。
+> Codex 直接读取 `.claude-plugin/marketplace.json` / `plugin.json` 与 `.mcp.json`，自动在当前工作区拉起 `goal-graph mcp`（默认 42 个读写工具，并按工作区以 `127.0.0.1:0` 自动分配空闲端口起/复用本地 Web 看板，退出自动回收）。
 
 ## 1. 前置
 
@@ -49,7 +49,7 @@ codex mcp add goal-graph -- goal-graph mcp
 
 ## 3. 传输方式与工具模式
 
-- **默认零配置 stdio（`goal-graph mcp`）**：直连当前工作区，**无需 token 或固定端口**，默认注册 **38 个工具**（11 只读 + 27 执行类写工具，固定 actor `mcp:local-service`），并在后台自动按工作区以 `127.0.0.1:0` 分配空闲端口起/复用本地 Web 看板（多工作区零端口冲突）。
+- **默认零配置 stdio（`goal-graph mcp`）**：直连当前工作区，**无需 token 或固定端口**，默认注册 **42 个工具**（11 只读 + 31 执行类写工具，固定 actor `mcp:local-service`），并在后台自动按工作区以 `127.0.0.1:0` 分配空闲端口起/复用本地 Web 看板（多工作区零端口冲突）。
 - **只读模式**：将 `args` 改为 `["mcp", "--read-only"]` 即切回 **11 个只读工具**；不需本地 Web 时可加 `--no-web`。
 - **写模式只能由服务端参数决定**：客户端在请求中传入 `actor` / `owner` / `human` / `approval` / `allowWrite` / `writeMode` / `mode` 一律被拒。
 
@@ -96,14 +96,14 @@ goal-graph
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-web
 ```
 
-预期：stdout 输出合法 JSON-RPC 响应，包含 **38 个工具**（加 `--read-only` 为 **11 个**）。
+预期：stdout 输出合法 JSON-RPC 响应，包含 **42 个工具**（加 `--read-only` 为 **11 个**）。
 
 **5c. 在 Codex 会话中实测**：在含看板的项目目录里让 Codex 调用一次 `graph_list_goals`（最轻只读工具），确认拿到真实返回。
 
 ## 6. 能做什么 / 做不到什么
 
-与 Claude Code 版一致：零配置 stdio 默认 38 个读写工具（`--read-only` 或显式 `serve` 默认只读为 11 个）；
-`graph_resolve_accept` / `transition → delivered` / `graph_claim_supervisor` / `graph_start_attempt`
+与 Claude Code 版一致：零配置 stdio 默认 42 个读写工具（`--read-only` 或显式 `serve` 默认只读为 11 个）；
+`graph_resolve_accept` / `transition → delivered` / `graph_start_attempt`
 **在任何模式下都不可达**，必须回 DSH 看板或本地 GUI 裁决。详见 `skills/goal-graph/SKILL.md`。
 
 ## 7. 卸载
@@ -141,7 +141,7 @@ codex plugin marketplace remove goal-graph
 |---|---|---|
 | `codex plugin marketplace add <本目录>` 能接受本地路径 | ✅ 已实测 | 输出 `Added marketplace`，exit 0 |
 | `codex plugin add goal-graph@goal-graph` 能装上并启用 | ✅ 已实测 | 输出 `installed, enabled`；`codex mcp get goal-graph` 显示 `transport: stdio`、`command: goal-graph`、`args: mcp` |
-| Codex 插件路径运行时**真实拉起** `goal-graph mcp` 并完成 MCP 握手与工具列表发现 | ✅ 已实测（`codex app-server` 运行时探针） | 安装本目录插件后启动 `codex app-server` 并查询 `mcpServerStatus/list`：shim 日志捕获真实子进程启动（`args=mcp`），响应返回 `pluginId="goal-graph@goal-graph"`、`serverInfo={"name":"goal-graph-local","version":"1.0-draft.1"}` 及全部 38 个工具 |
+| Codex 插件路径运行时**真实拉起** `goal-graph mcp` 并完成 MCP 握手与工具列表发现 | ✅ 已实测（`codex app-server` 运行时探针） | 安装本目录插件后启动 `codex app-server` 并查询 `mcpServerStatus/list`：shim 日志捕获真实子进程启动（`args=mcp`），响应返回 `pluginId="goal-graph@goal-graph"`、`serverInfo={"name":"goal-graph-local","version":"1.0-draft.1"}` 及当时全部 38 个工具（新增四工具需随当前候选重验） |
 | `codex mcp add goal-graph -- goal-graph mcp` 生成配置形状 | ✅ 已实测 | `config.toml` 写入 `[mcp_servers.goal-graph]` + `command = "goal-graph"` + `args = ["mcp"]`，与 `goal-graph-mcp codex` 默认产出逐字一致 |
 | 进阶 HTTP 模式：`bearer_token_env_var` 运行时发 `Bearer <token>`、`env_http_headers` 不发头 | ✅ 已实测（受控探针） | 同一插件对比：`bearer_token_env_var` 实收 `Bearer <token>`；`env_http_headers` 实收 `undefined` |
 
@@ -153,3 +153,10 @@ codex plugin marketplace remove goal-graph
 | `skills/` 目录被 Codex 自动发现并加载 | ❌ **未验证** | 未做实测；Codex 侧技能目录规则未确认，请按你的 Codex 版本手工放置或核对 |
 | `codex plugin remove` / `plugin marketplace remove`（§7 卸载命令） | ❌ **未验证** | 卸载命令按 CLI 帮助写成，未在本轮实跑 |
 | Codex 侧「同一 XDG 目录连跑两次第二次不连 MCP」的同类对照 | ❌ **未验证** | 该现象在 **OpenCode 侧**实测到；Codex 侧**没有做**同类对照，故 §8 该行明确写了「Codex 侧未做」 |
+
+## 显式主管模式
+
+本插件同时提供 `goal-graph` 与 `goal-graph-supervisor` 两份技能。只有用户明确要求接管主管时才加载后者并调用 `graph_claim_supervisor`；平常查询不要抢占。
+写模式新增 `graph_claim_supervisor` / `graph_handoff` / `graph_write_results` / `graph_refresh_results`，共 42 个工具（11 只读 + 31 写工具）。接管与交接记录外部 MCP 身份并更新 project.yaml / HANDOFF.md（旧交接归档），不会授予 human 权限。结果摘要只用零 LLM，禁止 `llm: true`。
+常规执行与只读评审由宿主原生子代理承担并隔离工作树；轻量 patch/chore 可主管自做。完成后写 results.md 并停在 review，等人在浏览器看板裁决。详见 [主管技能](./skills/goal-graph-supervisor/SKILL.md)。
+安装后确认两份技能均被发现；Codex / OpenCode 的技能自动发现仍按上文未验证边界处理，可手工加载正文，不把 MCP 握手成功当成主管 E2E 通过。
