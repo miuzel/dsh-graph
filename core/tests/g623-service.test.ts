@@ -161,7 +161,8 @@ test("g-623 判据3：token 不进入 Git / graph / 项目配置 / 日志 / URL 
       }
     }
     // ② 服务自有状态目录：**只有凭据文件**可以含 token；其他任何服务状态文件都不得含原文
-    for (const name of readdirSync(ws.stateDir)) {
+    for (const [name, entry] of snapshotTree(ws.stateDir)) {
+      if (entry.type !== "file") continue;
       const text = readFileSync(join(ws.stateDir, name), "utf8");
       if (name === TOKEN_FILE_NAME) {
         assert.equal(text.trim(), token, "凭据文件是 token 的唯一落盘位置");

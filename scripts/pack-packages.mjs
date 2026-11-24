@@ -135,11 +135,11 @@ export function packageEntries() {
     "goal-graph-cli": {
       entries: ["bin/goal-graph.mjs", "core/cli/main.js"],
       // 携带 core/ ⇒ 必须带 prompts/（运行期现读）。cli 不读 diagrams/client。
-      assets: ["prompts"],
+      assets: ["prompts", "lib/client.js", "lib/client.css", "lib/standalone.js", "diagrams"],
     },
     "goal-graph-service": {
       entries: ["core/service/serve.js", "core/service/stdio-mcp.js"],
-      assets: ["prompts"],
+      assets: ["prompts", "lib/client.js", "lib/client.css", "lib/standalone.js", "diagrams"],
     },
     "goal-graph-skills": { entries: [], assets: [] },
     "goal-graph-mcp": { entries: [], assets: [] },

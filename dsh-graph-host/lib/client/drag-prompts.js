@@ -80,7 +80,28 @@
     // g-77647351：进执行列确认弹窗
     // 无子代理 → force transition + start-execution 派新子代理
     // 有子代理 → force transition + 通过 session.prompt 给旧子代理排队重新执行（不派新）
+    function StandaloneTransitionPrompt(props) {
+      const [note, setNote] = React.useState(null);
+      const [busy, setBusy] = React.useState(false);
+      const standaloneGuard = useBackdropClose(props.onCancel);
+      const move = async () => {
+        setBusy(true);
+        try {
+          const r = await fetch(graphUrl("/api/dsh-graph/transition"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ goal: props.goalId, to: "in_progress", force: true }) });
+          const result = await r.json();
+          if (!r.ok || !result.ok) throw new Error(result.error || dgT("drag.unknownError"));
+          props.onConfirm?.();
+        } catch (e) { setNote(String(e.message ?? e)); }
+        setBusy(false);
+      };
+      return dgOverlay({ style: S.overlay, ...standaloneGuard }, h("div", { style: S.modal, onClick: (e) => e.stopPropagation() },
+        h("p", null, dgT("standalone.execution")),
+        h("button", { style: S.btn, onClick: props.onCancel, disabled: busy }, dgT("common.cancel")),
+        h("button", { style: S.btnPrimary, onClick: move, disabled: busy }, dgT("standalone.transition")),
+        note ? h("p", { role: "alert" }, note) : null));
+    }
     function InProgressPrompt(props) {
+      if (isStandalone()) return h(StandaloneTransitionPrompt, props);
       const { goalId, goalData, supervisorSession, onConfirm, onCancel } = props;
       const [loading, setLoading] = React.useState(false);
       const [note, setNote] = React.useState(null);

@@ -4,6 +4,8 @@
 
     // --- 中文字典 ---
     const zh = {
+      'standalone.execution': '独立看板只迁移状态，不派发 DSH 子代理。请使用外部 MCP 客户端执行任务。',
+      'standalone.transition': '迁移到执行',
       // === 通用操作 ===
       'common.ok': '确定',
       'common.cancel': '取消',
@@ -1510,6 +1512,8 @@
 
     // --- 英文字典 ---
     const en = {
+      'standalone.execution': 'Standalone only changes state; it does not spawn DSH subagents. Execute tasks using an external MCP client.',
+      'standalone.transition': 'Move to execution',
       // === Common operations ===
       'common.ok': 'OK',
       'common.cancel': 'Cancel',
