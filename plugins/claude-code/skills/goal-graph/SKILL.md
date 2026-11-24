@@ -1,6 +1,6 @@
 ---
 name: goal-graph
-description: 通过 MCP 连接本地 goal-graph 看板读写目标（零配置 stdio `goal-graph mcp` 默认 38 个读写工具，`--read-only` 为 11 个只读工具；显式 HTTP `goal-graph serve` 默认只读 11 个，`--allow-write` 后 38 个）。人工裁决（accept/delivered/派发）在外部宿主不可达，需回 DSH 看板或本地 GUI。
+description: 通过 MCP 连接本地 goal-graph 看板读写目标（零配置 stdio `goal-graph mcp` 默认 42 个读写工具，`--read-only` 为 11 个只读工具；显式 HTTP `goal-graph serve` 默认只读 11 个，`--allow-write` 后 42 个）。人工裁决（accept/delivered）与 DSH 内部派发在外部宿主不可达，需回 DSH 看板或本地 GUI。
 ---
 
 # goal-graph（外部宿主版）
@@ -24,10 +24,10 @@ DSH 插件版能调用完整工具集，外部宿主只能看见 MCP 服务实�
 
 | 入口形态 | 启动方式 | 可见工具数 | 说明 |
 |---|---|---|---|
-| **零配置 stdio（插件默认）** | `goal-graph mcp` | **38** | 默认开启 11 只读 + 27 执行类写工具（actor=`mcp:local-service`），自动起/复用本地 Web 看板 |
+| **零配置 stdio（插件默认）** | `goal-graph mcp` | **42** | 默认开启 11 只读 + 31 执行类写工具（actor=`mcp:local-service`），自动起/复用本地 Web 看板 |
 | **stdio 只读** | `goal-graph mcp --read-only` | **11** | 仅注册只读查询工具，写工具未注册 |
 | **显式 HTTP（默认只读）** | `goal-graph serve` | **11** | 需先 `serve init` 并注入 `GOAL_GRAPH_MCP_TOKEN` |
-| **显式 HTTP（写模式）** | `goal-graph serve --allow-write` | **38** | 服务端显式开启写模式 |
+| **显式 HTTP（写模式）** | `goal-graph serve --allow-write` | **42** | 服务端显式开启写模式 |
 
 ## 2. 只读模式（11 个工具，所有模式均可用）
 
@@ -47,9 +47,9 @@ DSH 插件版能调用完整工具集，外部宿主只能看见 MCP 服务实�
 
 当以 `goal-graph mcp --read-only` 或默认 `goal-graph serve` 运行时，**不要尝试**任何写操作——`graph_create_goal` 等名字此时根本不存在，调用只会得到 `E_UNKNOWN_COMMAND`。
 
-## 3. 写模式额外可用的 27 个工具（`goal-graph mcp` 默认可用；`serve` 需 `--allow-write`）
+## 3. 写模式额外可用的 31 个工具（`goal-graph mcp` 默认可用；`serve` 需 `--allow-write`）
 
-写模式可用时额外注册以下 27 个执行类写工具（共 38 个工具）：
+写模式可用时额外注册以下 31 个执行类写工具（共 42 个工具）：
 
 **目标生命周期**：`graph_create_goal`（`title`）、`graph_rename_goal`、`graph_set_description`、
 `graph_set_criteria`、`graph_update_criteria`、`graph_set_directive`、`graph_set_goal_tags`、
@@ -67,7 +67,13 @@ in_progress / review / blocked`。**`delivered` 会被拒（`E_FORBIDDEN`）**�
 
 **attempt 清理**：`graph_abandon_attempt`（标记陈旧 attempt 为已放弃，**不启动**执行体；仍受 core 角色校验）。
 
-所有写操作的 actor 固定为 `mcp:local-service`，事件流里能区分出「这是外部宿主经 MCP 写的」。
+所有写操作使用服务端固定的外部 MCP 身份（例如 `mcp:local-service`），绝不冒充 human 或 DSH 内部会话。
+
+**主管接管/交接与结果**：`graph_claim_supervisor`（仅在人明确要求时）、`graph_handoff`、
+`graph_write_results`（`goal` + 已存在的 `attempt` + `text`）、`graph_refresh_results`（`goal` 或 `goals`，可给 `content`）。
+接管更新 project.yaml 的主管记录；交接写 HANDOFF.md 并归档旧稿；结果写入 results.md，均使用服务端外部身份。
+结果工具仅零 LLM 模式，**禁止 `llm: true`**；外部原生子代理不会创建 DSH attempt，没有已有 attempt 时用刷新结果工具。
+主管工作流见同插件的 goal-graph-supervisor 技能；不得自动接管。
 
 ### 写模式边界（客户端做不到）
 
@@ -82,8 +88,7 @@ in_progress / review / blocked`。**`delivered` 会被拒（`E_FORBIDDEN`）**�
 |---|---|---|
 | `graph_resolve_accept` | 接受/异议必须人在本地 GUI 裁决 | 请用户在 DSH 看板或本地 GUI 点击裁决 |
 | `graph_transition` 到 `delivered` | 同上（工具可用，但该目标状态被拒） | 迁到 `review` 后交给人 |
-| `graph_claim_supervisor` | 主管身份只能本地人工/宿主会话接管 | 请用户在 DSH 会话中接管 |
-| `graph_start_attempt` | 派发会启动真实执行体 | 请用户在 DSH 看板派发；外部宿主只能读产物 |
+| `graph_start_attempt` | 派发会启动真实执行体 | 使用宿主原生子代理；参见 goal-graph-supervisor 技能 |
 
 **口径**：你能把工作推进到 `review`，但**不能自己判定交付完成**。到 `review` 就停下并告诉用户去裁决。
 

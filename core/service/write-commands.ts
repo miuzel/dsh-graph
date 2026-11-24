@@ -12,7 +12,7 @@
  *    既不被读取，也在认证层被判定为**保留参数**直接拒绝（见 `mcp.RESERVED_PARAM_KEYS`）。
  * ③ **Human Gate 仍然 fail-closed**：`graph_resolve_accept` 与 `graph_transition → delivered`
  *    **不在本表**（写模式下同样不注册 ⇒ E_UNKNOWN_COMMAND），给出的原因指向本地 GUI/人工裁决。
- *    同理 `graph_claim_supervisor`（主管身份）与 `graph_start_attempt`（派发子代理）也不开放。
+ *    `graph_start_attempt`（DSH 内部子代理）不开放；g-638 允许以固定外部身份显式接管主管。
  *    注意 `graph_abandon_attempt` **不是** Human Gate：它只标记清理陈旧 attempt、不启动执行体，
  *    开放后仍受 core `authorizeUnbind` 的角色校验约束（见该条目的注释）。
  * ④ **actor 可追溯**：所有写调用传入固定 actor `mcp:local-service`，不可能伪装 `human:*`
@@ -27,6 +27,11 @@
  */
 import {
   abandonAttempt,
+  claimSupervisor,
+  generateHandoff,
+  goalDetail,
+  writeAttemptResults,
+  refreshGoalResults,
   addCard,
   archiveGoal,
   deleteCard,
@@ -74,7 +79,6 @@ export const WRITE_MODE_DISABLED_REASON =
 /** 写模式下**仍 fail-closed** 的操作及原因（不在 `WRITE_MODE_COMMANDS` 中，因此调用一律 E_UNKNOWN_COMMAND）。 */
 export const HUMAN_GATE_TOOLS: Readonly<Record<string, string>> = Object.freeze({
   graph_resolve_accept: "人工裁决保留：接受/异议必须由人在本地 GUI 看板裁决（MCP token 只是服务访问权，不是审批权）",
-  graph_claim_supervisor: "主管身份保留：接管 supervisor 只允许本地人工/宿主会话执行，MCP 写入不得冒充主管",
   graph_start_attempt: "执行派发保留：派发子代理会启动真实执行体，必须由宿主会话/主管发起，MCP 只读可达其产物",
 });
 
@@ -129,10 +133,57 @@ function obj(v: unknown, label: string): Record<string, any> {
 /**
  * 写模式工具表（**白名单**；只有 `writeMode.enabled === true` 时才会被注册）。
  *
- * 刻意**不包含**：`graph_resolve_accept`（人工裁决）、`graph_claim_supervisor`（主管身份）、
- * `graph_start_attempt`（派发执行体）、`graph_transition → delivered`（仅状态过滤，工具本身可用）。
+ * 刻意**不包含**：`graph_resolve_accept`（人工裁决）、`graph_start_attempt`（DSH 内部执行体）、
+ * `graph_transition → delivered`（仅状态过滤，工具本身可用）。外部主管四入口复用 core 零 LLM 写入器。
  */
 const WRITE_MODE_COMMAND_LIST: WriteCommand[] = [
+  {
+    name: "graph_claim_supervisor",
+    description: "仅在人明确要求时接管外部主管；身份固定 mcp:local-service，更新 project.yaml 并归档交接文档。不会派发 DSH 执行体或授予人工裁决权。",
+    input: {},
+    run: (ctx) => claimSupervisor(ctx.graphRoot, MCP_WRITE_ACTOR, MCP_WRITE_ACTOR),
+  },
+  {
+    name: "graph_handoff",
+    description: "生成并写入 HANDOFF.md，旧版按 core 规则归档；零 LLM。",
+    input: { query: "string", memory_limit: "number" },
+    run: (ctx, a) => ({ handoff: generateHandoff(ctx.graphRoot, {
+      write: true, actor: MCP_WRITE_ACTOR, query: a.query,
+      memoryLimit: a.memory_limit,
+    }) }),
+  },
+  {
+    name: "graph_write_results",
+    description: "为真实存在的 attempt 写完成摘要；固定外部 actor 与 manual 来源，零 LLM。",
+    input: { goal: "string", attempt: "string", text: "string" },
+    required: ["goal", "attempt", "text"],
+    run: (ctx, a) => {
+      const goal = assertGoalId(a.goal);
+      const attempt = str(a.attempt, "attempt");
+      const detail = goalDetail(ctx.graphRoot, goal);
+      if (!detail.attempts.some((entry: any) => entry.id === attempt)) {
+        throw new ServiceError("E_INPUT", "attempt 必须真实存在于该目标");
+      }
+      return writeAttemptResults(ctx.graphRoot, {
+        goal, attempt, text: str(a.text, "text"), source: "manual", actor: MCP_WRITE_ACTOR,
+      });
+    },
+  },
+  {
+    name: "graph_refresh_results",
+    description: "刷新目标 results.md 并归档旧版；可提供正文或使用确定性摘要，禁止 llm:true。",
+    input: { goal: "string", goals: "string[]", content: "string", llm: "boolean" },
+    run: (ctx, a) => {
+      if (a.llm === true) throw new ServiceError("E_FORBIDDEN", "外部 MCP 禁止 llm:true；请用宿主原生能力生成正文");
+      if ((a.goal === undefined) === (a.goals === undefined)) {
+        throw new ServiceError("E_INPUT", "必须且只能提供 goal 或 goals");
+      }
+      const goals = a.goal === undefined ? strList(a.goals, "goals") : [a.goal];
+      return goals.map((id: string) => refreshGoalResults(ctx.graphRoot, assertGoalId(id), {
+        actor: MCP_WRITE_ACTOR, content: a.content, source: "manual",
+      }));
+    },
+  },
   {
     name: "graph_create_goal",
     description: "创建目标（默认进 backlog；给 version 则排期入版本）。写入 actor 固定为 mcp:local-service。",

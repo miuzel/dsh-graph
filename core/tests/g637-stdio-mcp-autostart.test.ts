@@ -4,9 +4,9 @@
  * 覆盖面（源码入口 `bin/goal-graph.mjs` + 发布入口 `dist/bin/goal-graph.mjs` 真子进程）：
  *  1. 参数解析与防误判（`--root` / `--graph-dir-name` / `--state-dir` / `--read-only` / `--no-web` / `--root mcp info`）；
  *  2. stdio 协议完整性：`initialize`、`notifications/initialized`（无响应）、stdout 纯净仅输出合法 JSON-RPC、stderr 不泄露 token 明文；
- *  3. 工具注册表真源：默认 38 工具（11 只读 + 27 写），`--read-only` 切回 11 只读工具；
+ *  3. 工具注册表真源：默认 42 工具（11 只读 + 31 写），`--read-only` 切回 11 只读工具；
  *  4. 写工具真实落盘与非 human actor（`mcp:local-service`）；
- *  5. Human Gate 4 类 fail-closed（`graph_resolve_accept` / `graph_claim_supervisor` / `graph_start_attempt` ⇒ -32601；`transition → delivered` ⇒ E_FORBIDDEN）；
+ *  5. Human Gate 3 类 fail-closed（`graph_resolve_accept` / `graph_start_attempt` ⇒ -32601；`transition → delivered` ⇒ E_FORBIDDEN）；
  *  6. 保留参数注入拒绝（`actor/owner/human/approval/allowWrite/writeMode/mode` ⇒ -32602 / E_FORBIDDEN，`--read-only` 无法提权）；
  *  7. 未初始化工作区照常启动且查询返回 `E_NOT_INITIALIZED`（零目录副作用）；
  *  8. 多工作区并发启动自动分配不同随机端口零冲突 + 0600 凭据/runtime.json + `--state-dir` 落入 `graphRoot` fail-closed；
@@ -205,14 +205,14 @@ test("g-637 ① 参数解析与防误判（parseMcpArgs + parseArgs）", () => {
   assert.deepEqual(isMcp.args?.mcpArgv, ["--root", "/tmp/proj", "--read-only"]);
 });
 
-test("g-637 ② 真实子进程（源码 + dist）：initialize / notifications 无响应 / 默认 38 工具 / --read-only 11 工具 / 写落盘", async () => {
+test("g-637 ② 真实子进程（源码 + dist）：initialize / notifications 无响应 / 默认 42 工具 / --read-only 11 工具 / 写落盘", async () => {
   const bins: Array<[string, string]> = [["source bin", SRC_BIN]];
   if (existsSync(DIST_BIN)) bins.push(["dist bin", DIST_BIN]);
 
   for (const [label, binPath] of bins) {
     const fx = makeTempBoard(label.replace(/\s+/g, "-"));
     try {
-      // A. 默认模式（写模式 38 工具 + 自动 Web）
+      // A. 默认模式（写模式 42 工具 + 自动 Web）
       const client = spawnMcp(binPath, ["--state-dir", fx.stateBase], { cwd: fx.projectDir });
       try {
         await client.waitStderr(/\[goal-graph mcp\] web=http:\/\/127\.0\.0\.1:\d+\//);
@@ -230,7 +230,7 @@ test("g-637 ② 真实子进程（源码 + dist）：initialize / notifications 
 
         const listResp = await client.request({ id: 3, method: "tools/list" });
         const names: string[] = listResp.result.tools.map((t: any) => t.name);
-        assert.equal(names.length, 38, `${label}: 默认必须注册 38 个工具（11 只读 + 27 写）`);
+        assert.equal(names.length, 42, `${label}: 默认必须注册 42 个工具（11 只读 + 31 写）`);
         for (const n of [...READ_ONLY_COMMAND_NAMES, ...WRITE_MODE_COMMAND_NAMES]) {
           assert.ok(names.includes(n), `${label}: 缺少工具 ${n}`);
         }
@@ -323,13 +323,13 @@ test("g-637 ② 真实子进程（源码 + dist）：initialize / notifications 
   }
 });
 
-test("g-637 ③ Human Gate 4 类与保留参数注入严格 fail-closed", async () => {
+test("g-637 ③ Human Gate 3 类与保留参数注入严格 fail-closed", async () => {
   const fx = makeTempBoard("humangate");
   const client = spawnMcp(SRC_BIN, ["--no-web"], { cwd: fx.projectDir });
   try {
     const beforeEvents = readFileSync(join(fx.graphRoot, "events.jsonl"), "utf8");
 
-    // 1. 3 个整工具 Human Gate：永不注册（-32601 + E_UNKNOWN_COMMAND）
+    // 1. 2 个整工具 Human Gate：永不注册（-32601 + E_UNKNOWN_COMMAND）
     for (const tool of Object.keys(HUMAN_GATE_TOOLS)) {
       const r = await client.request({
         id: `gate-${tool}`,
