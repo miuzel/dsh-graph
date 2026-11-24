@@ -291,6 +291,7 @@
     }
 
     function SupervisorBar(props) {
+      if (isStandalone()) return null;
       const { model, modelErr } = useSessionModel(props.id, null);
       const jump = () => {
         try {

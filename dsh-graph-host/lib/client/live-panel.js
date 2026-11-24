@@ -471,6 +471,7 @@
     }
 
     function SessionPanel(props) {
+      if (typeof isStandalone === "function" && isStandalone()) return null;
       useLocaleRevision();
       const collapsible = !!props.collapsible;
       const [open, setOpen] = React.useState(!collapsible);

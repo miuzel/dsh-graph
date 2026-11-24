@@ -733,6 +733,7 @@
     // 流式时有时无不再引起高度变化）；status_line + tok/ctx 放 tooltip（悬浮查看）。
     // g-217：数据源接入 binding.eventSource 新路径（能力探测），旧 chat.legacy 回退，UI 形状不变。
     function LiveStrip(props) {
+      if (typeof isStandalone === "function" && isStandalone()) return null;
       const { session, eventSource } = useBoundSession(props.parentId, props.childId);
       // g-195: 使用 useLiveStripState 限制 peek 流式刷新为 ≤5fps (≥200ms)；新路径事件源 / 旧路径会话快照
       const { snap, line, running } = useLiveStripState(session, eventSource, 200);

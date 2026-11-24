@@ -187,6 +187,7 @@ export function initService(args: ServeArgs, env: NodeJS.ProcessEnv = process.en
   const stateDir = resolveStateDir(args, env);
   const store = new CredentialStore({ stateDir });
   const opened = store.open();
+  new CredentialStore({ stateDir: join(stateDir, "web-login") }).open();
   const config: RuntimeConfig = {
     version: 1,
     bindAddress: ALLOWED_BIND_HOST,
@@ -379,8 +380,11 @@ export function uninstallService(
     graphRoot = null;
   }
   // g-632 A：写模式开关审计文件也是**本服务自有**状态，与凭据/运行配置一并清理（graph 数据不动）。
-  for (const name of [TOKEN_FILE_NAME, RUNTIME_CONFIG_NAME, WRITE_MODE_AUDIT_FILE]) {
+  for (const name of [TOKEN_FILE_NAME, RUNTIME_CONFIG_NAME, WRITE_MODE_AUDIT_FILE, join("web-login", TOKEN_FILE_NAME)]) {
     const file = join(stateDir, name);
+    if (name.includes("web-login") && existsSync(join(stateDir, "web-login")) && lstatSync(join(stateDir, "web-login")).isSymbolicLink()) {
+      kept.push(`${file}（父目录 symlink，未删除）`); continue;
+    }
     if (!existsSync(file)) continue;
     const st = lstatSync(file);
     if (st.isSymbolicLink()) {
@@ -391,6 +395,8 @@ export function uninstallService(
     rmSync(file, { force: true });
     removed.push(file);
   }
+  const webDir = join(stateDir, "web-login");
+  if (existsSync(webDir) && !lstatSync(webDir).isSymbolicLink() && readdirSync(webDir).length === 0) rmdirSync(webDir);
   // 状态目录若已空则一并移除（只删本服务自有目录）。
   try {
     if (existsSync(stateDir) && readdirSync(stateDir).length === 0) {

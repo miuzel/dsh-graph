@@ -4,7 +4,9 @@
     let lastGoodWorkspace = null;
     function setLastGoodWorkspace(ws) { if (typeof ws === "string" && ws) lastGoodWorkspace = ws; }
     // wsOf(sid) remains the explicit workspace-membership check; viewed?.parentSessionId is walked safely.
+    function isStandalone() { return appCtx?.standalone === true; }
     function resolveWorkspaceOfSession(sessionId) {
+      if (isStandalone()) return "standalone";
       try {
         const rawWsItems = workspacesRt?.list?.getSnapshot?.()?.items
           ?? appCtx?.get?.("workspaces")?.list?.getSnapshot?.()?.items;
@@ -206,6 +208,7 @@
     }
     function sessionLinkBtn(parentSessionId, childId, label) {
       // 没有父会话就不渲染假入口：无法定位子会话时保持页面其它内容可用。
+      if (isStandalone()) return null;
       if (!childId || !parentSessionId) return null;
       return h("button", {
         style: { ...S.btn, fontSize: 11, padding: "0 6px", marginLeft: 6, flexShrink: 0 },
