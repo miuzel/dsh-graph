@@ -13,7 +13,7 @@
  * 旧代码把 parent/prompt 放进 `request` 后整包交给 rc.3 的 `startActivation` ⇒ `spec.parent`
  * 为 undefined ⇒ 读 `.id` TypeError（正是上面那条真机报错）。
  *
- * **g-627 收窄**（宿主下限 = `>=0.2.2-rc.3`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
+ * **g-627 收窄**（宿主下限 = `>=0.2.2-rc.5`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
  * 下限取 rc.3 的理由是「只支持真机验证过的版本」—— `0.2.2-rc.1` / `rc.2` **从未做过真机验证**，
  * 声称支持它们本身不实在。它们（连同更早宿主）因此**都在声明范围外**，而嵌套形态的最后使用者正是
  * 它们 ⇒ 嵌套分支删除、收口点只产出扁平形态，与 manifest 下界一致、无自相矛盾。
@@ -116,7 +116,7 @@ test("g-627 A④ 低版本宿主（只有 startContinuable，≤0.2.1-alpha.1）
     });
   } catch (e: any) {
     assert.match(String(e?.message ?? e), /缺少派发 API/, "必须给出明确的「缺少派发 API」错误");
-    assert.match(String(e?.message ?? e), /0\.2\.2-rc\.3/, "错误须点名最低支持宿主版本（可操作；下限为 rc.3）");
+    assert.match(String(e?.message ?? e), /0\.2\.2-rc\.5/, "错误须点名最低支持宿主版本（可操作；下限为 rc.5）");
     assert.deepEqual(legacyCalls, [], "旧名 startContinuable 绝不得被调用（回退已删除）");
     return;
   }

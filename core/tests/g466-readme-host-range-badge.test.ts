@@ -147,6 +147,36 @@ test("g-466 判据：宿主兼容真源唯一（engines.dsh == peerDependencies�
   assert.deepEqual(badgeProblems(surfaces, range), []);
 });
 
+function derivedRangeProblems(installs: Surface[], diagrams: Surface[], range: string): string[] {
+  const floor = range.split(' ')[0];
+  return [
+    ...installs.filter(({text}) => {
+      const ranges = [...(text ?? '').matchAll(/`(>=\S+ <\S+)`/g)].map(m => m[1]);
+      return ranges.length !== 2 || ranges.some(value => value !== range);
+    }),
+    ...diagrams.filter(({text}) => {
+      const labels = [...(text ?? '').matchAll(/DSH (?:&gt;|>)=(\d+\.\d+\.\d+[-.\w]*)/g)];
+      return labels.length === 0 || labels.some(m => `>=${m[1]}` !== floor);
+    }),
+  ].map(({label}) => label);
+}
+
+test('g-642: package installation guides and rendered diagrams track the manifest', () => {
+  const range = JSON.parse(readFileSync(HOST_PKG, 'utf8')).engines.dsh;
+  const readSurface = (label: string): Surface => ({ label, text: readOrNull(join(repoRoot, label)) });
+  const installs = ['dsh-graph', 'goal-graph-service'].map(p => readSurface(`docs/packages/${p}/INSTALL.md`));
+  const diagrams = [
+    'dsh-graph-host/diagrams/design-philosophy.architecture.json',
+    'dsh-graph-host/diagrams/design-philosophy.architecture.html',
+    'docs/assets/design-philosophy.architecture.light.svg',
+    'docs/assets/design-philosophy.architecture.dark.svg',
+  ].map(readSurface);
+  assert.deepEqual(derivedRangeProblems(installs, diagrams, range), []);
+  const staleInstall = {...installs[0], text: installs[0].text!.replace(range, '>=0.2.2-rc.3 <0.2.3-0')};
+  const staleDiagram = {...diagrams[2], text: diagrams[2].text!.replace(range.split(' ')[0].slice(2), '0.2.2-rc.3')};
+  assert.deepEqual(derivedRangeProblems([staleInstall], [staleDiagram], range), [staleInstall.label, staleDiagram.label]);
+});
+
 // =====================================================================================
 // 负向对照：编码变体必须全被接住（对照只改内存副本）
 // =====================================================================================

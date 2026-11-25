@@ -9,7 +9,7 @@ DSH 插件本体：提供 `graph_*` 工具（目标 / 判据 / 卡片 / 执行�
 | 项 | 要求 | 说明 |
 |---|---|---|
 | Node.js | ≥ 22 | `node -v` 自查 |
-| DeepSeek Harness | `>=0.2.2-rc.3 <0.2.3-0` | 插件宿主；版本不匹配时插件不加载 |
+| DeepSeek Harness | `>=0.2.2-rc.5 <0.2.4-0` | 插件宿主；版本不匹配时插件不加载 |
 | 操作系统 | Linux / macOS / Windows | Windows 未在本轮验证（见「故障排查」） |
 
 > DSH 版本下限由本包 `package.json` 的 `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh-settings"]`
@@ -80,7 +80,7 @@ node -p "require('dsh-graph/package.json').engines"
 npm ls @deepseek-ai/dsh-settings
 ```
 
-要求 DSH 满足 `>=0.2.2-rc.3 <0.2.3-0`。低于下限请升级 DSH；**高于上限（0.2.3-0 及以上）
+要求 DSH 满足 `>=0.2.2-rc.5 <0.2.4-0`。低于下限请升级 DSH；**高于上限（0.2.4-0 及以上）
 本包未经适配，宿主应拒绝加载**——这是刻意的窄范围声明，不是 bug。
 
 ### 5.2 端口占用

@@ -79,7 +79,7 @@ test("g-469 A③ 派发 helper：API 缺失时 fail-closed 明确报错（绝不
   } catch (e: any) {
     assert.match(String(e?.message ?? e), /缺少派发 API/, "必须给出明确的「缺少派发 API」错误");
     assert.match(String(e?.message ?? e), /startActivation/, "错误须点名所需方法名（可操作）");
-    assert.match(String(e?.message ?? e), /0\.2\.2-rc\.3/, "错误须点名最低支持宿主版本（可操作；下限为 rc.3）");
+    assert.match(String(e?.message ?? e), /0\.2\.2-rc\.5/, "错误须点名最低支持宿主版本（可操作；下限为 rc.5）");
     assert.match(String(e?.message ?? e), /已注册 provider/, "错误须带已注册 provider 便于定位");
     // 既有 g-321 友好化对「未知名错误」逐字透传 ⇒ 不吞掉可追溯信息
     assert.match(subagentSpawnErrorText(e), /缺少派发 API/);
@@ -327,14 +327,16 @@ test("g-469 D② 结构守卫：构建产物 dist/index.js 与源同形（派发
 
 /**
  * 冻结的 tarball 指纹：证据必须来自该份真实宿主包（换包时须显式更新本表并在提交说明里写清来源）。
- * g-627：宿主下限提高后，契约证据只保留**当前最低支持线** `0.2.2-rc.3`（旧版 tarball 已不在
- * 支持面内），因此不再登记 `0.2.0-rc.2` / `0.2.1-alpha.*`。
+ * g-642：契约证据覆盖当前最低支持线 `0.2.2-rc.5` 与指定目标 `0.2.3-alpha.2`。
+ * 输入均来自 npm registry 精确版本官方 tarball；其他版本不由本夹具声称已验证。
  */
 const FROZEN_TARBALLS: Record<string, string> = {
-  "0.2.2-rc.3": "6cf6401df4658d11a1398a7f38f7a5e610217be13bcf7c89b70d0d4fc019deef",
+  "0.2.2-rc.5": "09225c2f56fdcc75ae223200f9ce6c2d4ff732941966ece532995f8dcd8dc317",
+  "0.2.3-alpha.2": "f64cc9010c402a33ed464b54a39205fad8d353bebd003ed35ee951b29603ae17",
 };
 const EXPECTED: Record<string, { startActivation: boolean; startContinuable: boolean; impl: string }> = {
-  "0.2.2-rc.3": { startActivation: true, startContinuable: false, impl: "startActivation" },
+  "0.2.2-rc.5": { startActivation: true, startContinuable: false, impl: "startActivation" },
+  "0.2.3-alpha.2": { startActivation: true, startContinuable: false, impl: "startActivation" },
 };
 
 function readFixture(): any {
