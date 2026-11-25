@@ -337,7 +337,7 @@ export async function runServe(
     ].join("\n"),
   );
   if (args.open) {
-    try { await openBoard(stateDir); }
+    try { await openBoard(stateDir, config.graphRoot); }
     catch { io.err('无法打开系统浏览器；服务仍在运行，可重试 goal-graph open。\n'); }
   }
   const stop = async () => {
@@ -445,12 +445,14 @@ export async function runServeCommand(
     switch (args.action) {
       case 'open': {
         let stateDir = resolveStateDir(args, io.env ?? process.env);
+        let graphRoot: string | undefined;
         if (!args.stateDir || args.root) {
           const { resolveMcpGraphRoot, workspaceStateDir } = await import('./stdio-mcp.ts');
           const located = resolveMcpGraphRoot({ root: args.root, graphDirName: args.graphDirName, readOnly: false, noWeb: false });
+          graphRoot = located.graphRoot;
           stateDir = workspaceStateDir(located.graphRoot, { stateDir: args.stateDir, env: io.env ?? process.env });
         }
-        await openBoard(stateDir);
+        await openBoard(stateDir, graphRoot);
         io.out('已请求系统浏览器打开看板（一次性登录，地址将自动清理）。\n');
         return EXIT_OK;
       }
@@ -498,8 +500,8 @@ export async function runServeCommand(
       }
     }
   } catch (e: any) {
-    io.err(`错误：${e?.message ?? e}\n`);
-    return EXIT_USAGE;
+    io.err(`错误${e?.code === 'E_WEB_NOT_RUNNING' ? ' [E_WEB_NOT_RUNNING]' : ''}：${e?.message ?? e}\n`);
+    return e?.code === 'E_WEB_NOT_RUNNING' ? EXIT_FAILURE : EXIT_USAGE;
   }
 }
 

@@ -21,7 +21,7 @@ import { GraphError, GraphConflictError, readAttachment } from "../ops.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ALLOWED_BIND_HOST, checkRequestBoundary, headerValue, isAllowedOrigin, validateBindHost } from "./policy.ts";
-import { consumeBrowserToken, registerBrowserEndpoint } from './bootstrap.ts';
+import { consumeBrowserToken, registerBrowserEndpoint, browserWorkspaceId } from './bootstrap.ts';
 import { CredentialStore, WebSessionStore } from "./credentials.ts";
 import {
   READ_ONLY_COMMANDS,
@@ -191,6 +191,7 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
   webCredentials.open();
   const humanSessions = new Set<string>();
   let browserInstance = '';
+  let browserWorkspace = '';
   const sessions = new WebSessionStore({ secretFactory: opts.secretFactory });
   const ctx: ServiceContext = { graphRoot: opts.graphRoot, executionWorkspace: opts.executionWorkspace };
   // g-632 A：写模式取自**启动配置**（缺省=false）。此处之后没有任何代码路径会修改它。
@@ -222,6 +223,19 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     }
 
     try {
+      if (url.pathname === '/auth/bootstrap/status') {
+        res.setHeader('cache-control', 'no-store');
+        res.setHeader('referrer-policy', 'no-referrer');
+        if (req.method !== 'GET' || url.searchParams.size !== 0 || !browserInstance || !browserWorkspace ||
+            headerValue(req.headers as any, 'x-goal-graph-instance') !== browserInstance ||
+            headerValue(req.headers as any, 'x-goal-graph-workspace') !== browserWorkspace) {
+          jsonResponse(res, 401, { ok: false, code: 'E_FORBIDDEN' });
+          return;
+        }
+        res.writeHead(204, { 'x-goal-graph-instance': browserInstance, 'x-goal-graph-workspace': browserWorkspace });
+        res.end();
+        return;
+      }
       if (url.pathname === '/auth/bootstrap') {
         const token = url.searchParams.get('token') ?? '';
         res.setHeader('cache-control', 'no-store');
@@ -339,7 +353,12 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
   }
   boundPort = addr.port;
   const origin = `http://${ALLOWED_BIND_HOST}:${boundPort}`;
-  try { browserInstance = registerBrowserEndpoint(opts.stateDir, origin); }
+  try {
+    const { canonicalizeForStateHash } = await import('./stdio-mcp.ts');
+    const graphRoot = canonicalizeForStateHash(opts.graphRoot);
+    browserWorkspace = browserWorkspaceId(graphRoot);
+    browserInstance = registerBrowserEndpoint(opts.stateDir, origin, graphRoot);
+  }
   catch (error) { await new Promise<void>((resolve) => server.close(() => resolve())); throw error; }
 
   return {

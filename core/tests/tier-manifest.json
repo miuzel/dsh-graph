@@ -8,6 +8,7 @@
       "include": [],
       "files": [
         "g636-bootstrap.test.ts",
+        "g636-open-readiness.test.ts",
         "amend-goal.test.ts",
         "archive.test.ts",
         "attempt-prompt.test.ts",
