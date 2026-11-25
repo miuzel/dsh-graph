@@ -7,6 +7,8 @@
       "description": "日常回归主力层：全部核心状态机/持久化/事件先行/防伪绿同域单元 + 三大家族全部文件（安全/鉴权、隔离、门禁防伪绿）。零真实宿主、零构建链、零长时间真实等待。",
       "include": [],
       "files": [
+        "g636-bootstrap.test.ts",
+        "g636-open-readiness.test.ts",
         "amend-goal.test.ts",
         "archive.test.ts",
         "attempt-prompt.test.ts",

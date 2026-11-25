@@ -198,7 +198,7 @@ export function isPidAlive(pid: number): boolean {
 }
 
 /** 对 `http://127.0.0.1:<port>/` 做轻量健康探测（不留 keep-alive 连接）。 */
-export function probeWorkspaceWebService(port: number, timeoutMs = 1500): Promise<boolean> {
+export function probeWorkspaceWebService(port: number, timeoutMs = 1500, identity?: { instance: string; workspace: string }): Promise<boolean> {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return Promise.resolve(false);
   return new Promise<boolean>((resolveProbe) => {
     let settled = false;
@@ -211,17 +211,20 @@ export function probeWorkspaceWebService(port: number, timeoutMs = 1500): Promis
       {
         host: ALLOWED_BIND_HOST,
         port,
-        path: "/",
+        path: identity ? '/auth/bootstrap/status' : '/',
         method: "GET",
         headers: {
           host: `${ALLOWED_BIND_HOST}:${port}`,
           connection: "close",
+          ...(identity ? { 'x-goal-graph-instance': identity.instance, 'x-goal-graph-workspace': identity.workspace } : {}),
         },
         timeout: timeoutMs,
       },
       (res) => {
         const ct = String(res.headers["content-type"] ?? "");
-        const ok = res.statusCode === 200 && ct.toLowerCase().includes("text/html");
+        const ok = identity
+          ? res.statusCode === 204 && res.headers['x-goal-graph-instance'] === identity.instance && res.headers['x-goal-graph-workspace'] === identity.workspace
+          : res.statusCode === 200 && ct.toLowerCase().includes("text/html");
         res.resume();
         res.once("end", () => done(ok));
         res.once("close", () => done(ok));

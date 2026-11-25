@@ -5,6 +5,11 @@
 > **零配置开箱即用**：装好 `goal-graph-cli` 与本插件后，在任意工作区启动 Codex 即可使用（无需手动跑 `goal-graph serve`、无需固定端口 `7788`、无需 `export GOAL_GRAPH_MCP_TOKEN`）。
 > Codex 直接读取 `.claude-plugin/marketplace.json` / `plugin.json` 与 `.mcp.json`，自动在当前工作区拉起 `goal-graph mcp`（默认 42 个读写工具，并按工作区以 `127.0.0.1:0` 自动分配空闲端口起/复用本地 Web 看板，退出自动回收）。
 
+## 打开已登录看板
+
+安装后可说“打开看板”，使用内置 `goal-graph-open` 技能。在目标项目运行 `goal-graph open`，复用 MCP 自动启动的本地 Web 服务；显式 serve 实例用 `goal-graph open --state-dir <实例状态目录>` 或启动时加 `--open`。
+命令本地签发独立 90 秒一次性链接并调起系统浏览器（WSL2/Windows、macOS、Linux）；浏览器换取 human:web HttpOnly Cookie 后立即 302 到无 token 的 `/`。新签发替换未消费链接；过期可重试。不读取或回显长期 MCP/Web 凭据，也不把链接放进对话。自定义根/状态目录见 `skills/goal-graph-open/SKILL.md`。
+
 ## 1. 前置
 
 | 项 | 要求 | 检查 |
