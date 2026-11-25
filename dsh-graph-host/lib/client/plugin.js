@@ -4,7 +4,10 @@
     let lastGoodWorkspace = null;
     function setLastGoodWorkspace(ws) { if (typeof ws === "string" && ws) lastGoodWorkspace = ws; }
     // wsOf(sid) remains the explicit workspace-membership check; viewed?.parentSessionId is walked safely.
-    function isStandalone() { return appCtx?.standalone === true; }
+    function isStandalone() {
+      // The standalone adapter sets an own data flag; a Cordis context need not expose that key.
+      return appCtx != null && Object.getOwnPropertyDescriptor(appCtx, "standalone")?.value === true;
+    }
     function resolveWorkspaceOfSession(sessionId) {
       if (isStandalone()) return "standalone";
       try {

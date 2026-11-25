@@ -234,9 +234,9 @@ const fixture = {
   generator: "core/tests/fixtures/g469-host-subagent-api.mjs",
   probe_contract: {
     provider_capability: PROVIDER_CAPABILITY,
-    dispatch_methods: DISPATCH_METHODS,
+    dispatch_methods: ["startActivation"],
     // 我方调用形态：这些 spec 字段逐字使用；返回读取 `childId`（`parentSessionId` 缺失时 ??: null 兜底）
-    call_spec_fields: ["provider", "label", "request", "signal"],
+    call_spec_fields: ["provider", "label", "parent", "prompt", "signal"],
     receipt_field: "childId",
     optional_receipt_field: "parentSessionId",
   },

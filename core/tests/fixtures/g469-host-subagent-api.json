@@ -1,7 +1,6 @@
 {
   "schema": "g469-host-subagent-api/v1",
   "generator": "core/tests/fixtures/g469-host-subagent-api.mjs",
-  "generator_command": "node core/tests/fixtures/g469-host-subagent-api.mjs tmp/g627-fixture/deepseek-ai-dsh-subagent-0.2.2-rc.3.tgz（tarball 由本机安装的 @deepseek-ai/dsh 0.2.2-rc.3 内 dsh-subagent 包按原布局重打包，仅含 package.json / lib/index.js / lib/typert.host.js / lib/types/{manager.js,types.d.ts,index.d.ts}）",
   "probe_contract": {
     "provider_capability": "prepareContinuable",
     "dispatch_methods": [
@@ -19,9 +18,9 @@
   },
   "versions": [
     {
-      "host_version": "0.2.2-rc.3",
-      "tarball": "deepseek-ai-dsh-subagent-0.2.2-rc.3.tgz",
-      "tarball_sha256": "6cf6401df4658d11a1398a7f38f7a5e610217be13bcf7c89b70d0d4fc019deef",
+      "host_version": "0.2.2-rc.5",
+      "tarball": "deepseek-ai-dsh-subagent-0.2.2-rc.5.tgz",
+      "tarball_sha256": "09225c2f56fdcc75ae223200f9ce6c2d4ff732941966ece532995f8dcd8dc317",
       "entry_sha256": "47837c0cd3cd8259fbdd14b7a477f3df3f928946c5b9e261f35a883411ba3697",
       "typert_sha256": "d56650b235ec81bebbfd609ea96546ed4f276ff4158bdeaa29fccb53fb4096a3",
       "methods": {
@@ -32,6 +31,129 @@
         "resolveMaxDepth",
         "startActivation",
         "rootOf",
+        "namesOf",
+        "resolveName",
+        "waitForTreeWork",
+        "sendMessage",
+        "interrupt",
+        "drainDescendants",
+        "listDescendants",
+        "prompt",
+        "interruptByUser",
+        "registerProvider",
+        "getProvider"
+      ],
+      "dispatch_impl": {
+        "name": "startActivation",
+        "sha256": "566e8948332a3304d3b86d4a3de49c28454478ec2229561f9206f04e72359be3",
+        "source": "async startActivation(spec) {\n\t\t\tconst provider = this.expectProvider(spec.provider);\n\t\t\tif (spec.childId !== void 0 && provider.prepareContinuable === void 0) throw new SubagentError(\"reserved child ids require a local backend\", \"UNSUPPORTED_CAPABILITY\");\n\t\t\tassertSubagentMaxDepth(spec.maxDepth);\n\t\t\tthis.assertCapabilities(provider, spec);\n\t\t\tconst manager = this.requireManager();\n\t\t\tif (this.ctx.get(\"agents\")?.get(spec.parent.id) !== spec.parent) throw new SubagentError(\"subagent creation requires the exact live parent agent\", \"UNAUTHORIZED\");\n\t\t\tif (spec.outputSchema !== void 0) assertObjectJsonSchema(spec.outputSchema);\n\t\t\tconst prepare = provider.prepareContinuable?.bind(provider);\n\t\t\tif (prepare !== void 0) return manager.startLocal(spec, (request) => {\n\t\t\t\tthis.assertProviderCurrent(provider);\n\t\t\t\treturn prepare(request);\n\t\t\t});\n\t\t\tconst start = provider.start.bind(provider);\n\t\t\treturn manager.startExternal(spec, (request) => {\n\t\t\t\tthis.assertProviderCurrent(provider);\n\t\t\t\treturn start(request);\n\t\t\t});\n\t\t}"
+      },
+      "manager_impl": {
+        "name": "startLocal",
+        "sha256": "b34de91617ba6f44c73a0933d2b9d7427246c6915b30f68d321c8369921a3664",
+        "source": "async startLocal(spec, prepare) {\n        const parent = spec.parent;\n        this.assertAdmitting(parent);\n        const ancestry = this.ancestryForChild(parent);\n        const reservation = this.reserveName(parent, spec.name);\n        const path = joinAgentPath(this.pathOf(parent, ancestry.root), reservation.name);\n        try {\n            return await this.startLocalNamed(spec, prepare, ancestry, reservation, path);\n        }\n        finally {\n            reservation.release();\n        }\n    }"
+      },
+      "spec_fields": [
+        "childId",
+        "maxDepth",
+        "name",
+        "outputSchema",
+        "parent",
+        "provider"
+      ],
+      "receipt_keys": [
+        "childId",
+        "dispose",
+        "name",
+        "result"
+      ],
+      "optional_field_defaults": {
+        "delivery": "parent"
+      },
+      "declared_types": {
+        "SubagentActivationSpec": {
+          "sha256": "9f51c5b32578db8d14283c70974cb5a6cdb093263458aaacfeb03503f41f3d9c",
+          "fields": [
+            {
+              "name": "provider",
+              "optional": false
+            },
+            {
+              "name": "label",
+              "optional": false
+            },
+            {
+              "name": "name",
+              "optional": true
+            },
+            {
+              "name": "childId",
+              "optional": true
+            },
+            {
+              "name": "signal",
+              "optional": false
+            },
+            {
+              "name": "delivery",
+              "optional": false
+            }
+          ],
+          "source": "export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 'signal'> {\n    /** Registered backend to use. */\n    readonly provider: string;\n    /** Short task label retained in cataloged child membership. */\n    readonly label: string;\n    /**\n     * Requested name, unique among the parent's children: 1–32 lower-case\n     * letters, digits, or hyphens starting with a letter, other than `lead`.\n     * Omission selects the first free `agent-N`.\n     */\n    readonly name?: string;\n    /** Optional reserved identity for a local child; external backends allocate their own ids. */\n    readonly childId?: SessionId;\n    /** Cancellation before publication; callers own later cancellation through dispose. */\n    readonly signal: AbortSignal;\n    /** Parent delivery notifies the model; caller delivery only returns the result. Local children always enter the parent catalog. */\n    readonly delivery: 'parent' | 'caller';\n}"
+        },
+        "SubagentActivation": {
+          "sha256": "90a8ecbd2742af13e8a26cf9a049c7500a359475ca0364d354f56d0a59467321",
+          "fields": [
+            {
+              "name": "childId",
+              "optional": false
+            },
+            {
+              "name": "name",
+              "optional": false
+            },
+            {
+              "name": "messageId",
+              "optional": true
+            },
+            {
+              "name": "result",
+              "optional": false
+            }
+          ],
+          "source": "export interface SubagentActivation {\n    /** Stable identity of the child. */\n    readonly childId: SessionId;\n    /**\n     * Model-facing name: slash-separated names from the root when every creator\n     * below the root is named, otherwise the child Session id.\n     */\n    readonly name: string;\n    /** Accepted inbox message, when the backend has a local inbox. */\n    readonly messageId?: MessageId;\n    /**\n     * Execution result after teardown settles and notifications are sent; capture failures reject.\n     * Teardown failures are reported by dispose() without replacing a captured result.\n     */\n    readonly result: Promise<SubagentResult>;\n    /** Stop and release only this activation; rejects on teardown failure. */\n    dispose(): Promise<void>;\n}"
+        }
+      },
+      "provider_capability": {
+        "name": "prepareContinuable",
+        "present_in_entry": true,
+        "present_in_manager_impls": [
+          {
+            "method": "startLocal",
+            "has_capability": false
+          },
+          {
+            "method": "startExternal",
+            "has_capability": false
+          }
+        ]
+      }
+    },
+    {
+      "host_version": "0.2.3-alpha.2",
+      "tarball": "deepseek-ai-dsh-subagent-0.2.3-alpha.2.tgz",
+      "tarball_sha256": "f64cc9010c402a33ed464b54a39205fad8d353bebd003ed35ee951b29603ae17",
+      "entry_sha256": "821cc2419946258b97ebb0c77a5c45595a0001d7890d446cedf9a77c18016d18",
+      "typert_sha256": "112d33721fa2ce69ee5bd9ef2deb2c416d494eea80259e4c0b908afd405ba437",
+      "methods": {
+        "startActivation": true,
+        "startContinuable": false
+      },
+      "service_method_names": [
+        "resolveMaxDepth",
+        "startActivation",
+        "rootOf",
+        "capacityOf",
         "namesOf",
         "resolveName",
         "waitForTreeWork",
