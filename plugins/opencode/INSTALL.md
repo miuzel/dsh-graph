@@ -1,5 +1,10 @@
 # goal-graph for OpenCode
 
+## 打开已登录看板
+
+新增 `goal-graph-open` 技能，支持“打开看板”意图（OpenCode 自动发现 Skill 仍需按下方验证状态确认）。在目标项目运行 `goal-graph open`，复用 MCP 自动启动的本地 Web 服务；显式 serve 实例用 `goal-graph open --state-dir <实例状态目录>` 或启动时加 `--open`。
+命令本地签发独立 90 秒一次性链接并调起系统浏览器（WSL2/Windows、macOS、Linux）；浏览器换取 human:web HttpOnly Cookie 后立即 302 到无 token 的 `/`。新签发替换未消费链接；过期可重试。不读取或回显长期 MCP/Web 凭据，也不把链接放进对话。自定义根/状态目录见 `skills/goal-graph-open/SKILL.md`。
+
 > ## ✅ 验证状态（请先读这里）
 >
 > **本目录的 OpenCode 接入已在真机实测通过关键链路**（OpenCode CLI v2.0.24）：零配置 stdio（`type: "local"` + `command: ["goal-graph", "mcp"]`）配置形状、OpenCode 真实拉起 `goal-graph mcp` 子进程、真实 stdio MCP 往返（当时 38 工具默认，当前 42 工具需重验 / `--read-only` 11 工具 + 随机端口 Web），以及进阶 HTTP 模式的 `{env:}` 插值、认证头实际发出与真实 `goal-graph serve` 协议往返均有实测证据（**可用 `scripts/g633-opencode-mcp-probe.mjs` 一条命令复跑**）。

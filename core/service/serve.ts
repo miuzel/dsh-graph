@@ -29,6 +29,7 @@ import { CredentialStore, CredentialError, TOKEN_FILE_NAME, appendPrivateFile } 
 import { ALLOWED_BIND_HOST, validateBindHost } from "./policy.ts";
 import { assertGraphDirName } from "../root.ts";
 import { startService, type RunningService } from "./server.ts";
+import { openBoard } from './browser.ts';
 
 export const EXIT_OK = 0;
 export const EXIT_FAILURE = 1;
@@ -38,7 +39,8 @@ export const EXIT_USAGE = 2;
 export const STATE_DIR_NAME = "goal-graph-service";
 
 export interface ServeArgs {
-  action: "serve" | "init" | "status" | "stop" | "uninstall";
+  action: "serve" | "init" | "status" | "stop" | "uninstall" | "open";
+  open?: boolean;
   root?: string;
   workspace?: string;
   stateDir?: string;
@@ -65,7 +67,7 @@ export class ServeUsageError extends Error {}
 /** 解析 `dsh-graph serve …` 之后的参数（纯函数，无副作用）。 */
 export function parseServeArgs(argv: string[]): ServeArgs {
   // 动作词：取**第一个**出现者（`serve init` 的默认动作是 serve；位置参数里的 `init` 才是动作）。
-  const ACTIONS = ["serve", "init", "status", "stop", "uninstall"] as const;
+  const ACTIONS = ["serve", "init", "status", "stop", "uninstall", "open"] as const;
   // 注意：`serve` 本身是**默认动作**，不能作为动作词参与匹配（命令名本身就是 `dsh-graph serve`，
   // 否则 `serve init` 会被解析成 `serve`）。动作词 = 第一个非 `serve` 的动作名。
   const verb = argv.find((a) => a !== "serve" && (ACTIONS as readonly string[]).includes(a));
@@ -87,6 +89,10 @@ export function parseServeArgs(argv: string[]): ServeArgs {
       return v;
     };
     switch (flag) {
+      case '--open':
+        if (inline !== undefined) throw new ServeUsageError('--open 不接受取值');
+        out.open = true;
+        break;
       case "--root":
         out.root = take();
         break;
@@ -330,6 +336,10 @@ export async function runServe(
       "",
     ].join("\n"),
   );
+  if (args.open) {
+    try { await openBoard(stateDir); }
+    catch { io.err('无法打开系统浏览器；服务仍在运行，可重试 goal-graph open。\n'); }
+  }
   const stop = async () => {
     await service.close();
     io.out("已停止监听并撤销 Web 会话。\n");
@@ -380,7 +390,7 @@ export function uninstallService(
     graphRoot = null;
   }
   // g-632 A：写模式开关审计文件也是**本服务自有**状态，与凭据/运行配置一并清理（graph 数据不动）。
-  for (const name of [TOKEN_FILE_NAME, RUNTIME_CONFIG_NAME, WRITE_MODE_AUDIT_FILE, join("web-login", TOKEN_FILE_NAME)]) {
+  for (const name of [TOKEN_FILE_NAME, RUNTIME_CONFIG_NAME, WRITE_MODE_AUDIT_FILE, 'browser-endpoint.json', 'browser-ticket.json', join("web-login", TOKEN_FILE_NAME)]) {
     const file = join(stateDir, name);
     if (name.includes("web-login") && existsSync(join(stateDir, "web-login")) && lstatSync(join(stateDir, "web-login")).isSymbolicLink()) {
       kept.push(`${file}（父目录 symlink，未删除）`); continue;
@@ -433,6 +443,17 @@ export async function runServeCommand(
   }
   try {
     switch (args.action) {
+      case 'open': {
+        let stateDir = resolveStateDir(args, io.env ?? process.env);
+        if (!args.stateDir || args.root) {
+          const { resolveMcpGraphRoot, workspaceStateDir } = await import('./stdio-mcp.ts');
+          const located = resolveMcpGraphRoot({ root: args.root, graphDirName: args.graphDirName, readOnly: false, noWeb: false });
+          stateDir = workspaceStateDir(located.graphRoot, { stateDir: args.stateDir, env: io.env ?? process.env });
+        }
+        await openBoard(stateDir);
+        io.out('已请求系统浏览器打开看板（一次性登录，地址将自动清理）。\n');
+        return EXIT_OK;
+      }
       case "init": {
         const r = initService(args, io.env ?? process.env);
         io.out(

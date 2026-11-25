@@ -59,6 +59,7 @@ const HELP_TEXT = `goal-graph — 轻量目标看板命令行（默认只读；�
   sync             把常驻硬性事实与目标概览投影到 .claude/CLAUDE.md 与 AGENTS.md 的受控区段
   claim <goal-id>  认领目标：把状态推进到 in_progress 并输出轻量任务单（目标 + 判据 + 边界）
   submit [goal-id] 提交：跑全量自检门禁 + Git 变更统计，把目标推进到 review 并写 review.requested
+  open [...]       打开当前项目已登录看板（90秒一次性链接，自动302清理URL；可 --state-dir <实例目录>）
   serve [...]      独立本地只读服务（Web App + Web API + localhost MCP）：init / status / uninstall / serve
   mcp [...]        零配置 stdio MCP 服务（默认开启 38 个读写工具 + 按工作区自动起/复用本地 Web 看板）
   version          显示 goal-graph 版本
@@ -108,6 +109,9 @@ serve（g-623 / g-632）：
   动作：serve init（首次显式初始化：生成 ≥256bit token + 私有凭据 0600 + 运行配置）、
   serve（前台启动，Ctrl-C 停止）、serve status（只读状态）、serve uninstall
   （只删本服务自有凭据与运行配置，graph 数据不动）。CLI 不承载 Web UI，也不托管后台服务。
+  serve --open：启动后自动签发90秒一次性链接并打开系统浏览器；仅 /auth/bootstrap 消费并302至 /。
+  open：复用当前项目 MCP 启动的看板；open --state-dir <实例目录> 打开显式 serve 实例。
+  不输出一次性链接或长期凭据；浏览器启动失败可重试 open，不得用 MCP Bearer 代替人工会话。
 
 mcp（g-637）：
   面向 Claude Code / Codex / OpenCode 等外部宿主的零配置 JSON-RPC over stdio 入口：
@@ -189,7 +193,7 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
   // g-623：`serve` **不**承担 UI、也**不**承担服务生命周期托管 —— 它只把 argv 交给独立服务模块
   // 执行一次显式动作（init/status/uninstall/serve 前台），因此不参与 graph root 定位，
   // 也不读 `--root` 的既有语义（服务用显式 `--graph-root`/`--workspace`，见 serve.ts）。
-  if (args.command === "serve") {
+  if (args.command === "serve" || args.command === 'open') {
     const { runServeCommand } = await import("../service/serve.ts");
     const out: string[] = [];
     const err: string[] = [];

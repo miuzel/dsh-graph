@@ -88,7 +88,8 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-637: 零配置 stdio MCP + 按工作区自动起本地 Web 服务 dist/core/service/stdio-mcp.js（+1）⇒ 108 + 1 = 109。
 // v1.0.0 architecture diagram: dsh-graph-host/diagrams/design-philosophy.architecture.{html,json,png}（+3）⇒ 109 + 3 = 112。
 // g-635: web-routes.js + offline React shim lib/standalone.js + extracted lib/client.css (+3).
-const DIST_FILE_COUNT = 115;
+// g-636: isolated one-time bootstrap mailbox and system-browser launcher (+2).
+const DIST_FILE_COUNT = 117;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）
@@ -247,6 +248,7 @@ test("g-359 判据 3：退化发布路径（无 mv --exchange 时两次 rename�
     );
     const normalManifest = treeManifest(distDir);
     const normalFiles = listFilesRel(distDir);
+    for (const name of ['bootstrap', 'browser']) assert.ok(normalFiles.includes(`core/service/${name}.js`), `compiled g636 module missing: ${name}`);
     for (const name of ["model", "machine"]) {
       assert.ok(normalFiles.includes(`core/domain/${name}.js`), `compiled domain module missing: ${name}`);
     }

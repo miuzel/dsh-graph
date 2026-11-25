@@ -6,6 +6,11 @@
 > Claude Code 会在当前工作区自动拉起 `goal-graph mcp`（默认开启 42 个执行类读写工具，同时按工作区自动以 `127.0.0.1:0` 分配空闲端口启动/复用本地 Web 看板；退出时自动回收）。
 > **本插件不含产品代码**：MCP 能力来自你已安装的 `goal-graph` CLI（`goal-graph-cli`），技能正文由插件内 `skills/` 提供。
 
+## 打开已登录看板
+
+安装后可说“打开看板”或调用 `/goal-graph-open` 技能。在目标项目运行 `goal-graph open`，复用 MCP 自动启动的本地 Web 服务；显式 serve 实例用 `goal-graph open --state-dir <实例状态目录>` 或启动时加 `--open`。
+命令本地签发独立 90 秒一次性链接并调起系统浏览器（WSL2/Windows、macOS、Linux）；浏览器换取 human:web HttpOnly Cookie 后立即 302 到无 token 的 `/`。新签发替换未消费链接；过期可重试。不读取或回显长期 MCP/Web 凭据，也不把链接放进对话。自定义根/状态目录见 `skills/goal-graph-open/SKILL.md`。
+
 ## 1. 前置
 
 | 项 | 要求 | 检查 |

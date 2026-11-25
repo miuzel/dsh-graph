@@ -61,11 +61,11 @@ export interface ParseResult {
 }
 
 /** 已知顶层命令（`goal` 为多子命令容器）。 */
-export const TOP_LEVEL_COMMANDS = ["info", "status", "version", "goal", "sync", "claim", "submit", "serve", "mcp", "help"] as const;
+export const TOP_LEVEL_COMMANDS = ["info", "status", "version", "goal", "sync", "claim", "submit", "serve", "open", "mcp", "help"] as const;
 /** `goal` 的已知子命令。 */
 export const GOAL_SUBCOMMANDS = ["list", "show"] as const;
 /** `serve` 的已知动作（g-623；其余 token 一律作为服务选项原样转交）。 */
-export const SERVE_ACTIONS = ["serve", "init", "status", "uninstall", "stop"] as const;
+export const SERVE_ACTIONS = ["serve", "init", "status", "uninstall", "stop", "open"] as const;
 
 /** 各命令接受的位置参数个数上限（不含子命令名）。 */
 const MAX_POSITIONALS: Record<string, number> = {
@@ -111,6 +111,11 @@ export function parseArgs(argv: readonly string[]): ParseResult {
   // 必须在通用选项扫描之前判定：`--workspace` / `--state-dir` / `--port` / `--host` 等是服务选项，
   // 若先过通用扫描会被当成「未知选项」直接报用法错误。
   {
+    if (argv[0] === 'open') {
+      const parsed = parseArgs(['serve', 'open', ...argv.slice(1)]);
+      if (parsed.args) parsed.args.command = 'open';
+      return parsed;
+    }
     const serveIdx = argv.indexOf("serve");
     if (serveIdx >= 0 && !argv.slice(0, serveIdx).includes("goal")) {
       const serveTail = [...argv.slice(serveIdx + 1)];
