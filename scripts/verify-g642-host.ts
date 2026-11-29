@@ -10,7 +10,7 @@ import { makeRealHost, makeGoal } from '../core/tests/_g610-real-host.ts';
 import { initServiceInstances } from '../core/tests/_host-stack.ts';
 import { transition, setGoalDescription, readSupervisorSession, goalDetail } from '../core/ops.ts';
 const expected = process.argv[2];
-assert.ok(['0.2.2-rc.5', '0.2.3-alpha.2'].includes(expected));
+assert.ok(['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'].includes(expected));
 const tmp = resolve('tmp');
 for (const name of ['DSH_HOME', 'TMPDIR', 'G505_HOST_STACK_DIR']) {
   assert.ok(resolve(process.env[name] ?? '').startsWith(tmp + '/'), `${name} must be private`);
@@ -33,7 +33,7 @@ try {
   const manifest = JSON.parse(readFileSync('dsh-graph-host/package.json', 'utf8'));
   const range = manifest.engines.dsh;
   assert.equal(range, manifest.peerDependencies['@deepseek-ai/dsh-settings']);
-  for (const v of ['0.2.2-rc.5', '0.2.3-alpha.2']) assert.ok(semver.satisfies(v, range, { includePrerelease: true }));
+  for (const v of ['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3']) assert.ok(semver.satisfies(v, range, { includePrerelease: true }));
   for (const v of ['0.2.2-rc.3', '0.2.2-rc.4', '0.2.4-0']) assert.equal(semver.satisfies(v, range, { includePrerelease: true }), false);
   const exec = { agent: h.parent, signal: new AbortController().signal };
   const claim = await h.tools.get('graph_claim_supervisor').execute({}, exec);

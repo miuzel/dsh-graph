@@ -281,6 +281,7 @@
         "g630-events-index.test.ts",
         "g631-multi-package.test.ts",
         "g635-standalone.test.ts",
+        "g642-tool-registry-stack-shape.test.ts",
         "prompt-newline-escape-g331.test.ts",
         "root.test.ts"
       ]

@@ -40,27 +40,26 @@
 dsh plugin --profile <profile-name> add dsh-graph
 ```
 
-**当前版本**：v1.0.0。**环境要求**：Node.js ≥ 22（包内预编译 core 运行时）。宿主提供的核心包（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-settings`）以 `peerDependencies` + `peerDependenciesMeta.optional`（DSH 生态惯例）声明，由 DSH 宿主环境提供，安装不产生 peer 告警；`yaml` 为插件自带运行依赖（声明在 `dependencies` 中），避免产生重复的核心包实例。
+**当前版本**：v1.1.0。**环境要求**：Node.js ≥ 22（包内预编译 core 运行时）。宿主提供的核心包（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-settings`）以 `peerDependencies` + `peerDependenciesMeta.optional`（DSH 生态惯例）声明，由 DSH 宿主环境提供，安装不产生 peer 告警；`yaml` 为插件自带运行依赖（声明在 `dependencies` 中），避免产生重复的核心包实例。
 
-**宿主兼容范围**：以 `engines.dsh` 为真源，peer 同步声明 `>=0.2.2-rc.5 <0.2.4-0`；声明不等于逐版验证。`0.2.2-rc.3` / `rc.4` 不再声明支持且本候选 UNVERIFIED；其他 `0.2.3` alpha/rc/正式版均 UNVERIFIED。`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围。alpha.2 要求 Node `^24.22.3 || >=26.13.1`，本插件 Node 下限不变。逐项矩阵及实测状态见 [兼容调查](../docs/g642-compatibility-investigation.md)，历史移除清单见 [host-compat-v0.25.0.md](../docs/host-compat-v0.25.0.md)。**门禁证据范围**：当前核实的 rc.5 / alpha.2 在 engines 存在时独立据此准入（含预发布解析）。另保留历史调查：已核实的 `0.2.1-rc.5`、`0.2.2-alpha.3` 和 `0.2.2-rc.1` 实现优先 engines，在上述已核实的新实现中 peer 分支不会执行；`0.2.0-rc.2` 及更早则只读 peer。这些旧版记录均属历史且已不在支持范围，不推断门禁切换的首次引入版本。
+**宿主兼容范围**：以 `engines.dsh` 为真源，peer 同步声明 `>=0.2.2-rc.5 <0.2.4-0`；声明不等于逐版验证。`0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3` 已实测；`0.2.2-rc.3` / `rc.4` 不再声明支持且 UNVERIFIED；其他 `0.2.3` alpha/rc/正式版均 UNVERIFIED。`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围。alpha.2 / alpha.3 要求 Node `^24.22.3 || >=26.13.1`，本插件 Node 下限不变。逐项矩阵及实测状态见 [兼容调查](../docs/g642-compatibility-investigation.md)，历史移除清单见 [host-compat-v0.25.0.md](../docs/host-compat-v0.25.0.md)。**门禁证据范围**：实测宿主在 engines 存在时独立据此准入（含预发布解析）。**安装提示**：推荐经 DSH 官方插件安装器（`dsh plugin add`，plugin-manager 路径）安装，该路径已验证；宿主携带预发布 cordis（如 `4.2.0-alpha.2`）时直接用 `npm install` 可能因 npm 严格 peer 解析报 `ERESOLVE`，请改用官方安装器（勿以 `--legacy-peer-deps` 作为常规用法）。另保留历史调查：已核实的 `0.2.1-rc.5`、`0.2.2-alpha.3` 和 `0.2.2-rc.1` 实现优先 engines，在上述已核实的新实现中 peer 分支不会执行；`0.2.0-rc.2` 及更早则只读 peer。这些旧版记录均属历史且已不在支持范围，不推断门禁切换的首次引入版本。
 
 **平台状态**：
 
 | 平台 | 本版状态 |
 |------|----------|
-| Linux / WSL2 | ✅ 已实测通过（本版全量测试 fail 0；已在 DSH `0.2.2-rc.5` 上完成浏览器端到端与 Claude Code stdio MCP 实机验证） |
-| macOS | ✅ **已实测通过（2026-11-21，原生 macOS 真机）**：`dsh-graph-1.0.0.tgz` 实机安装通过，`win-smoke-test.mjs --tarball`（T1–T5）与 `platform-smoke-test.mjs --skip-build --tarball`（P1–P3 + T1–T5）均 PASS（未跑依赖源码构建的 P4–P6，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
-| 原生 Windows | ⚠️ **部分实测（2026-11-21）**：原生 Windows DSH Desktop 实机安装通过、未见严重缺陷；本版尚未在原生 Windows 跑 `win-smoke-test.mjs` 完整 T1–T5 脚本（跨平台 T1 静态/台账已全绿；历史完整记录见 [platform-gate §7.13 / §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
+| Linux / WSL2 | ✅ 已实测通过（本版全量测试 fail 0；已在 DSH `0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3` 上完成安装、生命周期与浏览器看板端到端验证） |
+| macOS | ⚠️ **本版未验证**：v1.1.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
+| 原生 Windows | ⚠️ **本版未验证**：v1.1.0 尚未在原生 Windows 跑 `win-smoke-test.mjs` 完整 T1–T5 脚本（历史完整记录见 [platform-gate §7.13 / §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
 
 三平台使用同一安装包。**已知限制**：① macOS 默认文件系统 APFS 大小写不敏感 —— 仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上若工作区路径**经显式传入且含符号链接**（如位于 `/tmp`、`/var` 之下），会被拒绝并报 `graph root symlink is not allowed`；由 `process.cwd()` 推导的路径不受影响。
 
-**最新亮点（v1.0.0）**
+**最新亮点（v1.1.0）**
 
-- **五包拆分、命令行工具 `goal-graph` 与零配置 stdio MCP**：DSH 专属插件保留 `dsh-graph`，跨宿主产物按职责拆分为 4 个独立包（`goal-graph-cli` / `goal-graph-service` / `goal-graph-skills` / `goal-graph-mcp`），提供独立 CLI（`info` / `status` / `goal` / `version` / `sync` / `claim` / `submit` / `mcp`）与三宿主（Claude Code / Codex / OpenCode）零配置 stdio 插件定义。
-- **独立本地服务（`goal-graph mcp` / `goal-graph serve`）与安全边界**：`goal-graph mcp` 面向外部宿主零配置直连当前工作区（默认 38 个读写工具、`--read-only` 切回 11 只读工具），并按工作区以 `127.0.0.1:0` 自动分配空闲端口起/复用本地 Web 看板、退出自动回收；显式 `goal-graph serve` 仍默认只读（11 工具），按需 `serve --allow-write` 开启写能力（固定 actor `mcp:local-service` 并留审计）。人工裁决与派发在所有模式下始终 fail-closed。
-- **核心资料目录名可按项目自定义**：默认仍为 `.dsh-graph`（零迁移），支持通过插件 `config.root`、CLI `--graph-dir-name` 与 `serve init --graph-dir-name` 指定工作区内规整相对路径。
-- **大看板 `status` 提速约 2 倍**：事件流增量索引（大小 + inode + 头部指纹三重校验）使大看板中位耗时减半，异常一律回退全量校验。
-- **宿主支持面收窄与测试分层**：`engines.dsh` 与 peer 统一收窄为 `>=0.2.2-rc.5 <0.2.4-0`；测试按 `shakedown ⊊ integration ⊊ full ⊊ everything` 四层治理，发布门禁仍为无参全量。
+- **独立 Web 看板与人工交付审批**：`goal-graph serve` 直接复用插件看板前端（离线打包，不需要 CDN、DSH profile 或活跃会话），浏览器内完成版本/目标创建、判据、排期、归档与交付接受等全部人工操作；Web 写入与交付审批走独立本地凭据（登录表单 + HttpOnly 会话 Cookie），外部 MCP 客户端即使开启写模式也**永远**不能审批交付。
+- **一次性令牌打开看板**：本地服务打印的打开链接携带一次性令牌，经 302 一次性交换为会话 Cookie 后令牌即失效，地址栏与浏览器历史不再留存凭据。
+- **外部宿主主管 Skill**：面向 Claude Code / Codex / OpenCode 的主管 Skill，外部 Agent 宿主可按同一套目标生命周期（判据、派发、复核、交付）接管主管职责；人工裁决仍 fail-closed。
+- **支持 DSH 0.2.2-rc.5 与 0.2.3-alpha 宿主**：`engines.dsh` 与 peer 声明为 `>=0.2.2-rc.5 <0.2.4-0`；修复宿主缺少鉴权判定能力时的 `503` fail-closed 行为与独立模式问题。低于 rc.5 的宿主无法安装，本版不提供版本豁免。
 
 完整变更史见 [CHANGELOG](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md)。已发布版本支持通过 npm 与 dsh-market 生态分发。
 
@@ -254,7 +253,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 53 个 `graph_*` 工具）
   | 认证通过但路径不存在 / 方法不符 | `404` / `405`（认证之后才返回） |
 - **能力依赖**：判定完全依赖宿主公开能力 `connection.admit`。宿主没提供它时，HTTP 入口**一律 503 fail-closed**（不会退化成匿名放行）；该情形**不影响** Agent 工具面（`graph_*` 工具不经过 HTTP 入口）。
 - **尾斜杠与 query**：`/api/dsh-graph` 与 `/api/dsh-graph/` 不是同一路径（后者认证后 404）；两条资产 `prefix` 的 `prefix/` 会进入业务并由业务给 400（非法文件名）；query 不参与匹配。
-- **实测范围（如实）**：本节的鉴权行为只在 **DSH `0.2.1-rc.2`**（历史轮次）上实测（真实宿主 `BrowserAuth` + 真实 Token 交换 + 真实 HTTP）。该结论**早于**本版收窄宿主范围：`0.1.x`、`0.2.0`、`0.2.1` 各版本已不在支持范围（见上「宿主兼容范围」一节），当前声明范围 `>=0.2.2-rc.5` 上的鉴权**未逐版验证**；若某宿主缺少公开 `admit`，按上表 HTTP 入口会 503，这一点同样**未经逐版核实**，因此不能把声明范围读成「当前 Web 鉴权结论」。
+- **实测范围（如实）**：本节的鉴权行为已在声明范围内的 **DSH `0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`** 上实测（真实宿主鉴权 + 真实 Token 交换 + 真实 HTTP：匿名 `401`、owner 经一次性令牌换取会话后 `200`、宿主缺少公开 `admit` 时按上表 HTTP 入口 `503` fail-closed）；更早的 `0.2.1-rc.2` 实测轮次属历史记录。`0.1.x`、`0.2.0`、`0.2.1` 各版本已不在支持范围（见上「宿主兼容范围」一节）；未实测的其他 `0.2.3` alpha/rc/正式版的鉴权行为 **UNVERIFIED**。
 
 
 ### Profile 全局设置（子代理默认值）
@@ -323,27 +322,26 @@ Install the plugin using the DSH CLI:
 dsh plugin --profile <profile-name> add dsh-graph
 ```
 
-**Current version**: v1.0.0. **Requirements**: Node.js ≥ 22 (includes the precompiled core runtime). Core packages provided by the DSH host (`@deepseek-ai/cordis`, `@deepseek-ai/schemastery`, `@deepseek-ai/dsh-settings`) are declared under `peerDependencies` with `peerDependenciesMeta.optional` (standard DSH ecosystem convention) and provided by the host runtime without peer warnings; `yaml` is retained in `dependencies` as a plugin-specific runtime dependency, preventing duplicate core package instances.
+**Current version**: v1.1.0. **Requirements**: Node.js ≥ 22 (includes the precompiled core runtime). Core packages provided by the DSH host (`@deepseek-ai/cordis`, `@deepseek-ai/schemastery`, `@deepseek-ai/dsh-settings`) are declared under `peerDependencies` with `peerDependenciesMeta.optional` (standard DSH ecosystem convention) and provided by the host runtime without peer warnings; `yaml` is retained in `dependencies` as a plugin-specific runtime dependency, preventing duplicate core package instances.
 
-**Host compatibility range**: `engines.dsh` is the source of truth; its settings peer declares the same `>=0.2.2-rc.5 <0.2.4-0`. Declaration is not verification. `0.2.2-rc.3` / `rc.4` are no longer supported and are UNVERIFIED for this candidate; other `0.2.3` alpha/rc/stable builds are UNVERIFIED. Older `0.1.x`, `0.2.0`, `0.2.1` hosts are no longer supported. Alpha.2 needs Node `^24.22.3 || >=26.13.1`. See the [compatibility investigation](../docs/g642-compatibility-investigation.md) and historical [removal list](../docs/host-compat-v0.25.0.md). **Gate evidence scope**: the inspected rc.5 / alpha.2 implementations use engines alone when present, with prerelease-aware parsing. Historical evidence is retained: verified `0.2.1-rc.5`, `0.2.2-alpha.3` and `0.2.2-rc.1` implementations prefer engines; in those verified newer implementations the peer branch is never reached; `0.2.0-rc.2` and earlier read only peers. These older builds are historical and no longer supported; this does not guess the first version introducing that gate behavior.
+**Host compatibility range**: `engines.dsh` is the source of truth; its settings peer declares the same `>=0.2.2-rc.5 <0.2.4-0`. Declaration is not verification. `0.2.2-rc.5`, `0.2.3-alpha.2` and `0.2.3-alpha.3` are verified on-device; `0.2.2-rc.3` / `rc.4` are no longer supported and are UNVERIFIED; other `0.2.3` alpha/rc/stable builds are UNVERIFIED. Older `0.1.x`, `0.2.0`, `0.2.1` hosts are no longer supported. Alpha.2 / alpha.3 need Node `^24.22.3 || >=26.13.1`. See the [compatibility investigation](../docs/g642-compatibility-investigation.md) and historical [removal list](../docs/host-compat-v0.25.0.md). **Gate evidence scope**: the inspected implementations use engines alone when present, with prerelease-aware parsing. **Install note**: install via the official DSH plugin manager (`dsh plugin add`) — that path is verified. On hosts carrying a **prerelease** cordis (e.g. `4.2.0-alpha.2`), a direct `npm install` may fail with `ERESOLVE` because npm's strict peer resolution does not match prereleases into caret ranges; use the official installer instead (do not treat `--legacy-peer-deps` as the recommended path). Historical evidence is retained: verified `0.2.1-rc.5`, `0.2.2-alpha.3` and `0.2.2-rc.1` implementations prefer engines; in those verified newer implementations the peer branch is never reached; `0.2.0-rc.2` and earlier read only peers. These older builds are historical and no longer supported; this does not guess the first version introducing that gate behavior.
 
 **Platform status**:
 
 | Platform | Status for this release |
 |----------|-------------------------|
-| Linux / WSL2 | ✅ Verified on-device (this release's full test suite: 0 failures; end-to-end browser verification on DSH `0.2.2-rc.5` and Claude Code stdio MCP verified) |
-| macOS | ✅ **Verified on-device (2026-11-21, native macOS)**: `dsh-graph-1.0.0.tgz` installed cleanly; both `win-smoke-test.mjs --tarball` (T1–T5) and `platform-smoke-test.mjs --skip-build --tarball` (P1–P3 + T1–T5) passed (source-build probes P4–P6 skipped; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
-| Native Windows | ⚠️ **Partially verified (2026-11-21)**: native Windows DSH Desktop installation succeeded with no critical issues; full `win-smoke-test.mjs` T1–T5 CLI run on native Windows is still pending for `v1.0.0` (cross-platform T1 static/ledger passed; prior full run: 2026-11-02 `v0.23.0`, see [platform-gate §7.13 / §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
+| Linux / WSL2 | ✅ Verified on-device (this release's full test suite: 0 failures; install, lifecycle and browser-board end-to-end verification on DSH `0.2.2-rc.5`, `0.2.3-alpha.2` and `0.2.3-alpha.3`) |
+| macOS | ⚠️ **Unverified for this release**: `v1.1.0` has not run `win-smoke-test.mjs` / `platform-smoke-test.mjs` on native macOS (last macOS run: `v1.0.0`, 2026-11-21; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
+| Native Windows | ⚠️ **Unverified for this release**: full `win-smoke-test.mjs` T1–T5 CLI run on native Windows is still pending for `v1.1.0` (prior full run: 2026-11-02 `v0.23.0`; native Windows DSH Desktop install verified 2026-11-21 for `v1.0.0`; see [platform-gate §7.13 / §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
 
 All three platforms share the same package. **Known limitations**: (1) APFS, the macOS default, is case-insensitive — entries that differ only by case resolve to the **same entity**, so do not rely on case alone to distinguish goal ids or version lanes; (2) on macOS a workspace path that is **explicitly supplied and contains a symlink** (e.g. under `/tmp` or `/var`) is rejected with `graph root symlink is not allowed`; paths derived from `process.cwd()` are unaffected.
 
-**What's new (v1.0.0)**
+**What's new (v1.1.0)**
 
-- **Five-Package Split, Standalone CLI (`goal-graph`) & Zero-Config Stdio MCP**: Keeps `dsh-graph` for the DSH plugin while splitting cross-host artifacts into 4 independent packages (`goal-graph-cli` / `goal-graph-service` / `goal-graph-skills` / `goal-graph-mcp`), with a zero-daemon CLI (`info` / `status` / `goal` / `version` / `sync` / `claim` / `submit` / `mcp`) and zero-config stdio plugin definitions for Claude Code, Codex, and OpenCode.
-- **Standalone Local Service (`goal-graph mcp` / `goal-graph serve`) & Security Boundaries**: `goal-graph mcp` connects external hosts directly over stdio (38 read+write tools by default, `--read-only` for 11 read-only tools) and auto-starts/reuses a per-workspace local Web board on an ephemeral `127.0.0.1:0` port with clean shutdown; explicit `goal-graph serve` remains read-only by default (11 tools) with opt-in `--allow-write` (38 tools, fixed actor `mcp:local-service`, audited). Human gates and dispatch remain fail-closed in all modes.
-- **Per-Project Custom Graph Directory Name**: Defaults to `.dsh-graph` (zero migration); supports custom normalized relative paths via plugin `config.root`, CLI `--graph-dir-name`, and `serve init --graph-dir-name`.
-- **~2x Faster `status` on Large Boards**: Incremental event-stream indexing (validated by size + inode + header fingerprint) halves median latency on large boards, falling back to full verification on any mismatch.
-- **Narrowed Host Range & Tiered Testing**: `engines.dsh` and peer aligned to `>=0.2.2-rc.5 <0.2.4-0`; tests organized into `shakedown ⊊ integration ⊊ full ⊊ everything` while the release gate remains the full no-arg run.
+- **Standalone Web Board & Human Delivery Approval**: `goal-graph serve` reuses the plugin's kanban frontend (fully offline bundle — no CDN, DSH profile, or active session required). Version/goal creation, criteria, scheduling, archiving and delivery acceptance all work in the browser; Web writes and delivery approval use a separate local credential (login form + HttpOnly session Cookie), and external MCP clients can **never** approve delivery, even with write mode enabled.
+- **One-Time Token Board Opening**: the open link printed by the local service carries a single-use token; the browser exchanges it once via 302 for a session Cookie, the token expires immediately, and no credential remains in the address bar or browser history.
+- **External-Host Supervisor Skill**: supervisor Skills for Claude Code / Codex / OpenCode let external Agent hosts take over supervisor duties with the same goal lifecycle (criteria, dispatch, review, delivery); human verdicts remain fail-closed.
+- **DSH 0.2.2-rc.5 & 0.2.3-alpha Host Support**: `engines.dsh` and peer declare `>=0.2.2-rc.5 <0.2.4-0`; fixes the `503` fail-closed behavior when the host lacks auth-admission capability and standalone-mode issues. Hosts below rc.5 cannot install; no version exemptions are offered.
 
 See the [CHANGELOG](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md) for the full history. Official releases are distributed via npm and the dsh-market ecosystem.
 
@@ -554,7 +552,7 @@ The plugin serves a set of `/api/dsh-graph/**` REST endpoints in the Web host (u
   | Admitted but unknown path / wrong method | `404` / `405` (only after admission) |
 - **Capability dependency**: everything hinges on the host's public `connection.admit`. When the host does not provide it, the HTTP entry points answer **503 fail-closed** (never a silent anonymous pass-through); the **tool surface is unaffected** (`graph_*` tools do not go through the HTTP entry).
 - **Trailing slash and query**: `/api/dsh-graph` and `/api/dsh-graph/` are different paths (the latter is 404 after admission); `prefix/` on the two asset prefixes enters business handling and yields a 400 (illegal file name); query does not participate in matching.
-- **Verified scope, stated plainly**: the behaviour in this section was measured **only on DSH `0.2.1-rc.2`** (a historical round; real host `BrowserAuth`, real token exchange, real HTTP). That verdict **predates** this release's narrowing: the `0.1.x`, `0.2.0` and `0.2.1` lines are no longer supported (see "host compatibility range" above), and authentication on the current declared range `>=0.2.2-rc.5` was **not verified version by version**. If a host lacks the public `admit`, the table above implies 503 for HTTP entry points — that implication is likewise **not verified per version**, so the declared range must not be read as a current Web-authentication verdict.
+- **Verified scope, stated plainly**: the behaviour in this section has been measured on the in-range hosts **DSH `0.2.2-rc.5`, `0.2.3-alpha.2` and `0.2.3-alpha.3`** (real host authentication, real token exchange, real HTTP: anonymous `401`; owner `200` after exchanging a one-time token for a session; `503` fail-closed when the host lacks the public `admit`); the earlier `0.2.1-rc.2` measurement round is historical. The `0.1.x`, `0.2.0` and `0.2.1` lines are no longer supported (see "host compatibility range" above); authentication behaviour on other untested `0.2.3` alpha/rc/stable builds is **UNVERIFIED**.
 
 
 ### Profile-wide settings (subagent defaults)

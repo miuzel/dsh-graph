@@ -78,9 +78,24 @@ function resolveScope(): string {
   throw new Error("g610 real-host 需要完整宿主栈（设置 G505_HOST_STACK_DIR 指向 @deepseek-ai 目录）");
 }
 
+/**
+ * g-642 alpha.3 门禁：宿主栈的工具执行器/注册表包探测。
+ * 0.2.2–0.2.3-alpha.2 栈发布 `dsh-tool-executor-native`（ToolExecutor 模型）；
+ * 0.2.3-alpha.3 起宿主改为发布 `dsh-tool-registry-native`（ToolRegistry 模型），不再发布 executor-native。
+ * 按栈内实际存在的包选择：旧包存在时 rc.5/alpha.2 路径行为逐字不变；两者都缺则 fail-closed 显式报错。
+ */
+export function resolveToolExecutorPackage(S: string): string {
+  const legacy = "dsh-tool-executor-native";
+  if (existsSync(join(S, legacy, "lib", "index.js"))) return legacy;
+  const registry = "dsh-tool-registry-native";
+  if (existsSync(join(S, registry, "lib", "index.js"))) return registry;
+  throw new Error(
+    `g610 real-host：宿主栈缺少工具执行器/注册表包（${legacy} 与 ${registry} 均不存在于 ${S}）`,
+  );
+}
+
 export async function loadHostPackages() {
-  const S = resolveScope();
-  const load = (p: string, f = "index.js") => import(pathToFileURL(join(S, p, "lib", f)).href);
+  const S = resolveScope();  const load = (p: string, f = "index.js") => import(pathToFileURL(join(S, p, "lib", f)).href);
   return {
     S,
     Context: (await load("cordis")).Context,
@@ -95,9 +110,9 @@ export async function loadHostPackages() {
     persist: await load("dsh-session-persistence-jsonl"),
     loop: await load("dsh-agent-loop"),
     sub: await load("dsh-subagent"),
-    // g-617：0.2.2 起 ToolRuntime 需要一个**已装载的工具执行器**才能跑 tool 批次；
+    // g-617：0.2.2 起 ToolRuntime 需要一个**已装载的工具执行器**（alpha.3 起为工具注册表）才能跑 tool 批次；
     // 不装载则每轮 turn 立即以 TOOL_EXECUTOR_UNAVAILABLE 结束（「The selected tool executor is unavailable」）。
-    toolExecutorNative: await load("dsh-tool-executor-native"),
+    toolExecutorNative: await load(resolveToolExecutorPackage(S)),
   };
 }
 
