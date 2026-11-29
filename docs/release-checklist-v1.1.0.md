@@ -31,7 +31,7 @@
 ## 4. 安装提示（npm ERESOLVE 限制）
 
 - 推荐经 DSH 官方插件安装器（`dsh plugin --profile <name> add dsh-graph`，plugin-manager 路径）安装，该路径已在实测宿主上验证。
-- 宿主携带**预发布** cordis（如 `4.2.0-alpha.2`）时，直接用 `npm install` 安装本插件可能因 npm 严格 peer 解析报 `ERESOLVE`（npm 不把预发布版匹配进 caret 范围）。请改用宿主官方安装器；**不把 `--legacy-peer-deps` 写成普通用户推荐**。engines/peer 声明未因此放宽（cordis peer 仍为 `^4.2`）。
+- 宿主携带**预发布** cordis（如 `4.2.0-alpha.2`）时，直接用 `npm install` 安装本插件可能因 npm 严格 peer 解析报 `ERESOLVE`（npm 不把预发布版匹配进 caret 范围）。请改用宿主官方安装器；**不把 `--legacy-peer-deps` 写成普通用户推荐**。engines/peer 声明未因此放宽（cordis peer 仍为 `^4.0.2`）。
 
 ## 5. 5 包交付产物（由 `release-v1.1.0` 分支候选提交构建产出）
 
@@ -47,7 +47,13 @@
 
 ## 6. 原始日志与指纹
 
-- 构建日志、全集门禁原始日志、打包日志与 `out/SHA256SUMS.txt` 随候选提交记录于本清单最终回填处（负责人可要求出示原始路径对账）。
+本候选最终门禁在 `release-v1.1.0` 工作树执行，原始日志保留在 `tmp/`：
+
+- 构建：`bash scripts/build.sh` exit 0（`tmp/release-build.log`）；`node --check dist/lib/client.js` exit 0；`tsc --noEmit` exit 0。
+- 全集：`tests=3350 pass=3350 fail=0 skipped=0 cancelled=0 todo=0 exit=0 ms=91565`（`tmp/release-gate-final2.log`）。
+- 全集环境：私有 Node `v24.22.3`，私有 rc.3 宿主栈（`G505_HOST_STACK_DIR`/`G507_HOST_STACK_DIR` 指向 `tmp/host-stack-rc3-shim/.../@deepseek-ai`），私有 esbuild 依赖（`DSH_GRAPH_BUILD_DEPS`），真实宿主 renderer（`DSH_SYSTEM_PROMPT_PATH`）；无 skip。
+- 打包：`node scripts/pack-packages.mjs --tarballs` exit 0（`tmp/pack-final.log`）；五个 `out/*.tgz` 的 sha256 见 `out/SHA256SUMS.txt`。
+- 说明：`tmp/` 为本地证据目录，不提交；发布前由负责人按上列路径对账。
 
 ## 7. 发布操作命令（须由负责人人工核对后执行）
 

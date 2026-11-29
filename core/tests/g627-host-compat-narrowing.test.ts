@@ -437,7 +437,7 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
   }, "README.md:", "README 称本版不做收窄或扩张");
   // (f') 仓库根 README 同一类散文（第四处残留，本轮全仓扫描发现）必须判红
   expectRed((i) => {
-    i.rootReadme = i.rootReadme!.replace(/^鉴权行为只在 DSH `0\.2\.1-rc\.2`.*$/m,
+    i.rootReadme = i.rootReadme!.replace(/^鉴权行为已在 DSH `.*$/m,
       "鉴权行为只在 DSH `0.2.1-rc.2` 实测；`engines.dsh` 声明的其它宿主版本未逐版验证。完整口径见下。");
   }, "README.md:", "根 README 把其它宿主版本说成仍在声明范围内");
 
