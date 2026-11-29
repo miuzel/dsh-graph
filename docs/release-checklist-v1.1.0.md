@@ -26,7 +26,7 @@
   - `0.2.3-alpha.2`：静态扫描 + verify 脚本 + 生命周期（硬链接私有栈重跑）全通（旧证据保留）
   - `0.2.3-alpha.3`：静态扫描、verify 脚本、栈形状守卫、生命周期 503/401 矩阵、profile 安装、web boot、匿名 401（API + 页面）、令牌页 303、owner 200（Cookie + `?workspace=`）、看板渲染零错误 —— 全通
 - [ ] 原生 macOS 实机验证：v1.1.0 未验证（上一次 macOS 实测记录为 v1.0.0，2026-11-21；README 已如实标注）
-- [ ] 原生 Windows 完整 T1–T5 命令行脚本：v1.1.0 未验证，待负责人在原生 Windows 跑 `win-smoke-test.mjs`（README 已如实标注）
+- [x] 原生 Windows T1–T5：**PASS 21/0/1**（2026-11-30，`win32/x64`，Node `v24.21.0`，真机包 `sha256:9b14348…`；T3 生命周期 32 步）。tarball 模式下 T1 台账层告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 86 项/296 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。最终包 `sha256:1d87e6…` 仅 README 文案差异，按 [windows-gate-v1.1.0.md](windows-gate-v1.1.0.md) 的说明处理。
 
 ## 4. 安装提示（npm ERESOLVE 限制）
 
@@ -52,7 +52,7 @@
 - 构建：`bash scripts/build.sh` exit 0（`tmp/release-build.log`）；`node --check dist/lib/client.js` exit 0；`tsc --noEmit` exit 0。
 - 全集：`tests=3350 pass=3350 fail=0 skipped=0 cancelled=0 todo=0 exit=0 ms=91565`（`tmp/release-gate-final2.log`）。
 - 全集环境：私有 Node `v24.22.3`，私有 rc.3 宿主栈（`G505_HOST_STACK_DIR`/`G507_HOST_STACK_DIR` 指向 `tmp/host-stack-rc3-shim/.../@deepseek-ai`），私有 esbuild 依赖（`DSH_GRAPH_BUILD_DEPS`），真实宿主 renderer（`DSH_SYSTEM_PROMPT_PATH`）；无 skip。
-- 打包：`node scripts/pack-packages.mjs --tarballs` exit 0（`tmp/pack-final.log`）；五个 `out/*.tgz` 的 sha256 见 `out/SHA256SUMS.txt`。
+- 打包：`node scripts/pack-packages.mjs --tarballs` exit 0（`tmp/pack-final.log` / 最终复跑 `tmp/pack-windows.log`）；五个 `out/*.tgz` 的 sha256 见 `out/SHA256SUMS.txt`。
 - 说明：`tmp/` 为本地证据目录，不提交；发布前由负责人按上列路径对账。
 
 ## 7. 发布操作命令（须由负责人人工核对后执行）

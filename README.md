@@ -32,7 +32,7 @@
 |------|----------|
 | Linux / WSL2 | ✅ 已实测通过（本版全量测试见 [docs/release-checklist-v1.1.0.md](docs/release-checklist-v1.1.0.md)；已在 DSH `0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3` 上完成安装、生命周期与浏览器看板端到端验证） |
 | macOS | ⚠️ **本版未验证**：v1.1.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](docs/platform-gate.md)） |
-| 原生 Windows | ⚠️ **本版未验证**：v1.1.0 尚未在原生 Windows 跑 `win-smoke-test.mjs` 完整 T1–T5 脚本（上一次完整 T1–T5 历史记录为 2026-11-02 `v0.23.0`，v1.0.0 于 2026-11-21 完成原生 Windows DSH Desktop 实机安装，见 [platform-gate §7.13 / §7.14](docs/platform-gate.md)） |
+| 原生 Windows | ✅ **已实测通过（2026-11-30）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。tarball 模式 T1 台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 86 项/296 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](docs/windows-gate-v1.1.0.md) |
 
 三平台共用同一安装包。已知限制：① macOS 默认文件系统 APFS 大小写不敏感——仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上**经显式传入且含符号链接**的工作区路径（如位于 `/tmp`、`/var` 之下）会被拒绝并报 `graph root symlink is not allowed`，由 `process.cwd()` 推导的路径不受影响。
 

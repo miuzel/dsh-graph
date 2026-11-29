@@ -28,7 +28,7 @@
 
 - **Linux / WSL2**：✅ 本版全量自证门禁全绿（`fail=0 skipped=0 cancelled=0 todo=0`，计数见 [release-checklist-v1.1.0.md](release-checklist-v1.1.0.md)）；DSH `0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3` 三宿主安装、生命周期（503/401 矩阵）与浏览器看板端到端全通，逐项矩阵见 [g642-compatibility-investigation.md](g642-compatibility-investigation.md)。
 - **原生 macOS**：⚠️ 本版未验证（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate](platform-gate.md) §7.14）。
-- **原生 Windows**：⚠️ 本版未验证（上一次完整 T1–T5 历史记录为 2026-11-02 `v0.23.0`；v1.0.0 于 2026-11-21 完成原生 Windows DSH Desktop 实机安装，见 [platform-gate](platform-gate.md) §7.13 / §7.14）。
+- **原生 Windows**：✅ **已实测通过（2026-11-30）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。tarball 模式 T1 台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 86 项/296 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](windows-gate-v1.1.0.md)。
 
 ### 发布产物与清单
 

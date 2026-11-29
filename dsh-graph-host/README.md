@@ -50,7 +50,7 @@ dsh plugin --profile <profile-name> add dsh-graph
 |------|----------|
 | Linux / WSL2 | ✅ 已实测通过（本版全量测试 fail 0；已在 DSH `0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3` 上完成安装、生命周期与浏览器看板端到端验证） |
 | macOS | ⚠️ **本版未验证**：v1.1.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
-| 原生 Windows | ⚠️ **本版未验证**：v1.1.0 尚未在原生 Windows 跑 `win-smoke-test.mjs` 完整 T1–T5 脚本（历史完整记录见 [platform-gate §7.13 / §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
+| 原生 Windows | ✅ **已实测通过（2026-11-30）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。tarball 模式 T1 台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 86 项/296 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](../docs/windows-gate-v1.1.0.md) |
 
 三平台使用同一安装包。**已知限制**：① macOS 默认文件系统 APFS 大小写不敏感 —— 仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上若工作区路径**经显式传入且含符号链接**（如位于 `/tmp`、`/var` 之下），会被拒绝并报 `graph root symlink is not allowed`；由 `process.cwd()` 推导的路径不受影响。
 
@@ -332,7 +332,7 @@ dsh plugin --profile <profile-name> add dsh-graph
 |----------|-------------------------|
 | Linux / WSL2 | ✅ Verified on-device (this release's full test suite: 0 failures; install, lifecycle and browser-board end-to-end verification on DSH `0.2.2-rc.5`, `0.2.3-alpha.2` and `0.2.3-alpha.3`) |
 | macOS | ⚠️ **Unverified for this release**: `v1.1.0` has not run `win-smoke-test.mjs` / `platform-smoke-test.mjs` on native macOS (last macOS run: `v1.0.0`, 2026-11-21; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
-| Native Windows | ⚠️ **Unverified for this release**: full `win-smoke-test.mjs` T1–T5 CLI run on native Windows is still pending for `v1.1.0` (prior full run: 2026-11-02 `v0.23.0`; native Windows DSH Desktop install verified 2026-11-21 for `v1.0.0`; see [platform-gate §7.13 / §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
+| Native Windows | ✅ **Verified on-device (2026-11-30)**: native Windows `win-smoke-test.mjs` T1–T5 **PASS 21/0/1** under Node `v24.21.0`; 32-step T3 lifecycle. The tarball-mode T1 ledger warning was closed by a repo-root `--static-only .` run: **PASS 8/0/0 (86 ledger entries / 296 hits)**. H3 real dispatch is explicitly skipped by gate policy and is not counted as passed. See [Windows gate record](../docs/windows-gate-v1.1.0.md). |
 
 All three platforms share the same package. **Known limitations**: (1) APFS, the macOS default, is case-insensitive — entries that differ only by case resolve to the **same entity**, so do not rely on case alone to distinguish goal ids or version lanes; (2) on macOS a workspace path that is **explicitly supplied and contains a symlink** (e.g. under `/tmp` or `/var`) is rejected with `graph root symlink is not allowed`; paths derived from `process.cwd()` are unaffected.
 
