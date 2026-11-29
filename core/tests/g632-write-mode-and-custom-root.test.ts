@@ -107,10 +107,10 @@ const G623_WRITE_TOOLS = [
 ];
 
 /**
- * 写模式下**仍不可达**的 3 个整工具 Human Gate（BLOCK-1 回归钉：它们**必须**不在写白名单里）。
+ * 写模式下**仍不可达**的 2 个整工具 Human Gate（BLOCK-1 回归钉：它们**必须**不在写白名单里）。
  * 口径与 `HUMAN_GATE_TOOLS` 的键集合同步；本清单在 A③ 里与白名单做**双向**集合比对。
  */
-const HUMAN_GATE_TOOL_NAMES_EXPECTED = ["graph_resolve_accept", "graph_claim_supervisor", "graph_start_attempt"];
+const HUMAN_GATE_TOOL_NAMES_EXPECTED = ["graph_resolve_accept", "graph_start_attempt"];
 
 /**
  * g-623 名单中**已知不进写模式**的工具及原因（「未纳入」的显式账）。
@@ -123,16 +123,13 @@ const G623_NOT_IN_WRITE_MODE: Readonly<Record<string, string>> = Object.freeze({
   graph_validate: "纯只读校验（core validate 只返回 problems，不写任何文件）——被 g-623 名单误列为写工具",
   graph_rotate_token: "服务凭据轮换，且插件侧没有该工具定义（host defs=0）——不是看板写操作",
   graph_clean_worktree: "动本地 Git worktree（core worktree.cleanWorktree），不是 graph 目录写；需实时 live 校验",
-  graph_refresh_results: "唯一会派 LLM 子代理的路径（llm:true）——异步 + 外部依赖，不由 MCP 同步入口承担",
   graph_unbind_goal_child: "清除执行绑定与 binding token（core 自带 owner/主管授权），与 start/abandon 的执行体面同域，留待人工面",
-  graph_write_results: "写 attempt 完成摘要（结果面），属主管职责，另立目标评估",
   graph_rebuild: "从事件流重建状态并回写 frontmatter（全库对账），动作面超出单目标写",
-  graph_handoff: "生成跨会话交接文档，属主管职责，另立目标评估",
   graph_delete_attachment: "附件删除，另立目标评估",
   graph_memory_replace: "记忆修订（与 memory_add/remove 同域但独立），另立目标评估",
 });
 
-/** 期望在写模式下可达的集合 = g-623 名单 − 3 个 Human Gate − 显式「未纳入」账。 */
+/** 期望在写模式下可达的集合 = g-623 名单 − 2 个 Human Gate − 显式「未纳入」账。 */
 const G623_EXPECTED_WRITABLE = G623_WRITE_TOOLS.filter(
   (t) => !HUMAN_GATE_TOOL_NAMES_EXPECTED.includes(t) && !(t in G623_NOT_IN_WRITE_MODE),
 );
@@ -234,12 +231,16 @@ test("g-632 A② 运行配置：allowWrite 缺省/畸形一律按关闭读取（
 
 test("g-632 A③ 开启写模式后执行类写工具可达并真实修改 graph 目录，actor 固定 mcp:local-service", async () => {
   // ⓪ BLOCK-1 回归钉（结构性，无服务即可判红）：g-623 名单 27 个名字的**每一个**都必须有明确归属 ——
-  //    ① 写白名单（可达）、② 3 个整工具 Human Gate、③ 显式声明的「未纳入」账（G623_NOT_IN_WRITE_MODE）。
+  //    ① 写白名单（可达）、② 2 个整工具 Human Gate、③ 显式声明的「未纳入」账（G623_NOT_IN_WRITE_MODE）。
   //    此前 `graph_append_comment` / `graph_abandon_attempt` 三类都不在 ⇒ 开启态只有 25 个工具可达且
   //    无任何断言。现在做**双向**集合比对：漏登记（既不可达也无声明）与越权开放（Human Gate 混入）都变红。
   assert.equal(G623_WRITE_TOOLS.length, 27, "g-623 写工具名单必须仍是 27 个（口径基线，不得为了对齐而删名单）");
   assert.equal(new Set(G623_WRITE_TOOLS).size, 27, "g-623 名单不得有重复项");
-  assert.equal(HUMAN_GATE_TOOL_NAMES_EXPECTED.length, 3, "整工具 Human Gate 恰为 3 个");
+  assert.equal(HUMAN_GATE_TOOL_NAMES_EXPECTED.length, 2, "整工具 Human Gate 恰为 2 个");
+  assert.equal(WRITE_MODE_COMMAND_NAMES.length, 31, "g-638 仅新增四个写工具（27 + 4）");
+  for (const name of ["graph_claim_supervisor", "graph_handoff", "graph_write_results", "graph_refresh_results"]) {
+    assert.ok(WRITE_MODE_COMMAND_NAMES.includes(name), `${name} 必须进入外部写模式白名单`);
+  }
   const unaccounted = G623_WRITE_TOOLS.filter(
     (t) => !WRITE_MODE_COMMAND_NAMES.includes(t) && !HUMAN_GATE_TOOL_NAMES_EXPECTED.includes(t) && !(t in G623_NOT_IN_WRITE_MODE),
   );
@@ -277,9 +278,9 @@ test("g-632 A③ 开启写模式后执行类写工具可达并真实修改 graph
     for (const n of READ_ONLY_COMMAND_NAMES) assert.ok(names.includes(n), `只读工具不得消失：${n}`);
     for (const n of WRITE_MODE_COMMAND_NAMES) assert.ok(names.includes(n), `写模式下写工具必须可发现：${n}`);
     // 确保「27 个写工具全部在表中」不是靠名单自证：逐项核对**真实响应**里的名字，
-    // 并钉住 3 个 Human Gate 工具**不在**其中（BLOCK-1/P2 回归保护的运行时侧）。
+    // 并钉住 2 个 Human Gate 工具**不在**其中（BLOCK-1/P2 回归保护的运行时侧）。
     for (const n of G623_EXPECTED_WRITABLE) {
-      assert.ok(names.includes(n), `开启态 tools/list 必须包含 ${n}（g-623 的 24 个可写工具之一）`);
+      assert.ok(names.includes(n), `开启态 tools/list 必须包含 ${n}（g-623 的 18 个可写工具之一）`);
     }
     for (const n of HUMAN_GATE_TOOL_NAMES_EXPECTED) {
       assert.ok(!names.includes(n), `开启态 tools/list 不得包含 ${n}（Human Gate 仍 fail-closed）`);
@@ -287,7 +288,7 @@ test("g-632 A③ 开启写模式后执行类写工具可达并真实修改 graph
     assert.equal(
       names.filter((n) => G623_WRITE_TOOLS.includes(n)).length,
       G623_EXPECTED_WRITABLE.length,
-      "开启态 tools/list 中出现在 g-623 名单里的工具数必须恰为 24（27 − 3 Human Gate）",
+      "开启态 tools/list 中出现在 g-623 名单里的工具数必须恰为 18（27 − 2 Human Gate − 7 未纳入）",
     );
     for (const t of tools) {
       if (WRITE_MODE_COMMAND_NAMES.includes(t.name)) {
@@ -437,7 +438,7 @@ function goalTextOf(board: { root: string; goalId: string; versionSlug: string }
 
 // ── A④ Human Gate 保留 ─────────────────────────────────────────────────────────
 
-test("g-632 A④ 写模式下 Human Gate 仍 fail-closed：accept / delivered / claim_supervisor / start_attempt 不可达", async () => {
+test("g-632 A④ 写模式下 Human Gate 仍 fail-closed：accept / delivered / start_attempt 不可达；外部 claim 可达", async () => {
   // 结构性：人工裁决与主管/派发类工具**不得**出现在写白名单里
   for (const tool of Object.keys(HUMAN_GATE_TOOLS)) {
     assert.ok(!WRITE_MODE_COMMAND_NAMES.includes(tool), `${tool} 不得进入写模式白名单（整工具 Human Gate）`);
@@ -451,13 +452,13 @@ test("g-632 A④ 写模式下 Human Gate 仍 fail-closed：accept / delivered / 
 
   const names = listToolDescriptors({ writeMode: { enabled: true } }).map((t: any) => t.name);
   assert.ok(!names.includes("graph_resolve_accept"), "tools/list 不得暴露 graph_resolve_accept");
-  assert.ok(!names.includes("graph_claim_supervisor"), "tools/list 不得暴露 graph_claim_supervisor");
+  assert.ok(names.includes("graph_claim_supervisor"), "tools/list 必须暴露显式外部主管接管入口");
   assert.ok(!names.includes("graph_start_attempt"), "tools/list 不得暴露 graph_start_attempt");
 
   await withService({ allowWrite: true }, async ({ board, mcp }) => {
     const before = snapshotTree(board.root);
     // ① 人工裁决工具：未注册（METHOD_NOT_FOUND + E_UNKNOWN_COMMAND），理由指向本地 GUI
-    for (const tool of ["graph_resolve_accept", "graph_claim_supervisor", "graph_start_attempt"]) {
+    for (const tool of ["graph_resolve_accept", "graph_start_attempt"]) {
       const r = await mcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: { goal: board.goalId, verdict: "accept", human: true, force: true } } });
       assert.ok(r.json.error, `${tool} 写模式下仍必须不可达`);
       assert.equal(r.json.error.code, -32601);

@@ -1,8 +1,13 @@
 # goal-graph for OpenCode
 
+## 打开已登录看板
+
+新增 `goal-graph-open` 技能，支持“打开看板”意图（OpenCode 自动发现 Skill 仍需按下方验证状态确认）。在目标项目运行 `goal-graph open`，复用 MCP 自动启动的本地 Web 服务；显式 serve 实例用 `goal-graph open --state-dir <实例状态目录>` 或启动时加 `--open`。
+命令本地签发独立 90 秒一次性链接并调起系统浏览器（WSL2/Windows、macOS、Linux）；浏览器换取 human:web HttpOnly Cookie 后立即 302 到无 token 的 `/`。新签发替换未消费链接；过期可重试。不读取或回显长期 MCP/Web 凭据，也不把链接放进对话。自定义根/状态目录见 `skills/goal-graph-open/SKILL.md`。
+
 > ## ✅ 验证状态（请先读这里）
 >
-> **本目录的 OpenCode 接入已在真机实测通过关键链路**（OpenCode CLI v2.0.24）：零配置 stdio（`type: "local"` + `command: ["goal-graph", "mcp"]`）配置形状、OpenCode 真实拉起 `goal-graph mcp` 子进程、真实 stdio MCP 往返（38 工具默认 / `--read-only` 11 工具 + 随机端口 Web），以及进阶 HTTP 模式的 `{env:}` 插值、认证头实际发出与真实 `goal-graph serve` 协议往返均有实测证据（**可用 `scripts/g633-opencode-mcp-probe.mjs` 一条命令复跑**）。
+> **本目录的 OpenCode 接入已在真机实测通过关键链路**（OpenCode CLI v2.0.24）：零配置 stdio（`type: "local"` + `command: ["goal-graph", "mcp"]`）配置形状、OpenCode 真实拉起 `goal-graph mcp` 子进程、真实 stdio MCP 往返（当时 38 工具默认，当前 42 工具需重验 / `--read-only` 11 工具 + 随机端口 Web），以及进阶 HTTP 模式的 `{env:}` 插值、认证头实际发出与真实 `goal-graph serve` 协议往返均有实测证据（**可用 `scripts/g633-opencode-mcp-probe.mjs` 一条命令复跑**）。
 > **未验证项（与 §8 表格逐项相同）**：① `skills/` 是否被 OpenCode 自动发现；② OpenCode **会话内**经 LLM
 > 走到工具调用的链路（本机 LLM 上游不可用，仅证实 OpenCode 拉起了 stdio 进程并发起了 MCP 连接）。
 > 逐项对照见文末 §8。
@@ -17,7 +22,7 @@
 >   ```
 >
 > - **已实测**：① `opencode mcp add goal-graph --global -- goal-graph mcp` 产出的 JSON 与本目录 `opencode.json` **逐字段一致**，且 `opencode run --standalone` 实测真实拉起 `goal-graph mcp` 子进程；
->   ② 真实 `goal-graph mcp` stdio 往返完成 `initialize`（`serverInfo=goal-graph-local`）、`tools/list`（默认 38 个工具、`--read-only` 11 个）并自动以 `127.0.0.1:0` 分配空闲端口起本地 Web 看板；
+>   ② 真实 `goal-graph mcp` stdio 往返完成 `initialize`（`serverInfo=goal-graph-local`）、`tools/list`（当时默认 38 个工具，当前 42 工具需重验、`--read-only` 11 个）并自动以 `127.0.0.1:0` 分配空闲端口起本地 Web 看板；
 >   ③ 进阶 HTTP 模式下 `opencode debug config` 显示 `***`（**注意：`***` 仅为显示掩码，对任意值一律生效，无鉴别力**），带日志监听器实收 `{env:}` 插值后的 `Bearer <token>`（未导出退化为 `Bearer` 长度 6，`${VAR}` 不插值），真实 `goal-graph serve` 无认证头返回 401。
 > - **`opencode mcp list` 不作判据**：本环境实测它**冷启动**时返回 `No MCP servers configured`，
 >   **跑过一次会话后**又能列出 `○ goal-graph pending`；若后台托管服务端口被占则直接报错。**配置未变、输出不同 ⇒ 原因未查明**，故不作判据。
@@ -67,13 +72,13 @@ mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 cp plugins/opencode/opencode.json "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json"
 ```
 
-需要仅只读时，把 `command` 改为 `["goal-graph", "mcp", "--read-only"]`（11 个只读工具；默认 38 个读写工具，并自动按工作区以 `127.0.0.1:0` 分配空闲端口起/复用本地 Web 看板，退出自动回收）。
+需要仅只读时，把 `command` 改为 `["goal-graph", "mcp", "--read-only"]`（11 个只读工具；默认 42 个读写工具，并自动按工作区以 `127.0.0.1:0` 分配空闲端口起/复用本地 Web 看板，退出自动回收）。
 
 技能正文：把 `plugins/opencode/skills/goal-graph/` 放到 OpenCode 的技能目录（与你的 OpenCode 版本的技能发现规则一致），或直接让 agent 阅读 `SKILL.md` 作为说明文档。
 
 ## 3. 进阶：显式 HTTP `goal-graph serve` 模式
 
-若你需要连接手动管理的长期前台 HTTP 服务（默认只读 11 工具，按需 `--allow-write` 开启 38 工具），需先显式初始化并注入 token：
+若你需要连接手动管理的长期前台 HTTP 服务（默认只读 11 工具，按需 `--allow-write` 开启 42 工具），需先显式初始化并注入 token：
 
 ```bash
 export DSH_BOARD="$HOME/.dsh-graph-boards/$(basename "$PWD")"
@@ -102,7 +107,7 @@ opencode mcp add goal-graph --url http://127.0.0.1:7788/mcp \
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-web
 ```
 
-预期：stdout 输出单行合法 JSON-RPC 响应，含 **38 个工具**（加 `--read-only` 为 **11 个**）。
+预期：stdout 输出单行合法 JSON-RPC 响应，含 **42 个工具**（加 `--read-only` 为 **11 个**）。
 
 再确认 OpenCode 读到了配置：
 
@@ -119,8 +124,8 @@ opencode debug config
 
 ## 5. 能做什么 / 做不到什么
 
-与 Claude Code / Codex 版一致：零配置 stdio 默认 38 个读写工具（`--read-only` 或显式 `serve` 默认只读为 11 个）；
-`graph_resolve_accept` / `transition → delivered` / `graph_claim_supervisor` / `graph_start_attempt`
+与 Claude Code / Codex 版一致：零配置 stdio 默认 42 个读写工具（`--read-only` 或显式 `serve` 默认只读为 11 个）；
+`graph_resolve_accept` / `transition → delivered` / `graph_start_attempt`
 **不可达**，须回 DSH 看板或本地 GUI 裁决。详见 `skills/goal-graph/SKILL.md`。
 
 ## 6. 卸载
@@ -171,7 +176,7 @@ TMPDIR=/tmp node scripts/g633-opencode-mcp-probe.mjs
 |---|---|---|
 | `XDG_*` 重定向后可启动（日志路径由 `XDG_DATA_HOME` 派生，非硬编码） | ✅ 已实测 | 探针 `P1`：四路 `XDG_*` 指向可写目录后 `opencode --version` → `opencode v2.0.24`，exit 0 |
 | `opencode mcp add` 写入的零配置 stdio 形状与插件 `opencode.json` 一致 | ✅ 已实测 | 探针 `P2`/`P2b`：产出 `mcp.servers.goal-graph.{type:"local",command:["goal-graph","mcp"]}`，与本目录 `opencode.json` 键/值逐字段一致 |
-| OpenCode 按 `type: "local"` 真实拉起 `goal-graph mcp` 子进程 | ✅ 已实测 | 探针 `P2c`：shim 捕获 `SPAWNED args=mcp --no-web`（零端口/零 token）；`P2d` 实测 stdio 往返默认 38 工具 + 自动随机端口 Web、`--read-only` 11 工具 |
+| OpenCode 按 `type: "local"` 真实拉起 `goal-graph mcp` 子进程 | ✅ 已实测 | 探针 `P2c`：shim 捕获 `SPAWNED args=mcp --no-web`（零端口/零 token）；`P2d` 实测 stdio 往返当时默认 38 工具 + 自动随机端口 Web（当前 42 工具需重验）、`--read-only` 11 工具 |
 | 进阶 HTTP：`opencode debug config` 能读到该条目 | ✅ 已实测（**无鉴别力**） | 探针 `P3`：输出含该条目，`headers.Authorization` 显示为 `"***"`。**`***` 仅为显示掩码，对任意值一律生效** —— 探针 `P3b` 实测纯字面量 `"Bearer PLAINLITERAL_NOT_VAR"` 同样显示 `***`，故**该命令不能证明「引用被识别而非字面量」**，只能证明条目存在 |
 | 进阶 HTTP：认证头是否真的发出 + `{env:}` 是否真的插值 | ✅ 已实测 | 探针 `P4`：带日志监听器实收 `Bearer ` + token（长度 = 7 + token 长度）。**注意：这个长度算术本身可被等长字面量伪满足**，决定性证据见下两行负向对照 |
 | 进阶 HTTP 负向对照 A：未导出该变量时 | ✅ 已实测（**决定性**） | 探针 `P5`：实收退化为 `Bearer`（长度 6，插值为空）⇒ 替换确实取自环境变量 |
@@ -183,3 +188,10 @@ TMPDIR=/tmp node scripts/g633-opencode-mcp-probe.mjs
 > **关于 `opencode mcp list`**：本环境实测它在**冷启动**时返回 `No MCP servers configured`，
 > 在**跑过一次会话后**能列出 `○ goal-graph pending`（配置本身未变）。**确切原因未查明**，
 > 因此**不作为判据**，也不对机制作任何断言。
+
+## 显式主管模式
+
+本插件同时提供 `goal-graph` 与 `goal-graph-supervisor` 两份技能。只有用户明确要求接管主管时才加载后者并调用 `graph_claim_supervisor`；平常查询不要抢占。
+写模式新增 `graph_claim_supervisor` / `graph_handoff` / `graph_write_results` / `graph_refresh_results`，共 42 个工具（11 只读 + 31 写工具）。接管与交接记录外部 MCP 身份并更新 project.yaml / HANDOFF.md（旧交接归档），不会授予 human 权限。结果摘要只用零 LLM，禁止 `llm: true`。
+常规执行与只读评审由宿主原生子代理承担并隔离工作树；轻量 patch/chore 可主管自做。完成后写 results.md 并停在 review，等人在浏览器看板裁决。详见 [主管技能](./skills/goal-graph-supervisor/SKILL.md)。
+安装后确认两份技能均被发现；Codex / OpenCode 的技能自动发现仍按上文未验证边界处理，可手工加载正文，不把 MCP 握手成功当成主管 E2E 通过。

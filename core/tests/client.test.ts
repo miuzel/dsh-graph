@@ -2105,7 +2105,7 @@ const G181_MODULES: Record<string, number> = {
   "goal-modal.js": 1,
   "criteria-modal.js": 3,
   "settings-modal.js": 3,
-  "drag-prompts.js": 4,
+  "drag-prompts.js": 5, // includes standalone state-transition confirmation
   "kanban.js": 6,
   "shared-panel.js": 1,
   "batch-accept.js": 1,

@@ -3,8 +3,13 @@
 把本地 goal-graph 目标看板接入 Claude Code：一个插件同时带来 **零配置 stdio MCP 工具** 与 **外部宿主版技能正文**。
 
 > **零配置开箱即用**：装好 `goal-graph-cli` 与本插件后，在任意工作区打开 Claude Code 即可直接使用（无需手动跑 `goal-graph serve`、无需配固定端口 `7788`、无需手动导出 `GOAL_GRAPH_MCP_TOKEN`）。
-> Claude Code 会在当前工作区自动拉起 `goal-graph mcp`（默认开启 38 个执行类读写工具，同时按工作区自动以 `127.0.0.1:0` 分配空闲端口启动/复用本地 Web 看板；退出时自动回收）。
+> Claude Code 会在当前工作区自动拉起 `goal-graph mcp`（默认开启 42 个执行类读写工具，同时按工作区自动以 `127.0.0.1:0` 分配空闲端口启动/复用本地 Web 看板；退出时自动回收）。
 > **本插件不含产品代码**：MCP 能力来自你已安装的 `goal-graph` CLI（`goal-graph-cli`），技能正文由插件内 `skills/` 提供。
+
+## 打开已登录看板
+
+安装后可说“打开看板”或调用 `/goal-graph-open` 技能。在目标项目运行 `goal-graph open`，复用 MCP 自动启动的本地 Web 服务；显式 serve 实例用 `goal-graph open --state-dir <实例状态目录>` 或启动时加 `--open`。
+命令本地签发独立 90 秒一次性链接并调起系统浏览器（WSL2/Windows、macOS、Linux）；浏览器换取 human:web HttpOnly Cookie 后立即 302 到无 token 的 `/`。新签发替换未消费链接；过期可重试。不读取或回显长期 MCP/Web 凭据，也不把链接放进对话。自定义根/状态目录见 `skills/goal-graph-open/SKILL.md`。
 
 ## 1. 前置
 
@@ -43,7 +48,7 @@ claude plugin install goal-graph@goal-graph -y
 ```
 
 安装完成后直接进入目标项目打开 Claude Code 即可使用：
-- 默认开启 **38 个工具**（11 只读 + 27 执行类写工具，actor 固定 `mcp:local-service`）；
+- 默认开启 **42 个工具**（11 只读 + 31 执行类写工具，actor 固定 `mcp:local-service`）；
 - 需要仅只读时，把 `args` 改为 `["mcp", "--read-only"]`（11 个只读工具）；
 - 启动时按当前工作区自动检查/复用或以 `127.0.0.1:0` 分配随机空闲端口启动本地 Web 看板（多工作区并行零端口冲突），不需要 Web 时可加 `--no-web`。
 
@@ -60,7 +65,7 @@ claude plugin details goal-graph@goal-graph
 
 ```
 Component inventory
-  Skills (1)  goal-graph
+  Skills (2)  goal-graph, goal-graph-supervisor
   MCP servers (1)  goal-graph
 ```
 
@@ -70,16 +75,16 @@ Component inventory
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-web
 ```
 
-预期：stdout 输出单行合法 JSON-RPC 响应，含 **38 个工具**（加 `--read-only` 为 **11 个**）。
+预期：stdout 输出单行合法 JSON-RPC 响应，含 **42 个工具**（加 `--read-only` 为 **11 个**）。
 随后在 Claude Code 会话里让它列目标（`graph_list_goals`），预期能直接读到当前工作区的看板数据。
 
 ## 4. 能做什么 / 做不到什么
 
-- **默认零配置 stdio（`goal-graph mcp`）**：38 个工具（11 只读 + 27 写工具），可建目标、登记判据、迁移到
+- **默认零配置 stdio（`goal-graph mcp`）**：42 个工具（11 只读 + 31 写工具），可建目标、登记判据、迁移到
   `draft/planning/collecting/ready/in_progress/review/blocked`、写卡片/评论/记忆/设置（actor=`mcp:local-service`）。
 - **只读模式（`goal-graph mcp --read-only` 或显式 HTTP 默认 `goal-graph serve`）**：仅 11 个查询工具。
 - **做不到（人工裁决保留项）**：`graph_resolve_accept`、`graph_transition → delivered`、
-  `graph_claim_supervisor`、`graph_start_attempt` 在任何模式下都不可达。
+  `graph_start_attempt` 在任何模式下都不可达。
   Claude 最多把目标推进到 `review`，**必须由人在 DSH 看板或本地 GUI 裁决**。
 
 详见插件内技能正文 `skills/goal-graph/SKILL.md`。
@@ -142,3 +147,10 @@ goal-graph serve uninstall
 ```bash
 claude mcp add --transport stdio goal-graph -- goal-graph mcp
 ```
+
+## 显式主管模式
+
+本插件同时提供 `goal-graph` 与 `goal-graph-supervisor` 两份技能。只有用户明确要求接管主管时才加载后者并调用 `graph_claim_supervisor`；平常查询不要抢占。
+写模式新增 `graph_claim_supervisor` / `graph_handoff` / `graph_write_results` / `graph_refresh_results`，共 42 个工具（11 只读 + 31 写工具）。接管与交接记录外部 MCP 身份并更新 project.yaml / HANDOFF.md（旧交接归档），不会授予 human 权限。结果摘要只用零 LLM，禁止 `llm: true`。
+常规执行与只读评审由宿主原生子代理承担并隔离工作树；轻量 patch/chore 可主管自做。完成后写 results.md 并停在 review，等人在浏览器看板裁决。详见 [主管技能](./skills/goal-graph-supervisor/SKILL.md)。
+安装后确认两份技能均被发现；Codex / OpenCode 的技能自动发现仍按上文未验证边界处理，可手工加载正文，不把 MCP 握手成功当成主管 E2E 通过。

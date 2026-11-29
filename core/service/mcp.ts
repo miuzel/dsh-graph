@@ -366,6 +366,11 @@ export function executeWriteCommand(ctx: McpContext, name: string, args: Record<
   // 保留参数（actor/owner/human/approval/root/…）一律拒绝：伪可信上下文不可能生效。
   for (const key of Object.keys(args ?? {})) {
     if (RESERVED_ARG_KEYS.has(key)) throw new ServiceError("E_FORBIDDEN", `参数 ${key} 不可由客户端提供`);
+    // 外部主管入口不接受伪造身份/来源或隐藏的执行选项，直接适配调用也 fail-closed。
+    if (["graph_claim_supervisor", "graph_handoff", "graph_write_results", "graph_refresh_results"].includes(name)
+      && !Object.prototype.hasOwnProperty.call(cmd.input, key)) {
+      throw new ServiceError("E_FORBIDDEN", `参数 ${key} 不在外部主管工具 schema 内`);
+    }
   }
   const safe: Record<string, any> = {};
   for (const [key, value] of Object.entries(args ?? {})) {

@@ -9,7 +9,7 @@ goal-graph 本地服务模块：提供零配置 stdio MCP（`goal-graph mcp`，�
 | 项 | 要求 | 说明 |
 |---|---|---|
 | Node.js | ≥ 22 | `node -v` 自查 |
-| DeepSeek Harness | `>=0.2.2-rc.3 <0.2.3-0` | 与 `engines.dsh` / peer 逐字一致 |
+| DeepSeek Harness | `>=0.2.2-rc.5 <0.2.4-0` | 与 `engines.dsh` / peer 逐字一致 |
 | 一个已初始化的看板 | `.dsh-graph/` 含 `events.jsonl` | 服务**不会**自动 init/claim 看板 |
 | 回环地址 | 仅 `127.0.0.1` | 拒绝 `0.0.0.0` / `::` / LAN / 主机名 |
 
@@ -80,7 +80,7 @@ npm uninstall -g goal-graph-service
 node -p "require('goal-graph-service/package.json').engines"
 ```
 
-要求 DSH `>=0.2.2-rc.3 <0.2.3-0`。超出上限（≥ 0.2.3-0）本包未经适配。
+要求 DSH `>=0.2.2-rc.5 <0.2.4-0`。超出上限（≥ 0.2.4-0）本包未经适配。
 
 ### 5.2 端口占用
 

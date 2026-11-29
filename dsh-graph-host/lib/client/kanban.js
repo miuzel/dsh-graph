@@ -2540,7 +2540,7 @@
                setDrag((d) => (d ? { ...d, overGoalId: null, overStageKey: null, overLaneKey: null, overHalf: null } : d));
              }
            } : undefined },
-        h("style", null, HOVER_CSS),
+        isStandalone() ? null : h("style", null, HOVER_CSS),
         // g-352 att-005：头部（标题 + 版本链接 + 更新时间 + 工具条 + DEBUG + 搜索框）是**两个宿主
         // 共用的同一份实现**（同一个 KanbanView，零 host 门控），class 与样式在两侧完全一致。
         // style 仍是 S.head 本体（不新增样式键）；布局兜底走 .dg-head（见 constants.js：

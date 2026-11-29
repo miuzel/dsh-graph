@@ -1,7 +1,7 @@
 /**
  * g-627：**宿主兼容面收窄**的结构守卫（真源唯一 + 旧分支不得回潮 + 迁移说明存在）。
  *
- * 为什么需要：v0.25.0 把宿主下限由 `>=0.1.5-rc.2 <0.2.3-0` 收紧到 `>=0.2.2-rc.3 <0.2.3-0`，
+ * 为什么需要：v0.25.0 把宿主下限由 `>=0.1.5-rc.2 <0.2.4-0` 收紧到 `>=0.2.2-rc.5 <0.2.4-0`，
  * 并删除了一批只为更低版本保留的分支。这类改动最容易出的两类错：
  *   ① 只改了 `engines.dsh` 或只改了 peer（宿主门禁在 `engines.dsh` 存在时只认它，两处漂移会让
  *      「市场读到的范围」与「实际门禁」不一致）；
@@ -10,7 +10,7 @@
  *
  * 断言面：
  *  A. **真源唯一 + 下限可达质量**：`engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh-settings"]`
- *     逐字相等；范围形态合法；下界解析后**恰为** `0.2.2-rc.3`（负责人裁决：rc.1/rc.2 从未真机验证）。
+ *     逐字相等；范围形态合法；下界解析后**恰为** `0.2.2-rc.5`（负责人裁决：rc.1/rc.2 从未真机验证）。
  *     本守卫对「下界」本身是硬钉的（它是本轮最核心的声明），对**范围串**的其它部分才跟随 manifest。
  *  A'. **跨文件一致性**（评审新增）：同一事实「最低支持的 DSH」在三处 —— manifest 下界、迁移说明
  *     §1「最低 DSH」、g624 形态声明的「宿主下限 = `>=<版本>`」—— 必须**逐字一致**，任一处漂移即判红。
@@ -153,11 +153,11 @@ function narrowingProblems(input: {
   } else {
     const { lower, upper } = parsed;
     assertEqualRangeShape(problems, lower, upper);
-    // 下界必须**恰好**是本轮声明的下限 `0.2.2-rc.3`（负责人裁决：rc.1/rc.2 从未真机验证，声称支持它们不实在）：
+    // 下界必须**恰好**是本轮声明的下限 `0.2.2-rc.5`（负责人裁决：rc.1/rc.2 从未真机验证，声称支持它们不实在）：
     // 放宽会重新把已删除嵌套 spec 分支的宿主纳入声明范围（rc.1 的 startActivation 读 spec.request.parent.id
     // ⇒ TypeError 静默误派）；抬高则会排除唯一真机验证过的宿主。
-    if (compareSemver(lower, "0.2.2-rc.3") !== 0) problems.push(`下界必须恰为 0.2.2-rc.3（实得 ${lower}）⇒ 超出本轮声明的下限`);
-    if (upper !== "0.2.3-0") problems.push(`上界必须为 0.2.3-0（未实测的下一线必须排除），实得 ${upper}`);
+    if (compareSemver(lower, "0.2.2-rc.5") !== 0) problems.push(`下界必须恰为 0.2.2-rc.5（实得 ${lower}）⇒ 超出本轮声明的下限`);
+    if (upper !== "0.2.4-0") problems.push(`上界必须为 0.2.4-0（未实测的下一线必须排除），实得 ${upper}`);
     problems.push(...crossFileConsistency(enginesRange, lower, input.compatDoc, input.g624Doc));
     problems.push(...proseRangeConsistency(enginesRange, lower, [
       { name: "dsh-graph-host/README.md", text: input.hostReadme },
@@ -199,7 +199,7 @@ function assertEqualRangeShape(problems: string[], lower: string, upper: string)
  *
  * 为什么用「解析后相等」而不是裸字符串包含：②③ 是散文，版本号两侧有反引号/加粗/不同措辞，
  * 裸子串比较会把合法排版判红；只要**版本号本身**逐字相同即可。反过来，`0.2.2-rc.1` 与
- * `0.2.2-rc.3` 解析后不等 ⇒ 任何真实漂移都接得住（负向对照已钉住）。
+ * `0.2.2-rc.5` 解析后不等 ⇒ 任何真实漂移都接得住（负向对照已钉住）。
  */
 function crossFileConsistency(
   enginesRange: string,
@@ -255,7 +255,7 @@ function crossFileConsistency(
  *      声明范围**的措辞 ⇒ 红；若该条同时**明确**把它们标为不在支持范围（`已不在支持范围` /
  *      `不再支持` / no longer supported 等），则视为正确写法，放行。
  *   B. 源码注释：出现旧下界 `>=0.1.5-rc.2` 或 `不得抬高`/`维持` 一类**与当前下限相反的指令性**
- *      断言 ⇒ 红（正确写法是引用 `>=0.2.2-rc.3` 且说明「不改变下限」）。
+ *      断言 ⇒ 红（正确写法是引用 `>=0.2.2-rc.5` 且说明「不改变下限」）。
  * C. 历史描述可留的唯一形态：把旧版本号放在**显式标注为非当前**的句子里（本函数的负向对照里
  *     `历史描述（**已不在支持范围**…）` 即该形态）。
  */
@@ -304,7 +304,7 @@ function proseRangeConsistency(
       if (explicitlyExcluded.test(line)) return;
       problems.push(
         `散文口径：${src.name}:${i + 1} 出现与当前下限 ${lower} 相反的指令性断言（「不得抬高」/旧下界）`
-        + " ⇒ 应改为「engines 下界 = >=0.2.2-rc.3（见 package.json）；特性探测仅用于缺能力时静默降级，不改变下限」",
+        + " ⇒ 应改为「engines 下界 = >=0.2.2-rc.5（见 package.json）；特性探测仅用于缺能力时静默降级，不改变下限」",
       );
     });
   }
@@ -358,29 +358,29 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
   };
 
   // ① 只改 engines（peer 未同步）⇒ 真源不唯一
-  expectRed((i) => { i.manifest.engines!.dsh = ">=0.2.2-rc.2 <0.2.3-0"; }, "真源必须唯一", "只改 engines");
+  expectRed((i) => { i.manifest.engines!.dsh = ">=0.2.2-rc.2 <0.2.4-0"; }, "真源必须唯一", "只改 engines");
   // ② 只改 peer ⇒ 同上
-  expectRed((i) => { i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.2 <0.2.3-0"; }, "真源必须唯一", "只改 peer");
+  expectRed((i) => { i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.2 <0.2.4-0"; }, "真源必须唯一", "只改 peer");
   // ③ 下界退回旧值（放宽）⇒ 超出本轮下限
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.1.5-rc.2 <0.2.3-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.1.5-rc.2 <0.2.3-0";
+    i.manifest.engines!.dsh = ">=0.1.5-rc.2 <0.2.4-0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.1.5-rc.2 <0.2.4-0";
   }, "超出本轮声明的下限", "下界退回 0.1.5-rc.2");
-  // ④ 下界抬高到下一线（rc.3 之后）⇒ 不满足「恰为 0.2.2-rc.3」，且会排除当前已验证宿主
+  // ④ 下界抬高到下一线（rc.3 之后）⇒ 不满足「恰为 0.2.2-rc.5」，且会排除当前已验证宿主
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.2.3-rc.1 <0.2.3-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.3-rc.1 <0.2.3-0";
-  }, "下界必须恰为 0.2.2-rc.3", "下界抬高到下一线");
+    i.manifest.engines!.dsh = ">=0.2.3-rc.1 <0.2.4-0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.3-rc.1 <0.2.4-0";
+  }, "下界必须恰为 0.2.2-rc.5", "下界抬高到下一线");
   // ④' 下界回落到 rc.1（att-001 的原始缺陷）⇒ 重新把只剩嵌套 spec 的宿主纳入声明范围
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.2.2-rc.1 <0.2.3-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.1 <0.2.3-0";
-  }, "下界必须恰为 0.2.2-rc.3", "下界退回 rc.1");
+    i.manifest.engines!.dsh = ">=0.2.2-rc.1 <0.2.4-0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.1 <0.2.4-0";
+  }, "下界必须恰为 0.2.2-rc.5", "下界退回 rc.1");
   // ⑤ 上界放宽到未实测的下一线
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.2.2-rc.3 <0.2.4-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.3 <0.2.4-0";
-  }, "上界必须为 0.2.3-0", "上界放宽");
+    i.manifest.engines!.dsh = ">=0.2.2-rc.5 <0.2.5-0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.5 <0.2.5-0";
+  }, "上界必须为 0.2.4-0", "上界放宽");
   // ⑥ 旧分支回潮（代码里重新调用已下线 API）
   expectRed((i) => { i.sources[0].text += "\nconst legacy = () => subagents.startContinuable({ provider: \"spawn\" });\n"; },
     "startContinuable", "旧派发名回潮");
@@ -396,25 +396,25 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
 
   // ⑧' **跨文件一致性**（评审要求）：三处口径任一处漂移必红且点名。三处 = manifest 下界 /
   //   迁移说明 §1「最低 DSH」/ g624 形态声明的「宿主下限 = `>=<版本>`」。
-  const LOWER = "0.2.2-rc.3";
+  const LOWER = "0.2.2-rc.5";
   // (a) 只改迁移说明 ⇒ 与 manifest 漂移
-  expectRed((i) => { i.compatDoc = i.compatDoc!.replace("**`0.2.2-rc.3`**", "**`0.2.2-rc.1`**"); },
+  expectRed((i) => { i.compatDoc = i.compatDoc!.replace("**`0.2.2-rc.5`**", "**`0.2.2-rc.1`**"); },
     "迁移说明「最低 DSH」= 0.2.2-rc.1", "只改迁移说明最低 DSH");
   // (b) 只改 g624 形态声明 ⇒ 与 manifest 漂移（att-001 的自相矛盾正属此形态）
-  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.2.2-rc.3`", "宿主下限 = `>=0.2.2-rc.1`"); },
+  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.2.2-rc.5`", "宿主下限 = `>=0.2.2-rc.1`"); },
     "形态守卫声明的宿主下限 = 0.2.2-rc.1", "只改 g624 形态声明");
   // (c) 三处**一起**改回 rc.1 ⇒ 下界硬钉仍判红（自洽地错也必须红）
   expectRed((i) => {
-    i.manifest.engines!.dsh = `>=${"0.2.2-rc.1"} <0.2.3-0`;
+    i.manifest.engines!.dsh = `>=${"0.2.2-rc.1"} <0.2.4-0`;
     i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = i.manifest.engines!.dsh;
-    i.compatDoc = i.compatDoc!.replace("**`0.2.2-rc.3`**", "**`0.2.2-rc.1`**");
-    i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.2.2-rc.3`", "宿主下限 = `>=0.2.2-rc.1`");
-  }, "下界必须恰为 0.2.2-rc.3", "三处一起改回 rc.1（自洽地错）");
+    i.compatDoc = i.compatDoc!.replace("**`0.2.2-rc.5`**", "**`0.2.2-rc.1`**");
+    i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.2.2-rc.5`", "宿主下限 = `>=0.2.2-rc.1`");
+  }, "下界必须恰为 0.2.2-rc.5", "三处一起改回 rc.1（自洽地错）");
   // (d) 迁移说明的「最低 DSH」行被删 ⇒ 无从核对，判红
   expectRed((i) => { i.compatDoc = i.compatDoc!.replace(/^\|\s*最低 DSH\s*\|.*$/m, ""); },
     "缺少可解析的「最低 DSH」行", "删最低 DSH 行");
   // (e) g624 形态声明被删 ⇒ 无从核对，判红
-  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.2.2-rc.3`", "宿主下限已定"); },
+  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.2.2-rc.5`", "宿主下限已定"); },
     "缺少「宿主下限", "删 g624 形态声明");
 
   // ⑧'' **散文口径**（第三轮返工新增，B1/B2 复发的直接防线）：README 把旧线说成在范围内、
@@ -437,7 +437,7 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
   }, "README.md:", "README 称本版不做收窄或扩张");
   // (f') 仓库根 README 同一类散文（第四处残留，本轮全仓扫描发现）必须判红
   expectRed((i) => {
-    i.rootReadme = i.rootReadme!.replace(/^鉴权行为只在 DSH `0\.2\.1-rc\.2`.*$/m,
+    i.rootReadme = i.rootReadme!.replace(/^鉴权行为已在 DSH `.*$/m,
       "鉴权行为只在 DSH `0.2.1-rc.2` 实测；`engines.dsh` 声明的其它宿主版本未逐版验证。完整口径见下。");
   }, "README.md:", "根 README 把其它宿主版本说成仍在声明范围内");
 
@@ -462,8 +462,8 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
   const asHistory = structuredClone(base);
   asHistory.sources[0].text += "\n// 历史描述（**已不在支持范围**，仅解释代码为何仍容忍该字段被忽略）：0.1.5-rc.2 / 0.1.5-rc.3\n";
   asHistory.hostReadme = asHistory.hostReadme!.replace(
-    "当前声明范围 `>=0.2.2-rc.3` 上的鉴权**未逐版验证**",
-    "当前声明范围 `>=0.2.2-rc.3` 上的鉴权**未逐版验证**；`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围",
+    "当前声明范围 `>=0.2.2-rc.5` 上的鉴权**未逐版验证**",
+    "当前声明范围 `>=0.2.2-rc.5` 上的鉴权**未逐版验证**；`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围",
   );
   // 防静默空操作：`replace` 无匹配时不报错，会让这条“不误红对照”退化为恒真。
   assert.ok(

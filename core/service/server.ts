@@ -15,13 +15,18 @@
  * - 一切副作用在**请求处理之前**被排除：边界校验 → 认证 → 业务；未认证/越界请求不触碰 store。
  */
 import { createHash, randomBytes } from "node:crypto";
+import { join, basename } from "node:path";
+import { webGraphRoute } from "./web-routes.ts";
+import { GraphError, GraphConflictError, readAttachment } from "../ops.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ALLOWED_BIND_HOST, checkRequestBoundary, headerValue, isAllowedOrigin, validateBindHost } from "./policy.ts";
+import { consumeBrowserToken, registerBrowserEndpoint, browserWorkspaceId } from './bootstrap.ts';
 import { CredentialStore, WebSessionStore } from "./credentials.ts";
 import {
   READ_ONLY_COMMANDS,
   ServiceError,
+  toClientView,
   executeReadOnlyCommand,
   queryBoard,
   queryGoal,
@@ -36,9 +41,9 @@ import {
   queryEvents,
   type ServiceContext,
 } from "./queries.ts";
-import { handleMcpRequest, listToolDescriptors, parseBearer } from "./mcp.ts";
+import { handleMcpRequest, hasTokenLikeParam, listToolDescriptors, parseBearer } from "./mcp.ts";
 import { MCP_WRITE_ACTOR } from "./write-commands.ts";
-import { STATIC_ROUTES } from "./web-app.ts";
+import { STATIC_ROUTES, standaloneAsset, standaloneCsp } from "./web-app.ts";
 
 /** Web 会话 Cookie 名（HttpOnly + SameSite=Strict；本地 HTTP 下不设 Secure，避免 http:// 被拒收）。 */
 export const WEB_SESSION_COOKIE = "dsh_graph_web";
@@ -181,6 +186,12 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
   const host = resolveBindHost(opts.host ?? ALLOWED_BIND_HOST);
   const credentials = new CredentialStore({ stateDir: opts.stateDir, secretFactory: opts.secretFactory });
   const opened = credentials.open();
+  // Independent local-human credential. The MCP credential can only create read-only sessions.
+  const webCredentials = new CredentialStore({ stateDir: join(opts.stateDir, "web-login") });
+  webCredentials.open();
+  const humanSessions = new Set<string>();
+  let browserInstance = '';
+  let browserWorkspace = '';
   const sessions = new WebSessionStore({ secretFactory: opts.secretFactory });
   const ctx: ServiceContext = { graphRoot: opts.graphRoot, executionWorkspace: opts.executionWorkspace };
   // g-632 A：写模式取自**启动配置**（缺省=false）。此处之后没有任何代码路径会修改它。
@@ -212,6 +223,38 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     }
 
     try {
+      if (url.pathname === '/auth/bootstrap/status') {
+        res.setHeader('cache-control', 'no-store');
+        res.setHeader('referrer-policy', 'no-referrer');
+        if (req.method !== 'GET' || url.searchParams.size !== 0 || !browserInstance || !browserWorkspace ||
+            headerValue(req.headers as any, 'x-goal-graph-instance') !== browserInstance ||
+            headerValue(req.headers as any, 'x-goal-graph-workspace') !== browserWorkspace) {
+          jsonResponse(res, 401, { ok: false, code: 'E_FORBIDDEN' });
+          return;
+        }
+        res.writeHead(204, { 'x-goal-graph-instance': browserInstance, 'x-goal-graph-workspace': browserWorkspace });
+        res.end();
+        return;
+      }
+      if (url.pathname === '/auth/bootstrap') {
+        const token = url.searchParams.get('token') ?? '';
+        res.setHeader('cache-control', 'no-store');
+        res.setHeader('referrer-policy', 'no-referrer');
+        if (req.method !== 'GET' || url.searchParams.size !== 1 ||
+            !consumeBrowserToken(opts.stateDir, browserInstance, token)) {
+          jsonResponse(res, 401, { ok: false, code: 'E_FORBIDDEN' });
+          return;
+        }
+        const session = sessions.create(credentials.generation);
+        humanSessions.add(session.secret);
+        res.writeHead(302, {
+          location: '/',
+          'set-cookie': `${WEB_SESSION_COOKIE}=${session.secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`,
+        });
+        res.end();
+        return;
+      }
+
       // ── ② MCP endpoint（认证先行，见 mcp.handleMcpRequest）─────────────────
       if (url.pathname === "/mcp") {
         if (req.method !== "POST") {
@@ -235,14 +278,14 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
       }
 
       // ── ③ Web 静态入口（无认证要求：页面本身不含秘密/数据）───────────────────
-      const staticRes = STATIC_ROUTES[url.pathname];
+      const staticRes = STATIC_ROUTES[url.pathname] ?? (req.method === "GET" ? standaloneAsset(url.pathname) : null);
       if (staticRes && req.method === "GET") {
         res.writeHead(200, {
           "content-type": staticRes.contentType,
           "cache-control": "no-store",
           "x-content-type-options": "nosniff",
           // 静态页只允许从自身加载资源：更严格的 CSP 兜底同 origin 语义。
-          "content-security-policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+          "content-security-policy": standaloneCsp(staticRes.body, url.pathname.includes("/diagram/") || url.pathname.startsWith("/diagrams/"), "nonce" in staticRes && typeof staticRes.nonce === "string" ? staticRes.nonce : undefined),
           "referrer-policy": "no-referrer",
         });
         res.end(staticRes.body);
@@ -251,6 +294,11 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
 
       // ── ④ Web API（只认 HttpOnly 会话 Cookie；**拒绝** Bearer）─────────────
       if (url.pathname.startsWith("/api/")) {
+        if (hasTokenLikeParam(url.searchParams, null)) {
+          noteReject('api_query_token_forbidden');
+          jsonResponse(res, 401, { ok: false, code: 'E_FORBIDDEN', message: 'Web API 不接受 URL 凭据' });
+          return;
+        }
         const bearer = parseBearer(headerValue(req.headers as any, "authorization"));
         if (bearer !== null) {
           // MCP token **不能**换取 Web 会话/审批权：必须由人在本地 UI 用 token 走 POST /api/session。
@@ -262,7 +310,14 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
           });
           return;
         }
-        await handleApi(req, res, url, ctx, credentials, sessions, noteReject);
+        if (url.pathname.startsWith("/api/dsh-graph") && req.method !== "GET" &&
+          ((!['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) ||
+          headerValue(req.headers as any, "origin") !== `http://${headerValue(req.headers as any, "host")}`)) {
+          noteReject("web_origin_required");
+          jsonResponse(res, 403, { ok: false, code: "E_FORBIDDEN", error: "Web 写操作必须携带与 Host 完全同源的 Origin" });
+          return;
+        }
+        await handleApi(req, res, url, ctx, credentials, sessions, noteReject, webCredentials, humanSessions);
         return;
       }
 
@@ -298,6 +353,13 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
   }
   boundPort = addr.port;
   const origin = `http://${ALLOWED_BIND_HOST}:${boundPort}`;
+  try {
+    const { canonicalizeForStateHash } = await import('./stdio-mcp.ts');
+    const graphRoot = canonicalizeForStateHash(opts.graphRoot);
+    browserWorkspace = browserWorkspaceId(graphRoot);
+    browserInstance = registerBrowserEndpoint(opts.stateDir, origin, graphRoot);
+  }
+  catch (error) { await new Promise<void>((resolve) => server.close(() => resolve())); throw error; }
 
   return {
     server,
@@ -338,6 +400,8 @@ async function handleApi(
   credentials: CredentialStore,
   sessions: WebSessionStore,
   noteReject: (code: string) => void,
+  webCredentials: CredentialStore,
+  humanSessions: Set<string>,
 ): Promise<void> {
   const method = req.method ?? "GET";
 
@@ -359,12 +423,19 @@ async function handleApi(
         return;
       }
       const token = typeof parsed?.token === "string" ? parsed.token : null;
-      if (!credentials.verify(token)) {
+      const human = webCredentials.verify(token);
+      if (human && (!['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') ||
+        headerValue(req.headers as any, "origin") !== `http://${headerValue(req.headers as any, "host")}`)) {
+        jsonResponse(res, 403, { ok: false, error: "人工登录必须同源" });
+        return;
+      }
+      if (!human && !credentials.verify(token)) {
         noteReject("session_bad_token");
         jsonResponse(res, 401, { ok: false, code: "E_FORBIDDEN", message: "token 不正确" });
         return;
       }
       const session = sessions.create(credentials.generation);
+      if (human) humanSessions.add(session.secret);
       const maxAge = Math.floor((8 * 60 * 60));
       jsonResponse(res, 200, { ok: true, authenticated: true }, {
         // HttpOnly：页面 JS 读不到；SameSite=Strict：跨站请求不携带；不带 Secure 以适配本地 HTTP。
@@ -393,6 +464,30 @@ async function handleApi(
   if (!session) {
     noteReject("api_unauthenticated");
     jsonResponse(res, 401, { ok: false, code: "E_FORBIDDEN", message: "需要本地 Web 会话（请先在本地 UI 登录）" });
+    return;
+  }
+  if (url.pathname === "/api/dsh-graph" || url.pathname.startsWith("/api/dsh-graph/")) {
+    const cookie = readSessionCookie(headerValue(req.headers as any, "cookie"));
+    if (method !== "GET" && (!cookie || !humanSessions.has(cookie))) {
+      noteReject("web_human_session_required");
+      jsonResponse(res, 403, { ok: false, error: "写操作需要独立 Web 人工凭据；MCP token 只提供只读会话" });
+      return;
+    }
+    try {
+      const body = method === "GET" ? undefined : JSON.parse(await readBodyCapped(req) || "{}");
+      if (method === "GET" && url.pathname === "/api/dsh-graph/attachment") {
+        const name = url.searchParams.get("name") ?? "";
+        const info = readAttachment(ctx.graphRoot, name);
+        res.writeHead(200, { "content-type": info.contentType, "x-content-type-options": "nosniff", "cache-control": "no-store",
+          "content-disposition": `${info.inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(basename(name))}` });
+        res.end(info.buffer); return;
+      }
+      const result = webGraphRoute(ctx.graphRoot, method, url, body);
+      jsonResponse(res, 200, cookie && humanSessions.has(cookie) ? result : toClientView(result, ctx));
+    } catch (e) {
+      jsonResponse(res, e instanceof GraphConflictError ? 409 : e instanceof GraphError || e instanceof SyntaxError ? 400 : 500,
+        { ok: false, error: String((e as Error).message ?? e) });
+    }
     return;
   }
   if (method !== "GET") {

@@ -747,7 +747,9 @@ export function generateHandoff(
   const parts: string[] = [];
   parts.push("# HANDOFF（换会话交接）", "");
   parts.push(`> 由 graph_handoff 自动生成于 ${nowIso()}。图根：\`${root}\`。`);
-  parts.push("> 你的职责指南：skill `dsh-graph-supervisor`（dsh-graph 主管工作指南；由插件注册，无需依赖任何文件路径）。", "");
+  parts.push(opts.actor?.startsWith("mcp:")
+    ? "> 你的职责指南：skill `goal-graph-supervisor`（外部宿主主管技能；由各宿主插件提供，使用宿主原生子代理，停 review 等人裁决）。"
+    : "> 你的职责指南：skill `dsh-graph-supervisor`（dsh-graph 主管工作指南；由插件注册，无需依赖任何文件路径）。", "");
   parts.push("## 目标看板", "");
   for (const v of board.versions) {
     parts.push(`### 版本 ${v.slug}（${v.status}）`, "");
@@ -908,7 +910,7 @@ export function claimSupervisor(
   if (readSupervisorSession(root) !== sessionId) {
     writeSupervisorSession(root, sessionId, actor);
   }
-  return { supervisor_session: sessionId, handoff: generateHandoff(root, { write: true }) };
+  return { supervisor_session: sessionId, handoff: generateHandoff(root, { write: true, actor }) };
 }
 
 /** supervisor 汇报自己的状态摘要（看板顶部状态栏 status_line，g-a92e1406 判据 3① 扩展）。

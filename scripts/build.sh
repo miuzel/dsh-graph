@@ -126,6 +126,7 @@ DIST_DIR="$STAGE_DIST_REL" CORE_DIST="$STAGE_CORE_DIST_REL" bash scripts/sync-co
 echo ""
 echo "--- 步骤 2/3：打包客户端 → dist/lib/client.js ---"
 DIST_DIR="$STAGE_DIST_REL" bash scripts/build-client.sh
+DIST_DIR="$STAGE_DIST_REL" node scripts/build-standalone.mjs
 
 echo ""
 echo "--- 步骤 3/3：组装发布产物到 dist/（暂存，未发布）---"

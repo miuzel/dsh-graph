@@ -253,7 +253,7 @@
             readonlyPart = collectTemplateError || dgT("common.loading");
           }
           const editableText = promptText;
-          const childLink = card.child_id
+          const childLink = !isStandalone() && card.child_id
             ? h("div", { style: S.drawerSection, key: "child" },
                 h("div", { style: { ...S.drawerH, display: "flex", alignItems: "center", justifyContent: "space-between" } },
                   dgT("drawer.subagent"),
@@ -261,7 +261,7 @@
                 h("div", { style: S.meta }, `id：${card.child_id}`))
             : null;
           // g-109：收集提示词编辑区（空卡片显示；共享卡无 goal 属主时隐藏 goal 专属收集操作）
-          const collectPanel = (props.goalId && (card.status === "empty" || card.status === "collecting"))
+          const collectPanel = (!isStandalone() && props.goalId && (card.status === "empty" || card.status === "collecting"))
             ? h("div", { style: S.drawerSection, key: "collect", className: "dg-collect-prompt" },
                 h("div", { style: S.drawerH }, dgT("drawer.collectTitle")),
                 // 可编辑的收集信息目标部分

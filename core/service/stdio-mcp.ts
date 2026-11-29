@@ -4,9 +4,9 @@
  * 设计约束（单一真源，绝不另立第二套工具表或安全门禁）：
  * - 直接复用 `core/service/mcp.ts` 的 `handleMcpJsonRpcText` / `dispatchRpc`：与 HTTP `/mcp`
  *   共用 100% 同一工具注册表、参数校验、保留参数拒绝与 Human Gate fail-closed 拦截。
- * - **默认写模式**：stdio 属本机当前工作区直连，默认 `writeMode = { enabled: true }`（38 工具：
- *   11 只读 + 27 执行类写工具，actor 固定 `mcp:local-service`）；传 `--read-only` 切回 11 只读工具。
- * - **Human Gate 严格 fail-closed**：`graph_resolve_accept` / `graph_claim_supervisor` /
+ * - **默认写模式**：stdio 属本机当前工作区直连，默认 `writeMode = { enabled: true }`（42 工具：
+ *   11 只读 + 31 执行类写工具，actor 固定 `mcp:local-service`）；传 `--read-only` 切回 11 只读工具。
+ * - **Human Gate 严格 fail-closed**：`graph_resolve_accept` /
  *   `graph_start_attempt` 永不注册（`-32601`）；`graph_transition → delivered` 永远 `E_FORBIDDEN`；
  *   客户端传入保留参数（`actor/owner/human/approval/allowWrite/writeMode/mode` 等）永远被拒。
  * - **stdout 纯净**：`stdout` 只输出合法 JSON-RPC 响应行（NDJSON，每条一行 JSON + `\n`）；
@@ -198,7 +198,7 @@ export function isPidAlive(pid: number): boolean {
 }
 
 /** 对 `http://127.0.0.1:<port>/` 做轻量健康探测（不留 keep-alive 连接）。 */
-export function probeWorkspaceWebService(port: number, timeoutMs = 1500): Promise<boolean> {
+export function probeWorkspaceWebService(port: number, timeoutMs = 1500, identity?: { instance: string; workspace: string }): Promise<boolean> {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return Promise.resolve(false);
   return new Promise<boolean>((resolveProbe) => {
     let settled = false;
@@ -211,17 +211,20 @@ export function probeWorkspaceWebService(port: number, timeoutMs = 1500): Promis
       {
         host: ALLOWED_BIND_HOST,
         port,
-        path: "/",
+        path: identity ? '/auth/bootstrap/status' : '/',
         method: "GET",
         headers: {
           host: `${ALLOWED_BIND_HOST}:${port}`,
           connection: "close",
+          ...(identity ? { 'x-goal-graph-instance': identity.instance, 'x-goal-graph-workspace': identity.workspace } : {}),
         },
         timeout: timeoutMs,
       },
       (res) => {
         const ct = String(res.headers["content-type"] ?? "");
-        const ok = res.statusCode === 200 && ct.toLowerCase().includes("text/html");
+        const ok = identity
+          ? res.statusCode === 204 && res.headers['x-goal-graph-instance'] === identity.instance && res.headers['x-goal-graph-workspace'] === identity.workspace
+          : res.statusCode === 200 && ct.toLowerCase().includes("text/html");
         res.resume();
         res.once("end", () => done(ok));
         res.once("close", () => done(ok));
@@ -430,7 +433,7 @@ export async function runMcpCommand(argv: readonly string[], io: RunMcpIo = {}):
     graphRoot: resolved.graphRoot,
     executionWorkspace: execWorkspace,
     authenticate: () => true,
-    // 默认开启执行类写工具（38 工具）；仅显式 --read-only 切回只读（11 工具）。
+    // 默认开启执行类写工具（42 工具）；仅显式 --read-only 切回只读（11 工具）。
     writeMode: Object.freeze({ enabled: !args.readOnly }),
     webOrigin: webHandle?.runtime.origin,
   };

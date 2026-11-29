@@ -195,6 +195,7 @@
 
     // g-168：定义/润色入口。两条路径都只产生建议，不改目标或状态。
     function DefinitionPolish(props) {
+      if (typeof isStandalone === "function" && isStandalone()) return null; // Host capability is immutable for this mount.
       const { goalId, goalPath, supervisorSession, status, attempts, onPmStarted, onPmFinished, onClose } = props;
       const [mode, setMode] = React.useState("idle"); // idle | supervisor | pm
       const [guidance, setGuidance] = React.useState("");
@@ -343,6 +344,8 @@
         else if (lastRes > lastReq) acceptState = "resolved";
         else acceptState = "pending";
       }
+      // A standalone human can resolve a pending external-MCP review directly.
+      if (typeof isStandalone === "function" && isStandalone() && status === "review" && acceptState === "pending") acceptState = "none";
       const objectionText = acceptState === "objection" ? evs[lastObj]?.details?.objection : null;
 
       // 接受：默认经主管 Agent 复核（review.requested → 主管复核收口）
@@ -458,7 +461,7 @@
                 title: rvShaTitle,
               }, `@${rvSha}`)
             : null,
-          !isReview ? h("button", {
+          !isReview && !(typeof isStandalone === "function" && isStandalone()) ? h("button", {
             style: { ...S.btn, padding: "4px 12px", fontSize: 13 }, className: "dg-btn",
             disabled: loading,
             onClick: () => setInProgressOpen(true),
@@ -553,7 +556,7 @@
         h("div", { style: { display: "flex", gap: 6, alignItems: "center" } },
           h("span", { style: { ...S.meta, fontSize: 11 } }, dgT("addCard.title")),
           h("button", { style: S.btn, className: "dg-btn", onClick: () => { setMode("naming"); setNote(null); } }, dgT("addCard.oneLiner")),
-          h("button", { style: S.btn, className: "dg-btn", onClick: () => { setMode("chat"); setNote(null); } }, dgT("addCard.viaChat"))),
+          !(typeof isStandalone === "function" && isStandalone()) ? h("button", { style: S.btn, className: "dg-btn", onClick: () => { setMode("chat"); setNote(null); } }, dgT("addCard.viaChat")) : null),
         mode === "naming"
           ? h("div", { style: { display: "flex", flexDirection: "column", gap: 4, marginTop: 4 } },
               h("div", { style: { display: "flex", gap: 4, alignItems: "center" } },
