@@ -28,7 +28,7 @@ import { init } from "../ops.ts";
 import { apply } from "../../dist/index.js";
 import { assertSingleProtectedEntry, loadServicePlugin } from "./_http-auth-harness.ts";
 import { loadHostStack, HOST_STACK_PINS, resolveHostStack, hostStackVersions } from "./_host-stack.ts";
-import { HOST_PROFILES, referenceHostProfile, HOST_STACK_TRIO, hasOwnerAuthHandle, ownerAuthSurface } from "./_host-profiles.ts";
+import { HOST_PROFILES, referenceHostProfile, HOST_STACK_TRIO, ownerAuthSurface } from "./_host-profiles.ts";
 import {
   PLUGIN_CONFIG,
   assertPrivateTestRoot,

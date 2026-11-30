@@ -11,8 +11,9 @@
  *
  * **已删除的旧行为**（它们正是「隐性混合栈 / 跑半小时才发现不对」的来源）：
  *   · `npm root -g` 全局安装自动发现 —— 结果取决于当前机器装了什么，且不记录版本；
- *   · `tmp/g507-host-stack` 私有副本的**自动安装** —— 安装动作不再隐式发生在测试进程里，
- *     改为显式的 `node scripts/host-profile.mjs install <profile>`。
+ *   · 测试进程内的**隐式安装** —— 安装动作只能显式发生：`node scripts/host-profile.mjs install <profile>`
+ *     （产物落在 `tmp/host-profiles/<profile>/`；旧路径 `tmp/g507-host-stack` 已不再被任何代码引用，
+ *     仅作历史目录存在，可随时手工删除）。
  *
  * 两条来源都拿不到 ⇒ **显式失败**（{@link G507HostStackMissing}），绝不静默跳过、绝不用 mock 顶替。
  * 真实宿主包只在测试里使用；产品代码不 import 任何 `@deepseek-ai/*` 包。
@@ -22,7 +23,6 @@ import { join } from "node:path";
 import {
   HOST_STACK_TRIO,
   HostProfileError,
-  describeHostProfile,
   resolveHostProfile,
   selectHostProfile,
   type HostStackBinding,
@@ -105,19 +105,14 @@ export function resolveHostStack(): HostStackBinding {
   }
 }
 
-/** 旧名保留（g-507 文档/脚本引用）：现在只是「该 profile 必须显式安装」，不再自动安装。 */
-export function privateStackDir(): string {
-  return join(process.cwd(), "tmp", "host-profiles", hostProfile());
-}
-
-/** 旧名保留：显式安装入口已改到 `node scripts/host-profile.mjs install <profile>`。 */
-export function installPrivateCopy(): string {
-  const profile = hostProfile();
-  throw new G507HostStackMissing(
-    `宿主 profile "${profile}" 未安装，且测试进程**不再自动安装**（g-647：安装必须显式发生并留在 tmp/）。\n`
-    + `  修复：node scripts/host-profile.mjs install ${profile}`,
-  );
-}
+/**
+ * **已删除**（g-647 返工）：`privateStackDir` / `installPrivateCopy` / `hostStackAvailable` /
+ * `hostStackSummary` 曾在这里。它们已无调用方，且语义与现行纪律冲突：
+ *   · 隐式安装（`installPrivateCopy`）已被 `node scripts/host-profile.mjs install <profile>` 取代；
+ *   · `hostStackAvailable` 会诱发「不可用就 skip」的写法 —— 现行要求是 fail-closed（缺栈必须判红）；
+ *   · 一行摘要统一由 `_host-profiles.ts` 的 `describeHostProfile(report)` 提供（带版本与栈目录）。
+ * 需要这些能力请直接用 `_host-profiles.ts` 的同名职责，不要在本文件重新长出第二套。
+ */
 
 /**
  * 加载真实宿主栈模块（全部来自同一份已解析目录，已完成预检）。
@@ -136,33 +131,6 @@ export async function loadHostStack() {
 /** 当前 profile 的三件套版本（报告/断言用；缺失 = `undefined`）。 */
 export function hostStackVersions(binding: HostStackBinding = resolveHostStack()): Record<string, string | undefined> {
   return Object.fromEntries(PACKAGES.map((pkg) => [pkg, versionOf(binding.dir, pkg)]));
-}
-
-/** 一行可机读的 profile 摘要（evidence 用）。 */
-export function hostStackSummary(): string {
-  const binding = resolveHostStack();
-  try {
-    return describeHostProfile({
-      ...binding,
-      node: process.version,
-      packages: {},
-      dsh: versionOf(binding.dir, "dsh"),
-      toolExecutor: undefined,
-      problems: [],
-    });
-  } catch {
-    return JSON.stringify({ profile: binding.profile, dir: binding.dir, source: binding.source });
-  }
-}
-
-/** 宿主栈目录是否存在（用于报告，不据此 skip）。 */
-export function hostStackAvailable(): boolean {
-  try {
-    resolveHostStack();
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**

@@ -445,10 +445,23 @@
         ]
       },
       "hostProfiles": {
-        "description": "g-647 真实宿主 profile 矩阵的**观测模板**：三 profile（0.2.2-rc.5 / 0.2.3-alpha.2 / 0.2.3-alpha.3）各自运行的真实宿主专题默认集合。为 g-645 回归「未固定栈 + 整层无输出重跑」事故而建；防「用本机当前全局宿主冒充兼容证据」与「隐性混合栈跑到中途才炸」复发。**只是模板**：矩阵可用 --suite 显式指定用例，不等同任何层级、不被层级 include。",
+        "description": "g-647 真实宿主 profile 矩阵的**默认专题集合**：三 profile（0.2.2-rc.5 参考栈 / 0.2.3-alpha.2 / 0.2.3-alpha.3）各自必跑的真实宿主用例——g474 真实宿主 child 工作目录基线、g505 保活、g506 关照、g506 启动自举。为 g-645 回归「未固定栈 + 整层无输出重跑」事故而建；防「用本机当前全局宿主冒充兼容证据」与「隐性混栈跑到中途才炸」复发。**只是矩阵默认集合**，不是层级、不被任何层 include；矩阵另可用 --suite 追加 g507/g610/g612/g618/g628 等文件（它们的归类口径见 docs/test-tiers.md §3.1）。",
         "files": [
+          "g474-child-reuse.test.ts",
+          "g505-keepalive.test.ts",
+          "g506-care.test.ts",
           "g506-care-bootstrap.test.ts"
-        ]
+        ],
+        "extraSuites": {
+          "description": "矩阵 `--suite` 可追加的真实宿主文件及其**不进默认集合**的理由（归类口径，与 docs/test-tiers.md §3.1 一致）。",
+          "files": {
+            "g507-http-auth-real-host.test.ts": "真实 WebServer + 宿主鉴权链路；B2–B6 需要宿主签发 owner cookie —— alpha.2/alpha.3 无公开 mint 面（见环境文档 §9），故不进默认集合，按 --suite 显式跑并如实报告。",
+            "g610-single-active-real-host.test.ts": "单活派发/管理动作；rev-02/rev-03 的 owner HTTP 路径同 g507 的认证面依赖，其余用例三 profile 可跑。",
+            "g612-pause-budget-realhost.test.ts": "关照暂停/预算计时的真实宿主版；慢（真实等待），归 perf 标签按需单跑。",
+            "g618-care-wake-compact.test.ts": "curator/唤醒压缩真实宿主版；单轮约 60s 真实等待，归 full + perf 标签按需单跑。",
+            "g628-real-cold-child.test.ts": "冷启动子代理真实宿主版；慢，归 focused/reuse-baseline 与按需运行。"
+          }
+        }
       }
     }
   },

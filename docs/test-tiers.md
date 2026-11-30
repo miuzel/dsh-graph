@@ -92,7 +92,7 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
 | `focused/auth-surface` | 6 | g-383/g-507：未鉴权即读看板、token 落盘明文、并发写撕裂 |
 | `focused/event-first` | 6 | g-384/g-394/g-395/g-450/g-451：事件流与 frontmatter 漂移、并发写撕裂 |
 | `focused/care-budget` | 27 | g-346/g-506/g-610/g-612/g-616/g-628：关照触发把预算/锁/子代理状态弄坏 |
-| `focused/hostProfiles` | 1 | g-647：真实宿主 profile 矩阵的**观测模板**（见 §3.1） |
+| `focused/hostProfiles` | 4 | g-647：真实宿主 profile 矩阵的**默认集合**（见 §3.1） |
 
 **专题内容与层级文件重叠是正常的、有意的**：同一文件既可能在 `shakedown`（日常回归梯度的一部分），
 也可能属于某个专题（按需调用的验证脚本）。两者是不同维度的东西，不是重复登记。
@@ -110,8 +110,14 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
 
 - **矩阵 ≠ 全集**：三 profile 只跑真实宿主**专题**（`node scripts/host-matrix.mjs`），
   **不**把 `full` 乘三；单参考栈 full 仍是无参 `node scripts/run-tests.mjs`。
-- `focused/hostProfiles` 是矩阵默认集合的**观测模板**（真实宿主目录/会话维护文件），
-  与 `integration` 重叠是正常的；它**不是**层级、不被任何层 include。
+- `focused/hostProfiles` 是矩阵**默认集合**（`g474`/`g505`/`g506`/`g506-bootstrap`，共 93 例），
+  与 `integration`/`full` 重叠是正常的；它**不是**层级、不被任何层 include。
+- 默认集合之外的真实宿主文件（`g507`/`g610`/`g612-pause`/`g618`/`g628-cold`）在 manifest 的
+  `focused.hostProfiles.extraSuites` 里逐条写明归类理由（认证面缺口 / 真实等待慢），
+  用 `--suite` 显式加入，**不**隐式塞进默认集合。
+- **TMPDIR 双前置**：矩阵默认要求 `TMPDIR` 在仓库外（「非工作区」用例组的语义前提），
+  `--tmpdir inside` 可显式切换；参考栈 full 同样要求仓库外 TMPDIR。详见
+  [真实宿主测试环境 §7.1](host-test-environment.md)。
 - 真实宿主套件仍按依赖归入 `integration`（见 §2 表）；「哪个宿主」由 profile 决定，不改变分层归属。
 
 ```bash

@@ -41,8 +41,10 @@ const tmpRoot = join(repoRoot, "tmp");
  * 预发布序：同一主干下 `X-alpha.3 < X-rc.5`（alpha < beta < rc < 正式），`X-<任意预发布> < X`。
  */
 function compareVersions(a: string, b: string): number {
-  const [coreA, preA] = a.split("-") as [string, string | undefined];
-  const [coreB, preB] = b.split("-") as [string, string | undefined];
+  // `1.2.3+build` 的构建元数据不参与 semver 优先级比较（只影响同一先行版本的来源标注）。
+  const stripBuild = (v: string) => v.split("+")[0] as string;
+  const [coreA, preA] = stripBuild(a).split("-") as [string, string | undefined];
+  const [coreB, preB] = stripBuild(b).split("-") as [string, string | undefined];
   const pa = coreA.split(".").map(Number);
   const pb = coreB.split(".").map(Number);
   for (let i = 0; i < 3; i += 1) if (pa[i] !== pb[i]) return (pa[i] ?? 0) - (pb[i] ?? 0);

@@ -14,7 +14,10 @@
 | `0.2.3-alpha.2` | 当前开发机全局宿主同版本线；认证拆到独立插件 | `dsh-tool-executor-native`（`setExecutor`） |
 | `0.2.3-alpha.3` | 工具注册表模型的第一个宿主 | `dsh-tool-registry-native`（`setRoot`） |
 
-**不再有「npm 全局自动发现」**：g-647 删除了 helper 里的 `npm root -g` 回落与 `tmp/g507-host-stack` 隐式安装。
+**不再有「npm 全局自动发现」**：g-647 删除了 `core/tests/_host-stack.ts` 里的 `npm root -g` 回落，以及
+「测试进程内自行安装私有栈」的行为（旧实现会 npm install 到 `tmp/g507-host-stack/`）。安装现在只能显式发生：
+`node scripts/host-profile.mjs install <profile>`，产物在 `tmp/host-profiles/<profile>/`。
+（旧路径 `tmp/g507-host-stack/` 若在你机器上仍存在，只是历史目录，**没有任何代码再读它**，可随时删除。）
 旧行为会让「跑的是哪个宿主」取决于当前机器装了什么，且无法在报告里写清版本 —— 这正是 g-645 回归
 单次耗时约两小时的来源（隐性混合栈、跑到中途才炸）。
 
@@ -93,11 +96,23 @@ node scripts/host-matrix.mjs --dry-run           # 只打印计划与预检结�
 - 判定口径（计数三方交叉校验、exit code）全部**继承** `scripts/run-tests.mjs`，矩阵脚本不复制第二套判定；
 - 矩阵只跑专题，**不**把完整全集乘三。
 
-### 观测模板专题 `focused/hostProfiles`
+### 矩阵默认集合 `focused/hostProfiles`
 
-`core/tests/tier-manifest.json` 的 `focused.hostProfiles` 是「矩阵默认跑哪些文件」的登记表。它是**观测模板**：
-用作矩阵默认集合，并作为「真实宿主目录/会话维护」的目标文件（不是把全部真实宿主套件都塞进矩阵）。
-矩阵也接受显式 `--suite`，不受该模板限制。
+`core/tests/tier-manifest.json` 的 `focused.topics.hostProfiles.files` 是矩阵**默认跑哪些文件**的登记表：
+
+| 文件 | 用例（`node --test` 显示名） |
+| --- | --- |
+| `g474-child-reuse.test.ts` | `g-474 真实宿主 child 工作目录基线：same` / `different` / `unknown` |
+| `g505-keepalive.test.ts` | 保活（B1–B6、B-ROOT 等 33 例） |
+| `g506-care.test.ts` | 关照（到期唤醒、暂停/预算、负向回执等） |
+| `g506-care-bootstrap.test.ts` | 启动自举（17 例） |
+
+合计 93 例，三 profile 各跑一次（见 §9.1-A）。g474 的真实宿主用例就注册在这个集合里 —— 它是
+`makeRealHost` 直构真实宿主的，不是纯单测。
+
+其余真实宿主文件**不进默认集合**，归类口径写在 `focused.hostProfiles.extraSuites`（机器可读）：
+`g507`（认证面缺口）、`g610`（owner HTTP 路径依赖认证面）、`g612-pause`/`g618`/`g628-cold`（真实等待、慢）。
+它们通过 `--suite` 显式加入（见 §9.1-B），矩阵不接受隐式「把什么都塞进来」。
 
 ## 7. 单参考栈 full（与矩阵正交）
 
@@ -106,49 +121,90 @@ node scripts/host-matrix.mjs --dry-run           # 只打印计划与预检结�
 ```bash
 export DSH_GRAPH_HOST_PROFILE=0.2.2-rc.5
 export DSH_GRAPH_HOST_STACK_DIR="$PWD/tmp/host-profiles/0.2.2-rc.5/node_modules/@deepseek-ai"
-export DSH_HOME="$PWD/tmp/hm/dsh-home" TMPDIR="$PWD/tmp/hm/tmpdir"
-# 平台/组合声明探针只判定这份固定栈（否则会枚举本机全局安装，结论不可复现）
+export DSH_HOME="$PWD/tmp/hm/dsh-home"
+# ① TMPDIR 必须在**仓库之外**（见 §7.1；这是「非工作区」用例组的前置条件）
+export TMPDIR=/tmp/g647-tmp
+# ② 平台/组合声明探针只判定这份固定栈（否则会枚举本机全局安装，结论不可复现）
 export DSH_GATE_DISCOVERY=explicit
 export DSH_GATE_DSH_ROOT="$DSH_GRAPH_HOST_STACK_DIR"
 node scripts/run-tests.mjs
 ```
 
+实测（本目标返工候选）：`tests 3354 / pass 3354 / fail 0 / cancelled 0 / skipped 0 / todo 0 / exit 0`。
+
 **口径**：三宿主矩阵绿 ⇒「真实宿主专题在三 profile 绿」，**不等于**「三宿主全集绿」；
 单参考栈 full 绿 ⇒「参考栈全集绿」，**不等于**「声明区间所有版本全集绿」。两者不得互相冒充。
 
-## 8. g-645 候选的复验命令
+### 7.1 TMPDIR 双前置（判据 4 × 判据 5 的冲突，已按 (a) 实现）
 
-g-645 的集成候选在 `g-645-att-01` 工作树的 `39bb8b8`（插件功能代码）。复验要**先在候选树构建**，再用
-本目标的 profile 环境跑真实宿主专题：
+仓库里有两组用例对 `TMPDIR` 的要求**相反**，把它写成一个全局默认值必然让其中一组无缘无故变红：
+
+| 用例组 | 对 TMPDIR 的要求 | 原因 |
+| --- | --- | --- |
+| 「非工作区 / 非 git 目录」组（`g314`/`g316`/`g317`/`g637`） | **必须在仓库之外** | 它们要求在沙箱祖先链上找不到 `.dsh-graph`；本仓库工作树里就有，TMPDIR 落在树内时向上查找必然命中（`collectGitChanges` 会返回本树状态、`locateGraphRoot` 会命中本树看板） |
+| 交付物落盘纪律 | 倾向仓库 `tmp/` 内 | 隔离产物不出仓库 |
+
+实测对照（同一集合、同一次修改）：`TMPDIR` 指仓库外 ⇒ **72/72 绿**；`TMPDIR` 指仓库内 ⇒ **66/72**（同样的 6 例）。
+即这 6 例与产品行为无关，纯粹是前置条件不同。
+
+**实现**：两个入口都在运行前**显式自检**这一前置，而不是把某一方的要求写死：
+
+- `scripts/host-matrix.mjs`：默认要求 `TMPDIR` 解析到仓库**之外**，不满足就 `TMPDIR-PRECONDITION-FAIL` 并说明原因
+  （不静默换目录、不靠用例自己猜）；给需要相反前置的调用方保留 `--tmpdir inside`，此时那组用例如实失败并可见。
+- 参考栈 full（§7）：同样把 `TMPDIR` 指向仓库外，并在文档里写明它为什么必须是仓库外。
+
+于是「矩阵专题绿」与「参考栈全集绿」可以**同时成立**：前者不依赖 TMPDIR 位置（真实宿主用例不用系统临时目录语义），
+后者在正确前置下 3354/3354。两者仍是**不同的证据**，不能用前者冒充后者。
+
+## 8. g-645 候选的复验命令（跨树，可执行）
+
+g-645 的集成候选在 `g-645-att-01` 工作树的 `39bb8b8`。**难点**：那棵树是旧代码，没有
+`core/tests/_host-profiles.ts`，在它里面 `export DSH_GRAPH_HOST_PROFILE=…` 没有任何东西会读 ⇒ 预检不会发生，
+跑出的结果无法归因到某个 profile。
+
+因此用 **`scripts/host-verify.mjs`（本候选树提供）**：预检**永远在本树**做（唯一真源），通过后用
+`--cwd` 把同一份显式栈环境交给目标树自己的 `scripts/run-tests.mjs` 执行，目标树必须已构建自己的 `dist/`。
 
 ```bash
-# ① 候选树构建（worktree 内；node_modules 若是主树软链，禁止任何 pnpm —— 见 AGENTS.md §1）
-cd .worktrees/g-645-att-01
-git checkout 39bb8b8
-bash scripts/build.sh && node --check dist/lib/client.js
+# ① 前置：本树已装好三个 profile
+node scripts/host-profile.mjs preflight 0.2.2-rc.5
 
-# ② integration：三 profile 真实宿主专题（栈来自本仓库 tmp/host-profiles/）
-#    注意：候选树里的脚本是 39bb8b8 的版本；矩阵脚本需从本目标候选树调用，或用第 ① 步的构建产物跑显式文件集
-cd /path/to/g-647-candidate          # 本目标候选树（含 scripts/host-matrix.mjs）
-node scripts/host-matrix.mjs --suite g474-child-reuse.test.ts \
-  --suite g505-keepalive.test.ts --suite g506-care.test.ts --suite g506-care-bootstrap.test.ts
+# ② 候选树必须用自己的构建（不要替它构建；node_modules 若是主树软链则禁止任何 pnpm）
+cd .worktrees/g-645-att-01 && bash scripts/build.sh && node --check dist/lib/client.js && cd -
 
-# ③ full：单参考栈（在**候选树**里跑，保证测的是候选的 dist/）
+# ③ integration：三 profile 跑候选树的真实宿主专题（预检在本树，执行在候选树）
+export TMPDIR=/tmp/g647-tmp && mkdir -p "$TMPDIR"
+for p in 0.2.2-rc.5 0.2.3-alpha.2 0.2.3-alpha.3; do
+  node scripts/host-verify.mjs --cwd .worktrees/g-645-att-01 --profile "$p" \
+    --suite g474-child-reuse.test.ts --suite g505-keepalive.test.ts \
+    --suite g506-care.test.ts --suite g506-care-bootstrap.test.ts \
+    --label "g-645@39bb8b8"
+done
+
+# ④ full：单参考栈，在**候选树**里跑（保证测的是候选自己的 dist/）
 cd .worktrees/g-645-att-01
-export DSH_GRAPH_HOST_PROFILE=0.2.2-rc.5
-export DSH_GRAPH_HOST_STACK_DIR="<repo>/tmp/host-profiles/0.2.2-rc.5/node_modules/@deepseek-ai"
-export DSH_HOME="<repo>/tmp/hm/dsh-home" TMPDIR="<repo>/tmp/hm/tmpdir"
-export DSH_GATE_DISCOVERY=explicit DSH_GATE_DSH_ROOT="$DSH_GRAPH_HOST_STACK_DIR"
-NODE_PATH="<repo>/tmp/g647-deps/node_modules" node scripts/run-tests.mjs
+DSH_GRAPH_HOST_PROFILE=0.2.2-rc.5 \
+DSH_GRAPH_HOST_STACK_DIR="<你的仓库根>/tmp/host-profiles/0.2.2-rc.5/node_modules/@deepseek-ai" \
+DSH_HOME=/tmp/g647-dsh-home TMPDIR=/tmp/g647-tmp \
+DSH_GATE_DISCOVERY=explicit DSH_GATE_DSH_ROOT="$DSH_GRAPH_HOST_STACK_DIR" \
+node scripts/run-tests.mjs
 ```
 
-`NODE_PATH` 是可选的「只供构建链测试」的私有依赖目录（`esbuild`/`react`/`react-dom`/`yaml`）：
-worktree 的 `node_modules` 是主树软链、主树没有这些 devDependency 时，构建链测试（`g348`/`g353` 等）
-需要它才能跑起真实构建；包只装在仓库 `tmp/g647-deps/`，不写主树。
+`host-verify.mjs` 的输出固定包含：`PREFLIGHT-PASS {profile,dsh,node,toolExecutor,source,dir}` →
+`target=<候选树> profile=<p> suites=<n> START` → `target=… PASS|FAIL exit=<code> ms=<n> label=…`。
+目标树未构建时它**拒绝运行**（否则测的是别人的 `dist/`，结论不成立）。
 
-环境要求：三个 profile 已按第 3 节安装并 `preflight` 通过；`DSH_HOME`/`TMPDIR` 均在仓库 `tmp/` 内；
-Node 版本随 profile 记录在预检报告的 `node` 字段中（不同 profile 的宿主对 Node 可能有各自要求，
-预检只报告实际值，不替你换 Node）。
+**已验证可执行**（本候选对 g-645 `39bb8b8` 实跑）：
+
+```
+node scripts/host-verify.mjs --cwd .worktrees/g-645-att-01 --profile 0.2.2-rc.5 \
+  --suite g474-child-reuse.test.ts --label "g-645@39bb8b8"
+→ PREFLIGHT-PASS {...} / START / ℹ tests 3 / pass 0 / fail 3 / FAIL exit=1 ms=61625
+```
+
+失败原因是候选树的 `_g610-real-host.ts` 仍是旧版（没有 g-647 的 `SystemPrompt` 入列 `[Service.init]` 修复），
+alpha.2+ 语义下 `assemble()` 读 `this.admission.stateOf()` 抛错、子代理起不来 ⇒ `等待超时：child running`。
+**这只证明命令可执行、计数真实**；g-645 候选自身是否可交付由主管在 review 关口裁决，本文不做结论。
 
 ## 9. 已知能力缺口（如实记录，不是 skip）
 
@@ -164,12 +220,44 @@ Node 版本随 profile 记录在预检报告的 `node` 字段中（不同 profil
 
 凭 `connection.admit()` 的 401/403/503 负向用例不受影响（不需要 mint 面），在三 profile 上都可运行。
 
-### 9.1 三 profile 实测结果（本目标 commit 上的真实运行）
+### 9.1 三 profile 实测结果（真实命令 + 真实计数）
 
-| 套件集合 | `0.2.2-rc.5` | `0.2.3-alpha.2` | `0.2.3-alpha.3` |
-| --- | --- | --- | --- |
-| g474 / g505 / g506 / g506-bootstrap | 93/93 PASS | 93/93 PASS | 93/93 PASS |
-| 上述 + g507 / g610 / g612-pause / g612-real-host / g613 / g618 / g628-cold | 128/128 PASS | 129/136（7 例 = 认证面缺口） | 129/136（7 例 = 认证面缺口） |
+两套集合各自独立统计，**不合并成「更大的一个绿」**：
 
-那 7 例全部是「需要宿主签发 owner cookie」的用例（`g507` B2–B6 与 `g610` rev-02/rev-03 的 owner HTTP 路径），
+**A. 矩阵默认集合**（`focused/hostProfiles` 的 4 个文件 = g474/g505/g506/g506-bootstrap）：
+
+```bash
+mkdir -p /tmp/g647-tmp && export TMPDIR=/tmp/g647-tmp     # 见 §7 的 TMPDIR 前置
+node scripts/host-matrix.mjs                              # 三个 profile 各跑一次
+```
+
+| profile | 结果 | 命令 |
+| --- | --- | --- |
+| `0.2.2-rc.5` | tests 93 / pass 93 / fail 0 / skipped 0 / exit 0 | `node scripts/host-matrix.mjs` |
+| `0.2.3-alpha.2` | tests 93 / pass 93 / fail 0 / skipped 0 / exit 0 | 同上 |
+| `0.2.3-alpha.3` | tests 93 / pass 93 / fail 0 / skipped 0 / exit 0 | 同上 |
+
+**B. 追加真实宿主集合**（`--suite` 显式指定，共 7 个文件 43 例）：
+
+```bash
+export DSH_GRAPH_HOST_PROFILE=<profile>
+export DSH_GRAPH_HOST_STACK_DIR="$PWD/tmp/host-profiles/<profile>/node_modules/@deepseek-ai"
+export DSH_HOME="$PWD/tmp/hm/dsh-home" TMPDIR=/tmp/g647-tmp
+node scripts/run-tests.mjs \
+  core/tests/g507-http-auth-real-host.test.ts core/tests/g610-single-active-real-host.test.ts \
+  core/tests/g612-pause-budget-realhost.test.ts core/tests/g612-real-host-budget.test.ts \
+  core/tests/g613-reuse-idle-child-real-host.test.ts core/tests/g618-care-wake-compact.test.ts \
+  core/tests/g628-real-cold-child.test.ts
+```
+
+| profile | 结果 | 说明 |
+| --- | --- | --- |
+| `0.2.2-rc.5` | tests 43 / pass 43 / fail 0 / exit 0 | 全绿 |
+| `0.2.3-alpha.2` | tests 43 / pass 36 / **fail 7** / exit 1 | 7 例 = §9 的认证面缺口 |
+| `0.2.3-alpha.3` | tests 43 / pass 36 / **fail 7** / exit 1 | 同上 |
+
+那 7 例是 `g507` B2–B6 与 `g610` rev-02/rev-03 的 owner HTTP 路径（都需要宿主签发 owner cookie），
 在 alpha.2+ 上以 `HostProfileError` 判红并点名缺口 —— 这是**如实失败**，不是跳过，也不是用 mock 顶替。
+因为它们只覆盖「owner cookie 签发」这一能力面，**不进默认矩阵集合**（见 `focused/hostProfiles.extraSuites`）。
+
+> 口径提醒：A 的 93/93 × 3 与 B 的 43/43 是**专题**级证据，都不是「三宿主全集绿」；单参考栈全集见 §7。

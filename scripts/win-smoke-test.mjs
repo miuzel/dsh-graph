@@ -1747,11 +1747,9 @@ export function dshRootCandidates(opts = {}) {
   for (const e of String(env.DSH_GATE_DSH_ROOT ?? "").split(/[,;]/).map((s) => s.trim()).filter(Boolean)) add(e);
   for (const e of opts.extra ?? []) add(e);
   // g-647：显式模式只认显式根（固定栈下的平台探针可复现；缺省行为不变）。
-  // 注意这里**不能**提前 return：调用方还会把「已确认形状」的候选交给 `discoverDshRoots` 再做一次过滤，
-  // 所以只需把非显式候选列入跳过名单，让后续步骤一致地忽略它们。
-  if (String(env.DSH_GATE_DISCOVERY ?? "").trim() === "explicit") {
-    return raw.map((p) => resolve(String(p)));
-  }
+  // 这里**直接返回**：其余来源（仓库/全局/APPDATA/npx/~/.dsh/profiles）与本机状态绑定，
+  // 显式模式下一律不枚举；调用方的形状过滤照常作用在这批候选上。
+  if (String(env.DSH_GATE_DISCOVERY ?? "").trim() === "explicit") return raw;
   // ② 仓库根 / 工作目录
   for (const b of [opts.repo, cwd].filter(Boolean)) {
     add(join(b, "node_modules", "@deepseek-ai", "dsh"));
@@ -1802,10 +1800,12 @@ export function isDshRootShape(root) {
  * 全部入参可经 `opts`（env / platform / execPath / spawnSync / invocation）注入，便于离线夹具。
  */
 export function discoverDshRoots(repo, extra = [], opts = {}) {
-  const explicitOnly = String((opts.env ?? process.env).DSH_GATE_DISCOVERY ?? "").trim() === "explicit";
+  // g-647：显式模式只认显式根 —— 不再追加 `npm root -g` 等本机状态（固定栈下的探针必须只看你指定的那份）。
+  // 缺省（未设置）时行为与 g-477 逐字一致。
+  if (String((opts.env ?? process.env).DSH_GATE_DISCOVERY ?? "").trim() === "explicit") {
+    return dshRootCandidates({ ...opts, repo, extra }).filter(isDshRootShape);
+  }
   const roots = dshRootCandidates({ ...opts, repo, extra }).filter(isDshRootShape);
-  // g-647：显式模式下不再追加本机全局安装（固定栈下的探针必须只看到你指定的那份）
-  if (explicitOnly) return roots;
   // npm root -g（跨平台 best-effort；Windows 经 npm.cmd + shell，形状不可用则拒绝启动）
   const npmRoot = queryNpmGlobalRoot(opts);
   if (npmRoot) {
