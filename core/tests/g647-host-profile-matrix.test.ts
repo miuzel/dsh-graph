@@ -14,7 +14,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { join, resolve, sep } from "node:path";
 import {
   HOST_PROFILES,
@@ -265,6 +266,60 @@ test("g-647 ⑥：全部临时产物的前置是「在仓库 tmp/ 内」，且�
   assert.match(verify, /requireInsideRepoTmp/, "跨树复验同样要求「在仓库 tmp/ 内」");
   assert.match(verify, /--cwd/, "跨树复验必须能指向目标树");
   assert.match(verify, /目标树未构建/, "目标树未构建时必须拒绝运行（不能测别人的 dist）");
+});
+
+test("g-647 ⑦：文档不得残留已废弃的 TMPDIR 口径（仓库外 / --tmpdir inside）", () => {
+  // F2 的根因：实现改了、文档没改，而原守卫只查脚本不查文档 ⇒ 矛盾没被闸门发现。
+  const banned = [
+    [/TMPDIR\s*在仓库外/, "不得再写「TMPDIR 在仓库外」"],
+    [/要求仓库外\s*TMPDIR/, "不得再写「要求仓库外 TMPDIR」"],
+    [/--tmpdir\s+(outside|inside)/, "不得再暴露 --tmpdir 开关（临时产物只能在仓库 tmp/ 内）"],
+    [/TMPDIR=\/tmp\//, "不得把系统临时目录写进权威命令"],
+    [/仓库外（「非工作区」用例组的语义前提）/, "不得把「仓库外」写成前置条件"],
+  ];
+  for (const doc of ["host-test-environment.md", "test-tiers.md"]) {
+    const text = readFileSync(join(repoRoot, "docs", doc), "utf8");
+    for (const [re, why] of banned) assert.ok(!re.test(text), `docs/${doc}：${why}`);
+    // 正向前置必须写明（防「删干净了但没写对」）
+    assert.match(text, /仓库\s*[`]?tmp\/[`]?\s*内/, `docs/${doc}：必须写明临时产物在仓库 tmp/ 内`);
+  }
+  // 构建链依赖缺口必须在文档里点名（否则读者会复现出 6 例假红）
+  const env = readFileSync(join(repoRoot, "docs", "host-test-environment.md"), "utf8");
+  assert.match(env, /build-deps/, "环境文档必须给出补齐构建链依赖的命令");
+  assert.match(env, /Cannot find module 'esbuild'/, "环境文档必须点名缺 esbuild 的现象");
+});
+
+test("g-647 ⑨：DSH_GATE_DISCOVERY=explicit 只认显式根，缺省行为不变（结构 + 行为）", async () => {
+  // 该分支此前**无任何测试覆盖**：它决定了平台探针「判定哪份栈」，写错会让矩阵证据不可复现。
+  const gate = await import(pathToFileURL(join(repoRoot, "scripts", "win-smoke-test.mjs")).href) as any;
+  const repo = join(repoRoot, "tmp", "g647-discovery-fixture");
+  const stack = join(repo, "stack", "@deepseek-ai");
+  // 形状校验要求根是 @deepseek-ai 目录本身或含它的目录
+  mkdirSync(join(stack, "dsh"), { recursive: true });
+  // 必须**不继承**外层矩阵/全集注入的 DSH_GATE_* —— 否则本用例会随调用环境变红（守卫必须自洽）。
+  const baseEnv: Record<string, string> = { HOME: join(repoRoot, "tmp", "g647-home"), PATH: process.env.PATH ?? "" };
+  const explicit = gate.dshRootCandidates({
+    repo, env: { ...baseEnv, DSH_GATE_DISCOVERY: "explicit", DSH_GATE_DSH_ROOT: stack },
+  });
+  assert.deepEqual(explicit.map((p: string) => realpathSync(p)), [realpathSync(stack)], "explicit 只认显式根");
+  const defaults = gate.dshRootCandidates({ repo, env: { ...baseEnv, DSH_GATE_DSH_ROOT: "" } });
+  assert.ok(defaults.length > 1, "缺省必须保留旧的全枚举行为（否则历史证据不成立）");
+  assert.ok(!defaults.every((p: string) => p === stack), "缺省不得退化成「只认显式根」");
+  // discoverDshRoots 在 explicit 下也不得追加 npm root -g 等本机状态
+  const discovered = gate.discoverDshRoots(repo, [], {
+    env: { ...baseEnv, DSH_GATE_DISCOVERY: "explicit", DSH_GATE_DSH_ROOT: stack }, repo,
+  });
+  assert.ok(discovered.every((p: string) => realpathSync(p) === realpathSync(stack)), "显式模式下不得混入本机安装");
+});
+
+test("g-647 ⑧：宿主矩阵与跨树复验的 TMPDIR 前置口径一致（都只要求仓库 tmp/ 内）", () => {
+  const matrix = readFileSync(join(repoRoot, "scripts", "host-matrix.mjs"), "utf8");
+  const verify = readFileSync(join(repoRoot, "scripts", "host-verify.mjs"), "utf8");
+  for (const [name, src] of [["host-matrix.mjs", matrix], ["host-verify.mjs", verify]]) {
+    assert.match(src, /requireInsideRepoTmp/, `${name} 必须用「在仓库 tmp/ 内」这一前置`);
+    // 祖先链检查只属于「非工作区」用例组，不得进这两个入口（F3：否则 §8 命令永远跑不到测试）
+    assert.ok(!/repoTmpAncestorBoard/.test(src), `${name} 不得做祖先链检查（会让真实宿主复验无法运行）`);
+  }
 });
 
 test("g-647 ④：环境文档与分层文档登记矩阵入口，focused/hostProfiles 只作观测模板", () => {

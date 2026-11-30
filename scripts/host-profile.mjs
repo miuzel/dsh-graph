@@ -14,12 +14,13 @@
  *   node scripts/host-profile.mjs report [profile]     # 一行 JSON 报告（evidence 用）
  *   node scripts/host-profile.mjs install <profile>    # 在 tmp/host-profiles/<profile>/ 私有安装
  *   node scripts/host-profile.mjs install --all        # 三个 profile 全装（串行）
+ *   node scripts/host-profile.mjs build-deps [--check] # 构建链依赖（esbuild/react/react-dom/yaml）装到 tmp/build-deps
  *
  * 判定口径**不复制**：全部来自 `core/tests/_host-profiles.ts`（与真实宿主套件同一份实现）。
  * 本脚本只负责 CLI 与安装动作；它从不改产品代码、不碰共享 `node_modules`、不跑 pnpm。
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -28,7 +29,7 @@ const helperUrl = pathToFileURL(join(repoRoot, "core", "tests", "_host-profiles.
 const P = await import(helperUrl);
 
 const USAGE =
-  "用法：node scripts/host-profile.mjs <list|preflight|report|install> [profile|--all]\n"
+  "用法：node scripts/host-profile.mjs <list|preflight|report|install|build-deps> [profile|--all]\n"
   + `  已知 profile：${P.HOST_PROFILES.join(" / ")}（参考栈 = ${P.REFERENCE_HOST_PROFILE}）`;
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -63,6 +64,51 @@ function install(profile) {
     throw new Error(`安装后预检仍未通过（${profile}）：\n  - ${report.problems.join("\n  - ")}`);
   }
   return report;
+}
+
+/**
+ * **构建链依赖**（g-647 返工，评审 F1）：构建链测试（`g348`/`g353`/`g359` 等）会在沙箱里跑真实的
+ * `bash scripts/build.sh`，它依赖 `esbuild`/`react`/`react-dom`/`yaml`（`scripts/build-standalone.mjs` 直接
+ * `require('esbuild')`）。这些是**根 package.json 的 devDependency**；attempt 工作树的 `node_modules`
+ * 是指向主树的软链，主树没装它们时这 6 例会以 `Cannot find module 'esbuild'` 判红 —— 那是**环境缺口**，
+ * 不是产品缺陷，但会让「照文档跑全集」的人得到与文档不符的假红。
+ *
+ * 本命令把它们私有安装到仓库 `tmp/build-deps/`（缓存也在 `tmp/npm-cache`），并提示用 `NODE_PATH` 指过去：
+ *   `NODE_PATH="$PWD/tmp/build-deps/node_modules" node scripts/run-tests.mjs`
+ * **从不**写共享 `node_modules`、不跑 pnpm、不碰主树。
+ */
+const BUILD_DEPS = ["esbuild@0.27.0", "react@19.2.0", "react-dom@19.2.0", "yaml@^2.9.0"];
+
+function buildDepsDir() {
+  return join(repoRoot, "tmp", "build-deps");
+}
+
+function buildDepsStatus() {
+  const dir = buildDepsDir();
+  const missing = ["esbuild", "react", "react-dom", "yaml"].filter((name) => !existsSync(join(dir, "node_modules", name)));
+  return { dir, missing };
+}
+
+function installBuildDeps() {
+  const { dir, missing } = buildDepsStatus();
+  if (missing.length === 0) {
+    process.stdout.write(`[host-profile] build-deps 已就绪：${join(dir, "node_modules")}\n`);
+    return;
+  }
+  mkdirSync(dir, { recursive: true });
+  process.stderr.write(`[host-profile] install build-deps（缺 ${missing.join(", ")}）→ ${dir}\n`);
+  execFileSync(
+    "npm",
+    ["install", "--no-save", "--no-audit", "--no-fund", "--force", "--ignore-scripts", "--silent",
+      "--prefix", dir, ...BUILD_DEPS],
+    { stdio: "inherit", env: npmEnv() },
+  );
+  const after = buildDepsStatus();
+  if (after.missing.length > 0) throw new Error(`build-deps 安装后仍缺：${after.missing.join(", ")}`);
+  process.stdout.write(
+    `[host-profile] build-deps 就绪：${join(dir, "node_modules")}\n`
+    + `  用法：NODE_PATH="${join(dir, "node_modules")}" node scripts/run-tests.mjs\n`,
+  );
 }
 
 function statusOf(profile) {
@@ -112,6 +158,19 @@ try {
       process.exit(1);
     }
     process.stdout.write("preflight=PASS\n");
+    process.exit(0);
+  }
+  if (cmd === "build-deps") {
+    if (rest[0] === "--check") {
+      const st = buildDepsStatus();
+      process.stdout.write(
+        st.missing.length === 0
+          ? `[host-profile] build-deps 就绪：${join(st.dir, "node_modules")}\n`
+          : `[host-profile] build-deps 缺失：${st.missing.join(", ")}（修复：node scripts/host-profile.mjs build-deps）\n`,
+      );
+      process.exit(st.missing.length === 0 ? 0 : 1);
+    }
+    installBuildDeps();
     process.exit(0);
   }
   if (cmd === "install") {

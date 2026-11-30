@@ -12,7 +12,7 @@ import http from "node:http";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import assert from "node:assert/strict";
-import { tmpdir } from "node:os";
+
 import { join } from "node:path";
 import { init, createGoal, setCriteria, goalDetail, CRITERIA_VERIFIED_MARK } from "../ops.ts";
 import { apply, startSubagentCompat } from "../../dist/index.js";

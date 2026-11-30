@@ -61,10 +61,9 @@ function parseArgs(argv) {
 function tmpdirPrecondition() {
   const result = P.requireInsideRepoTmp(resolve(process.env.TMPDIR ?? osTmpdir()), "TMPDIR");
   if (!result.ok) return { ok: false, reason: result.reason };
-  const board = P.repoTmpAncestorBoard();
-  if (board) {
-    return { ok: false, reason: `仓库 tmp/ 的祖先链上有 .dsh-graph（${join(board, ".dsh-graph")}）——「非工作区」用例组要求祖先链无看板` };
-  }
+  // 注意：**不**检查「祖先链无 .dsh-graph」—— 那只是「非工作区」用例组的需求，
+  // 与真实宿主专题（本入口复验的对象）无关；在本入口检查会让 §8 命令永远跑不到测试。
+  // 矩阵侧 `preflightTmpdir()` 与本处口径一致：只要求「在仓库 tmp/ 内」。
   return { ok: true, dir: result.dir };
 }
 

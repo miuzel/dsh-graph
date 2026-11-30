@@ -131,6 +131,11 @@ node scripts/run-tests.mjs
 **口径**：三宿主矩阵绿 ⇒「真实宿主专题在三 profile 绿」，**不等于**「三宿主全集绿」；
 单参考栈 full 绿 ⇒「参考栈全集绿」，**不等于**「声明区间所有版本全集绿」。两者不得互相冒充。
 
+> **本机差异提示**：全集/单跑的结果**可能因本机全局宿主已装未登记插件而不同**。
+> 平台/组合声明探针缺省会枚举本机所有 DSH 安装（含全局与 `~/.dsh/profiles`），本机若装过未在
+> `DSH_TOOL_PLUGIN_REGISTRY` 登记的插件，会出现「组合声明了未登记的工具插件」类判红 —— 与候选无关。
+> 复现时请设 `DSH_GATE_DISCOVERY=explicit` + `DSH_GATE_DSH_ROOT=<profile 栈>`（§4、§7 的命令已包含）。
+
 ### 7.1 全部产物都在仓库 `tmp/` 内（判据 2 的前置，已改为硬前置）
 
 `TMPDIR`、`DSH_HOME`、npm 缓存、profile 安装目录、测试 workspace **一律**在仓库根 `tmp/` 下：
@@ -141,11 +146,33 @@ node scripts/run-tests.mjs
 ### 7.2 判据 5 的红线裁定（如实：参考栈全集**未**全绿）
 
 **结论**：在「全部临时产物都在仓库 `tmp/` 内」这一前提下，参考栈无参全集**无法**全绿。
-实测（`TMPDIR=$PWD/tmp/run`、`DSH_HOME=$PWD/tmp/hm/dsh-home`、栈与缓存全部在仓库 `tmp/` 下）：
-`tests 3356 / pass 3350 / fail 6 / exit 1`。剩余 6 例与环境强相关、与产品判定无关，
-本目标**如实裁定为环境红线**，不以专题绿冒充、不把 `/tmp` 当达成手段。
 
-**证据链（可复现，全部在仓库 `tmp/` 内）**
+**⚠ 运行前提（照抄文档前必读）**：全集必须**先补齐构建链依赖**，否则构建链测试
+（`g348`×1 / `g353`×4 / `g359`×1，共 **6 例**）会以 `Cannot find module 'esbuild'` 判红 —— 那是**环境缺口**，
+不是产品缺陷，也不是本红线的一部分：
+
+```bash
+node scripts/host-profile.mjs build-deps          # 装到仓库 tmp/build-deps（缓存 tmp/npm-cache）
+NODE_PATH="$PWD/tmp/build-deps/node_modules" node scripts/run-tests.mjs    # 全集必须带 NODE_PATH
+```
+
+（`scripts/build-standalone.mjs` 顶层 `require('esbuild')`；`esbuild`/`react`/`react-dom`/`yaml` 是根
+`package.json` 的 **devDependency**。attempt 工作树的 `node_modules` 指向主树的软链，主树通常没装它们。）
+
+**两组真实计数（同一命令、同一 `TMPDIR=$PWD/tmp/run`、`DSH_HOME=$PWD/tmp/hm/dsh-home`，栈与缓存全在 `tmp/`）**
+
+| 环境 | 全集（无参 `node scripts/run-tests.mjs`） | 排除 4 个红线文件后 |
+| --- | --- | --- |
+| **(i) 未补 esbuild** | `tests 3356 / pass 3344 / fail 12` = 6 例 esbuild 缺口 + 6 例红线 | `tests 3284 / pass 3278 / fail 6` = 6 例 esbuild 缺口 |
+| **(ii) 已补 esbuild**（`NODE_PATH=tmp/build-deps/node_modules`） | `tests 3359 / pass 3353 / fail 6` = **恰为 6 例红线** | `tests 3287 / pass 3287 / fail 0 / exit 0` |
+
+> 读法：(i) 与 (ii) 的 `fail` 差值恰为 **6**，就是那 6 例 esbuild 缺口 —— 补上依赖即转绿，与红线无关。
+> (ii) 那一轮全集**恰好只有那 6 例红线**（3359−3353=6），不含任何抖动。
+> 另有一次收口跑出现过 `g-374 F2：同一秒内多次归档` 的**时序抖动**（单跑 17/17 通过两次、本候选未改动该文件
+> 与相关实现），不计入红线 —— 它**不稳定复现**，正说明与本改动无关。
+> 红线因此**恒为 6 例**，与构建依赖是否补齐无关；测试总数随守卫增加而变化（3356 → 3359）。
+
+**证据链（可复现）**
 
 1. 同一集合、不同 `TMPDIR` 位置（基线代码 2526ba1，**本候选未改动这 4 个文件**）：
 
@@ -189,7 +216,7 @@ node scripts/run-tests.mjs
 **同批次的其余用例仍然全部绿**：`g637` ②③⑤ 等使用真实看板的用例已经改到「仓库 `tmp/` 内 + 不要求祖先干净」
 的沙箱（`makeRepoTmpSandbox`），只有真正需要「非工作区」语义的少数用例才用 `makeCleanSandbox`。
 
-**替代验证方式（这 6 例在正确前置下仍然有证据）**：
+**对照实验（不满足本目标前置，仅用于证明断言有效性，不计入判据 5）**：
 
 ```bash
 # 在仓库外的一个空目录里跑这 4 个文件（不改仓库、不改产品代码；仅为这组用例提供「祖先链干净」环境）
@@ -200,8 +227,8 @@ TMPDIR="$OUT" DSH_HOME="$OUT/dsh-home" \
     <repo>/core/tests/g317-submit.test.ts <repo>/core/tests/g637-stdio-mcp-autostart.test.ts
 ```
 
-该命令的结论**不**计入本目标的判据 5（它不是「全部产物在仓库 tmp/ 内」的运行），只用于证明这 6 例的
-断言本身仍然有效、且失败原因确为上述环境前提。
+该命令在**仓库外**跑，因此**不满足本目标的判据 2 前置、不计入判据 5**。它唯一的用途是：证明这 6 例的
+断言本身仍然有效，失败确由「祖先链有看板 / 在 git 工作树内」这一环境前提造成，而不是断言写坏了。
 
 **因此本目标的判据 5 状态 = 未达成（环境红线）**，需主管裁决：接受红线，或另立目标让这几例不再依赖
 「仓库外/祖先干净」这一环境前提（例如产品侧提供显式的「忽略祖先看板」判据）。

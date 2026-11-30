@@ -16,7 +16,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { makeCleanSandbox, makeRepoTmpSandbox } from "./_clean-sandbox.ts";
 import { join } from "node:path";
 import { parseArgs } from "../cli/args.ts";

@@ -115,9 +115,13 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
 - 默认集合之外的真实宿主文件（`g507`/`g610`/`g612-pause`/`g618`/`g628-cold`）在 manifest 的
   `focused.hostProfiles.extraSuites` 里逐条写明归类理由（认证面缺口 / 真实等待慢），
   用 `--suite` 显式加入，**不**隐式塞进默认集合。
-- **TMPDIR 双前置**：矩阵默认要求 `TMPDIR` 在仓库外（「非工作区」用例组的语义前提），
-  `--tmpdir inside` 可显式切换；参考栈 full 同样要求仓库外 TMPDIR。详见
-  [真实宿主测试环境 §7.1](host-test-environment.md)。
+- **全部产物在仓库 `tmp/` 内**：矩阵与跨树复验入口都在运行前自检 `TMPDIR`（及 `DSH_HOME`）必须解析到
+  仓库 `tmp/` 下，不满足即 fail-closed 并给出可照抄的修复值；**没有**「指到仓库外」这种模式。
+  详见 [真实宿主测试环境 §7.1](host-test-environment.md)。
+- **构建链依赖**：`g348`/`g353`/`g359` 等会跑真实 `bash scripts/build.sh`，需要 `esbuild`/`react`/
+  `react-dom`/`yaml`。worktree 的 `node_modules` 是主树软链、主树没装这些 devDependency 时，这 6 例会以
+  `Cannot find module 'esbuild'` 判红（环境缺口，非产品缺陷）。补齐：
+  见 [真实宿主测试环境 §7.3](host-test-environment.md)。
 - 真实宿主套件仍按依赖归入 `integration`（见 §2 表）；「哪个宿主」由 profile 决定，不改变分层归属。
 
 ```bash

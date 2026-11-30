@@ -74,19 +74,7 @@ function makeSandbox(prefix: string): { dir: string; cleanup: () => void } {
  * 「向上直到文件系统根都没有 .dsh-graph」。用后即删。
  */
 function makeOutsideSandbox(prefix: string): { dir: string; cleanup: () => void } {
-  // g-647：隔离产物必须留在仓库 tmp/ 内（判据 2）；「祖先链干净」由 makeCleanSandbox 创建后显式自证
-  // （tmp/ 及其祖先都没有 .dsh-graph），不再靠「把临时目录放到仓库外」这种与规范冲突的手段。
   return makeCleanSandbox(`OUTSIDE-${prefix}`);
-  return {
-    dir,
-    cleanup: () => {
-      try {
-        rmSync(dir, { recursive: true, force: true });
-      } catch {
-        /* 清理失败不掩盖测试结论 */
-      }
-    },
-  };
 }
 
 /** 建一个**已初始化**的看板骨架（复用 core 的 init，不手写骨架）。 */
