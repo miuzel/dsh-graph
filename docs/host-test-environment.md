@@ -47,7 +47,24 @@ node scripts/host-profile.mjs report <profile>    # 一行 JSON（profile / dsh 
 - `--ignore-scripts` 保证只解包、不执行任何宿主构建脚本；
 - npm 缓存/日志固定在 `tmp/npm-cache`、`tmp/npm-logs`（不污染全局 npm cache）。
 
-## 4. 预检判红条件（fail-closed）
+## 4. 固定组合根（平台/组合声明探针的可复现性）
+
+`scripts/win-smoke-test.mjs`（平台门禁 T1–T5 与 `--static-only`）会枚举本机所有 DSH 安装，并把它们的
+`cordis.patch.yml` 组成「组合声明」。在固定栈语义下这必须可复现 —— 否则探针判定的是「本机当前装了什么」。
+
+为此新增**显式发现模式**（缺省行为逐字不变）：
+
+```bash
+DSH_GATE_DISCOVERY=explicit \
+DSH_GATE_DSH_ROOT="$PWD/tmp/host-profiles/<profile>/node_modules/@deepseek-ai" \
+node scripts/win-smoke-test.mjs --static-only .
+```
+
+- `explicit` 时只认 `DSH_GATE_DSH_ROOT`（及 `--dsh-root`）给出的根，不再追加本机全局安装 / `~/.dsh/profiles`；
+- 平台门禁测试（`g362`/`g428`）据此只判定**你指定的那份栈**，组合来源与结论因此可复现；
+- 未设置时保持旧行为（全枚举），既有用例与历史证据不受影响。
+
+## 5. 预检判红条件（fail-closed）
 
 `preflightHostProfile()`（`core/tests/_host-profiles.ts`）在**运行测试之前**核对，任何一项不符即判红：
 
@@ -61,7 +78,7 @@ node scripts/host-profile.mjs report <profile>    # 一行 JSON（profile / dsh 
 报告固定包含：**profile 名、实际 `dsh`/关键包版本、Node 版本、栈目录、来源（显式/固定默认栈）**。
 `node scripts/host-profile.mjs report <profile>` 输出一行机读 JSON，可直接进证据。
 
-## 5. 矩阵：三 profile × 真实宿主专题（不跑三份 full）
+## 6. 矩阵：三 profile × 真实宿主专题（不跑三份 full）
 
 ```bash
 node scripts/host-matrix.mjs                     # 三个 profile 跑观测模板专题
@@ -82,7 +99,7 @@ node scripts/host-matrix.mjs --dry-run           # 只打印计划与预检结�
 用作矩阵默认集合，并作为「真实宿主目录/会话维护」的目标文件（不是把全部真实宿主套件都塞进矩阵）。
 矩阵也接受显式 `--suite`，不受该模板限制。
 
-## 6. 单参考栈 full（与矩阵正交）
+## 7. 单参考栈 full（与矩阵正交）
 
 文档指定的**参考栈**是 `0.2.2-rc.5`。候选收口只在它上面跑一次无参全集：
 
@@ -90,35 +107,50 @@ node scripts/host-matrix.mjs --dry-run           # 只打印计划与预检结�
 export DSH_GRAPH_HOST_PROFILE=0.2.2-rc.5
 export DSH_GRAPH_HOST_STACK_DIR="$PWD/tmp/host-profiles/0.2.2-rc.5/node_modules/@deepseek-ai"
 export DSH_HOME="$PWD/tmp/hm/dsh-home" TMPDIR="$PWD/tmp/hm/tmpdir"
+# 平台/组合声明探针只判定这份固定栈（否则会枚举本机全局安装，结论不可复现）
+export DSH_GATE_DISCOVERY=explicit
+export DSH_GATE_DSH_ROOT="$DSH_GRAPH_HOST_STACK_DIR"
 node scripts/run-tests.mjs
 ```
 
 **口径**：三宿主矩阵绿 ⇒「真实宿主专题在三 profile 绿」，**不等于**「三宿主全集绿」；
 单参考栈 full 绿 ⇒「参考栈全集绿」，**不等于**「声明区间所有版本全集绿」。两者不得互相冒充。
 
-## 7. g-645 候选的复验命令
+## 8. g-645 候选的复验命令
 
 g-645 的集成候选在 `g-645-att-01` 工作树的 `39bb8b8`（插件功能代码）。复验要**先在候选树构建**，再用
 本目标的 profile 环境跑真实宿主专题：
 
 ```bash
-# ① 候选树构建（worktree 内；node_modules 若是主树软链，禁止任何 pnpm）
-git -C .worktrees/g-645-att-01 checkout 39bb8b8
-cd .worktrees/g-645-att-01 && bash scripts/build.sh && node --check dist/lib/client.js
+# ① 候选树构建（worktree 内；node_modules 若是主树软链，禁止任何 pnpm —— 见 AGENTS.md §1）
+cd .worktrees/g-645-att-01
+git checkout 39bb8b8
+bash scripts/build.sh && node --check dist/lib/client.js
 
-# ② 三 profile 真实宿主专题（在各 profile 的私有栈上；栈来自本仓库 tmp/host-profiles/）
+# ② integration：三 profile 真实宿主专题（栈来自本仓库 tmp/host-profiles/）
+#    注意：候选树里的脚本是 39bb8b8 的版本；矩阵脚本需从本目标候选树调用，或用第 ① 步的构建产物跑显式文件集
+cd /path/to/g-647-candidate          # 本目标候选树（含 scripts/host-matrix.mjs）
 node scripts/host-matrix.mjs --suite g474-child-reuse.test.ts \
   --suite g505-keepalive.test.ts --suite g506-care.test.ts --suite g506-care-bootstrap.test.ts
 
-# ③ 单参考栈 full（候选树内构建后运行）
-DSH_GRAPH_HOST_PROFILE=0.2.2-rc.5 node scripts/test-tier.mjs full
+# ③ full：单参考栈（在**候选树**里跑，保证测的是候选的 dist/）
+cd .worktrees/g-645-att-01
+export DSH_GRAPH_HOST_PROFILE=0.2.2-rc.5
+export DSH_GRAPH_HOST_STACK_DIR="<repo>/tmp/host-profiles/0.2.2-rc.5/node_modules/@deepseek-ai"
+export DSH_HOME="<repo>/tmp/hm/dsh-home" TMPDIR="<repo>/tmp/hm/tmpdir"
+export DSH_GATE_DISCOVERY=explicit DSH_GATE_DSH_ROOT="$DSH_GRAPH_HOST_STACK_DIR"
+NODE_PATH="<repo>/tmp/g647-deps/node_modules" node scripts/run-tests.mjs
 ```
+
+`NODE_PATH` 是可选的「只供构建链测试」的私有依赖目录（`esbuild`/`react`/`react-dom`/`yaml`）：
+worktree 的 `node_modules` 是主树软链、主树没有这些 devDependency 时，构建链测试（`g348`/`g353` 等）
+需要它才能跑起真实构建；包只装在仓库 `tmp/g647-deps/`，不写主树。
 
 环境要求：三个 profile 已按第 3 节安装并 `preflight` 通过；`DSH_HOME`/`TMPDIR` 均在仓库 `tmp/` 内；
 Node 版本随 profile 记录在预检报告的 `node` 字段中（不同 profile 的宿主对 Node 可能有各自要求，
 预检只报告实际值，不替你换 Node）。
 
-## 8. 已知能力缺口（如实记录，不是 skip）
+## 9. 已知能力缺口（如实记录，不是 skip）
 
 `0.2.3-alpha.2` / `0.2.3-alpha.3` 把浏览器 owner 认证拆到独立插件 `dsh-host-authentication-token`：
 该插件在 `apply()` 内自建 `BrowserAuth`，**不导出实例**，公开面只剩注册表上的「验证器」
@@ -132,7 +164,7 @@ Node 版本随 profile 记录在预检报告的 `node` 字段中（不同 profil
 
 凭 `connection.admit()` 的 401/403/503 负向用例不受影响（不需要 mint 面），在三 profile 上都可运行。
 
-### 8.1 三 profile 实测结果（本目标 commit 上的真实运行）
+### 9.1 三 profile 实测结果（本目标 commit 上的真实运行）
 
 | 套件集合 | `0.2.2-rc.5` | `0.2.3-alpha.2` | `0.2.3-alpha.3` |
 | --- | --- | --- | --- |
