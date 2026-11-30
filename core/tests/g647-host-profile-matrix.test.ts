@@ -224,6 +224,45 @@ test("g-647 ③：预检对缺包/混栈/版本不符/缺工具执行能力都�
   assert.equal(registryReport.toolExecutor, "dsh-tool-registry-native");
 });
 
+test("g-647 ⑤：矩阵默认集合真的包含 g474 真实宿主用例，且额外文件有归类理由", () => {
+  const manifest = JSON.parse(readFileSync(join(repoRoot, "core", "tests", "tier-manifest.json"), "utf8"));
+  const topic = manifest.focused?.topics?.hostProfiles;
+  assert.ok(topic, "manifest 必须有 focused.hostProfiles");
+  // 判据 4 的三个专题文件一个都不能少（评审实测：缺 g474 时「93 例」里根本没有真实宿主 child 工作目录用例）
+  for (const file of ["g474-child-reuse.test.ts", "g505-keepalive.test.ts", "g506-care.test.ts", "g506-care-bootstrap.test.ts"]) {
+    assert.ok(topic.files.includes(file), `矩阵默认集合必须包含 ${file}`);
+  }
+  // g474 的真实宿主用例名必须在文件里（防「登记了文件但没有真实宿主用例」的替换）
+  const g474 = readFileSync(join(repoRoot, "core", "tests", "g474-child-reuse.test.ts"), "utf8");
+  for (const scenario of ["same", "different", "unknown"]) {
+    assert.match(g474, new RegExp("g-474 真实宿主 child 工作目录基线：\\$\\{scenario\\}"), `g474 必须有用例 ${scenario}`);
+  }
+  // 不进默认集合的真实宿主文件不许「消失」——必须在 extraSuites 里有归类理由
+  const extra = topic.extraSuites?.files ?? {};
+  for (const file of [
+    "g507-http-auth-real-host.test.ts",
+    "g610-single-active-real-host.test.ts",
+    "g612-pause-budget-realhost.test.ts",
+    "g618-care-wake-compact.test.ts",
+    "g628-real-cold-child.test.ts",
+  ]) {
+    assert.ok(typeof extra[file] === "string" && extra[file].length > 10, `${file} 必须在 extraSuites 里写明理由`);
+  }
+  // 默认集合与额外集合不得重叠（否则归类口径自相矛盾）
+  for (const file of Object.keys(extra)) assert.ok(!topic.files.includes(file), `${file} 不得同时在默认集合里`);
+});
+
+test("g-647 ⑥：TMPDIR 双前置在矩阵与跨树复验入口都可自检", () => {
+  const matrix = readFileSync(join(repoRoot, "scripts", "host-matrix.mjs"), "utf8");
+  assert.match(matrix, /function preflightTmpdir\(/, "矩阵必须有 TMPDIR 前置自检");
+  assert.match(matrix, /TMPDIR-PRECONDITION-FAIL/, "不满足前置时必须 fail-closed 并说明原因");
+  assert.match(matrix, /--tmpdir/, "必须提供显式的反向前置开关");
+  const verify = readFileSync(join(repoRoot, "scripts", "host-verify.mjs"), "utf8");
+  assert.match(verify, /function tmpdirPrecondition\(/, "跨树复验入口同样要有 TMPDIR 前置自检");
+  assert.match(verify, /--cwd/, "跨树复验必须能指向目标树");
+  assert.match(verify, /目标树未构建/, "目标树未构建时必须拒绝运行（不能测别人的 dist）");
+});
+
 test("g-647 ④：环境文档与分层文档登记矩阵入口，focused/hostProfiles 只作观测模板", () => {
   const envDoc = readFileSync(join(repoRoot, "docs", "host-test-environment.md"), "utf8");
   for (const needle of [
