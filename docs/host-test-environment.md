@@ -122,89 +122,117 @@ node scripts/host-matrix.mjs --dry-run           # 只打印计划与预检结�
 export DSH_GRAPH_HOST_PROFILE=0.2.2-rc.5
 export DSH_GRAPH_HOST_STACK_DIR="$PWD/tmp/host-profiles/0.2.2-rc.5/node_modules/@deepseek-ai"
 export DSH_HOME="$PWD/tmp/hm/dsh-home"
-# ① TMPDIR 必须在**仓库之外**（见 §7.1；这是「非工作区」用例组的前置条件）
-export TMPDIR=/tmp/g647-tmp
-# ② 平台/组合声明探针只判定这份固定栈（否则会枚举本机全局安装，结论不可复现）
-export DSH_GATE_DISCOVERY=explicit
+export TMPDIR="$PWD/tmp/run"            # 必须在仓库 tmp/ 内（判据 2）
+export DSH_GATE_DISCOVERY=explicit      # 平台/组合声明探针只判定这份固定栈
 export DSH_GATE_DSH_ROOT="$DSH_GRAPH_HOST_STACK_DIR"
 node scripts/run-tests.mjs
 ```
 
-实测（本目标返工候选）：`tests 3354 / pass 3354 / fail 0 / cancelled 0 / skipped 0 / todo 0 / exit 0`。
-
 **口径**：三宿主矩阵绿 ⇒「真实宿主专题在三 profile 绿」，**不等于**「三宿主全集绿」；
 单参考栈 full 绿 ⇒「参考栈全集绿」，**不等于**「声明区间所有版本全集绿」。两者不得互相冒充。
 
-### 7.1 TMPDIR 双前置（判据 4 × 判据 5 的冲突，已按 (a) 实现）
+### 7.1 全部产物都在仓库 `tmp/` 内（判据 2 的前置，已改为硬前置）
 
-仓库里有两组用例对 `TMPDIR` 的要求**相反**，把它写成一个全局默认值必然让其中一组无缘无故变红：
+`TMPDIR`、`DSH_HOME`、npm 缓存、profile 安装目录、测试 workspace **一律**在仓库根 `tmp/` 下：
+`scripts/host-matrix.mjs` / `scripts/host-verify.mjs` 在跑测试前自检 `TMPDIR`（与 `DSH_HOME`）必须解析到
+`tmp/` 内，否则 `TMPDIR-PRECONDITION-FAIL` 并给出可照抄的修复值；不再有「把 TMPDIR 指到仓库外」这种例外
+（上一版为绕开「非工作区」用例曾这么做，与项目规范及判据 2 冲突，已删除）。
 
-| 用例组 | 对 TMPDIR 的要求 | 原因 |
-| --- | --- | --- |
-| 「非工作区 / 非 git 目录」组（`g314`/`g316`/`g317`/`g637`） | **必须在仓库之外** | 它们要求在沙箱祖先链上找不到 `.dsh-graph`；本仓库工作树里就有，TMPDIR 落在树内时向上查找必然命中（`collectGitChanges` 会返回本树状态、`locateGraphRoot` 会命中本树看板） |
-| 交付物落盘纪律 | 倾向仓库 `tmp/` 内 | 隔离产物不出仓库 |
+### 7.2 判据 5 的红线裁定（如实：参考栈全集**未**全绿）
 
-实测对照（同一集合、同一次修改）：`TMPDIR` 指仓库外 ⇒ **72/72 绿**；`TMPDIR` 指仓库内 ⇒ **66/72**（同样的 6 例）。
-即这 6 例与产品行为无关，纯粹是前置条件不同。
+**结论**：在「全部临时产物都在仓库 `tmp/` 内」这一前提下，参考栈无参全集**无法**全绿。
+实测（`TMPDIR=$PWD/tmp/run`、`DSH_HOME=$PWD/tmp/hm/dsh-home`、栈与缓存全部在仓库 `tmp/` 下）：
+`tests 3356 / pass 3350 / fail 6 / exit 1`。剩余 6 例与环境强相关、与产品判定无关，
+本目标**如实裁定为环境红线**，不以专题绿冒充、不把 `/tmp` 当达成手段。
 
-**实现**：两个入口都在运行前**显式自检**这一前置，而不是把某一方的要求写死：
+**证据链（可复现，全部在仓库 `tmp/` 内）**
 
-- `scripts/host-matrix.mjs`：默认要求 `TMPDIR` 解析到仓库**之外**，不满足就 `TMPDIR-PRECONDITION-FAIL` 并说明原因
-  （不静默换目录、不靠用例自己猜）；给需要相反前置的调用方保留 `--tmpdir inside`，此时那组用例如实失败并可见。
-- 参考栈 full（§7）：同样把 `TMPDIR` 指向仓库外，并在文档里写明它为什么必须是仓库外。
+1. 同一集合、不同 `TMPDIR` 位置（基线代码 2526ba1，**本候选未改动这 4 个文件**）：
 
-于是「矩阵专题绿」与「参考栈全集绿」可以**同时成立**：前者不依赖 TMPDIR 位置（真实宿主用例不用系统临时目录语义），
-后者在正确前置下 3354/3354。两者仍是**不同的证据**，不能用前者冒充后者。
+   | `TMPDIR` | 结果 |
+   | --- | --- |
+   | 仓库 `tmp/` 下 | `tests 72 / pass 66 / fail 6` |
+   | 仓库外 | `tests 72 / pass 72 / exit 0` |
+
+2. 失败归因（三类并存，同一根因家族）：
+
+   | 用例 | 断言前提 | 在仓库 `tmp/` 下的实际 |
+   | --- | --- | --- |
+   | `g316` 非工作区、`g314` 非工作区、`g317` 判据7 | 沿 cwd 向上**找不到** `.dsh-graph` | `locateGraphRoot` 命中祖先链上的看板 |
+   | `g317` 判据4 非 git 目录 | `git rev-parse --is-inside-work-tree` 为 **false** | 仓库本身是 Git 工作树，`tmp/` 在树内 ⇒ 恒为 true（git 的定义） |
+   | `g637` ④ 未初始化工作区 | 同第 1 行 | 同上 |
+   | `g314` 判据4 `["info"]` 非工作区退出码 | 同第 1 行 | 同上 |
+
+3. 祖先链为何必然有看板：本 attempt 工作树位于主工作树 `.worktrees/` 之下，而**主工作树根有 `.dsh-graph`**，
+   于是任何 `tmp/...` 路径的祖先链上都有看板。实测：`findGraphWorkspace(<worktree>/tmp/x)` 返回
+   `<repo 根>`（主工作树）；把同样文件临时放进主工作树跑，`findGraphWorkspace(<主树>/tmp/x)` 返回的仍是
+   `<主树根>`（主树 `tmp/` 的父目录就是仓库根，根上就有看板）。即**两棵树都没有「祖先链无看板」的 `tmp/`**。
+   ——该实验只在工作区 `tmp/` 内做，实验后主工作树已用 `git checkout` 完全还原（`git status` 仅剩既有的
+   `?? docs/training/`）。
+
+**受影响文件清单与用例名**（共 6 例；5 例需要「祖先无看板」、1 例需要「非 git 目录」）：
+
+| 文件 | 用例 |
+| --- | --- |
+| `g314-dsh-graph-cli.test.ts` | `判据 5（负向）：越界 / 不存在 / 非目录 / 空值…`、`判据 4：退出码分层…` |
+| `g316-claim.test.ts` | `判据6：非工作区 ⇒ 非零退出 + 提示 --root…` |
+| `g317-submit.test.ts` | `判据4：Git 统计口径…`（非 git 目录）、`判据7：非工作区 / 未初始化 / 只读看板…` |
+| `g637-stdio-mcp-autostart.test.ts` | `④ 未初始化工作区照常启动且查询返回 E_NOT_INITIALIZED` |
+
+**同批次的其余用例仍然全部绿**：`g637` ②③⑤ 等使用真实看板的用例已经改到「仓库 `tmp/` 内 + 不要求祖先干净」
+的沙箱（`makeRepoTmpSandbox`），只有真正需要「非工作区」语义的少数用例才用 `makeCleanSandbox`。
+
+**替代验证方式（这 6 例在正确前置下仍然有证据）**：
+
+```bash
+# 在仓库外的一个空目录里跑这 4 个文件（不改仓库、不改产品代码；仅为这组用例提供「祖先链干净」环境）
+OUT=$(mktemp -d) && cd "$OUT"
+TMPDIR="$OUT" DSH_HOME="$OUT/dsh-home" \
+  node <repo>/scripts/run-tests.mjs \
+    <repo>/core/tests/g314-dsh-graph-cli.test.ts <repo>/core/tests/g316-claim.test.ts \
+    <repo>/core/tests/g317-submit.test.ts <repo>/core/tests/g637-stdio-mcp-autostart.test.ts
+```
+
+该命令的结论**不**计入本目标的判据 5（它不是「全部产物在仓库 tmp/ 内」的运行），只用于证明这 6 例的
+断言本身仍然有效、且失败原因确为上述环境前提。
+
+**因此本目标的判据 5 状态 = 未达成（环境红线）**，需主管裁决：接受红线，或另立目标让这几例不再依赖
+「仓库外/祖先干净」这一环境前提（例如产品侧提供显式的「忽略祖先看板」判据）。
 
 ## 8. g-645 候选的复验命令（跨树，可执行）
 
 g-645 的集成候选在 `g-645-att-01` 工作树的 `39bb8b8`。**难点**：那棵树是旧代码，没有
-`core/tests/_host-profiles.ts`，在它里面 `export DSH_GRAPH_HOST_PROFILE=…` 没有任何东西会读 ⇒ 预检不会发生，
-跑出的结果无法归因到某个 profile。
-
-因此用 **`scripts/host-verify.mjs`（本候选树提供）**：预检**永远在本树**做（唯一真源），通过后用
-`--cwd` 把同一份显式栈环境交给目标树自己的 `scripts/run-tests.mjs` 执行，目标树必须已构建自己的 `dist/`。
+`core/tests/_host-profiles.ts`，在它里面 `export DSH_GRAPH_HOST_PROFILE=…` 没有任何东西会读 ⇒ 预检不会发生。
+因此用 **`scripts/host-verify.mjs`（本候选树提供）**：预检**永远在本树**做（唯一真源），通过后用 `--cwd`
+把同一份显式栈环境交给目标树自己的 `scripts/run-tests.mjs` 执行（目标树必须已构建自己的 `dist/`）。
 
 ```bash
-# ① 前置：本树已装好三个 profile
-node scripts/host-profile.mjs preflight 0.2.2-rc.5
-
-# ② 候选树必须用自己的构建（不要替它构建；node_modules 若是主树软链则禁止任何 pnpm）
-cd .worktrees/g-645-att-01 && bash scripts/build.sh && node --check dist/lib/client.js && cd -
-
-# ③ integration：三 profile 跑候选树的真实宿主专题（预检在本树，执行在候选树）
-export TMPDIR=/tmp/g647-tmp && mkdir -p "$TMPDIR"
+node scripts/host-profile.mjs preflight 0.2.2-rc.5        # ① 前置：profile 就绪
+cd .worktrees/g-645-att-01 && bash scripts/build.sh && node --check dist/lib/client.js && cd -   # ② 候选树自建
+export TMPDIR="$PWD/tmp/run"                              # ③ 产物必须在仓库 tmp/ 内（判据 2）
 for p in 0.2.2-rc.5 0.2.3-alpha.2 0.2.3-alpha.3; do
   node scripts/host-verify.mjs --cwd .worktrees/g-645-att-01 --profile "$p" \
     --suite g474-child-reuse.test.ts --suite g505-keepalive.test.ts \
-    --suite g506-care.test.ts --suite g506-care-bootstrap.test.ts \
-    --label "g-645@39bb8b8"
+    --suite g506-care.test.ts --suite g506-care-bootstrap.test.ts --label "g-645@39bb8b8"
 done
-
-# ④ full：单参考栈，在**候选树**里跑（保证测的是候选自己的 dist/）
-cd .worktrees/g-645-att-01
-DSH_GRAPH_HOST_PROFILE=0.2.2-rc.5 \
-DSH_GRAPH_HOST_STACK_DIR="<你的仓库根>/tmp/host-profiles/0.2.2-rc.5/node_modules/@deepseek-ai" \
-DSH_HOME=/tmp/g647-dsh-home TMPDIR=/tmp/g647-tmp \
-DSH_GATE_DISCOVERY=explicit DSH_GATE_DSH_ROOT="$DSH_GRAPH_HOST_STACK_DIR" \
-node scripts/run-tests.mjs
 ```
 
-`host-verify.mjs` 的输出固定包含：`PREFLIGHT-PASS {profile,dsh,node,toolExecutor,source,dir}` →
-`target=<候选树> profile=<p> suites=<n> START` → `target=… PASS|FAIL exit=<code> ms=<n> label=…`。
-目标树未构建时它**拒绝运行**（否则测的是别人的 `dist/`，结论不成立）。
+输出固定含：`PREFLIGHT-PASS {profile,dsh,node,toolExecutor,source,dir}` → `START` → `PASS|FAIL exit=<code> ms=<n>`。
+目标树未构建时**拒绝运行**（否则测的是别人的 `dist/`，结论不成立）。
 
-**已验证可执行**（本候选对 g-645 `39bb8b8` 实跑）：
+**已实际执行（rc.5 profile，对 `g-645@39bb8b8`）**：
 
 ```
 node scripts/host-verify.mjs --cwd .worktrees/g-645-att-01 --profile 0.2.2-rc.5 \
   --suite g474-child-reuse.test.ts --label "g-645@39bb8b8"
-→ PREFLIGHT-PASS {...} / START / ℹ tests 3 / pass 0 / fail 3 / FAIL exit=1 ms=61625
+→ PREFLIGHT-PASS / START / ℹ tests 3 / pass 0 / fail 3 / FAIL exit=1
 ```
 
-失败原因是候选树的 `_g610-real-host.ts` 仍是旧版（没有 g-647 的 `SystemPrompt` 入列 `[Service.init]` 修复），
-alpha.2+ 语义下 `assemble()` 读 `this.admission.stateOf()` 抛错、子代理起不来 ⇒ `等待超时：child running`。
-**这只证明命令可执行、计数真实**；g-645 候选自身是否可交付由主管在 review 关口裁决，本文不做结论。
+**如实记录（该结论已被主管接受）**：`tests=3 / fail=3` 的根因是该候选树**旧版 `core/tests/_g610-real-host.ts`
+没有把 `SystemPrompt` 纳入 `[Service.init]`**（`initServiceInstances([wd, reg, llm, loop, subagents])`），
+在新宿主的装配语义下 `assemble()` 读 `this.admission.stateOf()` 抛错、子代理起不来 ⇒ `等待超时：child running`。
+**这属于候选树自身的限制，不是 `host-verify.mjs` 的缺陷**；命令本身可执行、计数真实。
+g-645 是否可交付由主管在 review 关口裁决，本文不做结论。
 
 ## 9. 已知能力缺口（如实记录，不是 skip）
 
@@ -227,7 +255,7 @@ alpha.2+ 语义下 `assemble()` 读 `this.admission.stateOf()` 抛错、子代�
 **A. 矩阵默认集合**（`focused/hostProfiles` 的 4 个文件 = g474/g505/g506/g506-bootstrap）：
 
 ```bash
-mkdir -p /tmp/g647-tmp && export TMPDIR=/tmp/g647-tmp     # 见 §7 的 TMPDIR 前置
+mkdir -p "$PWD/tmp/run" && export TMPDIR="$PWD/tmp/run"   # 必须在仓库 tmp/ 内（§7.1）
 node scripts/host-matrix.mjs                              # 三个 profile 各跑一次
 ```
 
@@ -242,7 +270,7 @@ node scripts/host-matrix.mjs                              # 三个 profile 各�
 ```bash
 export DSH_GRAPH_HOST_PROFILE=<profile>
 export DSH_GRAPH_HOST_STACK_DIR="$PWD/tmp/host-profiles/<profile>/node_modules/@deepseek-ai"
-export DSH_HOME="$PWD/tmp/hm/dsh-home" TMPDIR=/tmp/g647-tmp
+export DSH_HOME="$PWD/tmp/hm/dsh-home" TMPDIR="$PWD/tmp/run"
 node scripts/run-tests.mjs \
   core/tests/g507-http-auth-real-host.test.ts core/tests/g610-single-active-real-host.test.ts \
   core/tests/g612-pause-budget-realhost.test.ts core/tests/g612-real-host-budget.test.ts \

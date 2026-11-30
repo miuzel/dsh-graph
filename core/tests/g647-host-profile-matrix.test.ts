@@ -252,13 +252,17 @@ test("g-647 ⑤：矩阵默认集合真的包含 g474 真实宿主用例，且�
   for (const file of Object.keys(extra)) assert.ok(!topic.files.includes(file), `${file} 不得同时在默认集合里`);
 });
 
-test("g-647 ⑥：TMPDIR 双前置在矩阵与跨树复验入口都可自检", () => {
+test("g-647 ⑥：全部临时产物的前置是「在仓库 tmp/ 内」，且入口对此 fail-closed", () => {
   const matrix = readFileSync(join(repoRoot, "scripts", "host-matrix.mjs"), "utf8");
   assert.match(matrix, /function preflightTmpdir\(/, "矩阵必须有 TMPDIR 前置自检");
   assert.match(matrix, /TMPDIR-PRECONDITION-FAIL/, "不满足前置时必须 fail-closed 并说明原因");
-  assert.match(matrix, /--tmpdir/, "必须提供显式的反向前置开关");
+  assert.match(matrix, /requireInsideRepoTmp/, "前置口径必须是「在仓库 tmp/ 内」（判据 2）");
+  // 规范冲突的旧手段必须彻底消失：不得再出现指向仓库外的 TMPDIR 建议或 --tmpdir outside
+  assert.ok(!/--tmpdir\s+outside/.test(matrix), "不得保留「TMPDIR 放到仓库外」的开关");
+  assert.ok(!/TMPDIR=\/tmp\/g647/.test(matrix), "不得把系统临时目录写进权威命令");
   const verify = readFileSync(join(repoRoot, "scripts", "host-verify.mjs"), "utf8");
-  assert.match(verify, /function tmpdirPrecondition\(/, "跨树复验入口同样要有 TMPDIR 前置自检");
+  assert.match(verify, /tmpdirPrecondition\(/, "跨树复验入口同样要有 TMPDIR 前置自检");
+  assert.match(verify, /requireInsideRepoTmp/, "跨树复验同样要求「在仓库 tmp/ 内」");
   assert.match(verify, /--cwd/, "跨树复验必须能指向目标树");
   assert.match(verify, /目标树未构建/, "目标树未构建时必须拒绝运行（不能测别人的 dist）");
 });

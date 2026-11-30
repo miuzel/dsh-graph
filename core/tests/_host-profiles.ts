@@ -17,7 +17,7 @@
  * 边界：本文件只做**环境判定**，不装配宿主、不安装依赖、不改产品代码；真实宿主包只在测试里 import，
  * 产品代码始终不 import 任何 `@deepseek-ai/*` 包。
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
 /**
@@ -396,6 +396,46 @@ export async function ownerAuthSurface(connection: any, profile: string): Promis
     + `（公开面仅 authenticate）。该 profile 上无法在不自造签名器的前提下签发真实 owner cookie ⇒ `
     + `这条能力分支需要宿主提供公开 mint 面（或另立已核实接缝），属本目标范围外的决定。`,
   );
+}
+
+/**
+ * 判据 2 的整层入口前置：`dir` 必须解析到仓库 `tmp/` 内（安装、缓存、`DSH_HOME`、测试 workspace 都在此）。
+ * 返回规范化后的目录；不满足时给出**可照抄**的修复值，由调用方 fail-closed。
+ */
+export function requireInsideRepoTmp(dir: string, what = "TMPDIR") {
+  const real = (() => { try { return realpathSync(dir); } catch { return resolve(dir); } })();
+  const root = (() => { try { return realpathSync(repoTmpRootPath()); } catch { return repoTmpRootPath(); } })();
+  if (real === root || real.startsWith(root + sep)) return { ok: true as const, dir: real };
+  return {
+    ok: false as const,
+    reason: `${what}=${real} 不在仓库 tmp/ 内（${root}）。本项目要求临时/中间文件统一放仓库根 tmp/，`
+      + `且本目标判据 2 明确要求「安装、缓存、DSH_HOME 与测试 workspace 均在仓库 tmp/ 内」。`
+      + ` 请设置 ${what}=${join(root, "run")}。`,
+  };
+}
+
+/**
+ * **祖先链前置**：仓库 `tmp/` 自身及其祖先不得有 `.dsh-graph`。
+ *
+ * 为什么必须显式判：`locateGraphRoot` 的「非工作区」语义是「沿 cwd 向上找不到看板」——
+ * 若 `tmp/` 的祖先链上正好有看板（典型：**attempt 工作树位于主工作树 `.worktrees/` 之下**，
+ * 而主工作树根有 `.dsh-graph`），那组用例无论 TMPDIR 指哪都必然失败，且失败与产品无关。
+ * 这里在运行前一次性点名，而不是让 6 个用例各自报超时。
+ */
+export function repoTmpAncestorBoard(): string | null {
+  // 只在本模块无法 import locate 时退化（避免循环依赖）：用 fs 沿祖先找同名目录。
+  let cur = repoTmpRootPath();
+  for (;;) {
+    if (existsSync(join(cur, ".dsh-graph"))) return cur;
+    const parent = resolve(cur, "..");
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+/** 仓库 `tmp/` 的绝对路径（判据 2 的唯一允许落点）。 */
+export function repoTmpRootPath(): string {
+  return resolve(process.cwd(), "tmp");
 }
 
 /** `dir` 是否落在仓库 `tmp/` 内（判据 2：安装/缓存/DSH_HOME/workspace 都不得写到 tmp 外）。 */

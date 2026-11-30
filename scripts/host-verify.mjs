@@ -57,20 +57,15 @@ function parseArgs(argv) {
   return out;
 }
 
-/** TMPDIR 前置（与 `host-matrix.mjs` 同一条本仓库口径）：必须解析到**两棵树之外**。 */
-function tmpdirPrecondition(targetRoot) {
-  const base = resolve(process.env.TMPDIR ?? osTmpdir());
-  const roots = [resolve(repoRoot), resolve(targetRoot)].flatMap((r) => {
-    try { return [resolve(r), realpathSync(r)]; } catch { return [resolve(r)]; }
-  });
-  const real = (() => { try { return realpathSync(base); } catch { return base; } })();
-  for (const root of roots) {
-    if (real === root || real.startsWith(root + sep)) {
-      return { ok: false, reason: `TMPDIR=${real} 落在 ${root} 内；「非工作区」类用例要求祖先链无 .dsh-graph，请指到两棵树之外` };
-    }
+/** TMPDIR 前置（与 `host-matrix.mjs` 同一条口径）：必须解析到仓库 `tmp/` 内（判据 2）。 */
+function tmpdirPrecondition() {
+  const result = P.requireInsideRepoTmp(resolve(process.env.TMPDIR ?? osTmpdir()), "TMPDIR");
+  if (!result.ok) return { ok: false, reason: result.reason };
+  const board = P.repoTmpAncestorBoard();
+  if (board) {
+    return { ok: false, reason: `仓库 tmp/ 的祖先链上有 .dsh-graph（${join(board, ".dsh-graph")}）——「非工作区」用例组要求祖先链无看板` };
   }
-  mkdirSync(base, { recursive: true });
-  return { ok: true, dir: base };
+  return { ok: true, dir: result.dir };
 }
 
 const args = (() => {
@@ -131,7 +126,7 @@ if (report.problems.length > 0) {
 }
 process.stdout.write(`[host-verify] PREFLIGHT-PASS ${P.describeHostProfile(report)}\n`);
 
-const tmpPre = tmpdirPrecondition(targetRoot);
+const tmpPre = tmpdirPrecondition();
 if (!tmpPre.ok) {
   process.stderr.write(`[host-verify] TMPDIR-PRECONDITION-FAIL ${tmpPre.reason}\n`);
   process.exit(1);

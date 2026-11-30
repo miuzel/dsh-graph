@@ -17,7 +17,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { makeCleanSandbox, makeRepoTmpSandbox } from "./_clean-sandbox.ts";
 import { join } from "node:path";
 import { parseArgs } from "../cli/args.ts";
 import { init, createGoal } from "../ops.ts";
@@ -32,6 +32,7 @@ import {
 } from "../service/stdio-mcp.ts";
 
 const repoRoot = join(import.meta.dirname, "../..");
+// g-647：所有隔离沙箱都在仓库 tmp/ 内、祖先链干净（判据 2；不再用系统临时目录）。
 const SRC_BIN = join(repoRoot, "bin", "goal-graph.mjs");
 const DIST_BIN = join(repoRoot, "dist", "bin", "goal-graph.mjs");
 
@@ -157,7 +158,7 @@ function spawnMcp(binPath: string, args: string[], opts: { cwd: string; env?: No
 }
 
 function makeTempBoard(prefix: string): { root: string; projectDir: string; graphRoot: string; stateBase: string; goalId: string; cleanup(): void } {
-  const root = mkdtempSync(join(tmpdir(), `g637-${prefix}-`));
+  const root = makeRepoTmpSandbox(`g637-${prefix}`).dir;
   const projectDir = join(root, "project");
   const graphRoot = join(projectDir, ".dsh-graph");
   const stateBase = join(root, "state");
@@ -387,7 +388,8 @@ test("g-637 ③ Human Gate 3 类与保留参数注入严格 fail-closed", async 
 });
 
 test("g-637 ④ 未初始化工作区照常启动且查询返回 E_NOT_INITIALIZED（零目录副作用）", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "g637-uninit-"));
+  // 该用例要求「未初始化工作区」= 沿 cwd 向上找不到 .dsh-graph ⇒ 需要祖先链干净的沙箱（见 §7.2 红线）。
+  const dir = makeCleanSandbox("g637-uninit").dir;
   const client = spawnMcp(SRC_BIN, ["--no-web"], { cwd: dir });
   try {
     const initResp = await client.request({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
@@ -403,7 +405,7 @@ test("g-637 ④ 未初始化工作区照常启动且查询返回 E_NOT_INITIALIZ
 });
 
 test("g-637 ⑤ 多工作区并发分配不同随机端口 + 同工作区复用 + stdin 关闭优雅回收（零僵尸进程）", async () => {
-  const sharedStateBase = mkdtempSync(join(tmpdir(), "g637-multi-state-"));
+  const sharedStateBase = makeRepoTmpSandbox("g637-multi-state").dir;
   const fxA = makeTempBoard("wsA");
   const fxB = makeTempBoard("wsB");
 
