@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
+import { resolveVerifiedHostStack } from './_host-profiles.ts';
 import { makeRealHost } from './_g610-real-host.ts';
 import { createGoal, setCriteria, setGoalDescription, transition, startAttempt, bindAttemptChild, CRITERIA_VERIFIED_MARK, getCachedBoardPayload, readProjectConfig, readSupervisorSession } from '../ops.ts';
 import { readEvents, appendEvent } from '../events.ts';
@@ -23,8 +24,10 @@ test('g628 independently resumed running child cannot drive care or keepalive', 
   const clearTimer = (id:number) => { timers.delete(id); };
   const advance = async (target:number) => { for(let i=0;i<100;i++){ const due=[...timers.entries()].filter(([,v])=>v.at<=target).sort((a,b)=>a[1].at-b[1].at); if(!due.length) break; const [id,v]=due[0]; timers.delete(id); now=v.at; await v.fn(); } now=target; await new Promise(r=>setImmediate(r)); };
   try {
-    const hostVersion=JSON.parse(readFileSync(join(h.modules.S,'..','..','package.json'),'utf8')).version;
-    assert.equal(hostVersion,'0.2.2-rc.3','real host must be pinned to rc.3');
+    // g-647：不再钉死 rc.3（已不在声明区间）。改为「栈必须与当前 profile 一致」——profile 是唯一真源，
+    // 版本断言由 `_host-profiles.ts` 的预检负责，这里只核实际宿主版本确实等于所选 profile。
+    const hostVersion=JSON.parse(readFileSync(join(h.modules.S,'dsh','package.json'),'utf8')).version;
+    assert.equal(hostVersion, resolveVerifiedHostStack().profile, `real host must match the selected profile (got ${hostVersion})`);
     const gate=h.fake.hold();
     const child=await h.startChild('real-resume');
     await until(()=>h.childLive(child.childId)==='running');

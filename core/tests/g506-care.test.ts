@@ -21,7 +21,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { existsSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+
 
 import {
   CARE_DEFAULTS,
@@ -710,29 +710,19 @@ test("g506 投影/正文：到零只表示巡检到期；唤醒正文有界且�
 
 /** 真实宿主包解析（与既有 g505 套件同口径；不联网安装）。 */
 import { initServiceInstances } from "./_host-stack.ts";
+import { resolveVerifiedHostStack, installToolRuntimeCapability } from "./_host-profiles.ts";
 import { installRc3SubagentOwnership } from "./_rc3-subagents-stub.ts";
 
-async function resolveHostScope(): Promise<string> {
-  const env = process.env.G505_HOST_STACK_DIR || process.env.G507_HOST_STACK_DIR;
-  if (env) return env;
+/** g-647：统一走 profile 解析 + 运行前预检（不再 `G505_||G507_` 各自回落 + `npm root -g` 全局探测）。 */
+function hostScope(): string {
   try {
-    const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
-    for (const scope of [
-      join(globalRoot, "@deepseek-ai", "dsh", "node_modules", "@deepseek-ai"),
-      join(globalRoot, "@deepseek-ai"),
-    ]) {
-      if (existsSync(join(scope, "dsh-llm", "lib", "index.js")) && existsSync(join(scope, "dsh-agent", "lib", "index.js"))) return scope;
-    }
-  } catch { /* npm 不可用 ⇒ 尝试下一来源 */ }
-  const { resolveHostStack } = await import("./_host-stack.ts");
-  const { dir } = resolveHostStack();
-  if (!existsSync(join(dir, "dsh-llm", "lib", "index.js"))) {
-    throw new Error(`g506 测试需要同时包含 dsh-llm/dsh-agent 的宿主栈目录；当前解析到 ${dir}（请设置 G506_HOST_STACK_DIR）`);
+    return resolveVerifiedHostStack().dir;
+  } catch (error: any) {
+    throw new Error(`g506 真实宿主栈不可用（${error?.message ?? error}）`);
   }
-  return dir;
 }
 async function loadHostStack() {
-  const dir = await resolveHostScope();
+  const dir = hostScope();
   const load = (pkg: string, file = "index.js") => import(pathToFileURL(join(dir, pkg, "lib", file)).href);
   const cordis = await load("cordis");
   const llm = await load("dsh-llm");
@@ -746,8 +736,9 @@ async function loadHostStack() {
     Context: cordis.Context, llm, AgentRegistry: agent.AgentRegistry, SessionStore: session.SessionStore,
     SessionProjections: projection.default, SystemPrompt: systemPrompt.SystemPrompt, ToolRuntime: tools.ToolRuntime,
     AgentLoop: loop.AgentLoop,
-    // g-617：0.2.2 起 tool 批次需要已装载的执行器（与宿主组合里的 native-tool-executor 同一实现）。
-    NativeToolExecutor: (await load("dsh-tool-executor-native")).NativeToolExecutor,
+    // g-617：0.2.2 起 tool 批次需要已装载的执行器；g-647：按栈实际形状安装（alpha.2 及更早 = executor-native，
+    // alpha.3 起 = registry-native），不再写死包名。
+    installToolRuntime: (ctx: any) => installToolRuntimeCapability(dir, ctx),
   };
 }
 
@@ -789,20 +780,21 @@ function makeFakeAdapter(LlmAdapter: any) {
 }
 
 async function makeRealHost() {
-  const { Context, llm: llmMod, AgentRegistry, SessionStore, SessionProjections, SystemPrompt, ToolRuntime, AgentLoop, NativeToolExecutor } = await loadHostStack();
+  const { Context, llm: llmMod, AgentRegistry, SessionStore, SessionProjections, SystemPrompt, ToolRuntime, AgentLoop, installToolRuntime } = await loadHostStack();
   const hostCtx = new Context();
   new SessionStore(hostCtx);
   new SessionProjections(hostCtx);
-  new SystemPrompt(hostCtx, {});
+  const systemPrompt = new SystemPrompt(hostCtx, {});
   new ToolRuntime(hostCtx, {});
-  hostCtx.tools.setExecutor(new NativeToolExecutor(hostCtx));
+  await installToolRuntime(hostCtx);
   const reg = new AgentRegistry(hostCtx);
   const llmRuntime = new llmMod.LlmRuntime(hostCtx);
   const adapter = makeFakeAdapter(llmMod.LlmAdapter);
   llmRuntime.registerAdapter(["observed"], adapter);
   new AgentLoop(hostCtx, { agents: [], maxParallelToolCalls: 10 });
   // g-617：驱动直构服务的 `[Service.init]`（cordis 只在 ctx.plugin() 装载时自动调用）。
-  await initServiceInstances([reg, hostCtx.get("agentLoop")]);
+  // g-647：SystemPrompt 必须在 AgentLoop 之前 init（alpha.2/alpha.3 起它才有 init 钩子，负责注册 admission）。
+  await initServiceInstances([systemPrompt, reg, hostCtx.get("agentLoop")]);
   // g-626：补 rc.3 归属面（真实宿主由 dsh-subagent 的 rootOf 提供；轻量夹具未装载它）。
   const subagents = installRc3SubagentOwnership(hostCtx, reg);
   return { hostCtx, llm: llmMod, llmRuntime, reg, adapter, subagents };

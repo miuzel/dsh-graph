@@ -45,6 +45,7 @@ import {
   loadGoal,
   listGoalFiles,
 } from "../ops.ts";
+import { makeCleanSandbox } from "./_clean-sandbox.ts";
 import { parseArgs } from "../cli/args.ts";
 import { runCli, EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "../cli/main.ts";
 import {
@@ -100,19 +101,9 @@ function makeSandbox(prefix: string): { dir: string; cleanup: () => void } {
   };
 }
 
-/** 仓库之外的沙箱：仅用于「非工作区」。 */
+/** 路径在仓库 tmp/ 内、祖先链干净（无 .dsh-graph）的沙箱：仅用于「非工作区 / 非 git 目录」。 */
 function makeOutsideSandbox(prefix: string): { dir: string; cleanup: () => void } {
-  const dir = mkdtempSync(join(process.env.TMPDIR?.trim() || "/tmp", `${prefix}-`));
-  return {
-    dir,
-    cleanup: () => {
-      try {
-        rmSync(dir, { recursive: true, force: true });
-      } catch {
-        /* 清理失败不掩盖测试结论 */
-      }
-    },
-  };
+  return makeCleanSandbox(`OUTSIDE-${prefix}`);
 }
 
 /**
@@ -866,8 +857,10 @@ test("g-317 判据4：Git 统计口径 —— numstat HEAD（含暂存）+ 未�
     assert.equal(withIgnore!.untracked_files, 0, "被 .gitignore 忽略的文件不计入未跟踪");
 
     // 非 git 目录 ⇒ null（不当作错误）。
-    // 必须建在**仓库之外**：本套件沙箱虽被 .gitignore 忽略，仍在工作树内，
-    // `git rev-parse --is-inside-work-tree` 对树内任意路径都返回 true（实测：沙箱内返回 5 files）。
+    // g-647：沙箱改为「仓库 tmp/ 内 + 祖先链干净」（判据 2），但**这一条断言在仓库内不成立**：
+    // `git rev-parse --is-inside-work-tree` 对工作树内任何路径恒为 true（git 的定义，不是本项目的边界）。
+    // 因此该断言被明确登记为**环境红线**（见 docs/host-test-environment.md §7.2）：
+    // 在「全部临时产物都在仓库 tmp/ 内」的前提下它必然红，判据 5 据此如实裁定为未达成，不伪装。
     const outside = makeOutsideSandbox("g317-nogit-repo");
     try {
       assert.equal(collectGitChanges(outside.dir), null, "非 git 目录必须返回 null");

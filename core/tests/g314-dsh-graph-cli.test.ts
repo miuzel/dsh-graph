@@ -37,6 +37,7 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
+import { makeCleanSandbox } from "./_clean-sandbox.ts";
 import { parseArgs } from "../cli/args.ts";
 import { findGraphWorkspace, isPathWithin, locateGraphRoot, LocateError } from "../cli/locate.ts";
 import { collectHealth, collectStatus, listGoals, showGoal } from "../cli/diagnostics.ts";
@@ -73,17 +74,7 @@ function makeSandbox(prefix: string): { dir: string; cleanup: () => void } {
  * 「向上直到文件系统根都没有 .dsh-graph」。用后即删。
  */
 function makeOutsideSandbox(prefix: string): { dir: string; cleanup: () => void } {
-  const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
-  return {
-    dir,
-    cleanup: () => {
-      try {
-        rmSync(dir, { recursive: true, force: true });
-      } catch {
-        /* 清理失败不掩盖测试结论 */
-      }
-    },
-  };
+  return makeCleanSandbox(`OUTSIDE-${prefix}`);
 }
 
 /** 建一个**已初始化**的看板骨架（复用 core 的 init，不手写骨架）。 */

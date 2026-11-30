@@ -47,6 +47,7 @@ import {
 import { appendEvent, readEvents } from "../events.ts";
 import { invalidateBoardCache } from "../cache.ts";
 import { createCareRuntime, createKeepAliveRuntime } from "../../dist/index.js";
+import { resolveVerifiedHostStack } from "./_host-profiles.ts";
 import { makeRealHost } from "./_g610-real-host.ts";
 
 // ───────────────────────────── 私有 tmp（只用本树 tmp/） ─────────────────────────────
@@ -218,7 +219,8 @@ for (const window of ['append-eio', 'disposed', 'sampling']) {
       } });
       let restarted: any;
       try {
-        assert.equal(JSON.parse(readFileSync(join(h.modules.S, '..', '..', 'package.json'), 'utf8')).version, '0.2.2-rc.3');
+        // g-647：不再钉死 rc.3（已不在声明区间）——只核「实际宿主要等于所选 profile」。
+        assert.equal(JSON.parse(readFileSync(join(h.modules.S, 'dsh', 'package.json'), 'utf8')).version, resolveVerifiedHostStack().profile);
         const goal = makeGoalIn(h.root, `window ${window} ${outcome}`, 'v1.0');
         setGoalDescription(h.root, goal, 'real managed child binding', 'human:gui');
         transition(h.root, goal, 'ready', { actor: 'human:gui' });
@@ -296,8 +298,9 @@ for (const outcome of ["progress", "no-progress", "unknown"]) {
     const sent = trackSends(sup);
     const care = makeCare(h, { clock, scheduler, root: h.root, ws: h.ws, idPrefix: `stale-${outcome}` });
     try {
-      const version = JSON.parse(readFileSync(join(h.modules.S, '..', '..', 'package.json'), 'utf8')).version;
-      assert.equal(version, '0.2.2-rc.3');
+      // g-647：同上 —— 版本锚点改为「实际宿主 = 当前 profile」。
+      const version = JSON.parse(readFileSync(join(h.modules.S, 'dsh', 'package.json'), 'utf8')).version;
+      assert.equal(version, resolveVerifiedHostStack().profile);
       await runTool(h, 'graph_claim_supervisor', {}, sup);
       const goal = makeGoalIn(h.root, `stale ${outcome}`, 'v1.0');
       h.fake.hold('STALE-CHILD');

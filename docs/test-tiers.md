@@ -92,6 +92,7 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
 | `focused/auth-surface` | 6 | g-383/g-507：未鉴权即读看板、token 落盘明文、并发写撕裂 |
 | `focused/event-first` | 6 | g-384/g-394/g-395/g-450/g-451：事件流与 frontmatter 漂移、并发写撕裂 |
 | `focused/care-budget` | 27 | g-346/g-506/g-610/g-612/g-616/g-628：关照触发把预算/锁/子代理状态弄坏 |
+| `focused/hostProfiles` | 4 | g-647：真实宿主 profile 矩阵的**默认集合**（见 §3.1） |
 
 **专题内容与层级文件重叠是正常的、有意的**：同一文件既可能在 `shakedown`（日常回归梯度的一部分），
 也可能属于某个专题（按需调用的验证脚本）。两者是不同维度的东西，不是重复登记。
@@ -101,7 +102,32 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
 不重叠的 2 个只挂 `full`（`g613-reuse-idle-child.test.ts`、`g613-reuse-idle-child-real-host.test.ts`，都在
 `focused/reuse-baseline` 里）。即「专题**可以**与层级重叠，但**不要求**且事实上**不是**全部重叠」。
 
+### 3.1 真实宿主 profile 矩阵（与层级正交）
+
+真实宿主用例「在哪个宿主演」不再是「本机当前全局」，而是三个明确 profile（`0.2.2-rc.5` 参考栈 /
+`0.2.3-alpha.2` / `0.2.3-alpha.3`），真源是 `core/tests/_host-profiles.ts`；环境准备、预检判红条件、
+矩阵入口与 g-645 复验命令见 [真实宿主测试环境](host-test-environment.md)。
+
+- **矩阵 ≠ 全集**：三 profile 只跑真实宿主**专题**（`node scripts/host-matrix.mjs`），
+  **不**把 `full` 乘三；单参考栈 full 仍是无参 `node scripts/run-tests.mjs`。
+- `focused/hostProfiles` 是矩阵**默认集合**（`g474`/`g505`/`g506`/`g506-bootstrap`，共 93 例），
+  与 `integration`/`full` 重叠是正常的；它**不是**层级、不被任何层 include。
+- 默认集合之外的真实宿主文件（`g507`/`g610`/`g612-pause`/`g618`/`g628-cold`）在 manifest 的
+  `focused.hostProfiles.extraSuites` 里逐条写明归类理由（认证面缺口 / 真实等待慢），
+  用 `--suite` 显式加入，**不**隐式塞进默认集合。
+- **全部产物在仓库 `tmp/` 内**：矩阵与跨树复验入口都在运行前自检 `TMPDIR`（及 `DSH_HOME`）必须解析到
+  仓库 `tmp/` 下，不满足即 fail-closed 并给出可照抄的修复值；**没有**「指到仓库外」这种模式。
+  详见 [真实宿主测试环境 §7.1](host-test-environment.md)。
+- **构建链依赖**：`g348`/`g353`/`g359` 等会跑真实 `bash scripts/build.sh`，需要 `esbuild`/`react`/
+  `react-dom`/`yaml`。worktree 的 `node_modules` 是主树软链、主树没装这些 devDependency 时，这 6 例会以
+  `Cannot find module 'esbuild'` 判红（环境缺口，非产品缺陷）。补齐：
+  见 [真实宿主测试环境 §7.2](host-test-environment.md)。
+- 真实宿主套件仍按依赖归入 `integration`（见 §2 表）；「哪个宿主」由 profile 决定，不改变分层归属。
+
 ```bash
+node scripts/host-matrix.mjs                       # 三 profile × 观测模板专题（逐 profile 预检 + 进度行）
+node scripts/host-matrix.mjs --suite g505-keepalive.test.ts --suite g506-care.test.ts
+node scripts/host-profile.mjs preflight <profile>  # 运行前预检（包/版本/混栈/能力）
 node scripts/test-tier.mjs focused                  # 跑**全部**专题（并集）
 node scripts/test-tier.mjs focused/gate-integrity   # 只跑单个专题
 node scripts/test-tier.mjs --list                   # 列出层级 / 专题 / 标签规模，不运行
