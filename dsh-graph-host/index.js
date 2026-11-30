@@ -5773,6 +5773,30 @@ function renderHelpModules(text, switches, language = "zh") {
 
 const GUIDE = requirePromptAsset("supervisor-guide", "zh");
 
+/** g-645：从主管指南中提取 timeline 的启用分工段或禁用句；指南资产是唯一正文真源。 */
+export function extractTimelinePromptBlock(language, kind) {
+  const normalized = kind === "disabled" ? "disabled" : "guidance";
+  const text = requirePromptAsset("supervisor-guide", normalizePromptLanguage(language));
+  const begin = `<!-- dsh-graph:timeline-${normalized}:begin -->`;
+  const end = `<!-- dsh-graph:timeline-${normalized}:end -->`;
+  const start = text.indexOf(begin);
+  const stop = text.indexOf(end, start + begin.length);
+  if (start < 0 || stop < 0) return "";
+  return text.slice(start + begin.length, stop).trim();
+}
+
+/** g-645：唯一的 timeline 能力探测点——只看当前 agent 工具注册表是否含 timeline_tree。
+ *  同步 registry 查询不等待异步任务；缺失、异常（含宿主注入门禁）一律按不可用，绝不阻断主管。 */
+export function probeTimelineToolRegistry(ctx, agentScope) {
+  try {
+    const tools = ctx?.tools;
+    if (!tools || typeof tools.get !== "function" || !agentScope) return false;
+    return Boolean(tools.get("timeline_tree", agentScope));
+  } catch {
+    return false;
+  }
+}
+
 // g-113：普通 agent 的 dsh-graph 使用指引（按 locale 整体加载 prompts/*.md）
 
 // g-118：简短引导提示词按 locale 整体加载 prompts/guide-hint.*.md
@@ -9916,6 +9940,14 @@ export function apply(ctx, config) {
               default: false,
               values: [true, false, null],
             },
+            // g-645：主管 timeline 提示词边界（null/未配置/畸形读值 = 默认 true；子代理始终禁止）。
+            "supervisor.timeline": {
+              type: "boolean",
+              scope: "workspace",
+              default: true,
+              values: [true, false, null],
+              controls: "prompt_only",
+            },
             // g-505：项目级保活三态（null/未配置 = inherit 跟随全局；true/false = 严格覆盖）。
             // 生效值另见 `supervisor_keep_alive.effective`（绝不与配置形态混为一谈）。
             "supervisor.keep_alive": {
@@ -12340,6 +12372,11 @@ export function apply(ctx, config) {
           }
           return out;
         };
+        // g-645：只有显式 false 禁止主管；未配置、畸形读值与读取异常都按默认 true。
+        // 这里只读提示词开关，绝不接管 timeline-experimental 或改变工具注册。
+        const readTimelineConfig = (canonicalRoot) => {
+          try { return readProjectConfig(canonicalRoot)?.supervisor?.timeline !== false; } catch { return true; }
+        };
         // g-480：按**当前会话 workspace** 读模块开关（纯读；按 project.yaml 指纹失效缓存 ⇒ 关/开即时
         // 生效、跨 workspace 不串）。读失败一律按「全开」（`resolveModuleSwitches(null)`）——
         // 绝不因配置读取异常静默砍掉能力或提示词。
@@ -12380,15 +12417,24 @@ export function apply(ctx, config) {
                 () => ({
                   supervisorId: readSupervisorSession(canonical.root),
                   automation: readAutomationConfig(canonical.root),
+                  timeline: readTimelineConfig(canonical.root),
                 }));
               if (!supConfig || !supConfig.supervisorId || supConfig.supervisorId !== sessionId) return "";
               const language = resolvePromptLanguage(readGraphSettings().promptLanguage, ctx);
               // g-480：`automation_prompts` 关闭 ⇒ **不追加**六键自动化指导段（纪律正文原样保留）；
               // 全开/未配置 ⇒ 拼接方式与改造前逐字相同（diff=0）。
               const automationOn = readModuleSwitchesFor(canonical.root).switches.automation_prompts.on !== false;
+              // g-645：false 只注入明确禁用句；true/默认只在 registry 探测成功时注入指南分工段。
+              // 探测按当前 agent 即时执行，不进 root 缓存；异常/不可用不追加任何 timeline 使用指导。
+              const timelineBlock = supConfig.timeline === false
+                ? extractTimelinePromptBlock(language, "disabled")
+                : probeTimelineToolRegistry(ctx, context?.agent)
+                  ? extractTimelinePromptBlock(language, "guidance")
+                  : "";
               return moduleTrimmedText(canonical.root,
                 "\n" + localizedPrompt("discipline", language)
-                + (automationOn ? renderAutomationGuidance(supConfig.automation, language) : ""));
+                + (automationOn ? renderAutomationGuidance(supConfig.automation, language) : "")
+                + (timelineBlock ? `\n\n${timelineBlock}` : ""));
             } catch {
               return "";
             }

@@ -37,3 +37,4 @@ graph_fill_card(goal="{{goalId}}", card="{{cardId}}", text=<全文可含 @att/<n
 2. 不得自行调用 `graph_review_card`——完成后由 supervisor 复核
 3. 所有 graph 工具操作必须在当前分配的 worktree/当前工作目录下运行
 4. 进度协作依托卡片生命周期（empty → collecting → filled → reviewed），不创建虚假 attempt，绝不调用 graph_report_status
+5. 始终禁止调用 `timeline_*`；这是宿主 mask 的行为边界，不依赖调用报错兜底，也不受 `supervisor.timeline` 配置影响

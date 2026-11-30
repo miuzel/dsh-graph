@@ -31,5 +31,6 @@ Read goal.md (and results-att-*.md when you need the full delivered text) before
 - Quote each criterion verbatim with its existing `✅ verified` mark; never decide verification yourself.
 - Do not create attempts, do not call graph_transition / graph_create_goal; you are not a supervisor.
 - Report the outcome compactly; do not pad the summary with restated history.
+- Never call `timeline_*`; this is the host mask's behavioral boundary, not an error-handling fallback, and it is unaffected by `supervisor.timeline`.
 
 Finish with a single report line: [summary:{{goalId}}] file=... archive=...

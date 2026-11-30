@@ -31,6 +31,8 @@
           // g-440：Agent Teams 开关三态归一——真布尔 true/false 保留；null/未配置/畸形一律归一为
           // null（＝off）。归一后同态不产生假脏（判据 2），且绝不会把畸形值回填成「开启」。
           agent_teams: form?.supervisor?.agent_teams === true ? true : form?.supervisor?.agent_teams === false ? false : null,
+          // g-645：timeline 与默认开启模块同口径——真布尔保留，null/未配置/畸形归一 null（=默认 true）。
+          timeline: normalizeModuleSwitchDraft(form?.supervisor?.timeline),
           // g-505：保活三态归一（与 core `normalizeKeepAliveMode` 同口径）——只有三种合法形态保留，
           // 其余（未配置/畸形/未知字符串）一律归一为 null（＝inherit 跟随全局）。
           keep_alive: normalizeKeepAliveDraft(form?.supervisor?.keep_alive),
@@ -333,6 +335,12 @@
         const from = getLeafPath(base, ["supervisor", "agent_teams"]);
         if (to === true || to === false || from === true || from === false) leaf(["supervisor", "agent_teams"]);
       }
+      // g-645：timeline 同默认开启模块口径——无基线且 null 不实体化；显式布尔或从布尔清回 null 才提交。
+      {
+        const to = getLeafPath(draft, ["supervisor", "timeline"]);
+        const from = getLeafPath(base, ["supervisor", "timeline"]);
+        if (to === true || to === false || from === true || from === false) leaf(["supervisor", "timeline"]);
+      }
       leaf(["prompt_overrides", "subagent"]);
       // g-505：保活三态同 agent_teams/modules 口径——「无基线且草稿为 null（=inherit）」= 无话可说
       //（不把「跟随全局」实体化进 project.yaml）；只有草稿是 "true"/"false"，或基线是这两者而
@@ -445,6 +453,8 @@
         "supervisor.automation.memory_promotion",
         "supervisor.automation.skill_proposal",
         "supervisor.automation.release",
+        // g-645：timeline 提示词边界（主管会话行为面，与 supervisor.automation 同页签）
+        "supervisor.timeline",
         // g-505：保活三态（主管会话行为面，与 supervisor.automation 同页签）
         "supervisor.keep_alive",
         // g-506：关照三态 + 阈值/复查间隔（同为主管会话行为面）
@@ -1348,6 +1358,24 @@
                   // g-490：只要该键的未配置项显示具体 human/ai（= 服务端下发了它的 gate 范围来源），
                   // 就必须**同屏**渲染口径来源标注——绝不出现无来源的具体 human/ai。
                   automationUnsetScope[k] ? automationUnsetScopeNote(automationUnsetScope[k]) : null))),
+
+            // g-645：主管 timeline 提示词边界。未配置/null/畸形读值均勾选（默认 true）；
+            // 只控制 dsh-graph 提示词，不接管 timeline-experimental，也不改变工具注册或硬 ACL。
+            h("hr", { style: { border: "none", borderTop: "1px solid rgba(128,128,128,.25)", margin: "10px 0" } }),
+            h("div", { style: { display: "flex", alignItems: "flex-start", gap: 6, minWidth: 0 } },
+              h("input", {
+                id: "dg-supervisor-timeline",
+                type: "checkbox",
+                checked: form.supervisor?.timeline !== false,
+                onChange: (e) => set(["supervisor", "timeline"], e.target.checked),
+                "aria-label": dgT("settings.timelineLabel"),
+                style: { flexShrink: 0, marginTop: 2 },
+              }),
+              h("div", { style: { minWidth: 0 } },
+                h("div", { style: { display: "flex", alignItems: "center", gap: 4 } },
+                  h("label", { htmlFor: "dg-supervisor-timeline", style: { fontWeight: 700, fontSize: 12, cursor: "pointer" } },
+                    dgT("settings.timelineLabel")),
+                  settingsHintIcon(dgT("settings.timelineHint"))))),
 
             // ===== g-505：主管上下文缓存保活（项目级三态 + 生效值/能力读数）=====
             // 归属「高级设置」：它是**主管会话的行为面**开关（与上方 supervisor.automation 同类）。

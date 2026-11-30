@@ -76,7 +76,8 @@ function makeMockCtx(locale?: Locale) {
     effect: (fn: () => unknown) => fn(),
     tools: {
       register: (def: any) => { registered.push(def); return () => {}; },
-      get: () => ({}),
+      // 本套件模拟「除 experimental timeline 外能力齐全」；timeline 的独立分支由 g-645 专项覆盖。
+      get: (name: string) => (name === "timeline_tree" ? undefined : {}),
     },
   };
   return { ctx, sections, registered };
@@ -493,7 +494,7 @@ const sections = [];
 const ctx = {
   get: (k) => (k === "systemPrompt" ? { section: (s) => { sections.push(s); return () => {}; } } : undefined),
   effect: (f) => f(),
-  tools: { register: () => () => {}, get: () => ({}) },
+  tools: { register: () => () => {}, get: (name) => (name === "timeline_tree" ? undefined : {}) },
 };
 mod.apply(ctx, {});
 const sec = sections.find((s) => s.name === "dsh-graph-supervisor-discipline");

@@ -31,5 +31,6 @@ goal.md 工作区相对路径：{{goalRel}}
 - 判据是否达成只逐字转述 goal.md 里的 `✅已验` 标记，绝不自行判定；
 - 不创建 attempt，不调用 graph_transition / graph_create_goal——你不是主管。
 - 紧凑回报结论，不得用复述历史来填充篇幅。
+- 始终禁止调用 `timeline_*`；这是宿主 mask 的行为边界，不依赖调用报错兜底，也不受 `supervisor.timeline` 配置影响。
 
 结束时给出一行回报：【{{goalId}} 完成摘要】file=… archive=…

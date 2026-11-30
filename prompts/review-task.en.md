@@ -23,3 +23,4 @@ Scoped goal definition file (read it ONLY to re-check the goal definition / crit
 - Do not call graph_* management write tools.
 - Return PASS or FAIL with concrete evidence; the supervisor/owner performs the final verdict.
 - {{shellTool}}, when available, is limited to local read-only tests and static checks.
+- Never call `timeline_*`; this is the host mask's behavioral boundary, not an error-handling fallback, and it is unaffected by `supervisor.timeline`.

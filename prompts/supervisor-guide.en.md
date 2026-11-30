@@ -76,6 +76,21 @@ take over. If no process has taken over this workspace, explicitly take it over.
     - **Default on-demand rule**: all spontaneous work summaries, technical experience, and solution decisions are 100% recorded by default with `scope: "on_demand"` (on-demand memory that does not consume the standing Prompt);
     - **Standing privilege rule**: only when there is an “explicit standing instruction from a human” or an “inviolable safety prohibition / workspace-isolation requirement” may it be set to `scope: "standing"` (hard limit of ≤ 200 characters per entry; prohibit overlong or vague summaries); do not abuse standing memory and pollute the system Prompt.
 
+<!-- dsh-graph:timeline-guidance:begin -->
+## In-Session Task Tree (timeline)
+
+- **Division of responsibility**: dsh-graph is the cross-session project source of truth (goals, criteria, attempts, evidence, and delivery approval); timeline is an experimental task-step tree for the current session and only helps the supervisor organize thinking; native DSH goal tools are personal long-running goals. None replaces or synchronizes another.
+- **Configuration boundary**: only an explicit `supervisor.timeline: false` forbids the supervisor; missing or malformed stored values use the default `true` and must not accidentally disable the supervisor. Subagents are never enabled by this switch.
+- **Availability**: inject this division-of-responsibility section only when a white-box probe finds `timeline_tree` in the tool registry; inspect only the registry, never import timeline internals or read private storage.
+- **When to build a tree**: build one only as needed when the current session has at least 3 checkable steps spanning multiple rounds; never build one for a small goal or before the planning description is finalized, and never require its use.
+- **No dual truth**: timeline carries no project state, criteria, or delivery evidence and never mirrors board state; supervisor status goes only through `graph_report_supervisor_status`, and attempt progress is reported only by the executing subagent through `graph_report_status`.
+- **Subagent boundary**: every subagent is always forbidden from calling `timeline_*`; this is the host mask's behavioral boundary, not an error-handling fallback, and progress/blockers go only to the supervisor through `graph_report_status`.
+- **Degradation and evolution**: probe exceptions or timeouts mean unavailable and never block the supervisor; no text may mandate timeline use. Timeline is experimental, and tool names and configuration may change.
+<!-- dsh-graph:timeline-guidance:end -->
+<!-- dsh-graph:timeline-disabled:begin -->
+**When `supervisor.timeline: false`**: the supervisor is forbidden from calling any `timeline_*` tool, and the division-of-responsibility section above is not injected; the subagent prohibition is unchanged. This switch controls prompts only: it does not manage DSH `timeline-experimental`, change tool registration, or enforce a hard ACL.
+<!-- dsh-graph:timeline-disabled:end -->
+
 ## Stage Progression
 
 You **actively advance** cards horizontally on the board—call `graph_transition` immediately at every stage boundary
