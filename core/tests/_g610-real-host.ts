@@ -18,6 +18,7 @@ import { init, createGoal, setCriteria, goalDetail, CRITERIA_VERIFIED_MARK } fro
 import { apply, startSubagentCompat } from "../../dist/index.js";
 import { loadServicePlugin } from "./_http-auth-harness.ts";
 import { initServiceInstances, loadHostStack } from "./_host-stack.ts";
+import { resolveVerifiedHostStack, installToolRuntimeCapability, ownerAuthSurface } from "./_host-profiles.ts";
 
 const INIT = Symbol.for("cordis.init");
 
@@ -63,19 +64,23 @@ export class FakeGateAdapter {
   }
 }
 
+/**
+ * g-647：真实宿主栈解析**统一入口**——显式栈（`DSH_GRAPH_HOST_STACK_DIR` / `G505_` / `G507_`）或
+ * 文档固定默认栈（`tmp/host-profiles/<profile>/`），并在返回前完成运行前预检（包齐备 / 版本 = profile /
+ * 不混栈 / 工具执行能力形状）。
+ *
+ * 之所以不再在这里做 `npm root -g` 全局探测：那会让「跑的是哪个宿主」取决于**当前机器装了什么**，
+ * 正是 g-645 回归单次要耗两小时的来源（隐性混合栈、跑到中途才炸）。本函数现在只在**一个**地方判定，
+ * 失配立即抛出精确修复方式（见 {@link HostProfileError}）。
+ */
 function resolveScope(): string {
-  const env = process.env.G505_HOST_STACK_DIR || process.env.G507_HOST_STACK_DIR;
-  if (env) return env;
-  const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
-  for (const p of [
-    join(globalRoot, "@deepseek-ai", "dsh", "node_modules", "@deepseek-ai"),
-    join(globalRoot, "@deepseek-ai"),
-  ]) {
-    try {
-      if (execFileSync("test", ["-f", join(p, "dsh-llm/lib/index.js")]).length >= 0) return p;
-    } catch { /* next */ }
+  try {
+    return resolveVerifiedHostStack().dir;
+  } catch (error: any) {
+    throw new Error(
+      `g610 real-host 需要明确且预检通过的宿主栈：${error?.message ?? error}`,
+    );
   }
-  throw new Error("g610 real-host 需要完整宿主栈（设置 G505_HOST_STACK_DIR 指向 @deepseek-ai 目录）");
 }
 
 /**
@@ -169,10 +174,11 @@ export async function makeRealHost(opts: {
     new q.SessionQueryEngine(ctx);
   }
   new P.projection.default(ctx);
-  new P.systemPrompt.SystemPrompt(ctx, {});
+  const systemPrompt = new P.systemPrompt.SystemPrompt(ctx, {});
   new P.tools.ToolRuntime(ctx, {});
   // g-617：装载真实原生工具执行器（与宿主组合里的 `native-tool-executor` 同一实现，仅进程内直构）。
-  (P.toolExecutorNative as any).apply(ctx);
+  // g-647：按栈实际形状安装（旧 `setExecutor` 供电 / alpha.3 起的 `setRoot` 注册表），不再写死包名。
+  await installToolRuntimeCapability(P.S, ctx);
   new P.fs.LocalFileSystem(ctx, P.fs.LocalFileSystem.Config({}));
   new P.wd.WorkingDirectoryService(ctx, P.wd.WorkingDirectoryService.Config({ defaultDirectory: ws }));
   const wd = ctx.get("workingDirectory");
@@ -202,7 +208,11 @@ export async function makeRealHost(opts: {
   // 顺序 = 依赖顺序：WorkingDirectoryService 注册 workingDirectory 投影（子代理启动时 ensure() 要读）
   // → AgentRegistry 注册 turnBoundary 投影 → AgentLoop 注册其投影并 setFactory
   // → SubagentRuntime 注册 catalog/timing/identity 三个投影。
-  await initServiceInstances([wd, reg, llm, loop, subagents]);
+  // g-647：SystemPrompt 必须**在 AgentLoop 之前** init —— 0.2.3-alpha.2/alpha.3 的
+  // `SystemPrompt[Service.init]` 才把 `admission` 句柄注册到 sessionProjections；不驱动它的话
+  // `assemble()` 读 `this.admission.stateOf()` 直接抛 `Cannot read properties of undefined (reading 'stateOf')`。
+  // rc.5 里该服务**没有** init 钩子（initServiceInstances 按能力探测自动跳过），故三 profile 都能跑。
+  await initServiceInstances([systemPrompt, wd, reg, llm, loop, subagents]);
   const prepareGate = opts.holdPrepare ? Promise.withResolvers<void>() : null;
   subagents.registerProvider({
     name: "spawn",
@@ -270,18 +280,13 @@ export async function makeRealHost(opts: {
       if (payload) req.write(payload);
       req.end();
     });
-  const mintOwnerCookie = () => {
+  // g-647：owner mint 面按**宿主能力**取（rc.5 连接句柄自带；alpha.2+ 拆到认证插件且不导出实例 ⇒
+  // 明确 fail-closed 并点名缺口，而不是 TypeError 或自造签名器）。
+  const mintOwnerCookie = async (): Promise<string> => {
     const connection = ctx.get("connection");
     assert(connection, "真实 connection 必须已引导");
-    const url = connection.authenticatedUrl(`${origin()}/`);
-    const token = new URL(url).searchParams.get("token");
-    let status = 0; let setCookie: string | undefined;
-    connection.authorizeIndex({ method: "GET", url: `/?token=${encodeURIComponent(token)}`, headers: { host: new URL(origin()).host } }, {
-      writeHead(code: number, headers: any) { status = code; setCookie = headers?.["set-cookie"]; },
-      end() {},
-    });
-    if (![302, 303].includes(status) || !setCookie) throw new Error("真实 token 交换失败");
-    return setCookie.split(";")[0];
+    const surface = await ownerAuthSurface(connection, resolveVerifiedHostStack().profile);
+    try { return await surface.mint(origin()); } finally { await surface.dispose(); }
   };
   const api = {
     ws, root, ctx, reg, parent, fake, subagents, registered, modules: P, llm,

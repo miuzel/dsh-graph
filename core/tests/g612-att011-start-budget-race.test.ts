@@ -602,7 +602,7 @@ test("att011-F 消息/预算编辑即时重算 + 暂停冻结预算 + 暂停态 
     assert.ok(Number(t2.dueAt) > Number(t2.budget_base_at), "due 必须晚于基准");
 
     // 真实 owner HTTP pause：预算冻结、公开 budget_due_at 如实 null，next_due 无倒计时。
-    const cookie = h.http.mintOwnerCookie();
+    const cookie = await h.http.mintOwnerCookie();
     const paused = await h.http.request("POST", "/api/dsh-graph/care/control", { cookie }, {
       action: "pause", workspace: h.ws, request_id: "att011-f-pause",
     });

@@ -17,7 +17,7 @@ test("g-612 真实 HTTP：goal 预算 owner 写入/清空、非法 400 零写零
   const h = await makeRealHost({ http: true, projectYaml: "supervisor:\n  session: sess-super\n  care: \"true\"\n" });
   try {
     const goal = await makeGoal(h, "review D budget http");
-    const cookie = h.http.mintOwnerCookie();
+    const cookie = await h.http.mintOwnerCookie();
     const callsBefore = h.fake.calls;
     const body = (extra: any = {}) => JSON.stringify({ workspace: h.ws, goal, ...extra });
 

@@ -65,26 +65,19 @@ test.after(() => {
 
 // ───────────────────────────── 真实宿主栈 + fake adapter ─────────────────────────────
 import { initServiceInstances } from "./_host-stack.ts";
+import { resolveVerifiedHostStack, installToolRuntimeCapability } from "./_host-profiles.ts";
 
-async function resolveHostScope(): Promise<string> {
-  const env = process.env.G505_HOST_STACK_DIR || process.env.G507_HOST_STACK_DIR;
-  if (env) return env;
+/** g-647：统一走 profile 解析 + 运行前预检（不再 `G505_||G507_` 各自回落 + `npm root -g` 全局探测）。 */
+function hostScope(): string {
   try {
-    const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
-    for (const scope of [
-      join(globalRoot, "@deepseek-ai", "dsh", "node_modules", "@deepseek-ai"),
-      join(globalRoot, "@deepseek-ai"),
-    ]) {
-      if (existsSync(join(scope, "dsh-llm", "lib", "index.js")) && existsSync(join(scope, "dsh-agent", "lib", "index.js"))) return scope;
-    }
-  } catch { /* npm 不可用 ⇒ 走 helper */ }
-  const { resolveHostStack } = await import("./_host-stack.ts");
-  const { dir } = resolveHostStack();
-  return dir;
+    return resolveVerifiedHostStack().dir;
+  } catch (error: any) {
+    throw new Error(`g506bootstrap 真实宿主栈不可用（${error?.message ?? error}）`);
+  }
 }
 
 async function loadHostStack() {
-  const dir = await resolveHostScope();
+  const dir = hostScope();
   const load = (pkg: string, file = "index.js") => import(pathToFileURL(join(dir, pkg, "lib", file)).href);
   const cordis = await load("cordis");
   const llm = await load("dsh-llm");
@@ -102,8 +95,9 @@ async function loadHostStack() {
     SystemPrompt: systemPrompt.SystemPrompt,
     ToolRuntime: tools.ToolRuntime,
     AgentLoop: loop.AgentLoop,
-    // g-617：0.2.2 起 tool 批次需要已装载的执行器（与宿主组合里的 native-tool-executor 同一实现）。
-    NativeToolExecutor: (await load("dsh-tool-executor-native")).NativeToolExecutor,
+    // g-617：0.2.2 起 tool 批次需要已装载的执行器；g-647：按栈实际形状安装（alpha.2 及更早 = executor-native，
+    // alpha.3 起 = registry-native），不再写死包名。
+    installToolRuntime: (ctx: any) => installToolRuntimeCapability(dir, ctx),
   };
 }
 
@@ -137,20 +131,22 @@ function makeFakeAdapter(LlmAdapter: any) {
 }
 
 async function makeRealHost() {
-  const { Context, llm: llmMod, AgentRegistry, SessionStore, SessionProjections, SystemPrompt, ToolRuntime, AgentLoop, NativeToolExecutor } = await loadHostStack();
+  const { Context, llm: llmMod, AgentRegistry, SessionStore, SessionProjections, SystemPrompt, ToolRuntime, AgentLoop, installToolRuntime } = await loadHostStack();
   const hostCtx = new Context();
   new SessionStore(hostCtx);
   new SessionProjections(hostCtx);
-  new SystemPrompt(hostCtx, {});
+  const systemPrompt = const systemPrompt = new SystemPrompt(hostCtx, {});
   new ToolRuntime(hostCtx, {});
-  hostCtx.tools.setExecutor(new NativeToolExecutor(hostCtx));
+  await installToolRuntime(hostCtx);
   const reg = new AgentRegistry(hostCtx);
   const llmRuntime = new llmMod.LlmRuntime(hostCtx);
   const adapter = makeFakeAdapter(llmMod.LlmAdapter);
   llmRuntime.registerAdapter(["observed"], adapter);
   new AgentLoop(hostCtx, { agents: [], maxParallelToolCalls: 10 });
   // g-617：驱动直构服务的 `[Service.init]`（cordis 只在 ctx.plugin() 装载时自动调用）。
-  await initServiceInstances([reg, hostCtx.get("agentLoop")]);
+  // g-647：SystemPrompt 必须在 AgentLoop 之前 init（alpha.2/alpha.3 起它才有 init 钩子，负责注册 admission；
+  // 不驱动的话 assemble() 会在 `this.admission.stateOf()` 抛错，rc.5 无该钩子时按能力探测自动跳过）。
+  await initServiceInstances([systemPrompt, reg, hostCtx.get("agentLoop")]);
   // g-626：补 rc.3 归属面（真实宿主由 dsh-subagent 的 rootOf 提供；轻量夹具未装载它）。
   const subagents = installRc3SubagentOwnership(hostCtx, reg);
   return { hostCtx, llm: llmMod, llmRuntime, reg, adapter, subagents };

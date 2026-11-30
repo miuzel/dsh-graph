@@ -220,7 +220,7 @@ test("g-612 UI：真实 goal detail 字段 + 真实客户端渲染/回调 ——
   const care = async () => (await h.tools.get("graph_get_settings").execute({}, { agent: h.parent, signal: sig() })).supervisor_care;
   try {
     const goal = await makeGoal(h, "g612 ui budget");
-    const cookie = h.http.mintOwnerCookie();
+    const cookie = await h.http.mintOwnerCookie();
     const origin = () => h.http.origin();
     const source = readFileSync(MODAL_PATH, "utf8");
     const detail = async () => {

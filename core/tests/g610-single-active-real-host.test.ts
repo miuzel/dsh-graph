@@ -331,7 +331,7 @@ test("g-610 rev-02 真实 HTTP owner 路径：401/403 先于业务；在途 aban
     assert.ok([401, 403].includes(anon.status), `匿名必须先 401/403，实得 ${anon.status}`);
     assert.equal(h.attempts(goal).length, 0, "匿名请求零业务副作用");
 
-    const cookie = h.http.mintOwnerCookie();
+    const cookie = await h.http.mintOwnerCookie();
     const firstP = h.http.request("POST", path, { cookie }, body);
     await waitFor(() => {
       const a = h.attempts(goal)[0];
@@ -545,7 +545,7 @@ test("g-610 rev-03 P3：settle 遇事件写失败必须显式抛错且 marker �
 test("g-610 rev-03 真实 HTTP owner：历史 delivered/idle-gone archive/delete/clean 成功；匿名 401/403 零副作用", async () => {
   const h = await makeRealHost({ gitRepo: true, http: true });
   try {
-    const cookie = h.http.mintOwnerCookie();
+    const cookie = await h.http.mintOwnerCookie();
     // 匿名管理请求必须先认证
     for (const [path, body] of [
       ["/api/dsh-graph/archive", { goal: "g-001", workspace: h.ws }],

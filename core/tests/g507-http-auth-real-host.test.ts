@@ -27,7 +27,8 @@ import { join } from "node:path";
 import { init } from "../ops.ts";
 import { apply } from "../../dist/index.js";
 import { assertSingleProtectedEntry, loadServicePlugin } from "./_http-auth-harness.ts";
-import { loadHostStack, HOST_STACK_PINS, resolveHostStack } from "./_host-stack.ts";
+import { loadHostStack, HOST_STACK_PINS, resolveHostStack, hostStackVersions } from "./_host-stack.ts";
+import { HOST_PROFILES, referenceHostProfile, HOST_STACK_TRIO, hasOwnerAuthHandle, ownerAuthSurface } from "./_host-profiles.ts";
 import {
   PLUGIN_CONFIG,
   assertPrivateTestRoot,
@@ -39,6 +40,7 @@ import {
 } from "./_g611-private-root.ts";
 
 const stack = await loadHostStack();
+
 const { Context, WebServer, connectionApi } = stack;
 const API = "/api/dsh-graph";
 const INIT = Symbol.for("cordis.init");
@@ -217,27 +219,25 @@ async function startHost(opts: { connectionFirst?: boolean } = {}) {
       req.end();
     });
 
-  /** 宿主自己的 token 交换：返回 Set-Cookie 的 `name=value`（测试不生成签名）。 */
-  const mintOwnerCookie = () => {
+  /**
+   * 宿主自己的 token 交换：返回 Set-Cookie 的 `name=value`（测试不生成签名）。
+   *
+   * g-647：按**宿主能力**选分支 —— rc.5 的 `connection` 句柄自带 `authenticatedUrl/authorizeIndex`；
+   * alpha.2 起认证拆到 `dsh-host-authentication-token` 插件，必须在同一 root ctx（已 provide credentials）
+   * 上真实 `apply` 它，再从注册表取回 BrowserAuth。两条分支下 cookie 都由宿主 mint 与验证。
+   */
+  /**
+   * g-647：按**宿主能力**取 owner mint 面。
+   * rc.5 的连接句柄自带 `authenticatedUrl/authorizeIndex`，直接用它做宿主自己的 token 交换；
+   * alpha.2+ 把认证拆到独立插件且不导出实例 ⇒ `ownerAuthSurface` 显式 fail-closed，
+   * 由用例如实报告「该 profile 无此能力」（不是 skip、不用自造签名器）。
+   */
+  const authSurface = async () => {
     const connection = getConnection();
     assert.ok(connection, "真实 connection 必须已由公开 apply 引导");
-    const url = connection.authenticatedUrl(`${origin()}/`);
-    const token = new URL(url).searchParams.get("token");
-    assert.ok(token, "authenticatedUrl 必须携带 launch token");
-    let status = 0;
-    let setCookie: string | undefined;
-    const sink = {
-      writeHead(code: number, headers: any) {
-        status = code;
-        setCookie = headers?.["set-cookie"];
-      },
-      end() {},
-    };
-    connection.authorizeIndex({ method: "GET", url: `/?token=${encodeURIComponent(token)}`, headers: { host: authority() } }, sink);
-    assert.ok([302, 303].includes(status), `宿主 token 交换应重定向（实得 ${status}）`);
-    assert.ok(setCookie, "宿主 token 交换必须下发 cookie");
-    return setCookie!.split(";")[0];
+    return ownerAuthSurface(connection, stack.profile);
   };
+  const mintOwnerCookie = async () => (await authSurface()).mint(origin());
 
   const start = async () => {
     if (opts.connectionFirst) {
@@ -339,19 +339,29 @@ async function pluginOnRealHost(opts: { connectionFirst?: boolean } = {}) {
 // ───────────────────────────────── 用例 ─────────────────────────────────
 
 test("g-507 B0：真实宿主栈来自已解析目录（版本固定，无作者绝对路径）", () => {
-  assert.equal(stack.source === "env" || stack.source === "installed-host" || stack.source === "private-copy", true);
+  // g-647：来源只有两种 —— 显式栈（环境变量）或文档固定默认栈（tmp/host-profiles/<profile>）。
+  // 「本机全局自动发现」已删除（正是隐性混合栈的来源）。
+  assert.equal(stack.source === "explicit-env" || stack.source === "profile-dir", true, `未知栈来源：${stack.source}`);
   assert.equal(typeof stack.Context, "function");
   assert.equal(typeof stack.WebServer, "function");
   assert.equal(typeof connectionApi.apply, "function", "必须是宿主公开 apply（不是测试自建的 BrowserAuth）");
   assert.match(resolveHostStack().dir, /node_modules\/@deepseek-ai$/);
-  // 版本锚点：宿主栈三件套的固定版本（升级宿主时必须同步改 _host-stack.ts 的 HOST_STACK_PINS）。
-  // g-617：随本机 DSH 0.2.2-rc.1（cordis 4.1.0）同步升级；兼容判定已按能力探测（hostStackCompatible），
-  // 本断言只钉住「基准版本」本身，避免宿主升级后锚点静默漂移。
-  assert.deepEqual(HOST_STACK_PINS, {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-client-connection": "0.2.2-rc.1",
-  });
+  // 版本锚点（g-647）：不再钉死 rc.1 字面量，改为**对当前 profile 的能力断言**：
+  //  ① 三件套齐备且版本可读；② 三件套（dsh-*）与 profile 同版本 ⇒ 不是混栈；
+  //  ③ cordis 独立版本线，只要求存在（rc.5 = 4.1.x，alpha.2/alpha.3 = 4.2.0-alpha.x）。
+  const binding = resolveHostStack();
+  assert.ok((HOST_PROFILES as readonly string[]).includes(binding.profile), `profile 必须来自声明表：${binding.profile}`);
+  assert.equal(HOST_STACK_PINS.samePublishVersion, true);
+  const versions = hostStackVersions(binding);
+  for (const name of HOST_STACK_TRIO) {
+    const version = versions[`@deepseek-ai/${name}`];
+    assert.equal(typeof version, "string", `${name} 必须存在且版本可读（dir=${binding.dir}）`);
+  }
+  for (const name of ["dsh-host-webserver", "dsh-client-connection"]) {
+    assert.equal(versions[`@deepseek-ai/${name}`], binding.profile, `${name} 必须与 profile 同版本（不得混栈）`);
+  }
+  assert.match(versions["@deepseek-ai/cordis"] ?? "", /^4\./, "cordis 必须落在宿主自身版本线上（4.x）");
+  assert.ok(referenceHostProfile(), "参考栈必须可用（单参考栈 full 与无参入口都用它）");
 });
 
 test("g-507 B1：真实 WebServer 匹配只命中一个 prefix 入口", async () => {
@@ -371,7 +381,7 @@ test("g-507 B1：真实 WebServer 匹配只命中一个 prefix 入口", async ()
 test("g-507 B2：真实宿主签发的 owner cookie ⇒ 业务 200；匿名/篡改/过期/跨 authority ⇒ 401/403", async () => {
   const h = await pluginOnRealHost();
   try {
-    const cookie = h.mintOwnerCookie(); // 宿主 token 交换签发（真实 BrowserAuth + 真实 secret）
+    const cookie = await h.mintOwnerCookie(); // 宿主 token 交换签发（真实 BrowserAuth + 真实 secret）
     const owner = { cookie };
     const wsQ = workspaceQuery(h.ws, { where: "B2 owner GET", config: PLUGIN_CONFIG });
     const ok = await h.request("GET", `${API}${wsQ}`, owner);
@@ -412,7 +422,7 @@ test("g-507 B3：真实 owner 的业务面（读/可逆写/资产/304/404/405）
     const privateBoard = join(h.ws, ".dsh-graph");
     assert.ok(existsSync(join(privateBoard, "events.jsonl")), "前置：私有根已由 init 建好骨架");
     const marker = uniqueMarker("b3-title");
-    const owner = { cookie: h.mintOwnerCookie() };
+    const owner = { cookie: await h.mintOwnerCookie() };
     const wsQ = workspaceQuery(h.ws, { where: "B3 owner 业务", config: PLUGIN_CONFIG });
     const board = await h.request("GET", `${API}${wsQ}`, owner);
     assert.equal(board.status, 200);
@@ -452,7 +462,7 @@ test("g-507 B4：服务到达顺序（webServer 先到 / connection 先到）与
       const wsQ = workspaceQuery(h.ws, { where: `B4 顺序(${connectionFirst})`, config: PLUGIN_CONFIG });
       assert.equal((await h.request("GET", API)).status, 401, `顺序(${connectionFirst})：匿名 401`);
       assert.equal(
-        (await h.request("GET", `${API}${wsQ}`, { cookie: h.mintOwnerCookie() })).status,
+        (await h.request("GET", `${API}${wsQ}`, { cookie: await h.mintOwnerCookie() })).status,
         200,
         `顺序(${connectionFirst})：owner 200`,
       );
@@ -483,7 +493,7 @@ test("g-507 B5：connection 消失 ⇒ 503；重新引导 ⇒ 恢复（均为真
   const h = await pluginOnRealHost();
   try {
     const wsQ = workspaceQuery(h.ws, { where: "B5 fiber 生命周期", config: PLUGIN_CONFIG });
-    const cookie = h.mintOwnerCookie();
+    const cookie = await h.mintOwnerCookie();
     assert.equal((await h.request("GET", `${API}${wsQ}`, { cookie })).status, 200);
     await h.disposeConnection(); // 真实卸载 fiber
     assert.equal((await h.request("GET", `${API}${wsQ}`, { cookie })).status, 503, "服务消失 ⇒ 503");
@@ -491,7 +501,7 @@ test("g-507 B5：connection 消失 ⇒ 503；重新引导 ⇒ 恢复（均为真
     // 行为观察：宿主把浏览器会话 secret 存在 credentials 里（本轮为空实现的内存表）⇒ 重新引导复用同一 secret，
     // 旧 cookie 仍然有效。这是宿主的真实语义，不称其为「撤销」，也不臆造失效结论。
     assert.equal((await h.request("GET", `${API}${wsQ}`, { cookie })).status, 200, "重新引导后旧 cookie 仍有效（宿主复用 credentials 中的 secret）");
-    const fresh = h.mintOwnerCookie();
+    const fresh = await h.mintOwnerCookie();
     assert.equal((await h.request("GET", `${API}${wsQ}`, { cookie: fresh })).status, 200, "新签发的 cookie ⇒ 200");
   } finally {
     await h.shutdown();
@@ -510,7 +520,7 @@ test("g-507 B6：apply 的真实 cleanup（ctx.effect disposer）⇒ 入口消�
     // 宿主自己的 /api 桥对匿名同样回 401（不许以此判绿）⇒ 改证「插件业务端点不再可达」：
     // 认证后分发只发生在插件入口内，入口摘除后业务端点不会再被本插件处理。
     const wsQ = workspaceQuery(h.ws, { where: "B6 cleanup 后", config: PLUGIN_CONFIG });
-    const owner = { cookie: h.mintOwnerCookie() };
+    const owner = { cookie: await h.mintOwnerCookie() };
     const afterCleanup = await h.request("GET", `${API}${wsQ}`, owner);
     assert.notEqual(afterCleanup.body?.ok, true, "cleanup 后看板业务不再由本插件返回");
 
@@ -522,7 +532,7 @@ test("g-507 B6：apply 的真实 cleanup（ctx.effect disposer）⇒ 入口消�
     assertSingleProtectedEntry(h.state.routes);
     assert.equal((await h.request("GET", API)).status, 401, "再次 apply 后匿名仍 401（单入口生效）");
     assert.equal(
-      (await h.request("GET", `${API}${wsQ}`, { cookie: h.mintOwnerCookie() })).status,
+      (await h.request("GET", `${API}${wsQ}`, { cookie: await h.mintOwnerCookie() })).status,
       200,
       "再次 apply 后 owner 仍 200",
     );
