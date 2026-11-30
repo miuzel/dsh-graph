@@ -67,7 +67,7 @@ function parseArgs(argv) {
 /** 观测模板专题：必须**显式**声明在 manifest 里，缺了就判红（不隐式挑文件）。 */
 function observationTemplates() {
   const manifest = JSON.parse(readFileSync(MANIFEST, "utf8"));
-  const def = manifest?.focused?.hostProfiles;
+  const def = manifest?.focused?.topics?.hostProfiles;
   if (!def || !Array.isArray(def.files) || def.files.length === 0) {
     throw new Error("tier-manifest.json 缺少 focused.hostProfiles（真实宿主 profile 观测模板专题）或其为空 ⇒ fail-closed");
   }
