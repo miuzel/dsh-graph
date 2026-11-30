@@ -235,6 +235,7 @@ async function startHost(opts: { connectionFirst?: boolean } = {}) {
   const authSurface = async () => {
     const connection = getConnection();
     assert.ok(connection, "真实 connection 必须已由公开 apply 引导");
+    // g-647：能力缺口必须**判红并点名**，而不是让用例以泛化的 assert 失败收场。
     return ownerAuthSurface(connection, stack.profile);
   };
   const mintOwnerCookie = async () => (await authSurface()).mint(origin());
@@ -461,8 +462,11 @@ test("g-507 B4：服务到达顺序（webServer 先到 / connection 先到）与
     try {
       const wsQ = workspaceQuery(h.ws, { where: `B4 顺序(${connectionFirst})`, config: PLUGIN_CONFIG });
       assert.equal((await h.request("GET", API)).status, 401, `顺序(${connectionFirst})：匿名 401`);
+      // g-647：先取 owner cookie —— alpha.2+ 没有公开 mint 面时这里会以 HostProfileError 判红并点名缺口
+      // （不是 skip：该 profile 上「真实 owner 200」这条断言**无法在真实宿主上验证**，必须如实失败）。
+      const ownerCookie = await h.mintOwnerCookie();
       assert.equal(
-        (await h.request("GET", `${API}${wsQ}`, { cookie: await h.mintOwnerCookie() })).status,
+        (await h.request("GET", `${API}${wsQ}`, { cookie: ownerCookie })).status,
         200,
         `顺序(${connectionFirst})：owner 200`,
       );

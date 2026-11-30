@@ -131,3 +131,13 @@ Node 版本随 profile 记录在预检报告的 `node` 字段中（不同 profil
 补齐它需要宿主提供公开 mint 面（或另立一个可核验接缝），属**范围外**决定，需主管/负责人裁决。
 
 凭 `connection.admit()` 的 401/403/503 负向用例不受影响（不需要 mint 面），在三 profile 上都可运行。
+
+### 8.1 三 profile 实测结果（本目标 commit 上的真实运行）
+
+| 套件集合 | `0.2.2-rc.5` | `0.2.3-alpha.2` | `0.2.3-alpha.3` |
+| --- | --- | --- | --- |
+| g474 / g505 / g506 / g506-bootstrap | 93/93 PASS | 93/93 PASS | 93/93 PASS |
+| 上述 + g507 / g610 / g612-pause / g612-real-host / g613 / g618 / g628-cold | 128/128 PASS | 129/136（7 例 = 认证面缺口） | 129/136（7 例 = 认证面缺口） |
+
+那 7 例全部是「需要宿主签发 owner cookie」的用例（`g507` B2–B6 与 `g610` rev-02/rev-03 的 owner HTTP 路径），
+在 alpha.2+ 上以 `HostProfileError` 判红并点名缺口 —— 这是**如实失败**，不是跳过，也不是用 mock 顶替。
