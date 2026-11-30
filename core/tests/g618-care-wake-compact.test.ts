@@ -141,7 +141,7 @@ async function makeRealHost() {
   const hostCtx = new Context();
   new SessionStore(hostCtx);
   new SessionProjections(hostCtx);
-  const systemPrompt = const systemPrompt = new SystemPrompt(hostCtx, {});
+  const systemPrompt = new SystemPrompt(hostCtx, {});
   new ToolRuntime(hostCtx, {});
   await installToolRuntime(hostCtx);
   const reg = new AgentRegistry(hostCtx);
