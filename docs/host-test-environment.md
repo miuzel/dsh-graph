@@ -163,14 +163,16 @@ NODE_PATH="$PWD/tmp/build-deps/node_modules" node scripts/run-tests.mjs    # 全
 
 | 环境 | 全集（无参 `node scripts/run-tests.mjs`） | 排除 4 个红线文件后 |
 | --- | --- | --- |
-| **(i) 未补 esbuild** | `tests 3356 / pass 3344 / fail 12` = 6 例 esbuild 缺口 + 6 例红线 | `tests 3284 / pass 3278 / fail 6` = 6 例 esbuild 缺口 |
+| **(i) 未补 esbuild** | `tests 3359 / pass 3347 / fail 12` = 6 例 esbuild 缺口 + 6 例红线 | `tests 3287 / pass 3281 / fail 6` = 6 例 esbuild 缺口 |
 | **(ii) 已补 esbuild**（`NODE_PATH=tmp/build-deps/node_modules`） | `tests 3359 / pass 3353 / fail 6` = **恰为 6 例红线** | `tests 3287 / pass 3287 / fail 0 / exit 0` |
 
 > 读法：(i) 与 (ii) 的 `fail` 差值恰为 **6**，就是那 6 例 esbuild 缺口 —— 补上依赖即转绿，与红线无关。
 > (ii) 那一轮全集**恰好只有那 6 例红线**（3359−3353=6），不含任何抖动。
 > 另有一次收口跑出现过 `g-374 F2：同一秒内多次归档` 的**时序抖动**（单跑 17/17 通过两次、本候选未改动该文件
 > 与相关实现），不计入红线 —— 它**不稳定复现**，正说明与本改动无关。
-> 红线因此**恒为 6 例**，与构建依赖是否补齐无关；测试总数随守卫增加而变化（3356 → 3359）。
+> 红线因此**恒为 6 例**，与构建依赖是否补齐无关。上表两组计数均在同一候选 `c099f84` 上实跑取得
+> （总数 3359 一致）；更早的守卫加入前代码曾得到 3356/3344/12 与 3284/3278/6，因总数差 3 例守卫
+> 而不再罗列，避免与当前候选混淆。
 
 **证据链（可复现）**
 
@@ -206,9 +208,11 @@ NODE_PATH="$PWD/tmp/build-deps/node_modules" node scripts/run-tests.mjs    # 全
 | `g317-submit.test.ts` | `判据4：Git 统计口径…`（非 git 目录）、`判据7：非工作区 / 未初始化 / 只读看板…` |
 | `g637-stdio-mcp-autostart.test.ts` | `④ 未初始化工作区照常启动且查询返回 E_NOT_INITIALIZED` |
 
-**排除这 4 个文件后的全集**（同一环境、同一命令，只去掉上述文件）：
-`tests 3284 / pass 3284 / fail 0 / exit 0`
+**排除这 4 个文件后的全集**（同一环境、同一命令，只去掉上述文件，**且已补 esbuild**）：
+`tests 3287 / pass 3287 / fail 0 / exit 0`
 ——即**其余全部用例在「所有产物都在仓库 `tmp/` 内」前提下全绿**，红的范围被完整限定在上表。
+（同一命令**未补 esbuild** 时为 `tests 3287 / pass 3281 / fail 6`，差的正是上表所述 6 例构建依赖缺口；
+两组都是 3287 例，可直接对照。）
 
 注意：`g-374 F2：同一秒内多次归档…` 在全集中偶发失败一次，单跑 17/17 通过两次，属既有的时序抖动
 （本候选未改动该文件与相关实现），不作为红线计入。
@@ -241,15 +245,20 @@ g-645 的集成候选在 `g-645-att-01` 工作树的 `39bb8b8`。**难点**：�
 把同一份显式栈环境交给目标树自己的 `scripts/run-tests.mjs` 执行（目标树必须已构建自己的 `dist/`）。
 
 ```bash
+# 以下命令必须在**本 attempt 工作树根**（.worktrees/g-647-att-02）执行；
+# --cwd 相对本树根解析，候选树是同级目录，故写 ../g-645-att-01。
 node scripts/host-profile.mjs preflight 0.2.2-rc.5        # ① 前置：profile 就绪
-cd .worktrees/g-645-att-01 && bash scripts/build.sh && node --check dist/lib/client.js && cd -   # ② 候选树自建
+(cd ../g-645-att-01 && bash scripts/build.sh && node --check dist/lib/client.js)   # ② 候选树自建
 export TMPDIR="$PWD/tmp/run"                              # ③ 产物必须在仓库 tmp/ 内（判据 2）
 for p in 0.2.2-rc.5 0.2.3-alpha.2 0.2.3-alpha.3; do
-  node scripts/host-verify.mjs --cwd .worktrees/g-645-att-01 --profile "$p" \
+  node scripts/host-verify.mjs --cwd ../g-645-att-01 --profile "$p" \
     --suite g474-child-reuse.test.ts --suite g505-keepalive.test.ts \
     --suite g506-care.test.ts --suite g506-care-bootstrap.test.ts --label "g-645@39bb8b8"
 done
 ```
+
+> 若在主仓库根（而不是本工作树）执行，则把两处 `../g-645-att-01` 换成 `.worktrees/g-645-att-01`；
+> `--cwd` 一律相对**当前目录**解析，写错会得到 `exit 2 目标树不存在`。
 
 输出固定含：`PREFLIGHT-PASS {profile,dsh,node,toolExecutor,source,dir}` → `START` → `PASS|FAIL exit=<code> ms=<n>`。
 目标树未构建时**拒绝运行**（否则测的是别人的 `dist/`，结论不成立）。
@@ -257,12 +266,12 @@ done
 **已实际执行（rc.5 profile，对 `g-645@39bb8b8`）**：
 
 ```
-node scripts/host-verify.mjs --cwd .worktrees/g-645-att-01 --profile 0.2.2-rc.5 \
+node scripts/host-verify.mjs --cwd ../g-645-att-01 --profile 0.2.2-rc.5 \
   --suite g474-child-reuse.test.ts --label "g-645@39bb8b8"
 → PREFLIGHT-PASS / START / ℹ tests 3 / pass 0 / fail 3 / FAIL exit=1
 ```
 
-**如实记录（该结论已被主管接受）**：`tests=3 / fail=3` 的根因是该候选树**旧版 `core/tests/_g610-real-host.ts`
+**如实记录**：`tests=3 / fail=3` 的根因是该候选树**旧版 `core/tests/_g610-real-host.ts`
 没有把 `SystemPrompt` 纳入 `[Service.init]`**（`initServiceInstances([wd, reg, llm, loop, subagents])`），
 在新宿主的装配语义下 `assemble()` 读 `this.admission.stateOf()` 抛错、子代理起不来 ⇒ `等待超时：child running`。
 **这属于候选树自身的限制，不是 `host-verify.mjs` 的缺陷**；命令本身可执行、计数真实。

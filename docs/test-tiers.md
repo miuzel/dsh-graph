@@ -121,7 +121,7 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
 - **构建链依赖**：`g348`/`g353`/`g359` 等会跑真实 `bash scripts/build.sh`，需要 `esbuild`/`react`/
   `react-dom`/`yaml`。worktree 的 `node_modules` 是主树软链、主树没装这些 devDependency 时，这 6 例会以
   `Cannot find module 'esbuild'` 判红（环境缺口，非产品缺陷）。补齐：
-  见 [真实宿主测试环境 §7.3](host-test-environment.md)。
+  见 [真实宿主测试环境 §7.2](host-test-environment.md)。
 - 真实宿主套件仍按依赖归入 `integration`（见 §2 表）；「哪个宿主」由 profile 决定，不改变分层归属。
 
 ```bash
