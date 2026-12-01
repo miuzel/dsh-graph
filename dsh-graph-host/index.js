@@ -1090,7 +1090,10 @@ export function interventionProbeOf(input) {
     ? input.measuredTtlMs
     : INTERVENTION_MEASURED_TTL_MS;
   const at = typeof input?.now === "function" ? input.now() : Date.now();
-  const measured = input?.measured ?? null;
+  // g-650 att-003：`measured` 既可以是**记录本身**（纯函数判定，测试/诊断用），也可以是
+  // **取值函数**（运行时探测用：按当前 agent/tasks 现查缓存，避免探测为了查缓存而先把 key 算一遍）。
+  // 两种形态走同一条判定（下面 `freshOk`），不产生第二套口径。
+  const measured = typeof input?.measured === "function" ? input.measured() : (input?.measured ?? null);
   /** 某一项是否有**新鲜**的实测成功记录。 */
   const freshOk = (cap) => {
     const rec = measured?.[cap];
@@ -1098,6 +1101,8 @@ export function interventionProbeOf(input) {
     if (rec.ok !== true) return false;
     const ts = Number(rec.at);
     if (!Number.isFinite(ts)) return false;
+    // 未来时间戳（时钟回拨 / 伪造记录）⇒ `age < 0` ⇒ **不得**算新鲜。故意**不用** `Math.abs(age)`：
+    // 取绝对值会把「未来一万年」也判成新鲜，等于给伪造记录发永久合格证。
     const age = at - ts;
     return age >= 0 && age <= ttl;
   };
@@ -1188,39 +1193,10 @@ export async function measureIntervention(input) {
   const miss = (reason) => ({ ok: false, at, reason });
   if (!child) return { interrupt: miss("no_child"), resume: miss("no_child") };
 
-  // ── resume：sendMessage 必须真的开新一轮（有被接受的 inbox id + 新事件）────────────
-  let resume = miss("seam_missing");
-  if (typeof subagents?.sendMessage === "function") {
-    let before = null;
-    try { before = await readProgressEvidence(sessionQuery, child); } catch { before = null; }
-    try {
-      const msgId = await subagents.sendMessage(supervisorAgent, child, [{ type: "text", text: "g650 capability probe" }], {
-        signal: input?.signal ?? new AbortController().signal,
-      });
-      if (!msgId) {
-        resume = miss("send_not_accepted");
-      } else if (!before || before.ok !== true) {
-        // 没有可读证据面 ⇒ 无法证明「新一轮确有新事件」⇒ 不记成功（宁可缺口，绝不伪绿）。
-        resume = miss("evidence_channel_missing");
-      } else {
-        // 给宿主一点时间落事件；超时仍读不到新事件 ⇒ 不记成功。
-        const deadline = nowFn() + (Number.isInteger(input?.settleMs) ? input.settleMs : 2000);
-        let advanced = false;
-        while (nowFn() <= deadline) {
-          const after = await readProgressEvidence(sessionQuery, child);
-          if (after.ok === true && Number.isInteger(after.lastSeq) && Number.isInteger(before.lastSeq)
-            && after.lastSeq > before.lastSeq) { advanced = true; break; }
-          await new Promise((r) => { const t = setTimeout(r, 25); if (typeof t?.unref === "function") t.unref(); });
-        }
-        resume = advanced ? { ok: true, at: nowFn(), reason: null } : miss("no_new_events");
-      }
-    } catch (error) {
-      // 失败路径统一走 classifyResumeFailure（判据 6：不得静默吞掉）。
-      resume = miss(classifyResumeFailure(error).kind);
-    }
-  }
-
   // ── interrupt：只认「结论 issued」+「turn/end reason=aborted」两项可观察证据 ──────────
+  // **先测 interrupt**：它把目标从 running 收敛成 aborted（宿主 fire-and-return，故要轮询观察）。
+  // 顺序有语义意义：`resume` 的自然目标正是**已停/已中断**的 child —— 在它还在跑时投递续轮消息
+  // 只会被当成 "agent is running" 拒绝或并入当前轮，测出来的不是续轮能力。
   let interrupt = miss("seam_missing");
   if (typeof subagents?.interrupt === "function") {
     const res = interruptChildCompat({ subagents }, { childId: child, parentAgent: supervisorAgent });
@@ -1245,7 +1221,175 @@ export async function measureIntervention(input) {
       interrupt = stopped ? { ok: true, at: nowFn(), reason: null } : miss("no_abort_evidence");
     }
   }
+
+  // ── resume：sendMessage 必须真的开新一轮（有被接受的 inbox id + 新事件）────────────
+  let resume = miss("seam_missing");
+  if (typeof subagents?.sendMessage === "function") {
+    // 基线 seq 必须来自**完整原始日志**，不能用 `readProgressEvidence` 的 `lastSeq`：
+    // 后者的 `lastSeq` 只覆盖 `tool/*` 与 aborted 的 `turn/end`（「进展证据」口径），
+    // 对一个不使用工具的 child，续轮真的开了新一轮（新 turn/start、新 assistant/message）
+    // 它照样返回同一个旧 seq ⇒ 续轮会被误判成 `no_new_events`（真实误判，不是理论风险）。
+    const baselineSeq = await lastSeqOfSession(sessionQuery, child);
+    try {
+      const msgId = await subagents.sendMessage(supervisorAgent, child, [{ type: "text", text: "g650 capability probe" }], {
+        signal: input?.signal ?? new AbortController().signal,
+      });
+      if (!msgId) {
+        resume = miss("send_not_accepted");
+      } else if (baselineSeq === null) {
+        // 连一条可读的基线事件都没有 ⇒ 无法证明「新一轮确有新事件」⇒ 不记成功（宁可缺口，绝不伪绿）。
+        resume = miss("evidence_channel_missing");
+      } else {
+        // 给宿主一点时间落事件；超时仍读不到新事件 ⇒ 不记成功。
+        const deadline = nowFn() + (Number.isInteger(input?.settleMs) ? input.settleMs : 2000);
+        let advanced = false;
+        while (nowFn() <= deadline) {
+          const after = await lastSeqOfSession(sessionQuery, child);
+          if (Number.isInteger(after) && after > baselineSeq) { advanced = true; break; }
+          await new Promise((r) => { const t = setTimeout(r, 25); if (typeof t?.unref === "function") t.unref(); });
+        }
+        resume = advanced ? { ok: true, at: nowFn(), reason: null } : miss("no_new_events");
+      }
+    } catch (error) {
+      // 失败路径统一走 classifyResumeFailure（判据 6：不得静默吞掉）。
+      resume = miss(classifyResumeFailure(error).kind);
+    }
+  }
   return { interrupt, resume };
+}
+
+/**
+ * g-650 att-003：某会话**原始日志**里最大的 seq（没有事件 ⇒ null）。
+ *
+ * 为什么需要单独一个函数：`readProgressEvidence().lastSeq` 的口径是「**进展**证据的最大 seq」，
+ * 只统计 `tool/call`、`tool/result` 与被中断的 `turn/end`。用它判「续轮有没有前进」会漏掉
+ * 不使用工具的 child（续轮只产生 `turn/start` / `assistant/message` / `turn/end`）。
+ * 这里读的是完整会话日志（`readSession`），只回答「日志长到哪了」，不冒充任何能力判定。
+ */
+async function lastSeqOfSession(sessionQuery, sessionId) {
+  if (!sessionQuery || typeof sessionQuery.readSession !== "function") return null;
+  try {
+    const log = await sessionQuery.readSession(sessionId);
+    let max = -1;
+    for (const ev of (log?.events ?? [])) {
+      const n = Number(ev?.seq);
+      if (Number.isInteger(n) && n > max) max = n;
+    }
+    return max >= 0 ? max : null;
+  } catch { return null; }
+}
+
+/** g-650 att-003：自检的目标挑选口径（机读枚举，客户端/文档共用同一套词）。 */
+export const CARE_SELF_CHECK_TARGET_SOURCES = Object.freeze(["explicit", "live_task"]);
+
+/**
+ * g-650 att-003：**显式能力自检**（唯一写入 `careInterventionEvidence` 的业务入口）。
+ *
+ * 背景（rev-att-002-01 的 BLOCK 根因）：`interventionProbeOf` 要求「新鲜实测成功记录」，
+ * 而记录全仓零写入 ⇒ `interrupt`/`resume` **永远** false，与 guide 宣称的
+ * 「`status=available` 表示已在真实宿主上验证通过」自相矛盾。本函数补上那个写入面。
+ *
+ * 三条硬约束（违反任何一条都会被当作「自己给自己发合格证」）：
+ *  1. **只由显式动作触发**：本函数**绝不**被 sweep / 定时 / 自举 / 任何自动路径调用；
+ *     唯一入口是用户/主管显式发起的 `POST /api/dsh-graph/care/self-check`（设置页关照区按钮与
+ *     `graph_update_settings` 工具，二者都是人/主管的一次显式请求）。
+ *  2. **有副作用且必须可见**：测量会向真实 child 发一条探针消息、**并尝试中断它**（中断正是
+ *     `interrupt` 能力的测量方式）。所以「没有可测目标」时**绝不**自己去建一个 child，
+ *     只如实返回 `no_target`（宁可不测，也不在用户不知情时生成/杀掉子代理）。
+ *  3. **测量与写入分离**：`measure` 只做测量，`write` 是宿主注入的写法（本模块不持有缓存）。
+ *     任何一项 `ok:false` 的记录**照样写入**（供诊断页显示「测过但没通过」），探测侧只认 `ok===true`。
+ *
+ * @param input.services `{ subagents, agents, sessionQuery }`（宿主注入；缺哪项就按缺算）
+ * @param input.supervisorAgent 主管 Agent（必须是通过 `isLiveAgentInstance` 的真 live 实例）
+ * @param input.childId 显式目标；缺省时从 `input.tasks` 里挑 **当前真 running** 的第一个 child
+ * @param input.write `(record) => void`：宿主注入的缓存写入（按 interventionEvidenceKey）
+ * @param input.measure 测量实现（默认 `measureIntervention`；测试可注入以保持确定性）
+ * @returns 纯数据结论（不含缓存内部结构），供 REST/工具/UI 原样展示
+ */
+export async function runCareCapabilitySelfCheck(input) {
+  const {
+    services = {},
+    supervisorAgent = null,
+    childId = null,
+    tasks = [],
+    write = null,
+    measure = measureIntervention,
+    now = () => Date.now(),
+  } = input ?? {};
+  const { subagents = null, agents = null, sessionQuery = null } = services ?? {};
+  const startedAt = now();
+  const result = (extra) => ({
+    trigger: "explicit",
+    side_effects: {
+      probe_message: true,
+      may_interrupt: true,
+      creates_children: false,
+      automatic: false,
+    },
+    started_at: startedAt,
+    finished_at: now(),
+    ...extra,
+  });
+  // ① 权威：非真 live 主管 ⇒ 连测都不测（测了也只能得到 unauthorized/no_child 一类噪声）。
+  const supervisorLive = isLiveAgentInstance(agents, supervisorAgent);
+  const supervisorId = String(supervisorAgent?.session?.id ?? supervisorAgent?.id ?? "") || null;
+  // ② 目标：显式指定优先；否则从真实任务表里挑 running 的 child（绝不 spawn）。
+  let target = childId === undefined || childId === null || childId === "" ? null : String(childId);
+  let targetSource = target ? "explicit" : null;
+  if (!target) {
+    const list = Array.isArray(tasks) ? tasks : [];
+    for (const t of list) {
+      const id = t?.child ? String(t.child) : "";
+      if (!id) continue;
+      let status = null;
+      try { status = agents?.get?.(id)?.status ?? null; } catch { status = null; }
+      if (status === "running") { target = id; targetSource = "live_task"; break; }
+    }
+  }
+  if (!target) {
+    // 没有可测目标 ⇒ **不测、不写**（空白记录会把「没测」伪装成「测了没通过」）。
+    return result({ ok: false, written: false, target: null, target_source: null, reason: "no_target", supervisor: supervisorId, measured: null });
+  }
+  // ③ 测量：只在有 live 权威时进行；否则原样记下成因，不写缓存（避免给不可能的场景表「已测」）。
+  let measured;
+  if (!supervisorLive) {
+    measured = {
+      interrupt: { ok: false, at: startedAt, reason: "authority_missing" },
+      resume: { ok: false, at: startedAt, reason: "authority_missing" },
+    };
+  } else {
+    try {
+      measured = await measure({ subagents, supervisorAgent, sessionQuery, childId: target, settleMs: input?.settleMs });
+    } catch (error) {
+      // 测量自己抛错也必须可见（绝不静默吞掉）。
+      const reason = "self_check_error";
+      measured = {
+        interrupt: { ok: false, at: startedAt, reason },
+        resume: { ok: false, at: startedAt, reason },
+      };
+    }
+  }
+  // ④ 写入：宿主注入（`write`），本模块不持有缓存真源。
+  let written = false;
+  if (typeof write === "function" && supervisorLive) {
+    try {
+      write(measured, { target, target_source: targetSource, supervisor: supervisorId });
+      written = true;
+    } catch { written = false; }
+  }
+  const bothOk = measured?.interrupt?.ok === true && measured?.resume?.ok === true;
+  return result({
+    ok: bothOk,
+    written,
+    target,
+    target_source: targetSource,
+    reason: supervisorLive ? null : "authority_missing",
+    supervisor: supervisorId,
+    measured: {
+      interrupt: { ok: measured?.interrupt?.ok === true, reason: measured?.interrupt?.reason ?? null },
+      resume: { ok: measured?.resume?.ok === true, reason: measured?.resume?.reason ?? null },
+    },
+  });
 }
 
 /**
@@ -3433,14 +3577,14 @@ export function createCareRuntime(options = {}) {
    * g-650 返工①：`interrupt`/`resume` 的**实测成功记录**缓存（与 `careEvidence` 同款：
    * 只认新鲜成功 + TTL，过期自动回落不可用）。
    *
-   * 写入面**只有一个**：显式能力自检（`measureIntervention`）。调度/sweep 路径**不得**写它，
-   * 否则「能力可用」会变成「曾经在某次 sweep 里试过」的自动结论，等于偷偷接线自动干预。
+   * 写入面**只有一个**：显式能力自检（`runCareCapabilitySelfCheck` → `measureIntervention`）。
+   * 调度/sweep 路径**不得**写它，否则「能力可用」会变成「曾经在某次 sweep 里试过」的自动结论，
+   * 等于偷偷接线自动干预。
+   *
+   * g-650 att-003：key 与 `careEvidence` 的**组级口径完全一致**（主管 session + 排序后的 child 集），
+   * 故直接复用 `evidenceKey` —— 此前的 `interventionEvidenceKey` 是逐字重复的第二份实现，已合并。
    */
   const careInterventionEvidence = new Map();
-  const interventionEvidenceKey = (agent, tasks) => {
-    const sid = String(agent?.session?.id ?? agent?.id ?? "");
-    return `${sid}\u0000${(Array.isArray(tasks) ? tasks : []).map((t) => String(t?.child ?? "")).sort().join(",")}`;
-  };
   /**
    * 后台刷新进展证据（**只读**）。
    * 失败只记缓存，不影响关照调度；抛错被吞并登记 reason（绝不中断本轮 sweep）。
@@ -4256,12 +4400,17 @@ export function createCareRuntime(options = {}) {
     // g-650 返工①：available 还需**实测成功记录**且未过期（TTL），范本同 progress_read。
     // 观测结果由 `measureIntervention` 在**显式能力自检**路径产出并缓存到 `careInterventionEvidence`；
     // 本探测保持同步、只读缓存 —— 绝不在调度路径上调用 interrupt/sendMessage。
+    //
+    // g-650 att-003：这里传的是**取值函数**而不是先取的记录。原因正是本轮回归的盲区：
+    // 传记录时 key 在探测里显式算（`interventionEvidenceKey`），写入侧只要算出一个不同的 key，
+    // 记录就永远取不到 ⇒ available 永不可达，而单元测试全用「手工注入 measured」绕过了缓存，
+    // 于是发现不了。改由**同一份** `evidenceKey` 在本函数内现取，key 口径只剩一处真源。
     const intervention = interventionProbeOf({
       subagents,
       supervisorAgent: agent,
       sessionQuery,
       agents,
-      measured: careInterventionEvidence.get(interventionEvidenceKey(agent, tasks)),
+      measured: () => careInterventionEvidence.get(evidenceKey(agent, tasks)),
     });
     const report = assessCareCapabilities({
       idle_probe: !!agent && statusOf(agent) !== null,
@@ -4943,6 +5092,72 @@ export function createCareRuntime(options = {}) {
       const expired = expireCareInspection(ins, now());
       if (expired !== ins) entry.inspections.set(id, expired);
     }
+    return buildStatus(entry, root);
+  };
+
+  /**
+   * g-650 att-003：**显式能力自检**（`interrupt`/`resume` 实测记录的唯一写入面）。
+   *
+   * 调用方只有两类，且都是**人/主管的一次显式请求**：
+   *  - `POST /api/dsh-graph/care/self-check`（设置页关照区的「能力自检」按钮）；
+   *  - `graph_update_settings { care_self_check: { confirm: true } }`（主管显式发起）。
+   * **绝不**挂在 sweep / 定时器 / 自举 / `statusFor` 上 —— 那等于自己给自己发合格证。
+   *
+   * 副作用（必须在 UI/文档明示）：测量向真实 child 发一条探针消息，并**尝试中断它**用来观察
+   * `turn/end` reason=aborted。没有可测目标时如实返回 `no_target`，**绝不**自动 spawn。
+   */
+  const selfCheck = async (rootArg, opts = {}) => {
+    const root = boardRootKey(rootArg) ?? defaultRoot();
+    if (!root) return { ok: false, written: false, target: null, target_source: null, reason: "workspace_unresolved", measured: null };
+    const entry = entryOfRoot(root);
+    if (syncIdentity(entry)) { /* identity refreshed */ }
+    const sup = supervisorOf(root);
+    if (!sup.agent) {
+      // 没有 live 主管 ⇒ 既没有权柄也没有可测对象；不测、不写。
+      return { ok: false, written: false, target: null, target_source: null, reason: "authority_missing", measured: null };
+    }
+    // 任务表：优先用调用方显式给的 child；否则用当前采样到的真实任务（只为挑目标，不驱动任何调度）。
+    let tasks = [];
+    try {
+      const sampled = sampleTasks(entry, sup.agent);
+      tasks = sampled.ok ? sampled.tasks : [];
+    } catch { tasks = []; }
+    const agent = sup.agent;
+    const res = await runCareCapabilitySelfCheck({
+      services: {
+        subagents: getService("subagents"),
+        agents: getService("agents"),
+        sessionQuery: getService("sessionQuery"),
+      },
+      supervisorAgent: agent,
+      childId: opts?.childId ?? null,
+      tasks: [...entry.tasks.values(), ...tasks],
+      settleMs: opts?.settleMs,
+      // 写入的 key 用**本次实际测得的 target**（由自检自己回传），不在这里重新推导一遍：
+      // 重新推导一旦与自检的挑选口径漂移，记录就会被写到探测永远读不到的 key 上。
+      write: (measured, ctxInfo) => {
+        careInterventionEvidence.set(evidenceKey(agent, [{ child: ctxInfo?.target ?? null }]), measured);
+      },
+    });
+    // 实测已改变「凭什么判可用」⇒ 立刻重算一次状态并存审计事件（供事后追溯）。
+    try {
+      appendCareEvent(entry, "care.capability_self_check", {
+        ok: res.ok === true,
+        written: res.written === true,
+        target: res.target ?? null,
+        target_source: res.target_source ?? null,
+        reason: res.reason ?? null,
+        interrupt: res.measured?.interrupt ?? null,
+        resume: res.measured?.resume ?? null,
+        trigger: "explicit",
+      }, careStateSnapshot(entry));
+    } catch { /* 事件失败不改变自检结论，也不抛 */ }
+    scheduleEntry(entry);
+    return { ...res, status: buildStatus(entry, root) };
+  };
+
+  /** g-650 att-003：`statusFor` 的投影本体（纯读；自检完成后复用同一份，不产生第二套口径）。 */
+  const buildStatus = (entry, root) => {
     let computed = null;
     try { computed = decisionOf(entry); } catch { computed = null; }
     if (!computed || computed.error) {
@@ -5675,6 +5890,8 @@ export function createCareRuntime(options = {}) {
     dispose,
     sweep,
     statusFor,
+    // g-650 att-003：显式能力自检（`interrupt`/`resume` 实测记录的唯一写入面；只由显式动作触发）。
+    capabilitySelfCheck: selfCheck,
     control,
     submitOutcome,
     notifyGoalBudgetChanged,
@@ -10588,11 +10805,30 @@ export function apply(ctx, config) {
       def: {
         name: "graph_update_settings",
         description: sT("tool.graph_update_settings"),
-        parameters: params({ patch: { type: "object", description: "配置 patch（部分字段，未传字段保持不变）：可包含 executor、defaults、supervisor.automation、supervisor.agent_teams、modules、prompt_overrides 等" } }, ["patch"]),
+        parameters: params({
+          patch: { type: "object", description: "配置 patch（部分字段，未传字段保持不变）：可包含 executor、defaults、supervisor.automation、supervisor.agent_teams、modules、prompt_overrides 等" },
+          care_self_check: {
+            type: "object",
+            description: "显式发起关照能力自检（{confirm:true, child?:string}）。**有副作用**：会向真实子代理发一条探针消息并尝试中断它；不传则不执行任何自检。绝不自动运行。",
+          },
+        }, ["patch"]),
       },
-      run: (a, ex) => {
+      run: async (a, ex) => {
         const r = rootFor(ex);
         writeProjectConfig(r, a.patch, actorOf(ex));
+        // g-650 att-003：显式自检（与设置页按钮同一个运行时入口；**不**写配置，只测能力）。
+        // 只有调用方显式传 `care_self_check:{confirm:true}` 才执行 —— 这条工具面也是「显式动作」。
+        if (a?.care_self_check && a.care_self_check.confirm === true) {
+          if (!careRuntime || typeof careRuntime.capabilitySelfCheck !== "function") {
+            return { ok: true, care_self_check: { ok: false, reason: "care_runtime_unavailable" } };
+          }
+          const res = await careRuntime.capabilitySelfCheck(r, {
+            childId: typeof a.care_self_check.child === "string" && a.care_self_check.child.trim()
+              ? a.care_self_check.child.trim() : null,
+          });
+          const { status, ...rest } = res ?? {};
+          return { ok: true, care_self_check: rest };
+        }
         return { ok: true };
       },
     },
@@ -11046,6 +11282,41 @@ export function apply(ctx, config) {
             return json(res, status, { error: code, revision: result?.revision ?? null });
           }
           return json(res, 200, result);
+        } catch (e) {
+          return json(res, e instanceof GraphError ? 400 : 500, { error: String(e?.message ?? e) });
+        }
+      },
+    },
+    {
+      // g-650 att-003：**显式能力自检**（`interrupt`/`resume` 实测记录的唯一写入面）。
+      //
+      // 为什么要一个显式入口：available 要求「新鲜实测成功记录」，而记录写不出 ⇒ 永远 false，
+      // 与 guide「available 表示已实测通过」矛盾。**但不允许**挂在 sweep/定时/自举上 ——
+      // 那就是自己给自己发合格证。故做成一次由人/主管显式点击的动作。
+      //
+      // 副作用（必须由 UI 明示后用户才点）：会向真实 child 发一条探针消息并**尝试中断它**
+      // （中断是测量 `interrupt` 的唯一方式）。没有可测目标时返回 `no_target`，**绝不**自动 spawn。
+      // 要求：POST + confirm:true（防误触/防被任意 GET 触发）+ 主管须 live。
+      path: "/api/dsh-graph/care/self-check",
+      handler: async (req, res) => {
+        try {
+          if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+          let body = {};
+          try { body = await readBody(req); } catch (e) { return json(res, 400, { error: String(e?.message ?? e) }); }
+          // 显式性护栏：请求必须自报 `confirm: true`（客户端按钮总是带它；脚本/误点不带则拒绝）。
+          if (body?.confirm !== true) return json(res, 400, { error: "confirmation_required" });
+          const workspace = workspaceOf(req, body);
+          if (typeof workspace !== "string" || !workspace.trim()) return json(res, 400, { error: "missing workspace" });
+          if (!careRuntime || typeof careRuntime.capabilitySelfCheck !== "function") {
+            return json(res, 503, { error: "care_runtime_unavailable" });
+          }
+          const canonical = resolveCanonicalRoot(config, resolve(workspace));
+          const result = await careRuntime.capabilitySelfCheck(canonical.root, {
+            childId: typeof body?.child === "string" && body.child.trim() ? body.child.trim() : null,
+          });
+          if (result?.reason === "workspace_unresolved") return json(res, 400, { error: "workspace_unresolved" });
+          if (result?.reason === "authority_missing") return json(res, 409, { error: "no_live_supervisor", ...result });
+          return json(res, 200, { workspace, ...result });
         } catch (e) {
           return json(res, e instanceof GraphError ? 400 : 500, { error: String(e?.message ?? e) });
         }

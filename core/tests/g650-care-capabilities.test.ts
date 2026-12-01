@@ -21,7 +21,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -40,6 +40,8 @@ import {
   classifyResumeFailure,
   interruptChildCompat,
   measureIntervention,
+  runCareCapabilitySelfCheck,
+  createCareRuntime,
   INTERVENTION_MEASURED_TTL_MS,
   startSubagentCompat,
 } from "../../dist/index.js";
@@ -73,7 +75,7 @@ function alpha3Scope(): string {
  * **+ 真实 SubagentRuntime（spawn-in-process）** + 真实 `sessionQuery`。
  * 只把 LLM 换成进程内 fake（可按 marker hold 住 stream 以保持 child running）。
  */
-async function makeCapHost() {
+async function makeCapHost(opts: { cwd?: string } = {}) {
   const S = alpha3Scope();
   // g-650：本套件必须整栈一致（全部来自 alpha.3）。`loadHostPackages()` 按**默认 profile**（rc.5）
   // 解析，若与 `installToolRuntimeCapability(alpha.3)` 混用就会跨栈装载 —— 真实故障是
@@ -149,7 +151,7 @@ async function makeCapHost() {
     inheritsParentContext: false,
     prepareContinuable: async () => ({}),
   });
-  const parent = await loop.create("sess-g650-sup", { provider: "fake", model: "fake-model" }, { cwd: ws });
+  const parent = await loop.create("sess-g650-sup", { provider: "fake", model: "fake-model" }, { cwd: opts?.cwd ?? ws });
   const sessionQuery = ctx.get("sessionQuery");
   assert.ok(sessionQuery, "真实 sessionQuery 必须已装载");
   return {
@@ -617,6 +619,185 @@ test("g-650 能力实测：measureIntervention 在真实宿主上产出成功记
   } finally { await h.cleanup(); }
 });
 
+// ─────────────── 5b. 生产路径端到端：自检 → 写缓存 → 下次探测 available ───────────────
+//
+// **本轮回归的盲区就是这里**（rev-att-002-01 的 BLOCK 根因）：
+// 上面所有用例都把 `measured` 手工塞进 `interventionProbeOf`，于是一个「缓存永远写不进去」
+// 的实现照样全绿 —— 而生产里 `interrupt`/`resume` 就永远 false，available 不可达。
+// 下面这条用例**不手工注入任何记录**：它从 createCareRuntime 的真实入口
+// `capabilitySelfCheck()` 出发，观察 `statusFor()` 投影里的 `capable.details` 是否真的翻转。
+
+/**
+ * 主管会话 id 的读取（与 `core/ops.ts: readSupervisorSession` 同一口径：project.yaml 的
+ * `supervisor.session`）。测试侧就地读，避免为一条用例扩大插件的导出面。
+ */
+/**
+ * 写 project.yaml 的 `supervisor.session`（与生产 claim 落盘的是同一个键、同一份 YAML 形状；
+ * 测试不引入插件未导出的写入口，避免为一条用例扩大导出面）。
+ */
+function writeSupervisorSessionFile(root: string, sessionId: string): void {
+  mkdirSync(root, { recursive: true });
+  const file = join(root, "project.yaml");
+  const prior = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const base = /^supervisor:/m.test(prior) ? prior : `${prior.replace(/\s*$/, "")}\nsupervisor:\n`;
+  const next = /^\s*session:/m.test(base)
+    ? base.replace(/^\s*session:.*$/m, `  session: ${sessionId}`)
+    : `${base.replace(/\s*$/, "")}\n  session: ${sessionId}\n`;
+  writeFileSync(file, next);
+}
+
+/** 仓库 tmp/ 下的独立 workspace（隔离纪律：绝不写仓库外或系统临时目录）。 */
+function mkdtempSyncFor(base: string): string {
+  mkdirSync(base, { recursive: true });
+  return mkdtempSync(join(base, "e2e-"));
+}
+
+function supervisorSessionOf(root: string): string | null {
+  try {
+    const yaml = readFileSync(join(root, "project.yaml"), "utf8");
+    const m = /^\s*session:\s*(\S+)\s*$/m.exec(yaml);
+    return m?.[1] ? m[1].replace(/^["']|["']$/g, "") : null;
+  } catch { return null; }
+}
+
+/** 生产同源关照运行时（**不用假时钟**：自检要等真实宿主落 turn/end）。 */
+function makeCareRuntimeFor(host: any, ws: string, projection: any) {
+  const root = join(ws, ".dsh-graph");
+  return createCareRuntime({
+    ctx: {
+      on: (name: string, h: any) => host.ctx.on(name, h),
+      get: (name: string) => host.ctx.get(name),
+    },
+    // 关照必须开启，否则 statusFor 走关闭分支（与自检无关）。
+    readGlobal: () => ({ enabled: true, thresholdSeconds: null, recheckSeconds: null, malformed: false, available: true, raw: "on" }),
+    resolveRoot: (workspace: string) => join(workspace, ".dsh-graph"),
+    defaultWorkspace: () => ws,
+    readProjectConfigFn: (r: string) => (r === root
+      ? { supervisor: { care: true, care_threshold_seconds: 30, care_recheck_seconds: 300 } }
+      : { supervisor: { care: true } }),
+    readSupervisorSessionFn: supervisorSessionOf,
+    readBoardPayload: (r: string) => projection,
+    appendEventFn: () => undefined,
+    makeInspectionId: (() => { let i = 0; return () => `g650-selfcheck-${++i}`; })(),
+    // 生产调度器保持惰性：本用例只验自检写入与探测读取，不让巡检自行投递。
+    setTimeoutFn: () => ({ unref() {} }),
+    clearTimeoutFn: () => {},
+    log: () => {},
+  });
+}
+
+test("g-650 E2E 生产路径：显式自检 → 写缓存 → 下次探测 available（不手工注入 measured）", async () => {
+  // 真实关照归属按 `session.header.cwd` → canonical root 判定（且该 header 在宿主里是只读的）
+  // ⇒ 主管必须**一开始就建在**看板根上，`rootOfAgent(child)` 才能与 `entry.root` 对上。
+  const ws = mkdtempSyncFor(join(process.cwd(), "tmp", "g650"));
+  const h = await makeCapHost({ cwd: ws });
+  const root = join(ws, ".dsh-graph");
+  mkdirSync(root, { recursive: true });
+  const parentId = String(h.parent.session?.id ?? h.parent.id);
+  writeSupervisorSessionFile(root, parentId);
+  const childId = await startRunningChild(h, "G650-SELFCHECK");
+  // 自检的 resume 探针会开**第二轮**；把第二轮也带上**独立的 marker** 并预先挂上，
+  // 待自检发出探针后再放行 —— 这样「新一轮真的跑完并产出新事件」是可观察的，
+  // 而不是靠概率碰到一个恰好不挂起的轮次（否则测出来的只是时序运气）。
+  h.fake.hold("g650 capability probe");
+  // 看板投影：真实的 attempt_binding（parent_session_id 必须等于主管 sid，否则采样判不归属）。
+  // 看板投影的真实形状：`standalone`（或 `versions[].goals`）里的 goal 才被 `enumerateBoardGoals` 枚举。
+  const projection = {
+    standalone: [{
+      id: "g-650-e2e", title: "g650 e2e", status: "in_progress",
+      attempt_binding: { child_id: childId, attempt: "att-e2e", parent_session_id: parentId },
+      attempt_started_at: new Date(Date.now() - 5_000).toISOString(),
+    }],
+  };
+  const runtime = makeCareRuntimeFor(h, ws, projection);
+  try {
+    // ① 自检**之前**：真实探测路径上两项必须是不可用（缓存从未写入过）。
+    const before = runtime.statusFor(root);
+    assert.equal(before.capable.available.interrupt, false, "未自检前 interrupt 不得可用");
+    assert.equal(before.capable.available.resume, false, "未自检前 resume 不得可用");
+    assert.equal(before.capable.details.interrupt?.reason, "not_measured", "未自检的成因必须如实是 not_measured");
+    assert.equal(before.capable.details.interrupt?.measured?.ok, false);
+
+    // ② 显式自检（唯一写入面）：真实宿主上测量 interrupt/resume。
+    // 真实时序：自检先 interrupt（把 running 收敛成 aborted），再发 resume 探针开第二轮。
+    // 第二轮被 marker 挂住 ⇒ 一旦观察到 child 停稳就放行它，让「新一轮真的跑完并产出新事件」
+    // 成为可观察事实（不是靠 sleep 撞运气）。放行器由测量过程触发，不改变被测代码路径。
+    const releaser = setInterval(() => {
+      if (h.reg.get(childId)?.status !== "running") { try { h.fake.releaseAll(); } catch { /* ignore */ } clearInterval(releaser); }
+    }, 20);
+    const selfCheck = await runtime.capabilitySelfCheck(root, { settleMs: 8000 });
+    clearInterval(releaser);
+
+    assert.equal(selfCheck?.trigger, "explicit");
+    assert.equal(selfCheck?.target, childId, `必须测到真实 running child，实得 ${JSON.stringify(selfCheck?.target)}`);
+    assert.equal(selfCheck?.target_source, "live_task", "目标必须来自真实任务表，不得自动 spawn");
+    assert.equal(selfCheck?.side_effects?.creates_children, false, "自检绝不创建子代理");
+    assert.equal(selfCheck?.side_effects?.automatic, false, "自检绝不自称自动");
+    assert.equal(selfCheck?.written, true, "自检必须真的把记录写进缓存（这就是本轮缺的写入面）");
+    assert.equal(selfCheck?.measured?.interrupt?.ok, true, `真实中断必须记成功，实得 ${JSON.stringify(selfCheck?.measured)}`);
+    assert.equal(selfCheck?.measured?.resume?.ok, true, `真实续轮必须记成功，实得 ${JSON.stringify(selfCheck?.measured)}`);
+
+    // ③ 自检**之后**：同一真实探测路径必须翻成 available。
+    const after = runtime.statusFor(root);
+    assert.equal(after.capable.available.interrupt, true, "自检写缓存后探测必须 available（否则 available 永远不可达）");
+    assert.equal(after.capable.available.resume, true, "自检写缓存后探测必须 available");
+    assert.equal(after.capable.details.interrupt?.status, "available");
+    assert.equal(after.capable.details.resume?.status, "available");
+    assert.equal(after.capable.details.interrupt?.measured?.ok, true, "诊断面必须看到实测记录");
+    assert.equal(after.capable.details.interrupt?.authority, "ancestor", "权柄必须是 ancestor");
+    // 可用 ≠ 会自动使用：安全边界不变。
+    assert.ok((after.capable.unverified ?? []).length === 0);
+
+    // ④ 负向：**测量失败**时同样的探测路径必须保持不可用（自检不是「点了就绿」）。
+    //    让测量整体失败：把 sessionQuery 换成读不到任何事件的服务（证据通道存在但读空）。
+    const ws2 = mkdtempSyncFor(join(process.cwd(), "tmp", "g650"));
+    const h2 = await makeCapHost({ cwd: ws2 });
+    try {
+      const root2 = join(ws2, ".dsh-graph");
+      mkdirSync(root2, { recursive: true });
+      const pid2 = String(h2.parent.session?.id ?? h2.parent.id);
+      writeSupervisorSessionFile(root2, pid2);
+      const child2 = await startRunningChild(h2, "G650-SELFCHECK-NEG");
+      // 证据面被换成「永远读空」的查询服务 ⇒ 观察不到 turn/end ⇒ 两项都必须 ok:false。
+      const blindQuery = { filterEvents: async () => [], readEvent: async () => ({ target: null }) };
+      const blindCtx = {
+        on: (n: string, fn: any) => h2.ctx.on(n, fn),
+        get: (n: string) => (n === "sessionQuery" ? blindQuery : h2.ctx.get(n)),
+      };
+      const rt2 = createCareRuntime({
+        ctx: blindCtx,
+        readGlobal: () => ({ enabled: true, thresholdSeconds: null, recheckSeconds: null, malformed: false, available: true, raw: "on" }),
+        resolveRoot: (w: string) => join(w, ".dsh-graph"),
+        defaultWorkspace: () => ws2,
+        readProjectConfigFn: (r: string) => ({ supervisor: { care: true, care_threshold_seconds: 30, care_recheck_seconds: 300 } }),
+        readSupervisorSessionFn: supervisorSessionOf,
+        readBoardPayload: () => ({
+          standalone: [{
+            id: "g-650-e2e-neg", title: "neg", status: "in_progress",
+            attempt_binding: { child_id: child2, attempt: "att-neg", parent_session_id: pid2 },
+            attempt_started_at: new Date(Date.now() - 5_000).toISOString(),
+          }],
+        }),
+        appendEventFn: () => undefined,
+        makeInspectionId: (() => { let i = 0; return () => `g650-neg-${++i}`; })(),
+        setTimeoutFn: () => ({ unref() {} }),
+        clearTimeoutFn: () => {},
+        log: () => {},
+      });
+      const negCheck = await rt2.capabilitySelfCheck(root2, { settleMs: 60 });
+      assert.equal(negCheck?.written, true, "测过就要留下记录（诊断面需要看到「测了没通过」）");
+      assert.equal(negCheck?.ok, false, "测量失败不得自称成功");
+      assert.equal(negCheck?.measured?.interrupt?.ok, false);
+      assert.equal(negCheck?.measured?.interrupt?.reason, "no_abort_evidence");
+      assert.equal(negCheck?.measured?.resume?.ok, false);
+      const negStatus = rt2.statusFor(root2);
+      assert.equal(negStatus.capable.available.interrupt, false, "失败记录绝不转 available");
+      assert.equal(negStatus.capable.available.resume, false, "失败记录绝不转 available");
+      assert.equal(negStatus.capable.details.interrupt?.measured?.reason, "no_abort_evidence", "失败成因必须机读可见");
+    } finally { await h2.cleanup(); }
+  } finally { await h.cleanup(); }
+});
+
 test("g-650 能力判定：available 只在判据齐备时为真；缺证据通道/缺权威 ⇒ unverified 且成因机读", () => {
   // g-650 返工①②：授权必须是**真 live Agent 实例**（注册表按 id 取回的同一对象），
   // 故这里用一个真实的 registry 替身，而不是「`!!obj` 为真就算 live」（那是评审证伪的旧口径）。
@@ -769,6 +950,101 @@ test("g-650 能力判定：available 只在判据齐备时为真；缺证据通�
   const onlyInterrupt = assessIntervention("guide_and_resume", assessCareCapabilities({ interrupt: true }));
   assert.equal(onlyInterrupt.feasible, false);
   assert.deepEqual(onlyInterrupt.missing, ["resume"]);
+});
+
+test("g-650 实测记录新鲜度边界：未来时间戳绝不算新鲜（防 Math.abs(age) 类改写引入漏洞）", () => {
+  // 这条钉的是 `freshOk` 的方向性：`age = now - at` 必须**非负**才算新鲜。
+  // 反面写法 `Math.abs(age) <= ttl` 会把「未来一万年」也算成新鲜 ⇒ 伪造/时钟回拨的记录永久放行。
+  const sup = { id: "sup", session: { id: "sup" } };
+  const agents = { list: () => [sup], get: (id: string) => (String(id) === "sup" ? sup : undefined) };
+  const subagents = { interrupt() {}, sendMessage() {} };
+  const sessionQuery = { filterEvents: async () => [], readEvent: async () => ({}) };
+  const T0 = 1_000_000;
+  const future = (delta: number) => ({ interrupt: { ok: true, at: T0 + delta, reason: null }, resume: { ok: true, at: T0 + delta, reason: null } });
+
+  // ① 记录时间戳在「未来」任意量级 ⇒ 一律不可用。
+  for (const delta of [1, 1_000, INTERVENTION_MEASURED_TTL_MS, 86_400_000, 1e12]) {
+    const probe = interventionProbeOf({
+      subagents, supervisorAgent: sup, sessionQuery, agents, measured: future(delta), now: () => T0,
+    });
+    assert.equal(probe.interrupt, false, `未来 +${delta}ms 的记录不得判可用（interrupt）`);
+    assert.equal(probe.resume, false, `未来 +${delta}ms 的记录不得判可用（resume）`);
+    assert.deepEqual(probe.reasons.interrupt, ["not_measured"], "未来记录必须归因 not_measured");
+  }
+  // ② 边界：atim === now（age 恰为 0）仍然有效。
+  const exact = interventionProbeOf({ subagents, supervisorAgent: sup, sessionQuery, agents, measured: future(0), now: () => T0 });
+  assert.equal(exact.interrupt, true, "age=0 的有效记录必须可用");
+  // ③ 对照：过去的记录照常按 TTL 判定（保证上面不是「一律 false」的假绿）。
+  const past = interventionProbeOf({ subagents, supervisorAgent: sup, sessionQuery, agents, measured: future(-1000), now: () => T0 });
+  assert.equal(past.interrupt, true, "过去 1s 的记录必须可用");
+});
+
+test("g-650 显式自检：只认显式触发、绝不自动 spawn、无目标不写缓存（写入面不越界）", async () => {
+  const sup = { id: "sup", session: { id: "sup" } };
+  const agents = { list: () => [sup], get: (id: string) => (String(id) === "sup" ? sup : undefined) };
+  const subagents = { interrupt() {}, sendMessage() {} };
+  const sessionQuery = { filterEvents: async () => [], readEvent: async () => ({}), readSession: async () => ({ events: [] }) };
+  let writes = 0;
+  let measuredCalls = 0;
+  const measure = async () => { measuredCalls += 1; return { interrupt: { ok: true, at: 1, reason: null }, resume: { ok: true, at: 1, reason: null } }; };
+
+  // ① 没有可测目标 ⇒ **不测、不写**（绝不为了凑自检结果而自动 spawn 或留空白记录）。
+  const noTarget = await runCareCapabilitySelfCheck({
+    services: { subagents, agents, sessionQuery },
+    supervisorAgent: sup,
+    tasks: [],
+    write: () => { writes += 1; },
+    measure,
+  });
+  assert.equal(noTarget.ok, false);
+  assert.equal(noTarget.reason, "no_target");
+  assert.equal(measuredCalls, 0, "没有目标时不得发起任何测量（测量有副作用）");
+  assert.equal(writes, 0, "没有目标时不得写缓存");
+  assert.equal(noTarget.side_effects.creates_children, false, "自检契约必须明示不创建子代理");
+  assert.equal(noTarget.side_effects.may_interrupt, true, "自检契约必须明示可能中断 child");
+
+  // ② 非 live 主管 ⇒ 无权威：即使给了显式 child 也不测量、不写缓存。
+  const noAuth = await runCareCapabilitySelfCheck({
+    services: { subagents, agents, sessionQuery },
+    supervisorAgent: { id: "sup", session: { id: "sup" } }, // 非注册表同一实例
+    childId: "child-1",
+    write: () => { writes += 1; },
+    measure,
+  });
+  assert.equal(noAuth.ok, false);
+  assert.equal(noAuth.reason, "authority_missing");
+  assert.equal(measuredCalls, 0, "无权威时不得测量");
+  assert.equal(writes, 0, "无权威时不得写缓存");
+
+  // ③ 显式 child + live 主管 ⇒ 测量一次、写一次，测量结果原样进缓存写入。
+  let written = null;
+  const ok = await runCareCapabilitySelfCheck({
+    services: { subagents, agents, sessionQuery },
+    supervisorAgent: sup,
+    childId: "child-1",
+    write: (rec) => { writes += 1; written = rec; },
+    measure,
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.written, true);
+  assert.equal(ok.target, "child-1");
+  assert.equal(ok.target_source, "explicit", "显式目标必须如实标注来源");
+  assert.equal(measuredCalls, 1);
+  assert.equal(writes, 1);
+  assert.equal(written?.interrupt?.ok, true, "写入的必须是测量结果本身");
+
+  // ④ 测量抛错 ⇒ 结论可见（不是静默成功），记录仍然是「测了没通过」。
+  const threw = await runCareCapabilitySelfCheck({
+    services: { subagents, agents, sessionQuery },
+    supervisorAgent: sup,
+    childId: "child-2",
+    write: () => {},
+    measure: async () => { throw new Error("boom"); },
+  });
+  assert.equal(threw.ok, false);
+  assert.equal(threw.measured?.interrupt?.ok, false);
+  assert.equal(threw.measured?.interrupt?.reason, "self_check_error");
+  assert.equal(threw.measured?.resume?.ok, false);
 });
 
 test("g-650 interrupt 归一结论：accepted_no_op 可与 issued 区分（无判别回执时如实记 issued + 已知缺口）", () => {

@@ -506,10 +506,13 @@ function chokepointProblems(file: string): string[] {
     problems.push(`${label}：ownershipProbeOf 提及应恰为 9（1 声明 + 8 使用点），实得 ${ownershipMentions}`);
   }
   const interruptMentions = [...code.matchAll(/\binterruptChildCompat\s*\(/g)].length;
-  // g-650 返工④：新增第 4 个收敛点 —— `measureIntervention`（显式能力自检，只读实测）。
-  // 它同样**不得**绕过收口裸调 `subagents.interrupt`（下面 `assertInside` 已锁死 helper 内仅 1 处）。
+  // g-650 att-003：第 4 处提及是 `measureIntervention` —— 它是**实测辅助函数**，生产调用面只有
+  // 一条：显式能力自检（`runCareCapabilitySelfCheck`）。sweep / 定时 / 自举 / 状态投影**都不调它**
+  //（rev-att-002-01 之前这里写的「生产收敛点」不成立：当时它零调用，available 永远不可达）。
+  // 计数维持 5（1 声明 + 3 生产收敛点 + 实测辅助 1）：新增的显式自检入口**不得**再加一处裸调用，
+  // 必须复用这条已收口的实测辅助（下面 `assertInside` 仍锁死 helper 内仅 1 处裸调 interrupt）。
   if (interruptMentions !== 5) {
-    problems.push(`${label}：interruptChildCompat 提及应恰为 5（1 声明 + 3 收敛点 + 能力实测 1），实得 ${interruptMentions}`);
+    problems.push(`${label}：interruptChildCompat 提及应恰为 5（1 声明 + 3 收敛点 + 实测辅助 1，仅由显式自检调用），实得 ${interruptMentions}`);
   }
   const catalogMentions = [...code.matchAll(/\breadChildCatalogCompat\s*\(/g)].length;
   if (catalogMentions !== 2) {

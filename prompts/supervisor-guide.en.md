@@ -342,11 +342,16 @@ and `supervisor:<sessionId>` matching `project.yaml` `supervisor.session` are al
   a **security risk**, or when the **task is no longer valid** (goal canceled/scope obsolete), and **always state the reason for interruption**;
 - **Where to read the care capability self-check**: the care popup shows only one line explaining *why this conclusion is unknown*; the per-capability verdicts and causes
   (progress evidence read / interrupt / resume) live in the care section of the settings page supervisor tab (`care_status.capable.details`).
-  Read it as: `status=available` means verified on a real host; `unverified` means the seam exists but
-  the criteria are unmet (`reasons` names the gap, e.g. `evidence_channel_missing` / `authority_missing`); `missing` means the capability is absent.
-  **Available never means automatic**: interrupt and resume are "never automatic" (`safety.never_automatic`),
-  auto intervention defaults to off and only accepts an explicit `true`, so any interrupt/resume must be
-  started by you after obtaining real evidence.
+  Read it as: `status=available` means **measured successfully on a real host** - for interrupt and resume that measurement record is written
+  **only by the explicit capability self-check** (the "Capability self-check" button in the settings care section, or
+  `graph_update_settings { care_self_check: { confirm: true } }`), and the record expires by TTL;
+  **without a self-check these stay `unverified` forever** (`reasons` will say `not_measured`). `unverified` means the seam exists but
+  the criteria are unmet (`reasons` names the gap, e.g. `evidence_channel_missing` / `authority_missing` / `not_measured`);
+  `missing` means the capability is absent. **The self-check has side effects**: it sends a probe message to one real running subagent and
+  **tries to interrupt it** (the only way to measure interrupt), so only an explicit click or explicit call may trigger it; inspections and timers
+  **never** start it automatically. With no running subagent it returns "nothing to measure" and does **not** create a subagent.
+  **Available never means automatic**: interrupt and resume are "never automatic" (`safety.never_automatic`), auto intervention defaults to off
+  and only accepts an explicit `true`, so any interrupt/resume must be started by you after obtaining real evidence.
 - **Execution subagents adjust lane transitions themselves** (the spawn prompt has inline graph_transition instructions):
   the supervisor **must not transition on the subagent's behalf**—board columns = status projection, and if the subagent does not move the card,
   status lingers. If the engine rejects the subagent's transition (criteria not registered, etc.), it keeps reporting status and continues working;
