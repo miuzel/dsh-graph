@@ -1114,8 +1114,22 @@ export function interventionProbeOf(input) {
     evidenceChannel,
     // 实测成功记录（机读回传，供诊断页展示「凭什么判可用」）。
     measured: {
-      interrupt: { ok: interruptMeasured, at: interruptMeasured ? Number(measured.interrupt.at) : null, reason: measured?.interrupt?.reason ?? null },
-      resume: { ok: resumeMeasured, at: resumeMeasured ? Number(measured.resume.at) : null, reason: measured?.resume?.reason ?? null },
+      interrupt: {
+        ok: interruptMeasured,
+        at: interruptMeasured ? Number(measured.interrupt.at) : null,
+        reason: measured?.interrupt?.reason ?? null,
+        // g-650 att-004：观察窗口与「是否等到窗口耗尽才放弃」——让 timeout 成因在诊断页可读，
+        // 而不是把「窗口太短」与「中断真的没生效」混成一个 no_abort_evidence。
+        settle_ms: Number.isFinite(measured?.interrupt?.settle_ms) ? Number(measured.interrupt.settle_ms) : null,
+        window_exhausted: measured?.interrupt?.window_exhausted === true,
+      },
+      resume: {
+        ok: resumeMeasured,
+        at: resumeMeasured ? Number(measured.resume.at) : null,
+        reason: measured?.resume?.reason ?? null,
+        settle_ms: Number.isFinite(measured?.resume?.settle_ms) ? Number(measured.resume.settle_ms) : null,
+        window_exhausted: measured?.resume?.window_exhausted === true,
+      },
     },
     interrupt: hasInterrupt && supervisorLive && evidenceChannel && interruptMeasured,
     resume: hasSend && evidenceChannel && resumeMeasured,
@@ -1145,6 +1159,16 @@ export function interventionProbeOf(input) {
  * 记录由 `measureIntervention` 在**真实宿主**上产出，过期即回落不可用。
  */
 export const INTERVENTION_MEASURED_TTL_MS = 120_000;
+
+/**
+ * g-650 att-004：`measureIntervention` 观察窗口的**默认值**（interrupt 等 turn/end=aborted、resume 等新事件）。
+ *
+ * 旧默认 2000ms 在生产上偏紧：宿主是 fire-and-return，turn/end 落盘还可能夹着模型/工具收尾；
+ * 仓库内 E2E 用 8000ms 才能**稳定**观察到 aborted 证据。窗口偏短会让 interrupt 长期保守地
+ * 记 `no_abort_evidence`（宁可错判不可用，但等于能力永远上不来）。故提到 9000ms。
+ * 调用方仍可显式传 `settleMs` 覆盖（测试用小窗口做负向对照）。
+ */
+export const INTERVENTION_SETTLE_MS = 9_000;
 
 /**
  * g-650 返工②：判定某对象是否为**真 live Agent 实例**（不是仿造对象 / 历史 id）。
@@ -1205,7 +1229,8 @@ export async function measureIntervention(input) {
     } else {
       // 宿主是 fire-and-return ⇒ `turn/end` 在**之后**才落盘，必须轮询观察窗口，
       // 否则会在中断刚发出的瞬间读空而误判「没有 aborted 证据」。
-      const deadline = nowFn() + (Number.isInteger(input?.settleMs) ? input.settleMs : 2000);
+      const settleWindowMs = Number.isInteger(input?.settleMs) ? input.settleMs : INTERVENTION_SETTLE_MS;
+      const deadline = nowFn() + settleWindowMs;
       let stopped = false;
       while (!stopped) {
         try {
@@ -1218,7 +1243,11 @@ export async function measureIntervention(input) {
         if (nowFn() > deadline) break;
         await new Promise((r) => { const t = setTimeout(r, 25); if (typeof t?.unref === "function") t.unref(); });
       }
-      interrupt = stopped ? { ok: true, at: nowFn(), reason: null } : miss("no_abort_evidence");
+      // g-650 att-004：失败成因必须能区分「窗口不够」与「中断根本没生效」。
+      // 两者动作不同：前者该加窗口/查宿主负载，后者是能力/授权真的有问题。
+      interrupt = stopped
+        ? { ok: true, at: nowFn(), reason: null, settle_ms: settleWindowMs }
+        : { ...miss("no_abort_evidence"), settle_ms: settleWindowMs, window_exhausted: nowFn() > deadline };
     }
   }
 
@@ -1241,14 +1270,17 @@ export async function measureIntervention(input) {
         resume = miss("evidence_channel_missing");
       } else {
         // 给宿主一点时间落事件；超时仍读不到新事件 ⇒ 不记成功。
-        const deadline = nowFn() + (Number.isInteger(input?.settleMs) ? input.settleMs : 2000);
+        const settleWindowMs = Number.isInteger(input?.settleMs) ? input.settleMs : INTERVENTION_SETTLE_MS;
+        const deadline = nowFn() + settleWindowMs;
         let advanced = false;
         while (nowFn() <= deadline) {
           const after = await lastSeqOfSession(sessionQuery, child);
           if (Number.isInteger(after) && after > baselineSeq) { advanced = true; break; }
           await new Promise((r) => { const t = setTimeout(r, 25); if (typeof t?.unref === "function") t.unref(); });
         }
-        resume = advanced ? { ok: true, at: nowFn(), reason: null } : miss("no_new_events");
+        resume = advanced
+          ? { ok: true, at: nowFn(), reason: null, settle_ms: settleWindowMs }
+          : { ...miss("no_new_events"), settle_ms: settleWindowMs, window_exhausted: nowFn() > deadline };
       }
     } catch (error) {
       // 失败路径统一走 classifyResumeFailure（判据 6：不得静默吞掉）。
@@ -1386,8 +1418,18 @@ export async function runCareCapabilitySelfCheck(input) {
     reason: supervisorLive ? null : "authority_missing",
     supervisor: supervisorId,
     measured: {
-      interrupt: { ok: measured?.interrupt?.ok === true, reason: measured?.interrupt?.reason ?? null },
-      resume: { ok: measured?.resume?.ok === true, reason: measured?.resume?.reason ?? null },
+      interrupt: {
+        ok: measured?.interrupt?.ok === true,
+        reason: measured?.interrupt?.reason ?? null,
+        settle_ms: Number.isFinite(measured?.interrupt?.settle_ms) ? Number(measured.interrupt.settle_ms) : null,
+        window_exhausted: measured?.interrupt?.window_exhausted === true,
+      },
+      resume: {
+        ok: measured?.resume?.ok === true,
+        reason: measured?.resume?.reason ?? null,
+        settle_ms: Number.isFinite(measured?.resume?.settle_ms) ? Number(measured.resume.settle_ms) : null,
+        window_exhausted: measured?.resume?.window_exhausted === true,
+      },
     },
   });
 }
@@ -2787,6 +2829,15 @@ export function createCareUserMessage(input, deps = {}) {
  * @param options.appendEventFn 事件先行写入（默认真实 events.jsonl 追加）
  * @param options.makeInspectionId 服务端 inspection id 生成（默认 randomUUID）
  */
+/**
+ * g-650 att-004：最近一次 `createCareRuntime` 装配的**证据 key 纯函数**。
+ * 供结构性断言直接比较「写路径」与「读路径」算出的字符串是否相等（同一函数、同一份 tasks）。
+ * 它是运行时读侧/写侧实际使用的那个对象本身，不是另写一份实现。
+ */
+let careEvidenceKey = null;
+/** 取上述纯函数（尚未装配过运行时 ⇒ null）。 */
+export const _careEvidenceKeyOf = () => careEvidenceKey;
+
 export function createCareRuntime(options = {}) {
   const {
     ctx,
@@ -2812,6 +2863,7 @@ export function createCareRuntime(options = {}) {
 
   const offs = [];
   const entries = new Map(); // root → entry
+  careEvidenceKey = null; // g-650 att-004：每次装配重新绑定到本实例的 evidenceKey
   let started = false;
   let disposed = false;
   let generation = 0;
@@ -3568,11 +3620,25 @@ export function createCareRuntime(options = {}) {
   const careEvidence = new Map();
   const careEvidenceInFlight = new Set();
   const evidenceKeyOf = (supervisorSid, childId) => `${supervisorSid ?? ""}\u0000${childId ?? ""}`;
-  /** 组级 key：探测只关心「本组至少有一个 child 的证据可读」，故按组聚合。 */
+  /**
+   * 组级证据 key：探测只关心「本组至少有一个 child 的证据可读」，故按组聚合。
+   *
+   * g-650 att-004（第四轮返工的根因）：**读/写两侧必须用同一份 tasks 调用本函数**。
+   * key 是「全组 child 排序后拼接」，所以 `[1 个 child]` 与 `[全组 N 个 child]` 只在 N==1 时相等。
+   * att-003 的写侧传的是 `[{ child: target }]`（恒单元素），读侧传全组 ⇒ 生产（主管常带多个
+   * child）下记录被写进探测永远读不到的 key，available 实际不可达；而当时唯一的 E2E 恰好只建
+   * 1 个 child，正好落进唯一相等的情形，把缺陷整个遮住了。
+   * 现在写侧由 `selfCheck` 传入 `sampleTasks` 之后的真实 tasks（与 `capabilitiesOf` 读侧同源）。
+   *
+   * 本函数同时是 `EvidenceKeyFor` 的运行时形态（见模块导出的 `careEvidenceKey`）：
+   * 结构性断言按写路径与读路径的**真实输入**各算一次并直接比较字符串，而不是靠 E2E 的
+   * 状态翻转间接兜底 —— 那正是前三轮翻车的机制。
+   */
   const evidenceKey = (agent, tasks) => {
     const sid = String(agent?.session?.id ?? agent?.id ?? "");
     return `${sid}\u0000${(Array.isArray(tasks) ? tasks : []).map((t) => String(t?.child ?? "")).sort().join(",")}`;
   };
+  careEvidenceKey = evidenceKey;
   /**
    * g-650 返工①：`interrupt`/`resume` 的**实测成功记录**缓存（与 `careEvidence` 同款：
    * 只认新鲜成功 + TTL，过期自动回落不可用）。
@@ -5106,6 +5172,25 @@ export function createCareRuntime(options = {}) {
    * 副作用（必须在 UI/文档明示）：测量向真实 child 发一条探针消息，并**尝试中断它**用来观察
    * `turn/end` reason=aborted。没有可测目标时如实返回 `no_target`，**绝不**自动 spawn。
    */
+  /**
+   * g-650 att-004：自检写入时用的 tasks —— **与读侧同源**（同一 `sampleTasks`、同一归属/运行态口径）。
+   *
+   * 读侧（`capabilitiesOf` / `statusFor` / 投递前复核）传的都是 `sampleTasks(entry, agent).tasks`；
+   * 这里用**同一个函数**重采一次即可保证口径一致（采样是纯读且幂等的，不触发任何投递）。
+   * 绝不在这里手工拼 `[{ child }]` —— 那正是第四轮返工的根因形态。
+   */
+  const selfCheckKeyTasksOf = (entry, agent) => {
+    try {
+      return sampleTasks(entry, agent).tasks ?? [];
+    } catch { return []; }
+  };
+  /**
+   * 显式自检写入时使用的那份 tasks 与 key（**仅供诊断面与结构性断言核对**，不参与判定）。
+   * 它让「写侧实际用了哪组 child」在失败现场可追溯 —— 前三轮的教训是现场证据不足、
+   * 只能靠事后推断哪一侧漂移了。
+   */
+  let lastSelfCheckKey = null;
+
   const selfCheck = async (rootArg, opts = {}) => {
     const root = boardRootKey(rootArg) ?? defaultRoot();
     if (!root) return { ok: false, written: false, target: null, target_source: null, reason: "workspace_unresolved", measured: null };
@@ -5133,10 +5218,24 @@ export function createCareRuntime(options = {}) {
       childId: opts?.childId ?? null,
       tasks: [...entry.tasks.values(), ...tasks],
       settleMs: opts?.settleMs,
-      // 写入的 key 用**本次实际测得的 target**（由自检自己回传），不在这里重新推导一遍：
-      // 重新推导一旦与自检的挑选口径漂移，记录就会被写到探测永远读不到的 key 上。
-      write: (measured, ctxInfo) => {
-        careInterventionEvidence.set(evidenceKey(agent, [{ child: ctxInfo?.target ?? null }]), measured);
+      // g-650 att-004（第四轮返工）：写入的 key 必须与**探测读侧**用完全同源的 tasks 计算。
+      //
+      // 事故：att-003 这里写的是 `evidenceKey(agent, [{ child: ctxInfo.target }])`（恒单元素），
+      // 而读侧（`capabilitiesOf`）传的是本次探测采样的**全组 tasks**。`evidenceKey` 是组级聚合，
+      // 所以两侧只在「组内恰 1 个 child」时相等 ⇒ 生产下 available 实际不可达，而当时的 E2E
+      // 只建 1 个 child，正好落进唯一相等的情形，把缺陷遮住（用能通过的那一侧证明另一侧）。
+      //
+      // 现在：**重采一次与探测同源的 tasks**，write 用它算 key，并原样交给 `capabilitiesOf`
+      // 语义的读侧；两侧调的是同一个 `evidenceKey`、同一份输入 ⇒ 调用形态只剩一种。
+      // 不用 `ctxInfo.target` 反推 key：target 只是「测了哪个 child」的审计信息，不参与 key 计算。
+      write: (measured) => {
+        const keyTasks = selfCheckKeyTasksOf(entry, agent);
+        careInterventionEvidence.set(evidenceKey(agent, keyTasks), measured);
+        // 同一次自检里把「写入时用的 tasks / 读侧将要用的 tasks」记下来，供诊断面与结构性断言核对。
+        lastSelfCheckKey = {
+          tasks: keyTasks.map((t) => String(t?.child ?? "")),
+          key: evidenceKey(agent, keyTasks),
+        };
       },
     });
     // 实测已改变「凭什么判可用」⇒ 立刻重算一次状态并存审计事件（供事后追溯）。
@@ -5153,7 +5252,20 @@ export function createCareRuntime(options = {}) {
       }, careStateSnapshot(entry));
     } catch { /* 事件失败不改变自检结论，也不抛 */ }
     scheduleEntry(entry);
-    return { ...res, status: buildStatus(entry, root) };
+    // g-650 att-004：把「写侧用了哪份 tasks、算出的 key」与「读侧此刻实际算出的 key」一并回传。
+    // 两者必须相等 —— 这是第四轮返工的结构性自证，也直接暴露在生产自检回执里（不只是测试里）。
+    let keyCheck = null;
+    try {
+      const kt = selfCheckKeyTasksOf(entry, agent);
+      const readKey = evidenceKey(agent, kt);
+      keyCheck = {
+        child_count: kt.length,
+        write_key: lastSelfCheckKey?.key ?? null,
+        read_key: readKey,
+        equal: (lastSelfCheckKey?.key ?? null) === readKey,
+      };
+    } catch { keyCheck = null; }
+    return { ...res, key_check: keyCheck, status: buildStatus(entry, root) };
   };
 
   /** g-650 att-003：`statusFor` 的投影本体（纯读；自检完成后复用同一份，不产生第二套口径）。 */

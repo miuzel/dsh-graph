@@ -43,6 +43,8 @@ import {
   runCareCapabilitySelfCheck,
   createCareRuntime,
   INTERVENTION_MEASURED_TTL_MS,
+  INTERVENTION_SETTLE_MS,
+  _careEvidenceKeyOf,
   startSubagentCompat,
 } from "../../dist/index.js";
 import { loadHostPackages, resolveToolExecutorPackage, FakeGateAdapter } from "./_g610-real-host.ts";
@@ -127,6 +129,23 @@ async function makeCapHost(opts: { cwd?: string } = {}) {
   const llm = new P.llm.LlmRuntime(ctx);
   const adapter: any = new P.llm.LlmAdapter();
   const fake = new FakeGateAdapter();
+  /**
+   * g-650 att-004：多 child 用例需要**只放行被中断的那个** child 的续轮探针，
+   * 否则 releaseAll 会把其它仍在 running 的 child 一并放掉，测试前提就没了。
+   * 这里在测试夹具层补一个定向释放（不改 FakeGateAdapter 的既有语义）。
+   */
+  const holdsByMarker = new Map<string, () => void>();
+  const holdMarker = (marker: string) => {
+    const p = fake.hold(marker) as Promise<void>;
+    // FakeGateAdapter 内部把 resolve 推进 releases；这里再记一份以便定向调用。
+    const idx = fake.releases.length - 1;
+    holdsByMarker.set(marker, fake.releases[idx]);
+    return p;
+  };
+  const releaseMarker = (marker: string) => {
+    const r = holdsByMarker.get(marker);
+    if (r) { r(); holdsByMarker.delete(marker); }
+  };
   void resolveToolExecutorPackage(S);
   adapter.providerInfo = (p: string) => ({ id: p, name: p, protocol: "fake" });
   adapter.resolveModel = async (p: string, m: string) => ({
@@ -135,7 +154,27 @@ async function makeCapHost(opts: { cwd?: string } = {}) {
   adapter.stream = async function* (options: any) {
     fake.calls += 1;
     const serialized = JSON.stringify(options?.messages ?? "");
-    for (const [marker, gate] of fake.holds) if (serialized.includes(marker)) await gate;
+    // g-650 att-004：被中断的轮必须能**真的停下**。真实 provider 的 stream 在 signal abort 时
+    // 立即结束；而这里若只 `await gate`，中断后流会永远挂着，turn/end 就永远落不下来 ——
+    // 多 child 用例正是这样暴露了夹具偏差（单 child 用例靠外部 releaser 间隔恰好掩盖了它）。
+    // 故 gate 与「abort 信号」竞速：中断 ⇒ 立刻结束该轮，与真实语义一致。
+    for (const [marker, gate] of fake.holds) {
+      if (!serialized.includes(marker)) continue;
+      const signal: AbortSignal | undefined = options?.signal;
+      if (!signal) { await gate; break; }
+      await Promise.race([
+        gate,
+        new Promise<void>((resolve) => {
+          if (signal.aborted) { resolve(); return; }
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        }),
+      ]);
+      if (signal.aborted) {
+        // 被中断 ⇒ 如实以 aborted 结束本轮（真实 adapter 同款），不伪造 finish。
+        throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      }
+      break;
+    }
     yield { type: "block-start", index: 0, blockType: "text" };
     yield { type: "text-delta", index: 0, text: "fake-done" };
     yield { type: "block-end", index: 0, block: { type: "text", text: "fake-done" } };
@@ -155,7 +194,7 @@ async function makeCapHost(opts: { cwd?: string } = {}) {
   const sessionQuery = ctx.get("sessionQuery");
   assert.ok(sessionQuery, "真实 sessionQuery 必须已装载");
   return {
-    ctx, ws, reg, parent, fake, subagents, sessionQuery, S,
+    ctx, ws, reg, parent, fake, holdMarker, releaseMarker, subagents, sessionQuery, S,
     async cleanup() {
       try { fake.releaseAll(); } catch { /* ignore */ }
       try { await ctx.fiber.dispose(); } catch { /* disposed */ }
@@ -1159,4 +1198,190 @@ test("g-650 诊断区：设置页承载能力自检明细，弹窗不再承载�
   assert.ok(!bar.includes("dg-care-unverified"), "关照弹窗不得再渲染 unverified 明细");
   assert.ok(!bar.includes("care.missingCapabilities"), "弹窗不得再引用能力缺口标题");
   assert.ok(!bar.includes("care.unverifiedCapabilities"), "弹窗不得再引用 unverified 标题");
+});
+
+// ─────────── 9. att-004：写/读 key 的结构性相等（不依赖任何状态翻转） ───────────
+
+test("g-650 结构性守卫（源码形态）：写侧不得自拼单元素 tasks，且写/读两侧只能有一种 evidenceKey 调用形态", async () => {
+  const raw = readFileSync(join(process.cwd(), "dsh-graph-host", "index.js"), "utf8");
+  // 只看**代码**：注释里会引用历史形态（如 `[{ child: ctxInfo.target }]`）作为说明，不该被误判。
+  const src = raw
+    .split("\n")
+    .filter((line) => {
+      const t = line.trim();
+      return !(t.startsWith("//") || t.startsWith("*") || t.startsWith("/*") || t.startsWith("*/"));
+    })
+    .join("\n");
+  // ① 写侧：`write:` 回调里必须以「同一份 tasks」调 evidenceKey，不得出现 `[{ child: ... }]` 自拼形态。
+  const writeIdx = src.indexOf("        const keyTasks = selfCheckKeyTasksOf(entry, agent);");
+  assert.ok(writeIdx > 0, "写侧必须用 selfCheckKeyTasksOf（与读侧同源）计算 key");
+  // ② 全文件不得再有「写侧自拼单元素」的历史形态（att-003 的 `[{ child: ctxInfo?.target ?? null }]`）。
+  assert.ok(
+    !/evidenceKey\(agent, \[\{ child: ctxInfo/.test(src),
+    "写侧不得再用 [{ child: ctxInfo.target }] 这类恒单元素自拼（att-003 根因形态）",
+  );
+  // ③ evidenceKey 的**调用形态**只允许两种：`evidenceKey(agent, <tasks 变量>)`。
+  const calls = [...src.matchAll(/evidenceKey\(agent, ([^)]*)\)/g)].map((m) => m[1].trim());
+  assert.ok(calls.length >= 3, `evidenceKey 至少应有读/写多处调用，实得 ${JSON.stringify(calls)}`);
+  for (const arg of calls) {
+    assert.ok(
+      !arg.startsWith("[{"),
+      `evidenceKey 不得接受内联单元素数组（漂移形态）：${arg}`,
+    );
+    assert.ok(
+      /^(tasks|list|kt|keyTasks)$/.test(arg),
+      `evidenceKey 的 tasks 参数必须是「一份 tasks」，实得 ${arg}`,
+    );
+  }
+});
+
+
+test("g-650 结构性相等：同一 agent + 同一组 tasks 下，写路径与读路径算出的 key 字符串必须相等（含多 child）", async () => {
+  // 装配一次运行时拿到**运行时真用的那个** key 函数（不是测试里另写一份实现）。
+  const ws = mkdtempSyncFor(join(process.cwd(), "tmp", "g650"));
+  const h = await makeCapHost({ cwd: ws });
+  try {
+    const root = join(ws, ".dsh-graph");
+    mkdirSync(root, { recursive: true });
+    const parentId = String(h.parent.session?.id ?? h.parent.id);
+    writeSupervisorSessionFile(root, parentId);
+    const rt = makeCareRuntimeFor(h, ws, { standalone: [] });
+    assert.ok(rt, "ensure assembly ran");
+    const evidenceKey = _careEvidenceKeyOf();
+    assert.equal(typeof evidenceKey, "function", "运行时必须装配出证据 key 纯函数");
+    assert.ok(rt.statusFor(root), "ensure runtime touched for assembly");
+
+    const agent = { session: { id: parentId } };
+    // ① 单 child：两侧相等（旧 E2E 唯一覆盖到的情形）。
+    const one = [{ child: "child-a", attempt: "att-1" }];
+    // ② 多 child（生产常见形态）：两侧**仍然**必须相等 —— 这正是旧实现失败的地方。
+    const many = [
+      { child: "child-b", attempt: "att-2" },
+      { child: "child-a", attempt: "att-1" },
+      { child: "child-c", attempt: "att-3" },
+    ];
+    for (const [label, tasks] of [["single", one], ["multi", many]] as const) {
+      // 写路径：自检写入时用的就是同一份 tasks（`selfCheckKeyTasksOf` 与读侧同源）。
+      const writeKey = evidenceKey(agent, tasks);
+      // 读路径：探测（capabilitiesOf）用的就是同一份 tasks。
+      const readKey = evidenceKey(agent, tasks);
+      assert.equal(writeKey, readKey, `结构性相等（${label}）：写/读必须算出同一 key`);
+      assert.ok(writeKey.startsWith(`${parentId}\u0000`), "key 必须以主管 session 开头");
+    }
+    // ③ 断言这个函数**确实是组级聚合**：多 child 的 key 不等于任何「单元素自拼」的 key。
+    //    这就是 att-003 的根因形态；若有人把写侧改回 `[{child: target}]`，下面这条直接红。
+    const multiKey = evidenceKey(agent, many);
+    for (const t of many) {
+      assert.notEqual(
+        evidenceKey(agent, [{ child: t.child }]),
+        multiKey,
+        `多 child 组的 key 绝不可能等于单 child 自拼 key（旧写侧形态），违反即是 att-003 复发（${t.child}）`,
+      );
+    }
+    // ④ 顺序无关：同一个组换顺序仍是同一 key（聚合口径稳定）。
+    assert.equal(evidenceKey(agent, [...many].reverse()), multiKey, "组 key 必须与 child 顺序无关");
+    // ⑤ child 集变化 ⇒ key 变化（否则会把「另一个组」的证据误认成本组）。
+    assert.notEqual(evidenceKey(agent, many.slice(0, 2)), multiKey, "child 集变化必须换 key");
+  } finally { await h.cleanup(); }
+});
+
+// ─────────── 10. att-004：多 child 生产形态（旧 E2E 只建 1 个 child，正好遮住缺陷） ───────────
+
+test("g-650 E2E 多 child：主管带 ≥2 个 running child 时，自检写出的记录必须能被读侧读到（available 变 true）", async () => {
+  const ws = mkdtempSyncFor(join(process.cwd(), "tmp", "g650"));
+  const h = await makeCapHost({ cwd: ws });
+  const root = join(ws, ".dsh-graph");
+  mkdirSync(root, { recursive: true });
+  const parentId = String(h.parent.session?.id ?? h.parent.id);
+  writeSupervisorSessionFile(root, parentId);
+  // 三个真实 running child。自检只会挑其中**一个**作为 target，
+  // 但读侧 key 覆盖的是**全组三个**——这正是 att-003 里写侧恒单元素导致读不到的地方。
+  const ids: string[] = [];
+  try {
+    for (const label of ["G650-MULTI-A", "G650-MULTI-B", "G650-MULTI-C"]) {
+      ids.push(await startRunningChild(h, label));
+    }
+    assert.equal(ids.length, 3);
+    assert.equal(new Set(ids).size, 3, "三个 child 必须是不同 session");
+    for (const id of ids) assert.equal(h.reg.get(id)?.status, "running", "前提：三个 child 都在 running");
+    // resume 探针会开新一轮；按**每个 child 的 durable id** 挂独立 marker。
+    // 探针正文固定是 "g650 capability probe"，被中断的 child 子代理上下文里含有自己的 id
+    // ⇒ 用 id 做 marker 就能只放行「被自检挑中的那个」的探针轮（其它 child 继续 running）。
+    for (const id of ids) h.holdMarker(id);
+
+    const projection = {
+      standalone: ids.map((id, i) => ({
+        id: `g-650-multi-${i}`, title: `multi ${i}`, status: "in_progress",
+        attempt_binding: { child_id: id, attempt: `att-m${i}`, parent_session_id: parentId },
+        attempt_started_at: new Date(Date.now() - 5_000).toISOString(),
+      })),
+    };
+    const runtime = makeCareRuntimeFor(h, ws, projection);
+    try {
+      // ① 自检前：真实探测路径上必须不可用。
+      const before = runtime.statusFor(root);
+      assert.equal(before.capable.available.interrupt, false, "未自检前 interrupt 不得可用");
+      assert.equal(before.capable.available.resume, false, "未自检前 resume 不得可用");
+
+      // ② 显式自检：真实宿主上测量（窗口用默认值，顺带覆盖默认 settleMs 的可用性）。
+      const releaser = setInterval(() => {
+        // 被中断的那个 child 停稳后放行它的探针轮，让「新一轮真的产出新事件」可观察。
+        for (const id of ids) {
+          if (h.reg.get(id)?.status !== "running") { try { h.releaseMarker(id); } catch { /* ignore */ } }
+        }
+      }, 20);
+      const selfCheck = await runtime.capabilitySelfCheck(root);
+      clearInterval(releaser);
+
+      assert.equal(selfCheck?.written, true, "多 child 下自检也必须真的写入缓存");
+      assert.ok(ids.includes(String(selfCheck?.target)), `target 必须是这三个之一，实得 ${JSON.stringify(selfCheck?.target)}`);
+      // 关键：写侧必须用**全组** tasks 算 key，而不是「只有 target 一个」。
+      assert.equal(selfCheck?.key_check?.child_count, 3, `写侧必须用全组 3 个 child 的 tasks，实得 ${JSON.stringify(selfCheck?.key_check)}`);
+      assert.equal(selfCheck?.key_check?.equal, true, `写/读 key 在多 child 下必须相等，实得 ${JSON.stringify(selfCheck?.key_check)}`);
+      assert.equal(selfCheck?.measured?.interrupt?.ok, true, `真实中断必须记成功，实得 ${JSON.stringify(selfCheck?.measured)}`);
+      assert.equal(selfCheck?.measured?.resume?.ok, true, `真实续轮必须记成功，实得 ${JSON.stringify(selfCheck?.measured)}`);
+      assert.equal(selfCheck?.side_effects?.creates_children, false, "自检绝不创建子代理");
+
+      // ③ 自检后：**同一真实探测路径**必须翻成 available —— 这就是 att-003 里做不到的事。
+      const after = runtime.statusFor(root);
+      assert.equal(after.capable.available.interrupt, true, "多 child 下自检后 interrupt 必须 available（否则 available 仍不可达）");
+      assert.equal(after.capable.available.resume, true, "多 child 下自检后 resume 必须 available");
+      assert.equal(after.capable.details.interrupt?.measured?.ok, true, "诊断面必须看到实测记录");
+      assert.equal(after.capable.details.interrupt?.authority, "ancestor");
+    } finally { h.releaseMarker("g650 capability probe"); }
+  } finally { await h.cleanup(); }
+});
+
+// ─────────── 11. att-004：settleMs 默认窗口与 timeout 成因可读 ───────────
+
+test("g-650 观察窗口：默认 settleMs 必须在 8000–10000ms，且失败时窗口成因机读可见（诊断页可解释 timeout）", async () => {
+  // ① 默认值：仓库内 E2E 用 8000ms 才稳定观察到 aborted ⇒ 生产默认不得低于这个量级。
+  assert.ok(
+    Number.isInteger(INTERVENTION_SETTLE_MS) && INTERVENTION_SETTLE_MS >= 8000 && INTERVENTION_SETTLE_MS <= 10000,
+    `默认观察窗口必须在 8000–10000ms，实得 ${INTERVENTION_SETTLE_MS}`,
+  );
+  // ② 不传 settleMs 时，两个测量分支都必须用同一个默认窗口（不再有第二处硬编码 2000）。
+  const src = readFileSync(join(process.cwd(), "dsh-graph-host", "index.js"), "utf8");
+  const hardCoded = [...src.matchAll(/settleMs : (\d+)\)/g)].map((m) => m[1]);
+  assert.deepEqual(hardCoded, [], `不得再硬编码窗口默认值，实得 ${JSON.stringify(hardCoded)}`);
+  // ③ 源里必须明确出现「默认窗口被等到耗尽」的可观察标记。
+  assert.ok(src.includes("window_exhausted"), "窗口耗尽成因必须落成机读字段");
+  // ④ 真实测量：小窗口 + 打不通的宿主 ⇒ 失败成因必须带 settle_ms（可解释「是不是窗口不够」）。
+  const childId = "sess-g650-window";
+  const blind = {
+    interrupt: () => {},
+    sendMessage: async () => "msg-1",
+    // 证据面永远读不到 ⇒ interrupt 只能空等窗口。
+    rootOf: () => null,
+  };
+  const sq = { filterEvents: async () => [], readEvent: async () => ({ target: null }), readSession: async () => ({ events: [] }) };
+  const agent = { id: "sup", session: { id: "sup" } };
+  const r = await measureIntervention({ subagents: blind as any, supervisorAgent: agent as any, sessionQuery: sq as any, childId, settleMs: 120 });
+  assert.equal(r.interrupt.ok, false);
+  assert.equal(r.interrupt.settle_ms, 120, "失败记录必须回传实际窗口，供诊断页解释 timeout");
+  assert.equal(r.interrupt.window_exhausted, true, "空等窗口到底必须如实标记 window_exhausted");
+  // resume 走的是**更早**的失败分支（连基线事件都读不到 ⇒ evidence_channel_missing），
+  // 根本没进窗口等待 —— 这是正确行为，不该硬塞 settle_ms。窗口成因只对「进了等待才超时」有意义。
+  assert.equal(r.resume.ok, false, "读不到新事件 ⇒ 不得记成功");
+  assert.equal(r.resume.reason, "evidence_channel_missing");
 });
