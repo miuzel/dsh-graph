@@ -8,6 +8,7 @@
       "include": [],
       "files": [
         "g645-timeline.test.ts",
+        "g643-completion-proof.test.ts",
         "g642-standalone-context-marker.test.ts",
         "g636-bootstrap.test.ts",
         "g636-open-readiness.test.ts",

@@ -92,6 +92,33 @@ export {
   findSectionBounds,
   computeClosedFenceMask,
 };
+// g-643：完成证明（`## 完成证明`）的解析/渲染唯一真源在 domain/proof.ts（纯函数、零 fs）；
+// 本文件负责把「磁盘存在性」注入进去并组装只读投影，不复制任何解析语义。
+import {
+  parseProofSection,
+  ensureProofSection,
+  PROOF_SECTION,
+  type ProofEntry,
+  type ProofProblem,
+} from "./domain/proof.ts";
+export {
+  PROOF_SECTION,
+  PROOF_SECTION_HEADING,
+  PROOF_COLUMNS,
+  PROOF_TYPES,
+  PROOF_TYPE_KEYS,
+  proofTypeKey,
+  normalizeProofType,
+  extractAttachmentRef,
+  parseProofSection,
+  buildProofSection,
+  ensureProofSection,
+  isScreenshotProof,
+  type ProofEntry,
+  type ProofParseResult,
+  type ProofProblem,
+  type ProofProblemCode,
+} from "./domain/proof.ts";
 export const ATTEMPT_STATUS_STATES = ["working", "blocked", "done", "error"] as const;
 export type AttemptStatusState = (typeof ATTEMPT_STATUS_STATES)[number];
 
@@ -3451,10 +3478,14 @@ const GOAL_BODY = `
 
 <!-- 可追溯的历史讨论/反馈；不自动注入 prompt，执行者可通过目标文件查看 -->
 
-## 证据台账
+## 完成证明
 
-| id | 内容 | 来源 | 时间 | freshness |
-|----|------|------|------|-----------|
+<!-- 证据展示小节（固定机读表格，列名与类型枚举由 core 唯一常量定义，随目标文件落盘的是本文案本身）。
+     类型枚举：截图 / 测试 / 日志 / 补丁 / 其他；附件一律用 @att/<name> 引用（约定目录 proof/<目标编号>/）；
+     来源为自述，不作为判据依据。 -->
+
+| id | 类型 | 说明 | 附件引用 | 来源 | 时间 |
+|------|------|------|------|------|------|
 
 ## 处置分支
 
@@ -6095,6 +6126,38 @@ export function attachmentContentType(name: string): { type: string; inline: boo
   return { type, inline: !forceDownload };
 }
 
+/**
+ * g-643：**可内联预览的位图扩展名白名单**（唯一真源）。
+ *
+ * 只列真正能安全 `<img>` 渲染的位图：png/jpg/jpeg/gif/webp。**svg 不在其中**（可内嵌脚本，
+ * 属 XSS 面，服务器已强制下载）；bmp 也不在其中（历史白名单里是 `image/bmp` inline，但本目标
+ * 的完成证明区不做 bmp 预览，且客户端**不得**自己复制一份白名单来补漏——见 {@link attachmentPreview}）。
+ *
+ * 客户端拿到的判定来自 {@link attachmentPreview}（由本函数派生），不解析扩展名、不持有副本，
+ * 因此「两套白名单漂移」这一类缺陷在结构上不可能发生。
+ */
+export const INLINE_IMAGE_EXTS = Object.freeze(["png", "jpg", "jpeg", "gif", "webp"] as const);
+
+/** 附件是否属于可内联预览的位图（**派生**白名单 + 服务器的 inline 判定，双重条件缺一不可）。 */
+export function isPreviewableImage(name: string): boolean {
+  const ext = (basename(String(name ?? "")).split(".").pop() ?? "").toLowerCase();
+  if (!(INLINE_IMAGE_EXTS as readonly string[]).includes(ext)) return false;
+  return attachmentContentType(name).inline;
+}
+
+/**
+ * g-643：附件**只读投影**用的安全元数据（不含任何磁盘绝对路径）。
+ *
+ * 为什么合进 core（而不是客户端自己推）：判据 5 要求「预览白名单单一真源」——客户端若按
+ * 扩展名自己判 inline，就会与服务器 `content-disposition` 的判定形成两套规则，早晚漂移。
+ * 本函数把 contentType / inline / previewable 一并算好下发，客户端只做展示。
+ */
+export function attachmentPreview(name: string): { contentType: string; inline: boolean; previewable: boolean } {
+  const ct = attachmentContentType(name);
+  return { contentType: ct.type, inline: ct.inline, previewable: isPreviewableImage(name) };
+}
+
+
 /** 读附件：校验根/子目录 symlink + 越界，返回 {buffer, size, digest, contentType, inline}。只读不创建目录。 */
 export function readAttachment(root: string, name: string): { buffer: Buffer; size: number; digest: string; contentType: string; inline: boolean } {
   const r = resolveAttachmentPath(root, name);
@@ -6242,16 +6305,51 @@ export function listAttachments(root: string): string[] {
   return out;
 }
 
-/** 附件信息：仅在文件实际存在时返回 {name,size,digest,exists}，否则 exists=false。 */
-export function attachmentInfo(root: string, name: string): { name: string; exists: boolean; size: number | null; digest: string | null } {
+/** 附件信息：仅在文件实际存在时返回 {name,size,digest,exists}，否则 exists=false。
+ *  g-643：`contentType` / `inline` / `previewable` **恒有值**（由 {@link attachmentPreview} 从扩展名
+ *  派生，与服务器 `content-disposition` 判定同源）；文件不存在时同样给出类型判定，
+ *  以便只读投影在「悬空引用」情形下仍能告诉客户端「这本该是张图，但文件不在了」。
+ *  三者都不含任何磁盘路径——安全白名单仍是**单一真源**（见 {@link INLINE_IMAGE_EXTS}）。 */
+export function attachmentInfo(root: string, name: string): {
+  name: string; exists: boolean; size: number | null; digest: string | null;
+  contentType: string; inline: boolean; previewable: boolean;
+} {
   const safeName = sanitizeAttachmentPath(name);
+  const preview = attachmentPreview(safeName);
   try {
     const { buffer } = readAttachment(root, safeName);
-    return { name: safeName, exists: true, size: buffer.length, digest: createHash("sha1").update(buffer).digest("hex").slice(0, 16) };
+    return {
+      name: safeName, exists: true, size: buffer.length,
+      digest: createHash("sha1").update(buffer).digest("hex").slice(0, 16),
+      ...preview,
+    };
   } catch {
-    return { name: safeName, exists: false, size: null, digest: null };
+    return { name: safeName, exists: false, size: null, digest: null, ...preview };
   }
 }
+
+/**
+ * g-643：**不抛错**的附件安全信息查询——给「完成证明」等只读投影用。
+ * 脏数据（越界、绝对路径、恶意名字）在这里退化为 `{ name: <原样截断>, exists: false, ... }`，
+ * 绝不因为一条坏引用让整个目标详情报错（判据 8：附件不可读/不存在时降级为明确占位）。
+ * 返回的名字**只**是引用名（attachment 目录内的相对名），不含宿主绝对路径。
+ */
+export function attachmentInfoSafe(root: string, name: string): {
+  name: string; exists: boolean; size: number | null;
+  contentType: string; inline: boolean; previewable: boolean;
+} {
+  try {
+    const info = attachmentInfo(root, name);
+    // digest 不进证明投影（与附件元数据契约无关，且没有展示价值）。
+    return { name: info.name, exists: info.exists, size: info.size, contentType: info.contentType, inline: info.inline, previewable: info.previewable };
+  } catch {
+    return {
+      name: String(name ?? "").slice(0, 200), exists: false, size: null,
+      contentType: "application/octet-stream", inline: false, previewable: false,
+    };
+  }
+}
+
 
 /** 把附件引用名解析到 **canonical 文件路径**（存在且为普通文件时）；不抛错。
  *  g-364：用于判断两个拼写是否指向**同一实体**——不敏感卷上 `Foo.md` 与 `foo.md` 是同一文件，
@@ -10280,6 +10378,67 @@ export function goalResults(
   }
 }
 
+// ---- g-643：`## 完成证明` 只读投影 ----
+
+/** 证明条目投影里的附件安全元数据（**不含**任何磁盘绝对路径）。 */
+export interface ProofAttachmentView {
+  name: string;
+  exists: boolean;
+  size: number | null;
+  contentType: string;
+  inline: boolean;
+  previewable: boolean;
+}
+
+/** `## 完成证明` 的只读投影（判据 4）。 */
+export interface GoalProofView {
+  /** 新建目标模板是否已含该小节（旧目标缺节 ⇒ false，读取为空态、**不抛错**）。 */
+  present: boolean;
+  entries: ProofEntry[];
+  /** 条目附件元数据（按 `entries` 中首次出现顺序；同一附件只出现一次）。 */
+  attachments: ProofAttachmentView[];
+  /** 解析诊断（悬空/越界/重复/无法识别）；**不阻断**读取，也**不参与**判据裁决。 */
+  problems: ProofProblem[];
+  /** 附件模块开关（`project.yaml` 的 `modules.attachments`，缺省开）。关闭时前端只渲染文本条目。 */
+  module_enabled: boolean;
+}
+
+/**
+ * 目标 `## 完成证明` 小节 → 只读投影（g-643 判据 4）。
+ *
+ * - **永不抛错**：目标不存在/不可读/小节缺失/表格脏 → 一律返回可用结构（空态或带 problems）。
+ * - 附件存在性由 core 注入（`exists` 回调）⇒ 纯解析模块仍保持零 fs。
+ * - 只返回**引用名**（`proof/g-643/a.png` 这类相对名），绝不返回 attachments 根/目标文件路径；
+ *   宿主绝对路径连解析阶段都进不来（越界引用在解析时就被判 unsafe 并丢弃）。
+ */
+export function goalProof(root: string, goalId: string): GoalProofView {
+  const empty: GoalProofView = {
+    present: false, entries: [], attachments: [], problems: [],
+    module_enabled: true,
+  };
+  let moduleEnabled = true;
+  try {
+    moduleEnabled = isModuleEnabled(readProjectConfig(root), "attachments");
+  } catch { /* 配置不可读：fail-safe 视为开启（与客户端 moduleEnabled 同口径） */ }
+  try {
+    const file = findGoalFile(root, goalId);
+    const body = loadGoal(file).body;
+    const raw = sectionText(body, PROOF_SECTION);
+    if (raw === null) return { ...empty, module_enabled: moduleEnabled };
+    const parsed = parseProofSection(raw, (name) => attachmentInfoSafe(root, name).exists);
+    const attachments = parsed.attachments.map((n) => attachmentInfoSafe(root, n));
+    return {
+      present: true,
+      entries: parsed.entries,
+      attachments,
+      problems: parsed.problems,
+      module_enabled: moduleEnabled,
+    };
+  } catch {
+    return { ...empty, module_enabled: moduleEnabled };
+  }
+}
+
 // ---- g-374 F2/F3：`results.md` 规范化摘要（零 LLM 拼装 + 旧版归档 + 单/批量） ----
 
 /** g-374 F2：`results.md` 本体的默认字节上限（UTF-8）；超限截断并在机器头与文件内双标注。 */
@@ -13101,6 +13260,9 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
     // g-374 F1：完成摘要只读投影（<goalDir>/results.md + results-att-*.md）。
     // 只在此处新增字段——不得改 getCachedBoardPayload（会牵连缓存签名与既有 fixture）。
     results: goalResults(root, goalId),
+    // g-643：`## 完成证明` 只读投影（固定机读表格 + 附件安全元数据）。
+    // 与 results 同理只在此处新增字段、不碰看板缓存签名；永不抛错（缺节/脏表格 ⇒ 空态）。
+    proof: goalProof(root, goalId),
     // g-436：独立评审可见状态（只读投影）。strict 且当前候选无可审计独立评审 PASS ⇒
     // independent_missing=true，GUI 在 accept 交互处如实标注「未独立评审」，**不阻断** accept。
     // 由事件流重放（R-02），不额外读盘；评审详情（含 stale 历史记录）随 reviews 一并下发。

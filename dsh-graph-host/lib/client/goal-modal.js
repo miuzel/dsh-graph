@@ -1004,6 +1004,141 @@
           : attempts.map(row)));
     }
 
+    // g-643：完成证明区（判据 4/7/8/9/10）。
+    //
+    // 渲染顺序刻意让**文本条目先成立**：所有降级（模块关闭 / 附件缺失 / 载荷缺失 / 解析问题）
+    // 都只能让「预览/下载」缺席，不能让整区消失——完成摘要本身永不被它拖垮。
+    // 位图判定**只**读 core 下发的 `previewable`（白名单唯一真源在 core），本文件不看扩展名。
+    function GoalProofPanel(props) {
+      const proof = props.proof ?? null;
+      const modules = props.modules ?? null;
+      // 附件模块关闭（判据 8）：仍显示文本条目，但不出图片/下载。
+      const attachmentsOn = moduleEnabled(modules, "attachments");
+      const title = h("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" } },
+        h("div", { style: S.modalH }, dgT("proof.title")),
+        h("span", { style: { ...S.meta, fontSize: 10, opacity: 0.7 } }, dgT("proof.hint")));
+      if (!proof || typeof proof !== "object") {
+        return h("div", { className: "dg-proof-panel", key: "proof" },
+          title,
+          h("div", { style: { ...S.meta, fontSize: 12, marginTop: 4 } }, dgT("proof.unavailable")));
+      }
+      const entries = Array.isArray(proof.entries) ? proof.entries : [];
+      // 类型名走 core 下发的 ASCII 键（typeKey）→ i18n 词条；客户端不持有中文枚举表。
+      const typeLabel = (key) => dgT(`proof.type.${key || "other"}`);
+      // 来源脱敏：绝对路径/宿主临时目录折叠为固定文案（判据 9：不展示真实绝对路径）。
+      const sourceCell = (src) => proofSourceLabel(src).i18nKey ? dgT(proofSourceLabel(src).i18nKey) : (proofSourceLabel(src).text || "—");
+      const problems = summarizeProofProblems(proof);
+      const cell = { padding: "2px 6px", verticalAlign: "top" };
+      const head = { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.35))" };
+      const rows = entries.map((e, i) => h("tr", { key: `p-${i}-${e.id}` },
+        h("td", { style: cell }, e.id || "—"),
+        h("td", { style: { ...cell, whiteSpace: "nowrap" } }, typeLabel(e.typeKey)),
+        h("td", { style: cell }, e.description || "—"),
+        h("td", { style: cell }, sourceCell(e.source)),
+        h("td", { style: { ...cell, whiteSpace: "nowrap" } }, e.time || "—")));
+      const table = entries.length
+        ? h("table", { className: "dg-proof-table", style: { width: "100%", borderCollapse: "collapse", fontSize: 11, marginTop: 4 } },
+            h("thead", null, h("tr", null,
+              h("th", { style: head }, dgT("proof.colId")),
+              h("th", { style: head }, dgT("proof.colType")),
+              h("th", { style: head }, dgT("proof.colDesc")),
+              h("th", { style: head }, dgT("proof.colSource")),
+              h("th", { style: head }, dgT("proof.colTime")))),
+            h("tbody", null, ...rows))
+        : h("div", { style: { ...S.meta, fontSize: 12, marginTop: 4 } },
+            proof.present ? dgT("proof.empty") : dgT("proof.absent"));
+      const urlOf = (name) => graphUrl("/api/dsh-graph/attachment?name=" + encodeURIComponent(name));
+      const images = attachmentsOn ? proofCarouselImages(proof, urlOf) : [];
+      const downloads = attachmentsOn ? proofDownloads(proof) : [];
+      const carousel = images.length > 0 ? h(ProofCarousel, { key: "carousel", images }) : null;
+      const downloadList = downloads.length > 0
+        ? h("div", { className: "dg-proof-downloads", style: { marginTop: 6 } },
+            h("div", { style: { ...S.meta, fontSize: 11, fontWeight: 700 } }, dgT("proof.downloadList")),
+            ...downloads.map((d) => h("div", { key: `dl-${d.name}`, style: { fontSize: 11, marginTop: 2 } },
+              d.exists
+                ? h("a", {
+                    href: urlOf(d.name), target: "_blank", rel: "noopener noreferrer",
+                    style: { color: "var(--dsw-alias-label-link, #4c8dff)", textDecoration: "underline" },
+                  }, `${dgT("proof.download")} @att/${d.name}`)
+                : h("span", { style: { opacity: 0.7 } }, dgT("proof.imageMissing", { name: d.name })),
+              d.exists && typeof d.size === "number"
+                ? h("span", { style: { ...S.meta, opacity: 0.6 } }, ` ｜ ${dgT("proof.size", { n: d.size })}`)
+                : null)))
+        : null;
+      return h("div", { className: "dg-proof-panel", key: "proof" },
+        title,
+        h("div", { style: { ...S.meta, fontSize: 11, marginTop: 2, opacity: 0.85 } }, dgT("proof.selfReportNote")),
+        attachmentsOn ? null : h("div", { style: { fontSize: 11, marginTop: 2, opacity: 0.85 } }, dgT("proof.moduleOff")),
+        table,
+        carousel,
+        downloadList,
+        problems.total > 0
+          ? h("div", { style: { ...S.meta, fontSize: 11, marginTop: 4, opacity: 0.85 } }, dgT("proof.problems", { n: problems.total }))
+          : null);
+    }
+
+    // g-643：完成证明位图走马灯（判据 7）。
+    //
+    // - N 张显示「i / N」；←/→ 单步切换，边界经 carouselStep 夹取（changed=false 时不重渲染）。
+    // - **无自动播放**：没有 setInterval/setTimeout，切换只发生在显式点击。
+    // - **同一时刻只请求当前图片**：非当前帧的 img 根本不渲染（DOM 里只有一个 img），
+    //   并叠加 `loading="lazy"` + `decoding="async"`。
+    // - 加载失败 / 附件缺失 ⇒ 明确占位（不空白、不崩），且不阻塞下载列表。
+    // - 单张 ⇒ 退化为静态图（不出 ←/→ 与计数）；0 张 ⇒ 父组件渲染空态（本组件不被调用）。
+    function ProofCarousel(props) {
+      const images = Array.isArray(props.images) ? props.images : [];
+      const [index, setIndex] = React.useState(0);
+      const [failed, setFailed] = React.useState({});
+      const total = images.length;
+      const current = clampCarouselIndex(index, total);
+      if (total === 0) return null;
+      const img = images[current];
+      const multi = total > 1;
+      const go = (delta) => {
+        const step = carouselStep(current, delta, total);
+        if (step.changed) setIndex(step.index);
+      };
+      const frame = img.exists && !failed[img.name]
+        ? h("img", {
+            key: img.name,
+            src: img.url,
+            alt: dgT("proof.imageAlt", { name: img.name }),
+            loading: "lazy",
+            decoding: "async",
+            onError: () => setFailed((prev) => (prev[img.name] ? prev : { ...prev, [img.name]: true })),
+            style: { maxWidth: "100%", maxHeight: 320, objectFit: "contain", display: "block", margin: "0 auto", borderRadius: 4 },
+          })
+        : h("div", {
+            style: {
+              ...S.meta, fontSize: 11, padding: "18px 8px", textAlign: "center",
+              border: "1px dashed var(--dsw-alias-border-l2, rgba(128,128,128,.45))", borderRadius: 4,
+            },
+          }, img.exists ? dgT("proof.imageFailed") : dgT("proof.imageMissing", { name: img.name }));
+      return h("div", { className: "dg-proof-carousel", style: { marginTop: 4 } },
+        multi
+          ? h("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" } },
+              h("button", {
+                className: "dg-btn dg-proof-prev",
+                style: { ...S.btn, fontSize: 11, padding: "0 8px", opacity: current === 0 ? 0.45 : 1 },
+                title: dgT("proof.prev"),
+                disabled: current === 0 ? true : undefined,
+                onClick: (e) => { e.stopPropagation(); go(-1); },
+              }, "←"),
+              h("span", { style: { ...S.meta, fontSize: 11, minWidth: 46, textAlign: "center" } },
+                dgT("proof.counter", { i: current + 1, n: total })),
+              h("button", {
+                className: "dg-btn dg-proof-next",
+                style: { ...S.btn, fontSize: 11, padding: "0 8px", opacity: current === total - 1 ? 0.45 : 1 },
+                title: dgT("proof.next"),
+                disabled: current === total - 1 ? true : undefined,
+                onClick: (e) => { e.stopPropagation(); go(1); },
+              }, "→"))
+          : null,
+        frame,
+        h("div", { style: { ...S.meta, fontSize: 10, marginTop: 2, textAlign: "center", opacity: 0.75 } },
+          multi ? img.name : `${dgT("proof.single")} ｜ ${img.name}`));
+    }
+
     // g-374 F1/F3：完成摘要 tab —— 先 results.md（F2 规范化摘要，若存在），再按 attempt 倒序列出
     // results-att-*.md；**不是只读**：F3-a（负责人硬需求）在 tab 内提供用户可直接点击的
     // 「更新摘要」动作，点击即按 F2 规则重写 results.md（旧版归档），无需命令行/会话指令。
@@ -1017,6 +1152,22 @@
       const omitted = Number(results.omitted) || 0;
       const [busy, setBusy] = React.useState(false);
       const [note, setNote] = React.useState(null);
+      // g-643：每条正文的展开状态（判据 6）。**只**活在组件 state：不写盘、不进 results 持久化键、
+      // 不发任何请求；关窗即丢弃（展开状态不落盘）。按 block key 分开记，互不影响。
+      const [expandedBlocks, setExpanded] = React.useState({});
+      const toggleExpanded = (key, next) => setExpanded((prev) => ({ ...prev, [key]: next }));
+      // g-643：折叠预览的**本组件内实现**。刻意不调用工厂作用域的 proof-view 模块：这样
+      // AttemptResults 仍是**自包含**函数（g-374 的 vm 沙箱只抠这一个函数就能完整渲染），
+      // 「>10 行才折叠」的阈值也只在这一处参与判定。截断按**完整行**切片（CRLF 先归一），
+      // 因此绝不会把闭合/开启围栏切成半行。
+      const PROOF_COLLAPSE_LINES = 10;
+      const collapsePreview = (text, limit) => {
+        const raw = typeof text === "string" ? text.replace(/\r\n?/g, "\n") : "";
+        const lines = raw === "" ? [] : raw.split("\n");
+        const max = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : PROOF_COLLAPSE_LINES;
+        if (lines.length <= max) return { collapsed: false, head: raw, lines: lines.length };
+        return { collapsed: true, head: lines.slice(0, max).join("\n"), lines: lines.length };
+      };
       const metaLine = (r) => {
         const parts = [];
         if (r?.generated_at) parts.push(`${dgT("results.generatedAt")} ${r.generated_at}`);
@@ -1041,14 +1192,30 @@
         r?.placeholder ? h("span", { key: "ph", style: { ...S.meta, fontSize: 11 } }, dgT("results.placeholderBadge")) : null,
         r?.degraded ? h("span", { key: "deg", style: { ...S.meta, fontSize: 11 } }, `${dgT("results.degradedBadge")} (${r.degraded})`) : null,
       ].filter(Boolean);
-      const block = (key, title, r) => h("div", { key, style: { ...S.subCard, marginTop: 4 } },
-        h("div", { style: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 } },
-          h("span", { style: { fontSize: 12, fontWeight: 700 } }, title),
-          ...badges(r)),
-        h("div", { style: { ...S.meta, fontSize: 11, marginTop: 2 } }, metaLine(r)),
-        r?.body
-          ? h(GoalMarkdown, { text: r.body })
-          : h("div", { style: { ...S.meta, fontSize: 12, marginTop: 2 } }, dgT("results.emptyBody")));
+      // g-643：每条正文默认折叠前 10 行（判据 6）。折叠**不回退渲染器**：正文仍交给仓库内
+      // GoalMarkdown（下方 `h(GoalMarkdown, { text: r.body })` 原样一句），只是未展开时用**局部
+      // 副本** r2 承载「前 10 个完整行」——渲染器不变，只换喂给它的正文长度。
+      const block = (key, title, r) => {
+        const fold = collapsePreview(r?.body, PROOF_COLLAPSE_LINES);
+        const open = expandedBlocks[key] === true;
+        const r2 = r && fold.collapsed && !open ? { ...r, body: fold.head } : r;
+        return h("div", { key, style: { ...S.subCard, marginTop: 4 } },
+          h("div", { style: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 } },
+            h("span", { style: { fontSize: 12, fontWeight: 700 } }, title),
+            ...badges(r)),
+          h("div", { style: { ...S.meta, fontSize: 11, marginTop: 2 } }, metaLine(r)),
+          r2?.body
+            ? h(GoalMarkdown, { text: r2.body })
+            : h("div", { style: { ...S.meta, fontSize: 12, marginTop: 2 } }, dgT("results.emptyBody")),
+          fold.collapsed
+            ? h("button", {
+                className: "dg-btn dg-results-collapse-toggle",
+                style: { ...S.btn, fontSize: 11, padding: "0 8px", marginTop: 4 },
+                title: dgT("results.collapseHint"),
+                onClick: (e) => { e.stopPropagation(); toggleExpanded(key, !open); },
+              }, open ? dgT("results.collapseCollapse") : dgT("results.collapseExpand", { n: fold.lines }))
+            : null);
+      };
       const sections = [];
       if (summary) sections.push(block("summary", dgT("results.summaryTitle"), summary));
       for (let i = 0; i < attempts.length; i++) {
@@ -1471,7 +1638,10 @@
         ];
         // g-374 F1/F3：「完成摘要」tab（results.md + results-att-*.md，attempt 倒序）；
         // F3-a 在该 tab 内提供可直接点击的「更新摘要」动作（onRefreshed 重载详情显示新摘要）。
+        // g-643：完成证明区在「完成摘要」tab 顶部（先证据、后叙述），与摘要组件并列——
+        // 摘要有自己的可写动作与折叠状态，证明区保持只读，两者互不拖累。
         const resultsTab = [
+          h(GoalProofPanel, { key: "proof", proof: d.proof, modules: props.modules }),
           h(AttemptResults, { key: "results", results: d.results, goalId: props.id, onRefreshed: load }),
         ];
         const activityTab = (() => {
