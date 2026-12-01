@@ -428,6 +428,10 @@ export const projectConfigPatchSchema: ObjectSchema = {
         // false = 主管提示词明确禁止 timeline_*，且不注入分工段；子代理始终禁止，不受本键影响。
         // 只控制提示词，不接管 DSH timeline-experimental、不改工具注册、不做硬 ACL。
         timeline: { type: "boolean", nullable: true },
+        // g-649：小改动批量验证豁免开关（**默认开启**）。未配置/null = 开启（不是关闭）；
+        // 只有显式 false 才让派发提示词逐字回到改动前。它只豁免「子代理自行跑 full/全集」，
+        // 判定权仍在主管：引擎不判定改动大小、不新增强制门禁。
+        minor_batch_verification: { type: "boolean", nullable: true },
         // g-505：主管上下文缓存保活的项目级三态（三值闭集，与 core/keepalive.ts 的
         // KEEP_ALIVE_MODES 同源真源）。null = 未配置 = inherit（跟随全局）。
         // 拒绝 "true"/1 之类隐式形态——三态是显式契约，不接受猜。

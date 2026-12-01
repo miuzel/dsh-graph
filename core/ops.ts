@@ -1936,6 +1936,11 @@ export interface ProjectConfig {
      */
     timeline: boolean | null;
     /**
+     * g-649：小改动批量验证豁免开关。**默认开启**：`null`/未配置/畸形值都按 `true` 消费
+     * （`normalizeMinorBatchVerification`），只有显式 `false` 才关闭注入。
+     */
+    minor_batch_verification?: boolean | null;
+    /**
      * g-505：主管上下文缓存保活的项目级三态（归一读值）。`null`/缺失 = 未配置 = `inherit`。
      * 写侧 schema 只接受 `inherit`/`true`/`false`/null（拒绝隐式形态）。
      */
@@ -2311,7 +2316,7 @@ export function readProjectConfig(root: string): ProjectConfig {
     return {
       executor: { provider: null, model: null, mode: null },
       defaults: { review: { reviewer: null, prompt: null }, pk: { lanes: null, sandbox: null } },
-      supervisor: { automation: Object.fromEntries(AUTOMATION_KEYS.map((k) => [k, null])), agent_teams: null, timeline: null, keep_alive: null, keep_alive_ttl: null, keep_alive_ttl_malformed: false, care: null, care_malformed: false, care_threshold_seconds: null, care_recheck_seconds: null, care_threshold_seconds_malformed: false, care_recheck_seconds_malformed: false, care_wake_compact: null },
+      supervisor: { automation: Object.fromEntries(AUTOMATION_KEYS.map((k) => [k, null])), agent_teams: null, timeline: null, minor_batch_verification: null, keep_alive: null, keep_alive_ttl: null, keep_alive_ttl_malformed: false, care: null, care_malformed: false, care_threshold_seconds: null, care_recheck_seconds: null, care_threshold_seconds_malformed: false, care_recheck_seconds_malformed: false, care_wake_compact: null },
       prompt_overrides: { subagent: { state: "default", value: null } },
       // g-480：文件缺省 ⇒ 五个模块全部 null（未配置 = 全开），无旧键可迁移。
       modules: Object.fromEntries(HARNESS_MODULE_IDS.map((k) => [k, null])) as Record<HarnessModuleId, boolean | null>,
@@ -2614,7 +2619,9 @@ export function readProjectConfig(root: string): ProjectConfig {
       review: { reviewer: scal(["defaults", "review", "reviewer"]), prompt: scal(["defaults", "review", "prompt"]) },
       pk: { lanes: lanesRaw === null ? null : parseInt(lanesRaw, 10), sandbox: scal(["defaults", "pk", "sandbox"]) },
     },
-    supervisor: { automation: auto, agent_teams: boolScalar(["supervisor", "agent_teams"]), timeline: boolScalar(["supervisor", "timeline"]), ...keepAliveConfig, ...keepAliveTtlConfig, ...careConfig },
+    // g-649：`minor_batch_verification` 读侧保留三态原值（null=未配置），消费侧统一走
+    // `normalizeMinorBatchVerification`（只有显式 false 才关闭）——读与派发同一真源。
+    supervisor: { automation: auto, agent_teams: boolScalar(["supervisor", "agent_teams"]), timeline: boolScalar(["supervisor", "timeline"]), minor_batch_verification: boolScalar(["supervisor", "minor_batch_verification"]), ...keepAliveConfig, ...keepAliveTtlConfig, ...careConfig },
     // g-480：五个模块开关（真布尔或 null=未配置）；旧键 `memory.tools_enabled` 只作为 **memory 模块
     // 的读侧默认**保留一次，并在 `modules.memory` 落盘时被删除（见 writeProjectConfig）⇒ 同一时刻
     // 只有一个生效真源，且旧值不会被静默丢弃（判据 5）。
@@ -2894,6 +2901,10 @@ function validateConfigPatch(patch: any): void {
     if ("timeline" in s && s.timeline !== undefined && s.timeline !== null && typeof s.timeline !== "boolean") {
       throw new GraphError("supervisor.timeline 只允许 true/false 或 null（未配置=默认允许主管）");
     }
+    // g-649：小改动批量验证豁免开关同样是「真布尔或 null」，拒绝字符串 "false"/0 之类隐式形态。
+    if ("minor_batch_verification" in s && s.minor_batch_verification !== undefined && s.minor_batch_verification !== null && typeof s.minor_batch_verification !== "boolean") {
+      throw new GraphError("supervisor.minor_batch_verification 只允许 true/false 或 null（未配置，等同开启）");
+    }
     // g-506：关照三态必须落在合法闭集（真布尔 / "inherit"|"true"|"false" / null）；畸形即拒绝。
     if ("care" in s && isCareModeMalformed(s.care)) {
       throw new GraphError(`supervisor.care 只允许 ${CARE_MODES.join("/")} 或 null（未配置）`);
@@ -3109,6 +3120,12 @@ export function writeProjectConfig(root: string, patch: any, actor: string): voi
   if (patch.supervisor && "timeline" in patch.supervisor) {
     const v = patch.supervisor.timeline;
     setScalar(["supervisor", "timeline"], v === true ? "true" : v === false ? "false" : "");
+  }
+  // g-649：小改动批量验证豁免开关落盘——true/false 写布尔字面量；null/undefined 清空该叶子
+  //（= 回到未配置 = 默认开启）。
+  if (patch.supervisor && "minor_batch_verification" in patch.supervisor) {
+    const v = patch.supervisor.minor_batch_verification;
+    setScalar(["supervisor", "minor_batch_verification"], v === true ? "true" : v === false ? "false" : "");
   }
   // g-505：保活三态落盘——`true`/`false` 写布尔字面量；`inherit`/null 清空该叶子（= 跟随全局，
   // 也是默认态）。「清空」而非写字符串 "inherit"：未配置与显式 inherit 语义完全相同。
@@ -14414,12 +14431,16 @@ export function readLegacySubagentPrompt(root: string): string {
  *  - `default`/未配置 → 回落遗留值：遗留 `default`/缺失 → 全局；遗留 `""` → 不注入；遗留文本 → 该文本。
  *
  *  返回 `null` 表示「不注入该段」（与返回空串区分）。
+ *
+ *  追加段顺序（g-649）：用户材料 → `agentTeamsContract`（g-440，开启时才注入）→
+ *  `minorBatchExemption`（g-649，默认开启）。两者都为缺省 null ⇒ 逐字等于 g-440 之后的返回值。
  */
 export function composeSubagentPrompt(
   globalPrompt: string,
   override: PromptOverride,
   legacyValue: string,
   agentTeamsContract: string | null = null,
+  minorBatchExemption: string | null = null,
 ): string | null {
   const base = (() => {
     if (override.state === "override") return override.value ? override.value : null;
@@ -14429,15 +14450,22 @@ export function composeSubagentPrompt(
   })();
   // g-440：启用时才注入的「扇出与独立验证」契约段——与用户材料同槽（同一 `subagentPromptSection`
   // 注入通道），不新造提示词拼装路径。默认 null ⇒ 逐字等于 g-440 之前的返回值（off 零回归）。
-  const parts = [base, agentTeamsContract].filter((s): s is string => Boolean(s && s.trim()));
+  // g-649：第三段「小改动批量验证豁免」默认开启（关闭时调用方传 null ⇒ 逐字等于改动前）。
+  const parts = [base, agentTeamsContract, minorBatchExemption].filter((s): s is string => Boolean(s && s.trim()));
   return parts.length ? parts.join("\n\n") : null;
 }
 
 /** g-333：派发侧**唯一**消费者——从 workspace 根读取 `prompt_overrides.subagent`（结构化三态，
  *  走 `readPromptOverride`）与遗留 `defaults.subagent_prompt`，按闭集优先级合成最终注入文本。
- *  g-440：`agentTeamsContract` 为启用时才注入的契约段（缺省 null ⇒ 与 g-440 之前逐字一致）。 */
-export function resolveSubagentPrompt(root: string, globalPrompt: string, agentTeamsContract: string | null = null): string | null {
-  return composeSubagentPrompt(globalPrompt, readPromptOverride(root, "subagent"), readLegacySubagentPrompt(root), agentTeamsContract);
+ *  g-440：`agentTeamsContract` 为启用时才注入的契约段（缺省 null ⇒ 与 g-440 之前逐字一致）。
+ *  g-649：`minorBatchExemption` 为默认开启的豁免段（缺省 null；关闭或资产缺失时调用方传 null）。 */
+export function resolveSubagentPrompt(
+  root: string,
+  globalPrompt: string,
+  agentTeamsContract: string | null = null,
+  minorBatchExemption: string | null = null,
+): string | null {
+  return composeSubagentPrompt(globalPrompt, readPromptOverride(root, "subagent"), readLegacySubagentPrompt(root), agentTeamsContract, minorBatchExemption);
 }
 
 /* ==========================================================================
@@ -14504,6 +14532,68 @@ export function resolveAgentTeamsInjection(opts: {
     return { inject: false, reason: "shallow_depth", contract: null };
   }
   return { inject: true, reason: "enabled", contract };
+}
+
+/* ==========================================================================
+ * g-649：小改动批量验证豁免——**默认开启**的派发注入段
+ *
+ * 负责人口径：足够小的改动（主管自行判定）可豁免子代理自行跑全量 test，由主管把多个小改动
+ * 累积成一批后**一次性**全量验证。本块只负责「把这段提示自动放进派发提示词」，判定权仍**只在主管**：
+ * 引擎不判定改动大小、不新增强制门禁、不改任何测试分层定义或发布 gate。
+ *
+ * 与 g-440 同一成熟模式（`composeSubagentPrompt` 的可选参数 + 关闭时逐字节不变 + 开启时纯追加）：
+ * 文本唯一真源是公共层 `prompts/minor-batch-verification.{zh,en}.md` 资产；默认开启意味着
+ * 「不配置即注入」，只有显式 `supervisor.minor_batch_verification: false` 才回到改动前的提示词。
+ * ========================================================================== */
+
+/** g-649：豁免块在资产中的定界标记（与 g-440 契约块同形，便于两段共存时的抽取隔离）。 */
+export const MINOR_BATCH_BEGIN = "<!-- dsh-graph:minor-batch-verification:begin -->";
+export const MINOR_BATCH_END = "<!-- dsh-graph:minor-batch-verification:end -->";
+
+/** g-649：从资产抽取豁免块（纯函数）。缺标记 / 顺序颠倒 / 空块 ⇒ null（fail-safe：不注入，不报错）。 */
+export function extractMinorBatchExemption(assetText: string): string | null {
+  const text = String(assetText ?? "");
+  const b = text.indexOf(MINOR_BATCH_BEGIN);
+  const e = text.indexOf(MINOR_BATCH_END);
+  if (b < 0 || e < 0 || e <= b) return null;
+  const inner = text.slice(b + MINOR_BATCH_BEGIN.length, e).trim();
+  return inner === "" ? null : inner;
+}
+
+/** g-649：豁免注入决策原因（闭集）。 */
+export type MinorBatchInjectionReason = "disabled" | "enabled" | "exemption_unavailable";
+
+export interface MinorBatchInjectionDecision {
+  inject: boolean;
+  reason: MinorBatchInjectionReason;
+  exemption: string | null;
+}
+
+/** g-649：豁免段注入决策（**纯函数、闭集、fail-safe**）。
+ *
+ *  三态口径（`enabled` 为**解析后的归一值**，解析在 `normalizeMinorBatchVerification`）：
+ *  - 显式关闭（`false`）⇒ `disabled`，不注入 ⇒ 派发提示词逐字回到改动前；
+ *  - **默认 / 未配置 / 畸形值** ⇒ `true`（默认开启，配置不可读也按默认开启处理——
+ *    因为它是「减负」而非「放宽门禁」，漏注入只会更保守，不会更宽松）；
+ *  - 开启但资产缺块 ⇒ `exemption_unavailable`：不注入且不报错（fail-safe，不编造正文）。
+ *
+ *  降级诚实性：缺资产时**不失败、不阻断派发**，但注入不了就如实返回原因，由调用方留痕。 */
+export function resolveMinorBatchInjection(opts: {
+  enabled: boolean;
+  exemption?: string | null;
+}): MinorBatchInjectionDecision {
+  if (opts.enabled === false) return { inject: false, reason: "disabled", exemption: null };
+  const exemption = opts.exemption == null ? null : String(opts.exemption).trim();
+  if (!exemption) return { inject: false, reason: "exemption_unavailable", exemption: null };
+  return { inject: true, reason: "enabled", exemption };
+}
+
+/** g-649：`supervisor.minor_batch_verification` 的**三态归一**（读侧与派发侧共用同一真源）。
+ *
+ *  `true`/未配置/null/畸形 ⇒ `true`（默认开启）；只有**显式布尔 `false`** ⇒ `false`。
+ *  畸形值（字符串 `"false"`、数字 0、映射等）一律按默认开启 —— 见上：漏注入更保守。 */
+export function normalizeMinorBatchVerification(value: unknown): boolean {
+  return value === false ? false : true;
 }
 
 

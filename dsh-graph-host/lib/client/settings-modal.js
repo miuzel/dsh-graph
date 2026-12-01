@@ -33,6 +33,9 @@
           agent_teams: form?.supervisor?.agent_teams === true ? true : form?.supervisor?.agent_teams === false ? false : null,
           // g-645：timeline 与默认开启模块同口径——真布尔保留，null/未配置/畸形归一 null（=默认 true）。
           timeline: normalizeModuleSwitchDraft(form?.supervisor?.timeline),
+          // g-649：小改动批量验证豁免开关——同口径三态归一（只有真布尔保留，其余回 null=未配置）。
+          // 语义与 agent_teams **相反**：null = **默认开启**，只有显式 false 才关闭。
+          minor_batch_verification: form?.supervisor?.minor_batch_verification === true ? true : form?.supervisor?.minor_batch_verification === false ? false : null,
           // g-505：保活三态归一（与 core `normalizeKeepAliveMode` 同口径）——只有三种合法形态保留，
           // 其余（未配置/畸形/未知字符串）一律归一为 null（＝inherit 跟随全局）。
           keep_alive: normalizeKeepAliveDraft(form?.supervisor?.keep_alive),
@@ -341,6 +344,12 @@
         const from = getLeafPath(base, ["supervisor", "timeline"]);
         if (to === true || to === false || from === true || from === false) leaf(["supervisor", "timeline"]);
       }
+      // g-649：同一口径——未配置（null）不实体化；草稿为布尔或基线为布尔而草稿回 null 时才提交。
+      {
+        const to = getLeafPath(draft, ["supervisor", "minor_batch_verification"]);
+        const from = getLeafPath(base, ["supervisor", "minor_batch_verification"]);
+        if (to === true || to === false || from === true || from === false) leaf(["supervisor", "minor_batch_verification"]);
+      }
       leaf(["prompt_overrides", "subagent"]);
       // g-505：保活三态同 agent_teams/modules 口径——「无基线且草稿为 null（=inherit）」= 无话可说
       //（不把「跟随全局」实体化进 project.yaml）；只有草稿是 "true"/"false"，或基线是这两者而
@@ -429,7 +438,7 @@
       // g-488：`supervisor.agent_teams` 自「评审与质量」归位到「模型与执行」——它与 executor.mode
       // 同属**派发链路真实消费**的执行面（core `resolveAgentTeamsInjection`），归属页签只影响
       // 渲染位置：默认 off / 三态归一 / 派发语义（off 时提示词 diff=0）**逐字未动**。
-      executor: ["executor.provider", "executor.model", "executor.reasoning_effort", "executor.mode", "supervisor.agent_teams"],
+      executor: ["executor.provider", "executor.model", "executor.reasoning_effort", "executor.mode", "supervisor.agent_teams", "supervisor.minor_batch_verification"],
       review: ["review.policy", "review.regions", "review.contract_paths", "review.non_product_prefixes"],
       ui: ["local.refresh_interval", "local.live_display"],
       // g-480：harness 模块开关（workspace 级）——五个模块默认全开，关闭 = 真裁剪（工具从模型可选集
@@ -1223,6 +1232,19 @@
               }),
               h("label", { htmlFor: "dg-agent-teams", style: { fontWeight: 700, fontSize: 12, flexShrink: 0, cursor: "pointer" } }, dgT("settings.agentTeams")),
               settingsHintIcon(dgT("settings.agentTeamsHint"))),
+            // ===== g-649：小改动批量验证豁免开关（**默认开启**，与上方 agent_teams 相反）=====
+            // 语义：未配置 = 开启（复选框显示为勾选但**不被实体化**）；取消勾选 = 写入显式 false
+            // ⇒ 派发提示词逐字回到改动前。判定权仍在主管：引擎不判定改动大小、不新增强制门禁。
+            h("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0, marginTop: 6 } },
+              h("input", {
+                id: "dg-minor-batch",
+                type: "checkbox",
+                checked: form.supervisor?.minor_batch_verification !== false,
+                onChange: (e) => set(["supervisor", "minor_batch_verification"], e.target.checked ? null : false),
+                style: { flexShrink: 0 },
+              }),
+              h("label", { htmlFor: "dg-minor-batch", style: { fontWeight: 700, fontSize: 12, flexShrink: 0, cursor: "pointer" } }, dgT("settings.minorBatchVerification")),
+              settingsHintIcon(dgT("settings.minorBatchVerificationHint"))),
           ]),
           tabPanel("review", [
             // g-342：顶层 review.policy 四态下拉（继承未配置 / auto / strict / none）。
