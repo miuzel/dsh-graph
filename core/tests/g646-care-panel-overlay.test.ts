@@ -145,6 +145,8 @@ function makeHarness(opts: HarnessOpts) {
     portals,
     errs,
     nodes: () => nodes,
+    // g-646：门户目标必须逐字是这具 document.body（供「不是就地渲染」的实义断言引用）。
+    body,
     // 门户出去的面板节点（g-646 的主断言对象）
     panelNode: () => {
       const p = portals[portals.length - 1];
@@ -171,7 +173,7 @@ test("g646：关照面板经 body 门户渲染，逃离宿主 header 的 overflo
 
   const p = t.portals[t.portals.length - 1];
   assert.ok(p, "打开后必须产生一次 portal（否则面板会被宿主祖先 overflow:clip 裁掉）");
-  assert.equal(p.target, t.panelNode() ? p.target : p.target, "portal 目标必须是 document.body");
+  assert.equal(p.target, (t as any).body, "portal 目标必须是 document.body（逃出宿主子树，不是就地渲染）");
   assert.equal(p.node.props?.className, "dg-care-panel", "门户出去的节点就是关照面板");
   assert.equal(p.node.props?.role, "dialog");
 });
