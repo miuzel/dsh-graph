@@ -283,6 +283,7 @@
         "g635-standalone.test.ts",
         "g642-tool-registry-stack-shape.test.ts",
         "g647-host-profile-matrix.test.ts",
+        "g649-minor-batch-verification.test.ts",
         "prompt-newline-escape-g331.test.ts",
         "root.test.ts"
       ]

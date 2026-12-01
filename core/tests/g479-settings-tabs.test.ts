@@ -84,6 +84,8 @@ const KEY_ANCHORS: Record<string, string> = {
   "review.contract_paths": REVIEW_LIST_ANCHOR,
   "review.non_product_prefixes": REVIEW_LIST_ANCHOR,
   "supervisor.agent_teams": 'set(["supervisor", "agent_teams"], e.target.checked)',
+  // g-649：小改动批量验证豁免开关的唯一写入点（「模型与执行」页签，紧跟 agent_teams）。
+  "supervisor.minor_batch_verification": 'set(["supervisor", "minor_batch_verification"], e.target.checked ? null : false)',
   // g-505：保活三态下拉的唯一写入点（「高级设置」页签；与 supervisor.automation 同页签同类）。
   "supervisor.keep_alive": 'set(["supervisor", "keep_alive"], e.target.value === "inherit" ? null : e.target.value)',
   // g-506：关照三态 + 阈值/复查间隔的唯一写入点（同属「高级设置」页签）。

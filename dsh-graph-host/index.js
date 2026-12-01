@@ -161,7 +161,10 @@ import {
   resolveModelRoute,
   resolveSubagentPrompt,
   extractAgentTeamsContract,
+  extractMinorBatchExemption,
+  normalizeMinorBatchVerification,
   resolveAgentTeamsInjection,
+  resolveMinorBatchInjection,
   readProjectConfig,
   writeProjectConfig,
   // g-480：harness 模块可选开关（唯一映射表 + 纯判定函数都在 core，宿主不另抄一份字面量）
@@ -529,6 +532,9 @@ const HELP_ASSET_REGISTRY = Object.freeze([
   { name: "gui-help-takeover-example.zh.md", ownership: "host", category: "help", relativePath: "prompts/gui-help-takeover-example.zh.md" },
   { name: "gui-reexecute.en.md", ownership: "host", category: "gui", relativePath: "prompts/gui-reexecute.en.md" },
   { name: "gui-reexecute.zh.md", ownership: "host", category: "gui", relativePath: "prompts/gui-reexecute.zh.md" },
+  // g-649：小改动批量验证豁免段（公共层；默认开启的派发注入段，主管指南同源引用）。
+  { name: "minor-batch-verification.en.md", ownership: "public", category: "execution", relativePath: "prompts/minor-batch-verification.en.md" },
+  { name: "minor-batch-verification.zh.md", ownership: "public", category: "execution", relativePath: "prompts/minor-batch-verification.zh.md" },
   { name: "help.en.md", ownership: "public", category: "help", relativePath: "prompts/help.en.md" },
   { name: "help.zh.md", ownership: "public", category: "help", relativePath: "prompts/help.zh.md" },
   { name: "minor-task.en.md", ownership: "public", category: "execution", relativePath: "prompts/minor-task.en.md" },
@@ -8035,7 +8041,24 @@ export function apply(ctx, config) {
         });
         return decision.inject ? decision.contract : null;
       })();
-      const p = resolveSubagentPrompt(root, globalSettings.subagentPrompt, teamsContract);
+      // g-649：小改动批量验证豁免——**默认开启**。与 g-440 同一成熟模式（可选参数 + 关闭时逐字节
+      // 不变 + 开启时纯追加）：未配置 / 畸形值都按开启处理（`normalizeMinorBatchVerification`），
+      // 只有显式 `supervisor.minor_batch_verification: false` 才让派发提示词逐字回到改动前。
+      // 降级同样诚实：配置不可读按默认开启；资产缺块 ⇒ 不注入且不报错（不编造正文）。
+      const minorBatchExemption = (() => {
+        let configured = null;
+        try {
+          configured = readProjectConfig(root)?.supervisor?.minor_batch_verification ?? null;
+        } catch {
+          configured = null; // 配置不可读 ⇒ 未配置 ⇒ 默认开启（漏注入只会更保守，绝不会更宽松）。
+        }
+        const decision = resolveMinorBatchInjection({
+          enabled: normalizeMinorBatchVerification(configured),
+          exemption: extractMinorBatchExemption(readPromptAsset("minor-batch-verification", promptLanguage)),
+        });
+        return decision.inject ? decision.exemption : null;
+      })();
+      const p = resolveSubagentPrompt(root, globalSettings.subagentPrompt, teamsContract, minorBatchExemption);
       return p ? [isEnPrompt ? "## dsh-graph subagent supplementary prompt (profile global / workspace override)" : "## dsh-graph 子代理补充提示词（profile 全局 / workspace 覆盖）", "", p].join("\n") : null;
     })();
     // g-390：模式标题 + 模式策略片段按 promptLanguage 本地化（片段语言由 resolveSubagentMode 的第 4 参传入）。

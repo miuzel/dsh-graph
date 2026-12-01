@@ -343,7 +343,9 @@ test("g-333 判据 1/4/5：REST 写入 → 派发正文逐字包含该文本（�
   initVersionGit(ws);
   const root = join(ws, ".dsh-graph");
   init(root);
-  writeYaml(root, "supervisor:\n  session: sess-super\n");
+  // g-649：「小改动批量验证豁免」段**默认开启**，会把该槽位填满；本用例断言的是 g-333 三态本身
+  // （未设置覆盖 ⇒ 不注入用户材料），故显式关闭 g-649 段，保持用例的区分度与语义不变。
+  writeYaml(root, "supervisor:\n  session: sess-super\n  minor_batch_verification: false\n");
   const captured: { prompt?: string } = {};
   const { routes, registered } = makeHostCtx(captured, ws);
   const settingsRoute = handlerFor(routeDefs) /* /api/dsh-graph/settings */;
@@ -376,7 +378,8 @@ test("g-333 判据 1/4/5：REST 写入 → 派发正文逐字包含该文本（�
   assert.notEqual(ovHash, baseHash, "（旁证）promptHash 随正文变化——hash 只能证明变了，正文比对才证明变对了");
 
   // ③ disable：段消失，且不回落遗留（下面先植入遗留字段：确定性重写，避免手工拼接 YAML）
-  writeYaml(root, "supervisor:\n  session: sess-super\ndefaults:\n  subagent_prompt: '遗留端到端文本'\n");
+  // g-649：同上，显式关闭「小改动批量验证豁免」段，否则该槽位会被默认开启的段填满。
+  writeYaml(root, "supervisor:\n  session: sess-super\n  minor_batch_verification: false\ndefaults:\n  subagent_prompt: '遗留端到端文本'\n");
   const res2 = await postSettings(settingsRoute, ws, { prompt_overrides: { subagent: { state: "disable" } } });
   assert.equal(res2._code, 200);
   const g2 = newGoal(root, "禁用目标");
@@ -391,7 +394,8 @@ test("g-333 判据 1/4/5：REST 写入 → 派发正文逐字包含该文本（�
   assert.equal(injectedBody(legacy.prompt), "遗留端到端文本", "state=default 在派发侧回落遗留字段");
 
   // ⑤ default + 无遗留（键整体缺失）→ 全局为空（本进程无 settings 服务）→ 不注入
-  writeYaml(root, "supervisor:\n  session: sess-super\n");
+  // g-649：同样显式关闭默认开启的「小改动批量验证豁免」段（该段与用户材料同槽）。
+  writeYaml(root, "supervisor:\n  session: sess-super\n  minor_batch_verification: false\n");
   const g4 = newGoal(root, "回落全局目标");
   const none = await dispatchTool(registered, ws, g4, captured);
   assert.equal(injectedBody(none.prompt), null, "default 且无覆盖/无遗留 → 全局为空 → 不注入");
@@ -519,9 +523,10 @@ test("g-333 判据 6：非法 state 逐字节不变且无事件；值未变不�
 test("g-333 判据 1：派发侧接线契约——唯一消费者为结构化三态，遗留正则读取器已无调用点", () => {
   assert.match(
     HOST_SRC,
-    // 第 3 参是 g-440 的 Agent Teams 契约段（默认 null ⇒ 逐字节不变）：**仍走同一个唯一消费者**，
-    // 没有新增第二条提示词装配通道；第 2 参必须仍是 profile 全局值（global 回落由此接线）。
-    /const p = resolveSubagentPrompt\(root, globalSettings\.subagentPrompt(?:, teamsContract)?\);/,
+    // 第 3 参是 g-440 的 Agent Teams 契约段（默认 null ⇒ 逐字节不变），第 4 参是 g-649 的小改动批量
+    // 验证豁免段（默认开启、显式关闭才为 null）：**仍走同一个唯一消费者**，没有新增第二条提示词装配
+    // 通道；第 2 参必须仍是 profile 全局值（global 回落由此接线）。
+    /const p = resolveSubagentPrompt\(root, globalSettings\.subagentPrompt(?:, teamsContract)?(?:, minorBatchExemption)?\);/,
     "派发侧把 profile 全局值交给 core 唯一消费者（global 回落由此接线）",
   );
   assert.doesNotMatch(HOST_SRC, /readPromptOverrideValue\s*\(/, "遗留全文件正则读取器在 host 已无调用点");

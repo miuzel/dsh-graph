@@ -892,10 +892,16 @@ test("g-440 判据 4（双态注入断言）：off 三态派发提示词逐字�
 });
 
 test("g-440 判据 4：无用户补充提示词时，off 完全不注入；on 仍注入（开关自身生效）", async () => {
-  const off = await dispatchPrompt(OFF_YAML);
+  // g-649 口径收敛：该槽位**默认**还会承载「小改动批量验证豁免」段（默认开启），故本用例把
+  // g-649 开关显式关掉（`minor_batch_verification: false`），才能把「无用户材料 ⇒ 槽位为空」
+  // 这条 g-440 断言留在它自己的语义里——而不是被另一个默认开启的段意外填满。
+  // g-440 判据 4 的开关行为本身（off 零注入 / on 注入）一字未减。
+  const OFF_TEAMS_ONLY = OFF_YAML + "  minor_batch_verification: false\n";
+  const ON_TEAMS_ONLY = ON_YAML + "  minor_batch_verification: false\n";
+  const off = await dispatchPrompt(OFF_TEAMS_ONLY);
   assert.ok(!off.includes("子代理补充提示词"), "off 且无用户材料 ⇒ 该槽位不存在（与 g-440 之前逐字节一致）");
   assert.ok(!off.includes("扇出成员不是 attempt"), "off 绝不含契约");
-  const on = await dispatchPrompt(ON_YAML);
+  const on = await dispatchPrompt(ON_TEAMS_ONLY);
   assert.ok(on.includes("子代理补充提示词"), "on 必须为该槽位提供内容");
   assert.ok(on.includes("扇出成员不是 attempt"));
   assert.ok(on.includes(extractAgentTeamsContract(distContract("zh"))!), "on 注入的仍是契约资产原文");
