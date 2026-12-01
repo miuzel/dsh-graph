@@ -15,6 +15,7 @@ import vm from "node:vm";
 const ROOT = join(import.meta.dirname, "../..");
 const BAR_PATH = join(ROOT, "dsh-graph-host", "lib", "client", "supervisor-bar.js");
 const I18N_PATH = join(ROOT, "dsh-graph-host", "lib", "client", "i18n.js");
+const HELPERS_PATH = join(ROOT, "dsh-graph-host", "lib", "client", "helpers.js");
 
 function loadI18n(): { zh: any; en: any } {
   const sandbox: any = { React: {} };
@@ -111,7 +112,14 @@ function makeHarness(opts: {
   const full = readFileSync(BAR_PATH, "utf8");
   const cut = full.indexOf("    function CardSummary(props) {");
   const source = cut >= 0 ? full.slice(0, cut) : full;
-  vm.runInNewContext(`${source}\n;this.CareCountdown = CareCountdown;`, sandbox);
+  // g-650：弹窗只留一句能力提示，其判据来自 `helpers.js` 的 `carePanelCapabilityHint`
+  //（与核心层 `core/care.ts` 同源）。真实 bundle 里 helpers 排在 supervisor-bar 之前，
+  // 这里按同一顺序把真实函数源码拼进去，而不是在测试里另写一份判断。
+  const helpersSrc = readFileSync(HELPERS_PATH, "utf8");
+  const hintCut = helpersSrc.indexOf("    function carePanelCapabilityHint(caps) {");
+  assert.ok(hintCut >= 0, "helpers.js 必须提供 carePanelCapabilityHint（g-650）");
+  const hintSrc = helpersSrc.slice(hintCut, helpersSrc.indexOf("\n    }\n", hintCut) + 7);
+  vm.runInNewContext(`${hintSrc}\n${source}\n;this.CareCountdown = CareCountdown;`, sandbox);
 
   function render(): any {
     cursor = 0;
@@ -378,7 +386,7 @@ test("g506 UI B6：真实 plugin header 注册的 GRAPH主管 旁有倒计时/�
   assert.ok(idleHarness.nodes().some((n) => textOf(n).includes(zh["care.noTasks"])), "idle 面板显示不可操作原因");
 });
 
-test("g506 B9 补充：header 面板逐项显示非最小能力缺口与 unverified，不伪称可用；无缺口不显示", async () => {
+test("g506 B9 补充 / g-650：header 面板只留一句影响判断的能力提示，逐项明细移去诊断区（不伪称可用）", async () => {
   const { zh, en } = loadI18n();
   const openPanel = async (st: any) => {
     const h = makeHarness({ zh, status: st });
@@ -388,41 +396,38 @@ test("g506 B9 补充：header 面板逐项显示非最小能力缺口与 unverif
     await h.flush();
     return h;
   };
-  // wake 可用但 progress_read 缺失：minimal 仍 true，但缺口必须常态可见
+  // g-650 判据 8：负责人裁定「能力自检明细不用做在产品里」⇒ 弹窗**不再**列逐项 missing/unverified。
+  // 唯一保留的是「进展证据不可读 ⇒ 本次结论只能是 unknown」这一句（它影响用户如何解读结论）。
   const partial = await openPanel(status({
     phase: "counting",
     capable: { available: { idle_probe: true, children_probe: true, wake_dispatch: true, progress_read: false }, missing: ["progress_read"], minimal: true },
   }));
-  const partialMissing = partial.nodes().filter((n) => n.props?.className === "dg-care-missing");
-  assert.equal(partialMissing.length, 1, "progress_read 缺失必须显示为能力缺口");
-  assert.ok(textOf(partialMissing[0]).includes(zh["care.cap.progress_read"]));
-  assert.equal(partial.nodes().filter((n) => n.props?.className === "dg-care-unverified").length, 0);
-  // 缺 runMaintenance：minimal=false，必须显示 wake_dispatch 缺口，且不出现可点击恢复
+  assert.equal(partial.nodes().filter((n) => n.props?.className === "dg-care-missing").length, 0, "弹窗不得再列能力缺口明细");
+  assert.equal(partial.nodes().filter((n) => n.props?.className === "dg-care-unverified").length, 0, "弹窗不得再列 unverified 明细");
+  const partialHint = partial.nodes().filter((n) => n.props?.className === "dg-care-cap-hint");
+  assert.equal(partialHint.length, 1, "证据不可读时必须给出**一句**提示（否则 unknown 无解释）");
+  assert.equal(textOf(partialHint[0]), zh["care.panelHint.progressUnreadable"]);
+  // 缺 runMaintenance：minimal=false ⇒ 仍禁止出现可点击恢复（安全边界不因搬走明细而放宽）
   const broken = await openPanel(status({
     phase: "unavailable", reason: "capability_missing", next_due_at: null, next_due_in_ms: null,
     capable: { available: { idle_probe: true, children_probe: true, wake_dispatch: false }, missing: ["wake_dispatch", "progress_read"], minimal: false },
   }));
-  const brokenMissing = broken.nodes().filter((n) => n.props?.className === "dg-care-missing");
-  assert.equal(brokenMissing.length, 1);
-  assert.ok(textOf(brokenMissing[0]).includes(zh["care.cap.wake_dispatch"]));
+  assert.equal(broken.nodes().filter((n) => n.props?.className === "dg-care-missing").length, 0);
   assert.equal(broken.nodes().filter((n) => n.props?.className?.startsWith?.("dg-btn dg-care-")).length, 0, "缺 runMaintenance 不得出现可操作按钮");
-  // unverified 与真正 missing 分开展示
+  // 干预通道 unverified：弹窗不出现能力提示（证据可读 ⇒ 本次判断不受影响）
   const unv = await openPanel(status({
     capable: { available: { idle_probe: true, children_probe: true, wake_dispatch: true, progress_read: true }, missing: [], unverified: ["interrupt", "resume"], minimal: true },
   }));
   assert.equal(unv.nodes().filter((n) => n.props?.className === "dg-care-missing").length, 0);
-  const unvLine = unv.nodes().filter((n) => n.props?.className === "dg-care-unverified");
-  assert.equal(unvLine.length, 1);
-  assert.ok(textOf(unvLine[0]).includes(zh["care.cap.interrupt"]));
-  assert.ok(textOf(unvLine[0]).includes(zh["care.unverifiedCapabilities"]));
+  assert.equal(unv.nodes().filter((n) => n.props?.className === "dg-care-unverified").length, 0, "unverified 明细不进弹窗");
+  assert.equal(unv.nodes().filter((n) => n.props?.className === "dg-care-cap-hint").length, 0, "证据可读时弹窗不出现能力提示");
+  assert.ok(!zh["care.panelHint.progressUnreadable"].includes("care."), "提示文案不得出现裸 key");
   // 中英文案都可理解（不出现裸 key）
-  assert.ok(!textOf(partialMissing[0]).includes("care.cap."));
   const enH = makeHarness({ zh: en, lang: "en", status: status({ capable: { available: {}, missing: ["progress_read", "wake_dispatch"], minimal: true } }) });
   enH.render(); await enH.flush(); enH.nodes().find((n) => n.props?.className === "dg-care-chip").props.onClick(); await enH.flush();
-  const enMissing = textOf(enH.nodes().find((n) => n.props?.className === "dg-care-missing"));
-  assert.ok(enMissing.includes(en["care.cap.progress_read"]));
-  assert.ok(enMissing.includes(", "), "英文缺口列表必须用逗号分隔");
-  assert.ok(!enMissing.includes("、"), "英文缺口列表不得用中文顿号");
+  const enHint = textOf(enH.nodes().find((n) => n.props?.className === "dg-care-cap-hint"));
+  assert.equal(enHint, en["care.panelHint.progressUnreadable"], "英文提示必须来自 en 词典（逐行对偶）");
+  assert.ok(!/[一-龥]/.test(enHint), "英文提示不得含 CJK");
 });
 
 test("g506 B10：delivery_failed_limit 面板提供唯一 reset（真实 POST request_id/revision），普通 unavailable/idle 无假恢复", async () => {

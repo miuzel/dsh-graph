@@ -1565,6 +1565,27 @@
                   ? h("div", { className: "dg-care-unverified", style: { ...S.meta, marginTop: 2, fontSize: 11 } },
                       dgT("settings.careUnverified") + ": " + unverifiedCaps.join(listSep))
                   : null,
+                // g-650 判据 8：能力**自检明细**的产品归宿就是这里（设置页诊断面）与帮助文档，
+                // 不再挤进关照弹窗。逐项给出实测结论 + 具体成因，措辞不得暗示未验证项可用。
+                (() => {
+                  const details = status?.capable?.details ?? {};
+                  const caps = ["progress_read", "interrupt", "resume"];
+                  const statusKey = { available: "care.detail.status.available", unverified: "care.detail.status.unverified", missing: "care.detail.status.missing" };
+                  const rows = caps
+                    .map((cap) => ({ cap, d: details[cap] }))
+                    // 可用项排最后：用户先看到需要关注的缺口，但**可用项也要显示**（否则「没列出来」会被误读成未知）。
+                    .sort((a, b) => Number(a.d?.status === "available") - Number(b.d?.status === "available"));
+                  return h("div", { className: "dg-care-cap-details", style: { ...S.meta, marginTop: 6, fontSize: 11 } },
+                    h("div", { style: { fontWeight: 700, fontSize: 11 } }, dgT("care.detail.title")),
+                    h("div", { style: { opacity: 0.8, marginTop: 2 } }, dgT("care.detail.hint")),
+                    ...rows.map(({ cap, d }) => h("div", {
+                      className: "dg-care-cap-detail dg-care-cap-detail-" + cap,
+                      "data-status": d?.status ?? "missing",
+                      style: { marginTop: 2, opacity: d?.status === "available" ? 0.75 : 1 },
+                    },
+                      dgT("care.detail." + cap) + " · " + dgT(statusKey[d?.status] ?? statusKey.missing)
+                        + (d?.reason ? " · " + dgT("care.detail.reason." + d.reason) : ""))));
+                })(),
                 malformedKey
                   ? h("div", { style: { ...S.meta, color: "var(--dsw-alias-state-error-primary, #f08080)", marginTop: 2, fontSize: 11 } }, dgT(malformedKey))
                   : null);

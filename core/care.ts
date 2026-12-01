@@ -376,6 +376,21 @@ export const CARE_CAPABILITIES = [
 ] as const;
 export type CareCapability = (typeof CARE_CAPABILITIES)[number];
 
+/**
+ * 单项能力的**验证明细**（g-650 判据 7）。
+ *
+ * `status` 是结论闭集：只有真实验证通过才 `available`；缺 seam 是 `missing`；
+ * seam 在但判据不足/未验证是 `unverified`。`reason`/`reasons` 给出**具体成因**，
+ * `source` 指出验证走的是哪条通道 —— 三者都进 REST/GUI，不允许「结论有、成因无」。
+ */
+export interface CareCapabilityDetail {
+  status: "available" | "missing" | "unverified";
+  source: string;
+  reason: string | null;
+  reasons?: string[];
+  authority?: string;
+}
+
 /** 能力缺口报告（宿主探测结果 → 机读缺口清单 + 人类可读原因）。 */
 export interface CareCapabilityReport {
   /** 逐能力是否可用。 */
@@ -386,6 +401,8 @@ export interface CareCapabilityReport {
   minimal: boolean;
   /** g-506 返工：宿主暴露了 seam、但插件未获授权/未验证其可用性的能力（绝不列 available）。 */
   unverified?: CareCapability[];
+  /** g-650：逐能力验证明细（机读；诊断页/帮助文档展示，弹窗只给影响判断的一句）。 */
+  details?: Partial<Record<CareCapability, CareCapabilityDetail>>;
 }
 
 export function assessCareCapabilities(
@@ -427,6 +444,30 @@ export type CareStallSignal = (typeof CARE_STALL_SIGNALS)[number];
  */
 export const CARE_ALLOWED_ACTIONS = ["care_inspection"] as const;
 export type CareAllowedAction = (typeof CARE_ALLOWED_ACTIONS)[number];
+
+/**
+ * g-650：**能力可用 ≠ 自动使用**的机读边界（判据 11）。
+ *
+ * `interrupt`/`resume` 从 `unverified` 升级为 `available` 之后，最容易发生的退化就是
+ * 「既然能调用，关照就顺手自动中断/续轮」。这里把「绝不自动执行的动作」钉成闭集常量并进投影：
+ *  - 自动通道**只**允许 `CARE_ALLOWED_ACTIONS`（`care_inspection`）；
+ *  - 中断/续轮/放弃重开一律属于**干预**，必须由主管（或人类）在取得真实证据后显式触发；
+ *  - 任何自动干预开关必须**显式配置且默认关闭**（`care_auto_intervention` 默认 absent = off）。
+ */
+export const CARE_NEVER_AUTOMATIC_ACTIONS = ["interrupt", "resume", "abandon_and_restart"] as const;
+export type CareNeverAutomaticAction = (typeof CARE_NEVER_AUTOMATIC_ACTIONS)[number];
+
+/** 自动干预开关的默认值：**缺省即关闭**。读取侧不得把「未配置」归一成开启。 */
+export const CARE_AUTO_INTERVENTION_DEFAULT = false as const;
+
+/**
+ * 自动干预是否生效（fail-safe：只有**显式 true** 才算开启，任何其它值/缺失/畸形都判关闭）。
+ *
+ * 本函数只做判定，**不执行**任何干预；即使返回 true，动作仍受 `assessIntervention` 的能力门禁约束。
+ */
+export function careAutoInterventionEnabled(raw: unknown): boolean {
+  return raw === true;
+}
 
 /** 自动唤醒**明确不绕过**的人工 gate（机读清单，供提示词与 UI 如实声明）。 */
 export const CARE_PRESERVED_GATES = [
@@ -477,6 +518,31 @@ export function assessIntervention(
   }
   // stop_and_escalate 只需要能报告（不依赖宿主执行能力）⇒ 恒可行。
   return { feasible: true, missing: [] };
+}
+
+// ===== 三·B、g-650：能力自检明细的**去向** =====
+
+/**
+ * 能力自检明细的展示位置（闭集）。负责人裁定：「这个跟我说就行，不用做在产品里」
+ * ⇒ 明细**不进**关照弹窗正文，改由诊断页（`diagnostics`）与帮助文档（`guide`）承载。
+ */
+export const CARE_CAPABILITY_DETAIL_PLACES = ["diagnostics", "guide"] as const;
+export type CareCapabilityDetailPlace = (typeof CARE_CAPABILITY_DETAIL_PLACES)[number];
+
+/**
+ * 关照弹窗里**唯一允许**出现的那一句能力提示（判据 8）。
+ *
+ * 只保留「真正影响本次判断」的一条：进展证据不可读 ⇒ 巡检结论必然是 unknown，
+ * 用户看到结论之前就必须知道原因。其余能力缺口一律**不**在这里出现（明细去诊断页/帮助文档）。
+ *
+ * @returns 弹窗提示的机读种类；`null` = 弹窗不显示任何能力提示。
+ */
+export function carePanelCapabilityHint(
+  caps: CareCapabilityReport | null | undefined,
+): "progress_evidence_unreadable" | null {
+  // 只有「证据面不可读」才影响结论本身；wake_dispatch 之类的缺口由既有 phase/reason 表达，
+  // 不在这里重复（避免弹窗重新变成能力明细清单）。
+  return caps?.available?.progress_read === true ? null : "progress_evidence_unreadable";
 }
 
 // ===== 四、唤醒去重：与保活不互相唤醒成循环 =====
@@ -1947,6 +2013,14 @@ export interface CareStatusProjection {
   supervisor_idle: boolean | null;
   configured: CareEffectiveProjection;
   capable: CareCapabilityReport;
+  /**
+   * g-650 判据 11：机读的安全边界 —— 这些动作**绝不自动执行**，且自动干预默认关闭。
+   * UI 据此如实声明「不会自动中断」，不依赖文案约定。
+   */
+  safety: {
+    never_automatic: CareNeverAutomaticAction[];
+    auto_intervention_default: boolean;
+  };
   phase: CarePhase;
   reason: CareReason;
   /** 全组最早有效巡检到期**绝对时刻**（ms epoch）；`null` = 无倒计时。 */
@@ -2108,7 +2182,13 @@ export function careStatusProjection(args: {
     supervisor_live: args.supervisorLive,
     supervisor_idle: args.supervisorIdle,
     configured: args.configured,
-    capable: args.capable,
+    // g-650：能力明细必须**机读**下发（判据 7）——但逐项归一，绝不把宿主内部对象原样透给客户端。
+    capable: { ...args.capable, details: careCapabilityDetailsOf(args.capable) },
+    // 判据 11：安全边界随投影下发，UI 与诊断页消费同一真源。
+    safety: {
+      never_automatic: [...CARE_NEVER_AUTOMATIC_ACTIONS],
+      auto_intervention_default: CARE_AUTO_INTERVENTION_DEFAULT,
+    },
     phase: args.decision.phase,
     reason: args.decision.reason,
     next_due_at: args.decision.nextDueAt,
@@ -2163,6 +2243,38 @@ export function careStatusProjection(args: {
     last_outcome: args.lastOutcome,
     warnings: Array.isArray(args.warnings) ? args.warnings : [],
   };
+}
+
+/**
+ * g-650：把能力明细**逐项归一**成稳定机读形状（供 REST/GUI 与诊断页共用同一真源）。
+ *
+ * 归一规则（fail-safe，绝不让「缺字段」冒充可用）：
+ *  - `status` 只取闭集，非法值一律按 `missing`；
+ *  - `available[cap] === true` 的能力，`status` **必须**是 `available`（自相矛盾时以 available 为准，
+ *    但依然登记 `reason`，让「可用但原因不明」也不可能静默）；
+ *  - 缺失能力未给明细 ⇒ 合成 `missing` + `reason: "unreported"`，不假装验证过。
+ */
+export function careCapabilityDetailsOf(
+  caps: CareCapabilityReport | null | undefined,
+): Partial<Record<CareCapability, CareCapabilityDetail>> {
+  const out: Partial<Record<CareCapability, CareCapabilityDetail>> = {};
+  if (!caps) return out;
+  const source = caps.details ?? {};
+  for (const cap of CARE_CAPABILITIES) {
+    const raw = source[cap];
+    const ok = caps.available?.[cap] === true;
+    const status: CareCapabilityDetail["status"] = ok
+      ? "available"
+      : (raw?.status === "unverified" ? "unverified" : "missing");
+    out[cap] = {
+      status,
+      source: typeof raw?.source === "string" && raw.source ? raw.source : (ok ? "host" : "none"),
+      reason: typeof raw?.reason === "string" && raw.reason ? raw.reason : (ok ? null : "unreported"),
+      ...(Array.isArray(raw?.reasons) && raw.reasons.length ? { reasons: [...raw.reasons] } : {}),
+      ...(typeof raw?.authority === "string" ? { authority: raw.authority } : {}),
+    };
+  }
+  return out;
 }
 
 /**

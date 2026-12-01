@@ -340,6 +340,13 @@ and `supervisor:<sessionId>` matching `project.yaml` `supervisor.session` are al
   so **do not busy-wait, repeatedly poll with `list_agents`, send `send_message` early while it is running, or `interrupt` without a concrete reason**.
   **Interrupt only** for a **concrete blockage** (hang/repeated failure/abnormal termination),
   a **security risk**, or when the **task is no longer valid** (goal canceled/scope obsolete), and **always state the reason for interruption**;
+- **Where to read the care capability self-check**: the care popup shows only one line explaining *why this conclusion is unknown*; the per-capability verdicts and causes
+  (progress evidence read / interrupt / resume) live in the care section of the settings page supervisor tab (`care_status.capable.details`).
+  Read it as: `status=available` means verified on a real host; `unverified` means the seam exists but
+  the criteria are unmet (`reasons` names the gap, e.g. `evidence_channel_missing` / `authority_missing`); `missing` means the capability is absent.
+  **Available never means automatic**: interrupt and resume are "never automatic" (`safety.never_automatic`),
+  auto intervention defaults to off and only accepts an explicit `true`, so any interrupt/resume must be
+  started by you after obtaining real evidence.
 - **Execution subagents adjust lane transitions themselves** (the spawn prompt has inline graph_transition instructions):
   the supervisor **must not transition on the subagent's behalf**—board columns = status projection, and if the subagent does not move the card,
   status lingers. If the engine rejects the subagent's transition (criteria not registered, etc.), it keeps reporting status and continues working;

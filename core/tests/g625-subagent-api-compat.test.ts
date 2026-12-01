@@ -339,7 +339,9 @@ test("g-625 C② interrupt(child, {kind:'ancestor', agent})：按确切父 Agent
   const fx = rc3Interrupt();
   const parentAgent = { id: "a1", session: { id: "sess-exec" } };
   const out = interruptChildCompat({ subagents: fx.subagents }, { childId: "c-1", parentSessionId: null, parentAgent });
-  assert.deepEqual(out, { requested: true, mode: "interrupt", note: "已请求中断该 child" });
+  // g-650：notes 现在如实区分「信号已发出」与「目标已停」（宿主是 fire-and-return，且对
+  // 不在 resident 的目标是静默 no-op）——不得再声称已请求/已停止。
+  assert.deepEqual(out, { requested: true, mode: "interrupt", note: "已发出取消信号该 child（不保证已停，需另取证）" });
   assert.equal(fx.calls.length, 1);
   assert.equal(fx.calls[0][0], "c-1");
   assert.equal(fx.calls[0][1].kind, "ancestor");

@@ -239,10 +239,13 @@
         global_care_threshold_malformed: "care.warnGlobalThresholdMalformed",
         global_care_recheck_malformed: "care.warnGlobalRecheckMalformed",
       })[w]).filter(Boolean).map((k) => dgT(k));
-      const capLabel = (cap) => dgT("care.cap." + cap);
-      const listSep = (typeof dgLang !== "undefined" && dgLang === "en") ? ", " : "、";
-      const missingCaps = (status?.capable?.missing ?? []).map(capLabel);
-      const unverifiedCaps = (status?.capable?.unverified ?? []).map(capLabel);
+      // g-650 判据 8（负责人裁定：「能力自检明细不用做在产品里，跟我说就行」）：
+      // 弹窗**不再**列出逐项 missing/unverified 明细 —— 那些移去设置页的诊断区与帮助文档。
+      // 这里只保留**真正影响本次判断**的一条：进展证据不可读 ⇒ 本次巡检结论必然是 unknown，
+      // 用户看到结论之前必须先知道原因（否则只会看到一个没有解释的 unknown）。
+      // 判据与核心层同源（`carePanelCapabilityHint`），不在 UI 里另写一套条件。
+      const capHint = carePanelCapabilityHint(status?.capable);
+      const capHintText = capHint === "progress_evidence_unreadable" ? dgT("care.panelHint.progressUnreadable") : null;
       const sourceLabel = (src) => (src ? dgT({
         project_explicit: "care.srcProject",
         global_explicit: "care.srcGlobal",
@@ -303,13 +306,9 @@
                 ? h("div", { style: { opacity: 0.85, marginTop: 2 } },
                     dgT("care.tasks").replace("{n}", String((status.tasks ?? []).filter((t) => !t.human_locked).length)))
                 : null,
-              missingCaps.length
-                ? h("div", { className: "dg-care-missing", style: { opacity: 0.9, marginTop: 2 } },
-                    dgT("care.missingCapabilities") + ": " + missingCaps.join(listSep))
-                : null,
-              unverifiedCaps.length
-                ? h("div", { className: "dg-care-unverified", style: { opacity: 0.8, marginTop: 2 } },
-                    dgT("care.unverifiedCapabilities") + ": " + unverifiedCaps.join(listSep))
+              // g-650：弹窗内**唯一**一句能力提示（明细已移到诊断区/帮助文档）。
+              capHintText
+                ? h("div", { className: "dg-care-cap-hint", style: { opacity: 0.85, marginTop: 2 } }, capHintText)
                 : null,
               status && dueAt !== null && remainingMs !== null && phase !== "paused"
                 ? h("div", { style: { opacity: 0.85, marginTop: 2 } }, dgT("care.countdownHint"))

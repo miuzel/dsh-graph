@@ -908,6 +908,227 @@ export function ownershipProbeOf(agents, subagents, options = null) {
 }
 
 /**
+ * g-650：**进展证据读取**（`progress_read` 的真实能力面，而不是「session 上有两个方法」）。
+ *
+ * 旧探测只检查 `session.deriveMessages/toolHistory` 是否存在；那证明不了「能拿到**工具证据**」。
+ * 现在统一走宿主 `ctx.sessionQuery`（`filterEvents` 筛 `tool/call`/`tool/result`，再 `readEvent`
+ * 取结构化原始事件），这样关照看到的是**工具名、参数原文、错误码**，而不是文件 mtime 与状态行。
+ *
+ * 三条纪律：
+ *  ① **只读**：本模块只调查询接口，绝不中断/续轮/改会话；
+ *  ② **fail-safe**：服务缺失、签名不符、抛错、超时、空结果 ⇒ 一律 `ok:false`，绝不假定可用；
+ *  ③ **不吞错误**：失败原因机读回传（`reason`），供诊断页如实展示缺口的**具体**成因。
+ *
+ * @param sessionQuery 宿主 `sessionQuery` 服务（可能为 null）
+ * @param sessionId 目标子代理的真实 session id
+ * @param options `{ limit?: number, timeoutMs?: number }`
+ * @returns {{ ok: boolean, reason: string | null, source: "sessionQuery" | "none",
+ *   calls: Array<{seq:number,name:string,arguments:string,turn:number,step:number}>,
+ *   results: Array<{seq:number,turn:number,step:number,isError:boolean,code:string|null,reason:string|null}>,
+ *   aborted: Array<{seq:number}>,
+ *   lastSeq: number | null, toolEvidence: boolean, timedOut: boolean }}
+ */
+export async function readProgressEvidence(sessionQuery, sessionId, options = {}) {
+  const empty = { calls: [], results: [], aborted: [], lastSeq: null, toolEvidence: false, timedOut: false };
+  const fail = (reason, extra = {}) => ({ ok: false, reason, source: "none", ...empty, ...extra });
+  if (!sessionId) return fail("no_session");
+  if (!sessionQuery || typeof sessionQuery.filterEvents !== "function" || typeof sessionQuery.readEvent !== "function") {
+    return fail("session_query_unavailable");
+  }
+  const limit = Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 20;
+  const timeoutMs = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 3000;
+  // 超时不是「慢」，而是「本次读不到证据」：超时后仍须返回（调度器不能被一次查询卡死）。
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve("__timeout__"), timeoutMs);
+    if (timer && typeof timer.unref === "function") timer.unref();
+  });
+  const work = (async () => {
+    const docs = await sessionQuery.filterEvents(sessionId, [
+      { kind: "type", values: ["tool/call", "tool/result"] },
+    ]);
+    if (!Array.isArray(docs) || docs.length === 0) return { docs: [] };
+    // ④ 「已停止」的证据面：`turn/end` 的语义文本在 aborted 时恰为 `"aborted"`，
+    // 而 type/text 筛选是 **AND** 关系 ⇒ 单独按文本查一次，才能观察到「这一轮是被中断结束的」。
+    // 查不到（其它结束原因）即空数组，不猜。
+    let aborted = [];
+    try {
+      const hits = await sessionQuery.filterEvents(sessionId, [{ kind: "text", text: "aborted" }]);
+      if (Array.isArray(hits)) {
+        aborted = hits
+          .filter((d) => d?.type === "turn/end")
+          .map((d) => ({ seq: Number(d.seq) }))
+          .filter((x) => Number.isInteger(x.seq));
+      }
+    } catch { aborted = []; }
+    // 只取最近 N 条，逐条用 readEvent 取**结构化原始事件**（filterEvents 只给语义文本）。
+    const recent = docs.slice(-limit);
+    const calls = [];
+    const results = [];
+    for (const doc of recent) {
+      const seq = Number(doc?.seq);
+      if (!Number.isInteger(seq)) continue;
+      let ev = null;
+      try { ev = (await sessionQuery.readEvent({ sessionId, seq }))?.target ?? null; } catch { ev = null; }
+      // readEvent 取不到结构化事件时，至少保留类型与 seq（证据面降级但不谎报）。
+      const type = ev?.type ?? doc?.type ?? null;
+      const data = ev?.data ?? null;
+      if (type === "tool/call") {
+        calls.push({
+          seq,
+          name: typeof data?.name === "string" ? data.name : "",
+          // 参数原文照抄（未解析的模型输出）；缺失即空串，绝不臆造。
+          arguments: typeof data?.arguments === "string" ? data.arguments : "",
+          turn: typeof data?.turn === "number" ? data.turn : null,
+          step: typeof data?.step === "number" ? data.step : null,
+        });
+      } else if (type === "tool/result") {
+        results.push({
+          seq,
+          turn: typeof data?.turn === "number" ? data.turn : null,
+          step: typeof data?.step === "number" ? data.step : null,
+          isError: data?.message?.isError === true || !!data?.error,
+          code: typeof data?.error?.code === "string" ? data.error.code : null,
+          reason: typeof data?.error?.reason === "string" ? data.error.reason : null,
+        });
+      }
+    }
+    const lastSeq = docs.reduce((m, d) => {
+      const n = Number(d?.seq);
+      return Number.isInteger(n) ? Math.max(m, n) : m;
+    }, aborted.reduce((m, d) => Math.max(m, d.seq), -1));
+    return { docs, calls, results, aborted, lastSeq: lastSeq >= 0 ? lastSeq : null };
+  })();
+  let value;
+  try {
+    value = await Promise.race([work, timeout]);
+  } catch (error) {
+    return fail("session_query_error");
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (value === "__timeout__") return fail("session_query_timeout", { timedOut: true });
+  const calls = value.calls ?? [];
+  const results = value.results ?? [];
+  // 空结果不是「能力可用」：没有任何工具证据时如实判不可读（宁可标缺口，绝不伪绿）。
+  if ((value.docs ?? []).length === 0) return fail("no_events");
+  if (calls.length === 0 && results.length === 0) return fail("no_tool_events");
+  return {
+    ok: true,
+    reason: null,
+    source: "sessionQuery",
+    calls,
+    results,
+    // 「这一轮已被中断结束」的可观察证据（中断是否生效的机器判据）。
+    aborted: Array.isArray(value.aborted) ? value.aborted : [],
+    lastSeq: value.lastSeq ?? null,
+    // 工具证据 = 至少一条结构化 tool/call（含工具名）；只有结果没有调用不算完整证据面。
+    toolEvidence: calls.some((c) => !!c.name),
+    timedOut: false,
+  };
+}
+
+/**
+ * g-650：`interrupt` / `resume` 的**能力判定**与宿主真实语义对齐。
+ *
+ * 关键事实（0.2.3-alpha.3 实测源码）：`subagents.interrupt` 的 `authority` 必须满足
+ *  - `{kind:'ancestor', agent}` ⇒ agent 必须是目标的**精确 live 创建祖先**，否则 `UNAUTHORIZED`；
+ *  - 目标不在 resident 表时是**静默 no-op**（不抛错）⇒ 「调用了没报错」**不等于**已中止。
+ *  故能力面只认「有可用的授权威柄 + 有可观察证据通道」：
+ *  - `interrupt`：需要 `interrupt` 方法 **且** 有权威（主管自身 live）**且** 有证据面（`sessionQuery`
+ *    可读 `turn/end`），否则即便能调用也无法证明生效 ⇒ 不列 available；
+ *  - `resume`：需要 `sendMessage` 方法 **且** 有证据面（能观察「新一轮确有新事件」）。
+ *
+ * ⚠️ 能力可用 **不等于** 会被自动使用：自动干预仍受显式配置开关控制且默认关闭（见 `care` 安全边界）。
+ */
+export function interventionProbeOf(input) {
+  const { subagents, supervisorAgent, sessionQuery } = input ?? {};
+  const supervisorLive = !!supervisorAgent;
+  const hasInterrupt = typeof subagents?.interrupt === "function";
+  const hasSend = typeof subagents?.sendMessage === "function";
+  // 证据面：能按事件类型筛会话事件并取结构化原始事件，才谈得上「可观察到已停 / 已续轮」。
+  const evidenceChannel = !!sessionQuery
+    && typeof sessionQuery.filterEvents === "function"
+    && typeof sessionQuery.readEvent === "function";
+  return {
+    // 授权：ancestor 权柄要求主管自身是 live agent（不是历史 parentSession 字符串）。
+    authority: supervisorLive ? "ancestor" : "none",
+    evidenceChannel,
+    interrupt: hasInterrupt && supervisorLive && evidenceChannel,
+    resume: hasSend && evidenceChannel,
+    seam: { interrupt: hasInterrupt, resume: hasSend },
+    /** 机读缺口原因：哪些前置条件不满足（诊断页逐条展示，绝不糊成一句「未验证」）。 */
+    reasons: {
+      interrupt: [
+        !hasInterrupt ? "seam_missing" : null,
+        !supervisorLive ? "authority_missing" : null,
+        !evidenceChannel ? "evidence_channel_missing" : null,
+      ].filter(Boolean),
+      resume: [
+        !hasSend ? "seam_missing" : null,
+        !evidenceChannel ? "evidence_channel_missing" : null,
+      ].filter(Boolean),
+    },
+  };
+}
+
+/**
+ * g-650：把宿主干预返回值/异常**如实归一**为可展示的结果（绝不静默吞掉失败路径）。
+ *
+ * 三种结局必须可区分：
+ *  - `issued`：取消信号已发出 —— **不代表目标已停**，调用方必须另行取证（`turn/end` reason=aborted）；
+ *  - `unauthorized`：越权/非祖先 ⇒ `UNAUTHORIZED`（安全边界，绝不放宽成成功）；
+ *  - `accepted_no_op`：目标不在 resident ⇒ 宿主静默返回，**不是**「已中止」。
+ */
+export function classifyInterruptOutcome(result) {
+  if (result?.thrown) {
+    const code = String(result.code ?? "");
+    const unauthorized = code === "UNAUTHORIZED" || /UNAUTHORIZED/.test(String(result.message ?? ""));
+    return {
+      status: unauthorized ? "unauthorized" : "error",
+      code: code || null,
+      message: String(result.message ?? ""),
+      // 越权绝不能被当作「已处理完」：必须可见。
+      visible: true,
+    };
+  }
+  if (result?.acceptedNoOp === true) {
+    return { status: "accepted_no_op", code: null, message: "target_not_resident", visible: true };
+  }
+  return { status: "issued", code: null, message: "cancel_signal_issued", visible: false };
+}
+
+/**
+ * g-650：`sendMessage` 失败路径归一（判据 6：目标不存在 / 不可续轮 / 容量耗尽都必须有可见反馈）。
+ * 宿主抛 `SubagentError`（`code`）或 `RemoteError`（`code` 形如 `subagent/delivery-unavailable`），
+ * 两套编码都要认；未知错误保留原文，绝不吞成空。
+ */
+export function classifyResumeFailure(error) {
+  const raw = String(error?.code ?? "");
+  const message = String(error?.message ?? "");
+  const known = {
+    "subagent/not-resumable": "not_resumable",
+    "subagent/delivery-unavailable": "delivery_unavailable",
+    "subagent/unauthorized": "unauthorized",
+    UNAUTHORIZED: "unauthorized",
+    NOT_RESUMABLE: "not_resumable",
+    DELIVERY_UNAVAILABLE: "delivery_unavailable",
+    PERSISTENCE_UNAVAILABLE: "delivery_unavailable",
+  };
+  const matched = known[raw] ?? null;
+  // 目标不存在：宿主没有专门 code，靠异常文本与 mailbox 缺失识别（识别不到时保留 unknown）。
+  const missingTarget = !matched && /not found|no such session|absent|cannot resume|unknown session/i.test(message);
+  return {
+    ok: false,
+    kind: matched ?? (missingTarget ? "target_missing" : "unknown"),
+    code: raw || null,
+    message,
+    // 一律可见：续轮失败必须是用户能看到的反馈，不得静默。
+    visible: true,
+  };
+}
+
+/**
  * spawn 失败是否**结构上**证明「本 attempt 没有 child」（g-627，配合 dispatch_in_flight 结算）。
  *
  * 适用面：宿主没有 durable 子级目录（`sessionQuery` 未接线的 headless / 精简 profile），
@@ -1013,7 +1234,10 @@ export function interruptChildCompat(services, params) {
     }
     try {
       subagents.interrupt(childId, { kind: "ancestor", agent: parentAgent });
-      return { requested: true, mode: "interrupt", note: "已请求中断该 child" };
+      // g-650：宿主 `interrupt` 是 fire-and-return —— 这里只能声称「取消信号已发出」，
+      // **不能**声称「目标已停」。真实停止须另行取证（`turn/end` reason=aborted，见 readProgressEvidence）。
+      // 另：目标不在 resident 表时宿主是**静默 no-op**，故 requested:true 只代表信号已发出。
+      return { requested: true, mode: "interrupt", note: "已发出取消信号该 child（不保证已停，需另取证）" };
     } catch (error) {
       const code = error?.code;
       // UNAUTHORIZED = 目标不属于该父 Agent（或父 Agent 非确切 live 实例）⇒ 归属不可确认、未中断。
@@ -2994,6 +3218,65 @@ export function createCareRuntime(options = {}) {
     return { history: capped.history, truncated: truncated || capped.truncated, incomplete };
   };
 
+  // ── g-650：进展证据读取的**实测缓存**（只读、fail-safe、绝不阻塞调度） ──────────────
+  // `capabilitiesOf` 必须是同步的（调度决策在同步路径上），而证据读取是异步 IO。
+  // 故这里用一个后台采样器刷新缓存，探测只读缓存 + TTL：
+  //  - 成功证据在 TTL 内有效 ⇒ progress_read 才能为 true；
+  //  - 过期/从未成功 ⇒ 不可用（绝不「记得上次能读」就永久放行）。
+  /** 证据缓存有效期：足够跨过连续几次调度，又不会把陈旧成功冒充当前能力。 */
+  const CARE_EVIDENCE_TTL_MS = 120_000;
+  /** 每个 child 的采样节流：同一 child 在该间隔内不重复查询（避免每次 sweep 都打查询服务）。 */
+  const CARE_EVIDENCE_RESAMPLE_MS = 30_000;
+  /** 证据缓存：key = `${supervisorSession}\u0000${child}` ⇒ { at, ok, reason }。 */
+  const careEvidence = new Map();
+  const careEvidenceInFlight = new Set();
+  const evidenceKeyOf = (supervisorSid, childId) => `${supervisorSid ?? ""}\u0000${childId ?? ""}`;
+  /** 组级 key：探测只关心「本组至少有一个 child 的证据可读」，故按组聚合。 */
+  const evidenceKey = (agent, tasks) => {
+    const sid = String(agent?.session?.id ?? agent?.id ?? "");
+    return `${sid}\u0000${(Array.isArray(tasks) ? tasks : []).map((t) => String(t?.child ?? "")).sort().join(",")}`;
+  };
+  /**
+   * 后台刷新进展证据（**只读**）。
+   * 失败只记缓存，不影响关照调度；抛错被吞并登记 reason（绝不中断本轮 sweep）。
+   */
+  const sampleProgressEvidence = (agent, tasks) => {
+    const sessionQuery = getService("sessionQuery");
+    if (!sessionQuery || typeof sessionQuery.filterEvents !== "function" || typeof sessionQuery.readEvent !== "function") return;
+    const list = (Array.isArray(tasks) ? tasks : []).filter((t) => t && t.child);
+    if (list.length === 0) return;
+    const sid = String(agent?.session?.id ?? agent?.id ?? "");
+    const groupKey = evidenceKey(agent, list);
+    const at = now();
+    // 组内任一 child 已有**新鲜成功**证据 ⇒ 不再重复查询（能力已证，不刷假忙）。
+    const prior = careEvidence.get(groupKey);
+    if (prior && prior.ok === true && (at - prior.at) <= CARE_EVIDENCE_RESAMPLE_MS) return;
+    if (careEvidenceInFlight.has(groupKey)) return;
+    const child = list[0]; // 组内任一真实 child 即可证明「能读子代理工具证据」
+    const perChildKey = evidenceKeyOf(sid, child.child);
+    const last = careEvidence.get(perChildKey);
+    if (last && (at - last.at) <= CARE_EVIDENCE_RESAMPLE_MS) {
+      // 单 child 刚采样过 ⇒ 用它的结果聚合到组 key（不重复打查询）。
+      careEvidence.set(groupKey, last);
+      return;
+    }
+    careEvidenceInFlight.add(groupKey);
+    // fire-and-forget：调度路径不等它；结果进缓存供下一次同步探测读取。
+    void (async () => {
+      let result;
+      try {
+        result = await readProgressEvidence(sessionQuery, String(child.child));
+      } catch {
+        result = { ok: false, reason: "session_query_error" };
+      } finally {
+        careEvidenceInFlight.delete(groupKey);
+      }
+      const record = { at: now(), ok: result.ok === true, reason: result.reason ?? null };
+      careEvidence.set(perChildKey, record);
+      careEvidence.set(groupKey, record);
+    })();
+  };
+
   /**
    * 采样当前组的**真实运行中任务**（catalog ∩ live registry ∩ ownership ∩ running）。
    * `ok=false` ⇒ 运行态不可确认（fail-safe：不投递）。
@@ -3049,6 +3332,9 @@ export function createCareRuntime(options = {}) {
         budgetSeconds: normalizeCareSeconds(g?.budget_seconds),
       });
     }
+    // g-650：真实 running child 才有证据可读 ⇒ 在采样路径上触发一次**只读**后台取证。
+    // 不 await（调度决策不能等 IO）；结果进缓存供下一次同步探测读取，随后 progress_read 才会转 true。
+    if (tasks.length > 0) sampleProgressEvidence(agent, tasks);
     return { ok: true, tasks };
   };
 
@@ -3741,22 +4027,27 @@ export function createCareRuntime(options = {}) {
   const capabilitiesOf = (agent, tasks = []) => {
     const agents = getService("agents");
     const subagents = getService("subagents");
+    const sessionQuery = getService("sessionQuery");
     // 子级枚举/归属能力探测收口（`subagents.rootOf`），缺 API 才判不具备。
     const ownership = ownershipProbeOf(agents, subagents);
-    // B7：进展读取必须来自**真实子代理 session**（不是主管自己的 session）。
-    // 只有当前有可枚举的真实 child 且其 session 暴露消息/工具历史时才算可读。
+    // B7/g-650：进展读取必须来自**真实子代理 session**（不是主管自己的 session）。
+    // 旧判据（session.deriveMessages/toolHistory 存在）只证明「会话对象有方法」，证明不了
+    // 「能拿到工具证据」。现在改判 `ctx.sessionQuery` 是否真的可读 tool/call + tool/result：
+    //  ① 先要求服务与签名到位（同步、零成本）；② 再要求最近一次**实测**证据读取成功。
+    // 实测结果由 `sampleProgressEvidence` 在后台刷新并缓存到 `careEvidence`，探测本身保持同步。
     let progressRead = false;
-    try {
-      progressRead = (Array.isArray(tasks) ? tasks : []).some((t) => {
-        const child = agents && typeof agents.get === "function" ? agents.get(String(t?.child)) : null;
-        const session = child?.session;
-        return !!session && (typeof session.deriveMessages === "function" || typeof session.toolHistory === "function");
-      });
-    } catch { progressRead = false; }
-    // B7：`typeof subagents.interrupt === "function"` 只证明 seam **存在**，不等于已授权/已验证可用；
-    // 不调用真实干预、不自动中断/abandon/restart ⇒ 只在 `unverified` 中如实标注，绝不列 available。
-    const seamInterrupt = !!agent && typeof subagents?.interrupt === "function";
-    const seamResume = !!agent && typeof subagents?.sendMessage === "function";
+    const sqReady = !!sessionQuery
+      && typeof sessionQuery.filterEvents === "function"
+      && typeof sessionQuery.readEvent === "function";
+    if (sqReady) {
+      // 只认**实测成功**且未过期的证据读取；过期/从未测过 ⇒ 不可用（绝不因签名好看就转 true）。
+      const ev = careEvidence.get(evidenceKey(agent, tasks));
+      progressRead = !!ev && ev.ok === true && (now() - ev.at) <= CARE_EVIDENCE_TTL_MS;
+    }
+    // g-650：interrupt/resume 不再恒 false。判据是「授权威柄 + 可观察证据通道」齐备，
+    // 而不是 `typeof interrupt === "function"`（那只证明 seam 存在）。
+    // 自动干预仍受显式配置开关控制且默认关闭 ⇒ 可用 ≠ 会自动使用。
+    const intervention = interventionProbeOf({ subagents, supervisorAgent: agent, sessionQuery });
     const report = assessCareCapabilities({
       idle_probe: !!agent && statusOf(agent) !== null,
       children_probe: !!(agents && typeof agents.list === "function" && typeof agents.get === "function" && ownership.supported),
@@ -3764,13 +4055,40 @@ export function createCareRuntime(options = {}) {
       // B9：可唤醒必须是**完整投递链路** —— `send` 与 `runMaintenance` 缺一不可。
       // 只有 send 的旧/不完整宿主若被判 capable，会进入 deliverNow 早退且 0ms 反复重排。
       wake_dispatch: !!agent && typeof agent.send === "function" && typeof agent.runMaintenance === "function",
-      interrupt: false,
-      resume: false,
+      interrupt: intervention.interrupt,
+      resume: intervention.resume,
     });
+    // `unverified` 语义保持不变：seam 存在但**未具备**可信判据的能力（绝不列 available）。
     const unverified = [];
-    if (seamInterrupt) unverified.push("interrupt");
-    if (seamResume) unverified.push("resume");
-    return { ...report, unverified };
+    if (intervention.seam.interrupt && !report.available.interrupt) unverified.push("interrupt");
+    if (intervention.seam.resume && !report.available.resume) unverified.push("resume");
+    // g-650 判据 7：验证结果必须**机读**落地。`details` 逐项给出结论与成因，
+    // 供诊断页/帮助文档展示；弹窗正文只保留真正影响判断的一句提示。
+    const details = {
+      progress_read: progressRead
+        ? { status: "available", source: "sessionQuery", reason: null }
+        : {
+            status: "missing",
+            source: sqReady ? "sessionQuery" : "none",
+            reason: sqReady
+              ? ((careEvidence.get(evidenceKey(agent, tasks))?.reason) ?? "no_sample")
+              : "session_query_unavailable",
+          },
+      interrupt: {
+        status: report.available.interrupt ? "available" : (intervention.seam.interrupt ? "unverified" : "missing"),
+        source: "subagents.interrupt",
+        reason: intervention.reasons.interrupt[0] ?? null,
+        reasons: intervention.reasons.interrupt,
+        authority: intervention.authority,
+      },
+      resume: {
+        status: report.available.resume ? "available" : (intervention.seam.resume ? "unverified" : "missing"),
+        source: "subagents.sendMessage",
+        reason: intervention.reasons.resume[0] ?? null,
+        reasons: intervention.reasons.resume,
+      },
+    };
+    return { ...report, unverified, details };
   };
 
   /**

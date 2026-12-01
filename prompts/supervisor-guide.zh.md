@@ -340,6 +340,13 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
   因此**不要忙等、不要反复 `list_agents` 轮询、不要在其运行期间提前 `send_message`、
   不要无具体原因 `interrupt`**。**只有**在**具体阻塞**（卡死/反复失败/异常终止）、
   **安全风险**或**任务已失效**（目标取消/范围作废）时才中断，且**必须说明中断理由**；
+- **关照能力自检明细在哪看**：关照弹窗只给一句「这次结论为什么是 unknown」的提示，
+  逐项能力自检（进展证据读取 / 中断 / 续轮）的**结论与成因**在设置页「主管会话」的关照区
+  （`care_status.capable.details`）。读法：`status=available` 表示已在真实宿主上验证通过；
+  `unverified` 表示通道在但判据不足（`reasons` 会说缺什么，如 `evidence_channel_missing`／
+  `authority_missing`）；`missing` 表示能力不具备。**可用不等于会自动使用**：中断与续轮属
+  「绝不自动执行」（`safety.never_automatic`），自动干预默认关闭且只认显式 `true`，
+  任何中断/续轮都必须由你在取得真实证据后手动发起。
 - **泳道迁移由执行子代理自己调整**（spawn 提示词已内联 graph_transition 指令）：
   supervisor **不要替子代理代劳 transition**——看板列＝状态的投影，子代理不主动移卡
   即状态滞留。子代理迁移被引擎拒绝（判据未登记等）时它会保留 status 汇报继续工作，
