@@ -341,7 +341,16 @@ test("g-625 C② interrupt(child, {kind:'ancestor', agent})：按确切父 Agent
   const out = interruptChildCompat({ subagents: fx.subagents }, { childId: "c-1", parentSessionId: null, parentAgent });
   // g-650：notes 现在如实区分「信号已发出」与「目标已停」（宿主是 fire-and-return，且对
   // 不在 resident 的目标是静默 no-op）——不得再声称已请求/已停止。
-  assert.deepEqual(out, { requested: true, mode: "interrupt", note: "已发出取消信号该 child（不保证已停，需另取证）" });
+  // g-650 返工④：返回值新增 `outcome`/`acceptedNoOp`（归一结论的唯一回传面）。
+  // alpha.3 的 `interrupt` 返回 undefined、静默 no-op 与成功不可区分 ⇒ 这里**只能**记 issued，
+  // 不得伪称已识别 no-op（`acceptedNoOp` 必须为 false，已知缺口）。
+  assert.deepEqual(out, {
+    requested: true,
+    mode: "interrupt",
+    note: "已发出取消信号该 child（不保证已停，需另取证）",
+    outcome: { status: "issued", code: null, message: "cancel_signal_issued", visible: false },
+    acceptedNoOp: false,
+  });
   assert.equal(fx.calls.length, 1);
   assert.equal(fx.calls[0][0], "c-1");
   assert.equal(fx.calls[0][1].kind, "ancestor");
@@ -497,8 +506,10 @@ function chokepointProblems(file: string): string[] {
     problems.push(`${label}：ownershipProbeOf 提及应恰为 9（1 声明 + 8 使用点），实得 ${ownershipMentions}`);
   }
   const interruptMentions = [...code.matchAll(/\binterruptChildCompat\s*\(/g)].length;
-  if (interruptMentions !== 4) {
-    problems.push(`${label}：interruptChildCompat 提及应恰为 4（1 声明 + 3 收敛点），实得 ${interruptMentions}`);
+  // g-650 返工④：新增第 4 个收敛点 —— `measureIntervention`（显式能力自检，只读实测）。
+  // 它同样**不得**绕过收口裸调 `subagents.interrupt`（下面 `assertInside` 已锁死 helper 内仅 1 处）。
+  if (interruptMentions !== 5) {
+    problems.push(`${label}：interruptChildCompat 提及应恰为 5（1 声明 + 3 收敛点 + 能力实测 1），实得 ${interruptMentions}`);
   }
   const catalogMentions = [...code.matchAll(/\breadChildCatalogCompat\s*\(/g)].length;
   if (catalogMentions !== 2) {

@@ -389,6 +389,11 @@ export interface CareCapabilityDetail {
   reason: string | null;
   reasons?: string[];
   authority?: string;
+  /**
+   * g-650 返工①：实测成功记录（`interrupt`/`resume` 凭它转 available）。
+   * `ok:false` + `reason` 就是「为什么还不算可用」的机读答案（如 `not_measured`）。
+   */
+  measured?: { ok: boolean; at: number | null; reason: string | null };
 }
 
 /** 能力缺口报告（宿主探测结果 → 机读缺口清单 + 人类可读原因）。 */
@@ -2272,6 +2277,14 @@ export function careCapabilityDetailsOf(
       reason: typeof raw?.reason === "string" && raw.reason ? raw.reason : (ok ? null : "unreported"),
       ...(Array.isArray(raw?.reasons) && raw.reasons.length ? { reasons: [...raw.reasons] } : {}),
       ...(typeof raw?.authority === "string" ? { authority: raw.authority } : {}),
+      // g-650 返工①：实测记录原样透传（缺省不合成，绝不假装「测过」）。
+      ...(raw?.measured ? {
+        measured: {
+          ok: raw.measured.ok === true,
+          at: Number.isFinite(Number(raw.measured.at)) ? Number(raw.measured.at) : null,
+          reason: typeof raw.measured.reason === "string" && raw.measured.reason ? raw.measured.reason : null,
+        },
+      } : {}),
     };
   }
   return out;

@@ -38,6 +38,9 @@ import {
   interventionProbeOf,
   classifyInterruptOutcome,
   classifyResumeFailure,
+  interruptChildCompat,
+  measureIntervention,
+  INTERVENTION_MEASURED_TTL_MS,
   startSubagentCompat,
 } from "../../dist/index.js";
 import { loadHostPackages, resolveToolExecutorPackage, FakeGateAdapter } from "./_g610-real-host.ts";
@@ -220,10 +223,6 @@ test("g-650 progress_read：从真实子代理会话读到 tool/call 工具名+�
       name: "G650ProbeError", code: "G650_PROBE_DENIED", reason: "injected",
     });
 
-    {
-      const w = await h.sessionQuery.readEvent({ sessionId: childId, seq: (await h.sessionQuery.filterEvents(childId, [{ kind: "type", values: ["tool/result"] }]))[0].seq });
-      (await import("node:fs")).writeFileSync("tmp/g650dbg2.txt", JSON.stringify(w.target, null, 1).slice(0, 1500));
-    }
     const evidence = await readProgressEvidence(h.sessionQuery, childId);
     assert.equal(evidence.ok, true, "真实 sessionQuery 必须能读到工具证据");
     assert.equal(evidence.source, "sessionQuery");
@@ -316,12 +315,51 @@ test("g-650 progress_read fail-safe：无服务/无事件/抛错/超时一律 ok
   assert.equal(noTools.ok, false);
   assert.equal(noTools.reason, "no_tool_events");
 
+  // g-650 返工：「已中止」与「工具证据可读」是**两条独立观测**。一个不使用工具的 child 被中断后
+  // 只有 `turn/end`、没有 `tool/call` —— 此时 `ok` 仍应为 false（无工具证据），但 `aborted`
+  // **必须照样回传**，否则判据 3 的机器判据（reason=aborted）在真实宿主上永远不可证。
+  const abortedOnly = await readProgressEvidence({
+    filterEvents: async (_sid: string, filters: any[]) => (filters.some((f: any) => f.kind === "text" && f.text === "aborted")
+      ? [{ seq: 7, type: "turn/end", text: "aborted" }]
+      : []),
+    readEvent: async () => ({ target: { type: "turn/end", data: { reason: { kind: "aborted" } } } }),
+  }, "s1");
+  assert.equal(abortedOnly.ok, false, "没有工具事件时仍不得宣称工具证据可读");
+  assert.equal(abortedOnly.reason, "no_events");
+  assert.deepEqual(abortedOnly.aborted, [{ seq: 7 }], "没有工具事件也**必须**保住已中止证据");
+  assert.equal(abortedOnly.lastSeq, 7, "lastSeq 必须涵盖 aborted 事件");
+
   const boom = await readProgressEvidence({
     filterEvents: async () => { throw new Error("boom"); },
     readEvent: async () => ({}),
   }, "s1");
   assert.equal(boom.ok, false);
   assert.equal(boom.reason, "session_query_error");
+
+  // g-650 返工③（评审实测的伪绿）：`filterEvents` 能列出 tool/call 语义文本，但 **`readEvent` 全抛错**
+  // ⇒ 一条结构化事件都取不到 ⇒ 必须 `ok:false`，且**不得**产出 name 为空的伪 call。
+  const readEventDead = await readProgressEvidence({
+    filterEvents: async (_sid: string, filters: any[]) => (filters.some((f: any) => f.kind === "type")
+      ? [{ seq: 3, type: "tool/call" }, { seq: 4, type: "tool/result" }]
+      : []),
+    readEvent: async () => { throw new Error("readEvent boom"); },
+  }, "s1");
+  assert.equal(readEventDead.ok, false, "readEvent 全抛错绝不得判 ok:true（伪绿）");
+  assert.equal(readEventDead.reason, "structured_events_unreadable", "缺口成因必须精确指认结构化读取失败");
+  assert.equal(readEventDead.structured, 0, "一条结构化事件都取不到时 structured 必须为 0");
+  assert.equal(readEventDead.toolEvidence, false, "拿不到结构化 tool/call 就不算有工具证据");
+  assert.equal(readEventDead.calls.some((c: any) => c.name === ""), false, "读不到工具名时不得填空串伪装成「读到了」");
+  assert.equal(readEventDead.calls.every((c: any) => c.name === null), true, "读不到的调用必须如实标 null");
+
+  // 半死（只有部分 readEvent 成功）也必须可读：成功的那些结构化事件仍然有效。
+  const halfDead = await readProgressEvidence({
+    filterEvents: async (_sid: string, filters: any[]) => (filters.some((f: any) => f.kind === "type")
+      ? [{ seq: 3, type: "tool/call" }]
+      : []),
+    readEvent: async () => ({ target: { type: "tool/call", data: { name: "bash", arguments: "{}" } } }),
+  }, "s1");
+  assert.equal(halfDead.ok, true);
+  assert.equal(halfDead.structured, 1);
 
   const slow = await readProgressEvidence({
     filterEvents: () => new Promise(() => {}),
@@ -508,63 +546,263 @@ test("g-650 resume 失败路径：not-resumable / delivery-unavailable / 目标�
 
 // ───────────────────────── 5. 能力判定的诚实性 ─────────────────────────
 
+test("g-650 能力实测：measureIntervention 在真实宿主上产出成功记录；缺证据/拒绝时不得记成功", async () => {
+  // 这一条防的是「实测门槛被写成永远 false」—— 必须证明它在**真实**宿主上确实能转绿，
+  // 同时证明它的失败路径不会伪绿。
+  const h = await makeCapHost();
+  try {
+    const childId = await startRunningChild(h, "G650-MEASURE");
+    // 真实宿主 `agents` 服务（`isLiveAgentInstance` 依赖它判「同一 live 实例」）。
+    const agents = h.ctx.get("agents");
+    assert.ok(agents, "真实宿主必须暴露 agents 注册表");
+
+    // ① 真 live 主管 ⇒ 构成权柄；仿造对象（同 id、同 session.id）⇒ 不构成。
+    const liveProbe = interventionProbeOf({
+      subagents: h.subagents, supervisorAgent: h.parent, sessionQuery: h.sessionQuery, agents,
+    });
+    assert.equal(liveProbe.authority, "ancestor", "真实 live 生成的主管必须是 ancestor 权柄");
+    const forged = { id: h.parent.id, session: { id: h.parent.session?.id ?? h.parent.id } };
+    assert.equal(
+      interventionProbeOf({ subagents: h.subagents, supervisorAgent: forged, sessionQuery: h.sessionQuery, agents }).authority,
+      "none",
+      "仿造对象在真实注册表里查不到同一实例 ⇒ 不得判 ancestor",
+    );
+
+    // ② 未实测 ⇒ 两项都不可用（签名存在只算 seam）。
+    assert.equal(liveProbe.interrupt, false);
+    assert.equal(liveProbe.resume, false);
+    assert.deepEqual(liveProbe.reasons.interrupt, ["not_measured"]);
+
+    // ③ interrupt 实测：真实中断运行中的 child ⇒ 证据面出现 turn/end reason=aborted ⇒ ok:true。
+    const measured = await measureIntervention({
+      subagents: h.subagents,
+      supervisorAgent: h.parent,
+      sessionQuery: h.sessionQuery,
+      childId,
+      // child 被 hold 住，中断后才会落 turn/end；给足收敛窗口。
+      settleMs: 8000,
+    });
+    assert.equal(measured.interrupt.ok, true, `真实中断必须产出可观察成功记录，实得 ${JSON.stringify(measured.interrupt)}`);
+    assert.equal(measured.interrupt.reason, null);
+
+    // ④ 拿这份记录喂探测 ⇒ 新鲜成功可以让 interrupt 转可用（证明门槛不是永远 false）。
+    const afterMeasure = interventionProbeOf({
+      subagents: h.subagents, supervisorAgent: h.parent, sessionQuery: h.sessionQuery, agents, measured,
+    });
+    assert.equal(afterMeasure.interrupt, true, "新鲜实测成功记录必须能转 available");
+    // 但过期后必须回落（TTL 生效）。
+    const expired = interventionProbeOf({
+      subagents: h.subagents, supervisorAgent: h.parent, sessionQuery: h.sessionQuery, agents,
+      measured, now: () => (measured.interrupt.at ?? 0) + INTERVENTION_MEASURED_TTL_MS + 1,
+    });
+    assert.equal(expired.interrupt, false, "实测记录过期必须回落不可用");
+
+    // ⑤ interrupt 失败路径不得记成功：对**不存在**的目标（宿主静默 no-op）实测 ⇒ ok:false。
+    //    这正是「只凭返回值会误判」的地方：没抛错，但没有任何 aborted 证据。
+    const absent = await measureIntervention({
+      subagents: h.subagents, supervisorAgent: h.parent, sessionQuery: h.sessionQuery, childId: "sess-absent-g650", settleMs: 30,
+    });
+    assert.equal(absent.interrupt.ok, false, "没有可观察停止证据时绝不得记 interrupt 成功");
+
+    // ⑥ 缺证据通道 ⇒ 不得记成功（无法证明生效）。
+    const noEvidence = await measureIntervention({
+      subagents: h.subagents, supervisorAgent: h.parent, sessionQuery: null, childId, settleMs: 30,
+    });
+    assert.equal(noEvidence.interrupt.ok, false);
+    assert.equal(noEvidence.resume.ok, false);
+    // ⑦ 没有 child ⇒ 明确缺口，不静默。
+    const noChild = await measureIntervention({ subagents: h.subagents, supervisorAgent: h.parent, sessionQuery: h.sessionQuery });
+    assert.equal(noChild.interrupt.reason, "no_child");
+    assert.equal(noChild.resume.reason, "no_child");
+  } finally { await h.cleanup(); }
+});
+
 test("g-650 能力判定：available 只在判据齐备时为真；缺证据通道/缺权威 ⇒ unverified 且成因机读", () => {
-  const fakeAgent = { id: "sup", session: { id: "sup" } };
+  // g-650 返工①②：授权必须是**真 live Agent 实例**（注册表按 id 取回的同一对象），
+  // 故这里用一个真实的 registry 替身，而不是「`!!obj` 为真就算 live」（那是评审证伪的旧口径）。
+  const sup = { id: "sup", session: { id: "sup" } };
+  const agents = { list: () => [sup], get: (id: string) => (String(id) === "sup" ? sup : undefined) };
   const subagents = { interrupt() {}, sendMessage() {} };
   const sessionQuery = { filterEvents: async () => [], readEvent: async () => ({}) };
+  // 实测成功记录（模拟 `measureIntervention` 产出的新鲜成功）。
+  const fresh = (at: number) => ({ interrupt: { ok: true, at, reason: null }, resume: { ok: true, at, reason: null } });
+  const T0 = 1_000_000;
 
-  // ① 全齐备 ⇒ 两项可用，权威为 ancestor（不是 user 冒充）。
-  const full = interventionProbeOf({ subagents, supervisorAgent: fakeAgent, sessionQuery });
+  // ① 全齐备 + 新鲜实测 ⇒ 两项可用，权威为 ancestor（不是 user 冒充）。
+  const full = interventionProbeOf({
+    subagents, supervisorAgent: sup, sessionQuery, agents, measured: fresh(T0), now: () => T0 + 1000,
+  });
   assert.equal(full.interrupt, true);
   assert.equal(full.resume, true);
   assert.equal(full.authority, "ancestor", "必须使用 {kind:'ancestor'} 权柄语义，不是 user 冒充");
 
-  // ② 有 seam 但没证据通道 ⇒ 不可用（无法证明已停 / 已续轮）。
-  const noEvidence = interventionProbeOf({ subagents, supervisorAgent: fakeAgent, sessionQuery: null });
-  assert.equal(noEvidence.interrupt, false);
+  // ② **签名存在 ≠ 可用**（评审 rev-att-001-01 的 BLOCK 根因）：只有 seam、没有实测成功记录，
+  //    一律不得 available；缺口成因是 `not_measured`，不是糊成一句「未验证」。
+  const seamOnly = interventionProbeOf({ subagents, supervisorAgent: sup, sessionQuery, agents, now: () => T0 });
+  assert.equal(seamOnly.interrupt, false, "仅有 interrupt 签名不得判可用");
+  assert.equal(seamOnly.resume, false, "仅有 sendMessage 签名不得判可用");
+  assert.equal(seamOnly.seam.interrupt, true, "seam 仍如实标为存在（只是不足以判可用）");
+  assert.deepEqual(seamOnly.reasons.interrupt, ["not_measured"]);
+  assert.deepEqual(seamOnly.reasons.resume, ["not_measured"]);
+  assert.equal(seamOnly.measured.interrupt.ok, false);
+  //    进入报告后必须是 unverified（seam 在）而不是 available。
+  const seamReport = assessCareCapabilities({ interrupt: seamOnly.interrupt, resume: seamOnly.resume });
+  assert.equal(seamReport.available.interrupt, false);
+  assert.equal(seamReport.available.resume, false);
+
+  // ③ **方法全抛错的桩服务 ⇒ 两项均为 false**（评审用它证明了原缺陷，新实现必须让它绿）。
+  const throwing = {
+    interrupt() { throw new Error("boom"); },
+    sendMessage() { throw new Error("boom"); },
+  };
+  const throwingProbe = interventionProbeOf({ subagents: throwing, supervisorAgent: sup, sessionQuery, agents, now: () => T0 });
+  assert.equal(throwingProbe.interrupt, false);
+  assert.equal(throwingProbe.resume, false);
+  assert.deepEqual(throwingProbe.reasons.interrupt, ["not_measured"]);
+  assert.deepEqual(throwingProbe.reasons.resume, ["not_measured"]);
+
+  // ④ 实测记录**过期** ⇒ 回落不可用（绝不「记得上次成功」就永久放行）。
+  const stale = interventionProbeOf({
+    subagents, supervisorAgent: sup, sessionQuery, agents,
+    measured: fresh(T0), now: () => T0 + INTERVENTION_MEASURED_TTL_MS + 1,
+  });
+  assert.equal(stale.interrupt, false, "过期记录必须回落");
+  assert.equal(stale.resume, false, "过期记录必须回落");
+  assert.deepEqual(stale.reasons.interrupt, ["not_measured"]);
+  // 边界：恰好在 TTL 上仍然有效（<=，与 progress_read 同款）。
+  const edge = interventionProbeOf({
+    subagents, supervisorAgent: sup, sessionQuery, agents,
+    measured: fresh(T0), now: () => T0 + INTERVENTION_MEASURED_TTL_MS,
+  });
+  assert.equal(edge.interrupt, true, "TTL 边界（<=）仍然有效，与 progress_read 口径一致");
+
+  // ⑤ 实测**失败**记录（ok:false）即便新鲜也不得算可用。
+  const failedMeasure = interventionProbeOf({
+    subagents, supervisorAgent: sup, sessionQuery, agents,
+    measured: { interrupt: { ok: false, at: T0, reason: "no_abort_evidence" }, resume: { ok: false, at: T0, reason: "no_new_events" } },
+    now: () => T0 + 10,
+  });
+  assert.equal(failedMeasure.interrupt, false);
+  assert.equal(failedMeasure.resume, false);
+  assert.equal(failedMeasure.measured.interrupt.reason, "no_abort_evidence", "失败成因必须机读回传");
+
+  // ⑥ 有 seam 但没证据通道 ⇒ 不可用（无法证明已停 / 已续轮）。
+  const noEvidence = interventionProbeOf({
+    subagents, supervisorAgent: sup, sessionQuery: null, agents, measured: fresh(T0), now: () => T0 + 10,
+  });
+  assert.equal(noEvidence.interrupt, false, "没证据通道时实测也不足以判可用");
   assert.equal(noEvidence.resume, false);
-  assert.deepEqual(noEvidence.reasons.interrupt, ["evidence_channel_missing"]);
-  assert.deepEqual(noEvidence.reasons.resume, ["evidence_channel_missing"]);
+  assert.equal(noEvidence.reasons.interrupt.includes("evidence_channel_missing"), true);
+  assert.equal(noEvidence.reasons.resume.includes("evidence_channel_missing"), true);
   const report = assessCareCapabilities({ interrupt: noEvidence.interrupt, resume: noEvidence.resume });
   assert.equal(report.available.interrupt, false, "缺证据通道绝不能判 available");
 
-  // ③ 主管不 live ⇒ 没有权威 ⇒ 不可用（历史 parentSession 字符串不是权柄）。
-  const noAuthority = interventionProbeOf({ subagents, supervisorAgent: null, sessionQuery });
+  // ⑦ 主管不 live（null）⇒ 没有权威 ⇒ 不可用（历史 parentSession 字符串不是权柄）。
+  const noAuthority = interventionProbeOf({
+    subagents, supervisorAgent: null, sessionQuery, agents, measured: fresh(T0), now: () => T0 + 10,
+  });
   assert.equal(noAuthority.authority, "none");
   assert.equal(noAuthority.interrupt, false);
   assert.deepEqual(noAuthority.reasons.interrupt, ["authority_missing"]);
 
-  // ④ 服务都不在 ⇒ missing（不是 unverified）：缺口类型必须区分。
-  const nothing = interventionProbeOf({ subagents: null, supervisorAgent: fakeAgent, sessionQuery: null });
-  assert.deepEqual(nothing.reasons.interrupt.sort(), ["evidence_channel_missing", "seam_missing"]);
+  // ⑧ **仿造 supervisorAgent 对象 ⇒ authority_missing**（评审要求的新断言）。
+  //    它与真实 live 实例**同 id、同 session.id**，唯独不是注册表里的那个对象 ⇒ 必须不构成权柄。
+  const impostor = { id: "sup", session: { id: "sup" } };
+  const impostorProbe = interventionProbeOf({
+    subagents, supervisorAgent: impostor, sessionQuery, agents, measured: fresh(T0), now: () => T0 + 10,
+  });
+  assert.equal(impostorProbe.authority, "none", "仿造对象不是 live 实例，不得判 ancestor");
+  assert.equal(impostorProbe.interrupt, false, "仿造对象即便「实测成功」也不得判可用");
+  assert.deepEqual(impostorProbe.reasons.interrupt, ["authority_missing"]);
+  // 历史 parentSession 字符串（只有 header，不在 registry）同样不构成权柄。
+  const historical = { id: "sup", meta: { parentSessionId: "sup" }, session: { id: "sup" } };
+  assert.equal(
+    interventionProbeOf({ subagents, supervisorAgent: historical, sessionQuery, agents, measured: fresh(T0), now: () => T0 + 10 }).authority,
+    "none",
+    "历史 parentSession 不构成权柄",
+  );
+  // 注册表不可用 ⇒ fail-closed（绝不因为「拿不到注册表」就放行）。
+  assert.equal(
+    interventionProbeOf({ subagents, supervisorAgent: sup, sessionQuery, agents: null, measured: fresh(T0), now: () => T0 + 10 }).authority,
+    "none",
+    "无注册表 ⇒ 无法证明 live ⇒ 不得判 ancestor",
+  );
+  // 注册表按 id 取回的是**另一个**实例 ⇒ 同样不构成权柄。
+  const otherInstance = { list: () => [{}], get: () => ({ id: "sup", session: { id: "sup" } }) };
+  assert.equal(
+    interventionProbeOf({ subagents, supervisorAgent: sup, sessionQuery, agents: otherInstance, measured: fresh(T0), now: () => T0 + 10 }).authority,
+    "none",
+    "身份按对象比较，不按 id 字符串比较",
+  );
+
+  // ⑨ 服务都不在 ⇒ missing（不是 unverified）：缺口类型必须区分。
+  const nothing = interventionProbeOf({ subagents: null, supervisorAgent: sup, sessionQuery: null, agents, now: () => T0 });
+  assert.deepEqual([...nothing.reasons.interrupt].sort(), ["evidence_channel_missing", "seam_missing"]);
   assert.equal(nothing.seam.interrupt, false);
 
-  // ⑤ 机读明细：details 逐项给 status/source/reason，且与 available 不矛盾。
+  // ⑩ 机读明细：details 逐项给 status/source/reason，且与 available 不矛盾。
   const details = careCapabilityDetailsOf({
     available: { interrupt: true, resume: false, progress_read: false },
     missing: ["resume", "progress_read"],
     minimal: true,
     unverified: ["resume"],
     details: {
-      interrupt: { status: "available", source: "subagents.interrupt", reason: null, authority: "ancestor" },
-      resume: { status: "unverified", source: "subagents.sendMessage", reason: "evidence_channel_missing" },
+      interrupt: { status: "available", source: "subagents.interrupt", reason: null, authority: "ancestor", measured: { ok: true, at: T0, reason: null } },
+      resume: { status: "unverified", source: "subagents.sendMessage", reason: "not_measured", measured: { ok: false, at: T0, reason: null } },
       progress_read: { status: "missing", source: "none", reason: "no_sample" },
     },
   } as any);
   assert.equal(details.interrupt?.status, "available");
   assert.equal(details.interrupt?.authority, "ancestor");
+  assert.equal(details.interrupt?.measured?.ok, true, "实测记录必须透传到明细（诊断页读它）");
   assert.equal(details.resume?.status, "unverified");
-  assert.equal(details.resume?.reason, "evidence_channel_missing");
+  assert.equal(details.resume?.reason, "not_measured");
+  assert.equal(details.resume?.measured?.ok, false);
   assert.equal(details.progress_read?.reason, "no_sample");
   // 未报明细的缺失能力 ⇒ 合成 missing + unreported，绝不假装验证过。
   const synthetic = careCapabilityDetailsOf({ available: {}, missing: ["interrupt"], minimal: false } as any);
   assert.equal(synthetic.interrupt?.status, "missing");
   assert.equal(synthetic.interrupt?.reason, "unreported");
+  assert.equal(synthetic.interrupt?.measured, undefined, "没测过就不得合成实测记录");
 
-  // ⑥ guide_and_resume 干预可行性必须同时要 interrupt 与 resume（边界不变）。
+  // ⑪ guide_and_resume 干预可行性必须同时要 interrupt 与 resume（边界不变）。
   const onlyInterrupt = assessIntervention("guide_and_resume", assessCareCapabilities({ interrupt: true }));
   assert.equal(onlyInterrupt.feasible, false);
   assert.deepEqual(onlyInterrupt.missing, ["resume"]);
+});
+
+test("g-650 interrupt 归一结论：accepted_no_op 可与 issued 区分（无判别回执时如实记 issued + 已知缺口）", () => {
+  // g-650 返工④：`accepted_no_op` 的**识别能力**必须真的在调用路径上（不是死代码）：
+  // 调用方一旦持有判别回执，`interruptChildCompat` 就会把结论透传到 `outcome`。
+  const subagents = { interrupt() {} };
+  const parentAgent = { id: "sup", session: { id: "sup" } };
+  // ① 无判别回执（alpha.3 的真实形状：返回 undefined）⇒ 只能记 issued，**不得**伪称已识别 no-op。
+  const issued = interruptChildCompat({ subagents }, { childId: "c1", parentAgent });
+  assert.equal(issued.requested, true);
+  assert.equal(issued.outcome.status, "issued");
+  assert.equal(issued.acceptedNoOp, false, "已知缺口：插件拿不到 resident 状态，不得假装识别了 no-op");
+  // ② 越权：结论必须是 unauthorized 且可见（绝不放宽成 issued）。
+  const denied = interruptChildCompat(
+    { subagents: { interrupt() { throw Object.assign(new Error("no"), { code: "UNAUTHORIZED" }); } } },
+    { childId: "c2", parentAgent },
+  );
+  assert.equal(denied.requested, false);
+  assert.equal(denied.outcome.status, "unauthorized");
+  assert.equal(denied.outcome.visible, true);
+  assert.equal(denied.acceptedNoOp, false);
+  // ③ 普通异常：error（可见），不是 issued。
+  const broken = interruptChildCompat(
+    { subagents: { interrupt() { throw new Error("boom"); } } },
+    { childId: "c3", parentAgent },
+  );
+  assert.equal(broken.requested, false);
+  assert.equal(broken.outcome.status, "error");
+  // ④ 识别能力本身：`classifyInterruptOutcome` 对判别回执给出 accepted_no_op（分支可达且语义正确）。
+  assert.equal(classifyInterruptOutcome({ thrown: false, acceptedNoOp: true }).status, "accepted_no_op");
+  assert.equal(classifyInterruptOutcome({ thrown: false, acceptedNoOp: true }).visible, true);
+  // ⑤ 缺 child id / 缺父 Agent ⇒ 不可用，绝不虚称已发信号。
+  assert.equal(interruptChildCompat({ subagents }, { childId: "", parentAgent }).requested, false);
+  assert.equal(interruptChildCompat({ subagents }, { childId: "c4", parentAgent: null }).requested, false);
 });
 
 // ───────────────────────── 6. 安全边界（判据 11） ─────────────────────────
