@@ -225,7 +225,8 @@
         "worktree-isolation-g283.test.ts",
         "worktree.test.ts",
         "g643-completion-proof.test.ts",
-        "g646-care-panel-overlay.test.ts"
+        "g646-care-panel-overlay.test.ts",
+        "g643-version-consistency.test.ts"
       ]
     },
     "integration": {
