@@ -89,11 +89,11 @@ shakedown 206  ⊊  integration 251 (+45)  ⊊  full 258 (+7)
 | `client.test.ts` | 23.6 s | 160 个子用例，每个都跑真实 `git` 夹具 | integration |
 | `root.test.ts` | 21.0 s | UI bundle 全量断言 | integration |
 | `g628-resumed-care-effects.test.ts` | 20.9 s | 真实宿主关照效果 | shakedown + perf |
-| `g507-http-auth-surface.test.ts` | 20.3 s | 真实宿主 HTTP 面 | **shakedown**（安全家族）+ variant |
+| `g507-http-auth-surface.test.ts` | 20.3 s | 真实宿主 HTTP 面 | **shakedown**（安全家族）；含变异手法，但主要断言是正向行为（g-644：`variant` 标签已取消） |
 | `g507-evidence-collect.test.ts` | 20.2 s | 真实等待 + token 脱敏 | **shakedown**（安全家族）+ perf |
 | `g355-mock-seed-shared-card.test.ts` | 19.2 s | 共享池 + 真实等待 | full + perf |
-| `g613-reuse-idle-child.test.ts` | 18.8 s | 真实 child 复用 | full + variant |
-| `g348-atomic-build.test.ts` | 13.7 s | 真实构建 + 并发读者 | integration + perf/variant |
+| `g613-reuse-idle-child.test.ts` | 18.8 s | 真实 child 复用 | full（含隔离子代理负向对照；g-644：`variant` 标签已取消） |
+| `g348-atomic-build.test.ts` | 13.7 s | 真实构建 + 并发读者 | integration + perf（g-644：`variant` 标签已取消） |
 | `g316-claim.test.ts` | 6.7 s | 真实 CLI + git 沙箱 | shakedown |
 
 > `g507-http-auth-surface` 与 `g507-evidence-collect` 单跑各约 20 s，仍按**安全家族硬约束**留在

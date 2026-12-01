@@ -1,6 +1,11 @@
 /**
  * g-615 负向对照：**改坏产品代码后，同一套断言必须变红**（证明正测试有判别力）。
  *
+ * 【g-644 搬迁】本文件原名 `core/tests/g615-live-panel-mutation.test.ts`，属**测试有效性变异**（不清点安全/鉴权语义），
+ * 自 g-644 起迁到 `core/tests/mutations/*.mut.ts` 的一次性按需套件：`node scripts/test-mutation.mjs g615-live-panel`。
+ * 迁移只改**位置与文件名后缀**，断言与变异体一字未改；改名是硬约束（`run-tests.mjs` 的 `TEST_GLOB` =
+ * `core/tests/*.test.ts` 不可改），`.mut.ts` 从物理上退出磁盘全集，因此**不**进入 shakedown/integration/full/everything 与发布门禁。
+ *
  * 本文件的证据层：**SIMULATED-ONLY（vm + 假宿主）**——被驱动的是构建产物 dist/lib/client.js
  * 的真实组件，但宿主（sessions runtime / remote.session）是假实现。分层表见
  * docs/g615-evidence-tiers.md。
@@ -37,7 +42,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { snapText } from "./fixtures/client-render-harness.ts";
+import { snapText } from "../fixtures/client-render-harness.ts";
 import {
   expectIdentitySwitchFirstFrameClean,
   expectLateResponseIgnored,
@@ -46,7 +51,7 @@ import {
   expectModeSwitchNoStaleNoEmpty,
   expectNoResidualResources,
   expectHonestEmptyAndErrors,
-} from "./fixtures/g615-live-panel-behaviors.ts";
+} from "../fixtures/g615-live-panel-behaviors.ts";
 
 /** 「只删 token 守卫」变异体：仅放宽该机制自身的健康态前置（见 assertTokenGuardMutantHealth）。 */
 const TOKENLESS = { mutation: "token-guard" as const };
@@ -57,7 +62,7 @@ const recFor = (who: string) => ({
   event: { type: "assistant/message", data: { message: { content: [{ type: "text", text: "MSG_" + who }] } } },
 });
 
-const bundlePath = join(import.meta.dirname, "../../dist/lib/client.js");
+const bundlePath = join(import.meta.dirname, "../../../dist/lib/client.js");
 const production = readFileSync(bundlePath, "utf8");
 
 /** 在 bundle 上做一次定点替换；替换必须真的命中（否则变异无效、对照无意义）。 */
@@ -225,7 +230,7 @@ test("g-615 M9（正向说明性用例，非反向对照）：只删 alive 守�
   //   · alive 只阻止「写入 state」这一步，画面层不可观测 ⇒ 单机制**无**判别力；
   //   · 故本用例断言的是「不泄漏」（与生产一致），**不**断言「必红」，也不为 alive 记判别力。
   // 判据 3 的可归属反向证据在 M2（alive + token 双删必泄漏 MSG_A）。
-  const { createClientHarness } = await import("./fixtures/client-render-harness.ts");
+  const { createClientHarness } = await import("../fixtures/client-render-harness.ts");
   const aliveOnly = dropAliveKeepAbort(production, "M9");
   assert.ok(aliveOnly.includes(TOKEN_GUARD), "M9 变异体必须**保留** token 守卫（否则就不是「只删 alive」）");
   assert.ok(aliveOnly.includes(ABORT_CLEANUP), "M9 变异体必须保留 abort 清理");

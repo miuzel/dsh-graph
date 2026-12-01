@@ -3,7 +3,7 @@
  *
  * 为什么抽出来：负向对照必须跑**与正向完全相同的断言**（否则「变异变红」可能只是断言不同，
  * 而不是代码被改坏后的真实行为差异）。因此本文件只描述「期望行为」，不关心被驱动的是
- * 生产 bundle 还是变异 bundle —— 变异对照（g615-live-panel-mutation.test.ts）把改坏的
+ * 生产 bundle 还是变异 bundle —— 变异对照（core/tests/mutations/g615-live-panel.mut.ts）把改坏的
  * bundle 传进来，断言必须失败。
  *
  * 【att-004 更正：什么叫「迟到的旧响应」】att-002 的假宿主在 abort 时 `reject(...)`，而

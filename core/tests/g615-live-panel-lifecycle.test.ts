@@ -11,7 +11,7 @@
  *   · 唯一例外且有标注：`C1 源码级辅助检查` 与 `C2 源码级辅助检查` 两条是**源码正则级辅助检查**，
  *     不计入判据 1 / 判据 2 的正向证据（用例名与注释均已注明）。
  *   · 【att-003 更正】此处曾引用一条名为「C1 负向对照」的用例，**该用例从不存在**（代码里只有
- *     `C1 源码级辅助检查`）；真正的运行时判别在 g615-live-panel-mutation.test.ts 的 M1/M3。
+ *     `C1 源码级辅助检查`）；真正的运行时判别在 core/tests/mutations/g615-live-panel.mut.ts 的 M1/M3（g-644 起为一次性 mutation 套件）。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -152,7 +152,7 @@ test("g-615 C1：同一 RecentRecords 实例切换身份，首帧不显示上一
 
 test("g-615 C1 源码级辅助检查：token 不匹配时必须回退为 loading（不计入判据 1 的渲染证据）", () => {
   // 本用例是**源码正则级辅助检查**，只说明守卫写在源码里，**不能**证明运行时首帧行为。
-  // 运行时的真判别在 core/tests/g615-live-panel-mutation.test.ts 的 M1/M3：它们在**内存里**定点
+  // 运行时的真判别在 core/tests/mutations/g615-live-panel.mut.ts 的 M1/M3（g-644 起为一次性 mutation 套件）：它们在**内存里**定点
   // 删掉这行守卫后跑真实渲染，断言首帧泄漏必红（不写盘、不重建 dist）。
   assert.match(source, /const state = storedState\.token === token \? storedState : \{ loading: true \}/,
     "token 不匹配时必须丢弃上一身份的状态（回退为 loading）");

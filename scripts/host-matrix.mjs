@@ -35,7 +35,7 @@ const TIER = join(repoRoot, "scripts", "test-tier.mjs");
 const MANIFEST = join(repoRoot, "core", "tests", "tier-manifest.json");
 
 const USAGE =
-  "用法：node scripts/host-matrix.mjs [--profile <p>[,<p>…]] [--suite <file.test.ts>]… [--labels perf,variant]\n"
+  "用法：node scripts/host-matrix.mjs [--profile <p>[,<p>…]] [--suite <file.test.ts>]… [--labels perf]\n"
   + `       [--dry-run]\n`
   + `       profile：${P.HOST_PROFILES.join(" / ")}（缺省 = 全部三个）；TMPDIR 必须解析到仓库 tmp/ 内（判据 2）`;
 

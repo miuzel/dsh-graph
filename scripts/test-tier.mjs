@@ -67,7 +67,7 @@ const DISK_GLOB_SUFFIX = ".test.ts";
 
 const USAGE =
   "用法：node scripts/test-tier.mjs <shakedown|integration|full|everything|focused|focused/<专题>> " +
-  "[--labels perf,variant] [--list]";
+  "[--labels perf] [--list]";
 
 function fail(message, code = 2) {
   // 只设 exitCode（不 process.exit），与本仓 g-415 的 flush 纪律一致；此处输出极小但保持一致。
@@ -239,7 +239,7 @@ function parseArgs(argv) {
     if (arg === "--list" || arg === "-l") list = true;
     else if (arg === "--labels" || arg === "--label") {
       const value = argv[++i];
-      if (!value) throw new Error("--labels 需要一个值（perf / variant）");
+      if (!value) throw new Error("--labels 需要一个值（perf）");
       labels.push(...value.split(",").map((s) => s.trim()).filter(Boolean));
     } else if (arg.startsWith("--labels=")) {
       labels.push(...arg.slice("--labels=".length).split(",").map((s) => s.trim()).filter(Boolean));
