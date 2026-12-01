@@ -87,6 +87,11 @@ PARTS=(
   #    **模块求值期**（顶层）就取用该符号，将触发 TDZ（Cannot access before initialization）。
   #    届时请把本模块**上移**到所有引用方之前，或同步调整取用时机。
   "module-gate"
+  # g-643：完成摘要折叠 + 完成证明走马灯的**纯展示计算**（唯一实现：collapsePreview /
+  # carouselStep / proofCarouselImages / proofDownloads / proofSourceLabel）。
+  # 必须在 goal-modal 之前（工厂作用域）——goal-modal 在**组件体内**取用这些函数。
+  # 与 module-gate 同理：若在模块求值期（顶层）取用，需保证本模块已排在其之前（此处已满足）。
+  "proof-view"
   "drag-prompts"
   "kanban"
   "shared-panel"
