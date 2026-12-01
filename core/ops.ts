@@ -1448,6 +1448,10 @@ export interface RoleProfile {
   bashPermissionNote?: string;
 }
 
+/** 所有子代理共有的 timeline 行为边界：不读 supervisor.timeline，也不依赖工具报错兜底。 */
+export const TIMELINE_SUBAGENT_MASK_BOUNDARY =
+  "始终禁止调用 timeline_*；这是宿主 mask 的行为边界，不依赖调用报错兜底";
+
 export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
   supervisor: {
     id: "supervisor",
@@ -1488,6 +1492,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
       // g-312（断言化证据）：与 formatAttemptDiscipline 的 zh 纪律条目 4 同口径——persona 与 attempt
       // prompt 必须是同一套证据规范（真源在此，prompt 侧是投递副本）。
       "7. 证据形式：交付证据只写单行结构化概要（一套件一行、单条 ≤160 字符），格式为 `evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n> diff=<files>f/+<a>/-<d> commit=<sha7>`，并给出断言命令与结论；禁止向证据台账、评论区或回复倾倒多行 JSON、DOM dump、切片数据、原始日志与围栏代码块；运行态不变式一律沉淀为自动化断言，仅 UI 视觉层不可代码化的部分保留轻量截图核验。",
+      `8. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；执行 attempt 的进度/阻塞只经 graph_report_status 回报主管。`,
     ],
     requiredTools: ["graph_report_status", "graph_transition", "read", "write", "edit", SHELL_TOOL_SLOT],
     allowedTools: {
@@ -1508,6 +1513,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
       "3. 附件安全：若有附件统一调用 graph_store_attachment 安全落盘，正文使用 @att/<name> 引用，禁止越界路径；",
       "4. 绝不自行复核：禁止调用 graph_review_card，卡片回填后等待主管/负责人复核；",
       "5. 严格限定范围：只收集并回填指定绑定的卡片，不得修改其他 goal 或 card，不进行目标状态流转或派发执行。",
+      `6. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；收集进度仍只走卡片生命周期，不创建 attempt。`,
     ],
     requiredTools: ["graph_fill_card", "graph_store_attachment", "read"],
     allowedTools: {
@@ -1527,6 +1533,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
       "2. 不篡改代码与管理状态：不暴露且不调用 edit/write 修改代码，不调用任何 graph_* 管理写工具（如 graph_create_goal, graph_start_attempt, graph_transition, graph_resolve_accept 等）；",
       "3. 裁决归属 Human Gate：评审通过与否由主管/负责人根据审查报告进行 verdict 裁决，reviewer 绝不越权自行通过或关闭目标；",
       `4. ${SHELL_TOOL_TOKEN} 权限说明：如保留 ${SHELL_TOOL_TOKEN}，仅用于运行只读测试（如单元测试、静态检查、git diff 等），其实际拥有当前工作区的本地执行权限；工具过滤非强安全沙箱，遵循单用户 owner-trusted 安全基线。`,
+      `5. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；评审结论只写入既定 review 回报。`,
     ],
     requiredTools: ["read", SHELL_TOOL_SLOT],
     allowedTools: {
@@ -1546,6 +1553,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
       "2. 物理拦截管理写工具：不暴露且不调用任何 graph_* 管理写工具，不改变状态、版本、判据或执行语义；",
       "3. 不暴露代码修改与执行工具：不暴露 edit、write 与 shell 执行工具（bash、pwsh 均不暴露），物理防止篡改源码或产生非预期执行副作用；",
       "4. 保留原意：围绕价值、背景、范围、可验证判据与风险给出简洁润色，供人工或主管决策采纳。",
+      `5. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；建议只经既定 PM 回报返回主管。`,
     ],
     requiredTools: ["read"],
     allowedTools: {
@@ -1568,6 +1576,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
       "3. 落盘方式：正文写好后必须调用 graph_refresh_results(goal=…, content=…) 落盘——旧版归档、机器头、路径与截断由写入器统一负责，不得用 write/edit 直接写 results.md；",
       "4. 如实与克制：只写有据可查的事实（判据原文、文件路径、commit、命令），不编造未发生的改动与验证结论；不确定的写成「未验证 / 待确认」；",
       "5. 语言与篇幅：与目标 locale 一致，主干精炼（建议 ≤ 4000 字），不做跨目标汇总、不画图表。",
+      `6. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；摘要只经 graph_refresh_results 落盘。`,
     ],
     requiredTools: ["graph_refresh_results", "read"],
     allowedTools: {
@@ -1921,6 +1930,11 @@ export interface ProjectConfig {
     automation: Record<string, string | null>;
     /** g-440：Agent Teams 最小契约开关（负责人资格判定）。null/未配置 = off。 */
     agent_teams: boolean | null;
+    /**
+     * g-645：主管 timeline 提示词开关。`null`/缺失/畸形读值 = 未配置 = 默认 true；
+     * 只有显式 false 禁止主管并 suppress 分工段。子代理禁令不读此字段。
+     */
+    timeline: boolean | null;
     /**
      * g-505：主管上下文缓存保活的项目级三态（归一读值）。`null`/缺失 = 未配置 = `inherit`。
      * 写侧 schema 只接受 `inherit`/`true`/`false`/null（拒绝隐式形态）。
@@ -2297,7 +2311,7 @@ export function readProjectConfig(root: string): ProjectConfig {
     return {
       executor: { provider: null, model: null, mode: null },
       defaults: { review: { reviewer: null, prompt: null }, pk: { lanes: null, sandbox: null } },
-      supervisor: { automation: Object.fromEntries(AUTOMATION_KEYS.map((k) => [k, null])), agent_teams: null, keep_alive: null, keep_alive_ttl: null, keep_alive_ttl_malformed: false, care: null, care_malformed: false, care_threshold_seconds: null, care_recheck_seconds: null, care_threshold_seconds_malformed: false, care_recheck_seconds_malformed: false, care_wake_compact: null },
+      supervisor: { automation: Object.fromEntries(AUTOMATION_KEYS.map((k) => [k, null])), agent_teams: null, timeline: null, keep_alive: null, keep_alive_ttl: null, keep_alive_ttl_malformed: false, care: null, care_malformed: false, care_threshold_seconds: null, care_recheck_seconds: null, care_threshold_seconds_malformed: false, care_recheck_seconds_malformed: false, care_wake_compact: null },
       prompt_overrides: { subagent: { state: "default", value: null } },
       // g-480：文件缺省 ⇒ 五个模块全部 null（未配置 = 全开），无旧键可迁移。
       modules: Object.fromEntries(HARNESS_MODULE_IDS.map((k) => [k, null])) as Record<HarnessModuleId, boolean | null>,
@@ -2339,9 +2353,10 @@ export function readProjectConfig(root: string): ProjectConfig {
     return readScalarByPath(lines, path);
   };
 
-  // g-440：布尔标量读取（fail-safe）。仅接受**真布尔**（YAML `true`/`false`）或行级 `true`/`false`
-  // 字面量；其余（缺失 / null / 字符串 / 数字 / 映射）一律视为**未配置（off）**——绝不把畸形值
-  // 放行为「开启」，也就不会因手写 project.yaml 的 `agent_teams: yes` 之类误开扇出注入。
+  // 布尔标量读取（fail-safe）。仅接受**真布尔**（YAML `true`/`false`）或行级 `true`/`false`
+  // 字面量；其余（缺失 / null / 字符串 / 数字 / 映射）一律视为**未配置（null）**，由各字段自己的
+  // 默认口径决定开/关：agent_teams 默认 off，modules 与 supervisor.timeline 默认 on。
+  // 因而 `agent_teams: yes` 不会误开扇出，畸形 timeline 也不会把主管误禁用。
   const boolScalar = (path: string[]): boolean | null => {
     if (parsedDoc && typeof parsedDoc === "object") {
       let cur: any = parsedDoc;
@@ -2599,7 +2614,7 @@ export function readProjectConfig(root: string): ProjectConfig {
       review: { reviewer: scal(["defaults", "review", "reviewer"]), prompt: scal(["defaults", "review", "prompt"]) },
       pk: { lanes: lanesRaw === null ? null : parseInt(lanesRaw, 10), sandbox: scal(["defaults", "pk", "sandbox"]) },
     },
-    supervisor: { automation: auto, agent_teams: boolScalar(["supervisor", "agent_teams"]), ...keepAliveConfig, ...keepAliveTtlConfig, ...careConfig },
+    supervisor: { automation: auto, agent_teams: boolScalar(["supervisor", "agent_teams"]), timeline: boolScalar(["supervisor", "timeline"]), ...keepAliveConfig, ...keepAliveTtlConfig, ...careConfig },
     // g-480：五个模块开关（真布尔或 null=未配置）；旧键 `memory.tools_enabled` 只作为 **memory 模块
     // 的读侧默认**保留一次，并在 `modules.memory` 落盘时被删除（见 writeProjectConfig）⇒ 同一时刻
     // 只有一个生效真源，且旧值不会被静默丢弃（判据 5）。
@@ -2875,6 +2890,10 @@ function validateConfigPatch(patch: any): void {
     if ("agent_teams" in s && s.agent_teams !== undefined && s.agent_teams !== null && typeof s.agent_teams !== "boolean") {
       throw new GraphError("supervisor.agent_teams 只允许 true/false 或 null（未配置）");
     }
+    // g-645：timeline 只接受真布尔或 null；字符串/数字/映射写入一律拒绝，读侧畸形旧值按未配置=true。
+    if ("timeline" in s && s.timeline !== undefined && s.timeline !== null && typeof s.timeline !== "boolean") {
+      throw new GraphError("supervisor.timeline 只允许 true/false 或 null（未配置=默认允许主管）");
+    }
     // g-506：关照三态必须落在合法闭集（真布尔 / "inherit"|"true"|"false" / null）；畸形即拒绝。
     if ("care" in s && isCareModeMalformed(s.care)) {
       throw new GraphError(`supervisor.care 只允许 ${CARE_MODES.join("/")} 或 null（未配置）`);
@@ -3085,6 +3104,11 @@ export function writeProjectConfig(root: string, patch: any, actor: string): voi
   if (patch.supervisor && "agent_teams" in patch.supervisor) {
     const v = patch.supervisor.agent_teams;
     setScalar(["supervisor", "agent_teams"], v === true ? "true" : v === false ? "false" : "");
+  }
+  // g-645：timeline 开关落盘——true/false 写布尔字面量；null 清空叶子（未配置=默认 true）。
+  if (patch.supervisor && "timeline" in patch.supervisor) {
+    const v = patch.supervisor.timeline;
+    setScalar(["supervisor", "timeline"], v === true ? "true" : v === false ? "false" : "");
   }
   // g-505：保活三态落盘——`true`/`false` 写布尔字面量；`inherit`/null 清空该叶子（= 跟随全局，
   // 也是默认态）。「清空」而非写字符串 "inherit"：未配置与显式 inherit 语义完全相同。

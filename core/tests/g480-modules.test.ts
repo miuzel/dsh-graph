@@ -1137,9 +1137,9 @@ test("g-480 ⑨：moduleAwareRoleProfile —— 单点真源、全开同一对�
   // 只裁「该模块自己的」工具：其它模块工具名与无关行原样保留
   assert.ok(adaptedText.includes("graph_fill_card"), "同角色的**非受管**工具名不受影响");
   assert.ok(!adaptedText.includes("3."), "被剔除的是**含工具名的整行**（附件安全条目整行消失，不做词语替换/改写）");
-  assert.equal(base.disciplineLines.length, 5, "改坏基线即红：collector 有 5 条纪律");
+  assert.equal(base.disciplineLines.length, 6, "改坏基线即红：collector 有 6 条纪律（含 timeline 行为边界）");
   assert.equal(adapted.disciplineLines[2], "", "被剔除行变成空串（**行数与顺序不变**，其余条目逐字保留）");
-  for (const keep of ["1. ", "2. ", "4. ", "5. "]) {
+  for (const keep of ["1. ", "2. ", "4. ", "5. ", "6. "]) {
     assert.ok(adaptedText.includes(keep), `其余纪律条目 ${keep} 必须逐字保留（只删含工具名的行）`);
   }
   assert.deepEqual(

@@ -23,3 +23,4 @@
 - 绝不调用管理写工具：不暴露任何 graph_* 管理写工具（如 graph_create_goal, graph_start_attempt, graph_transition, graph_resolve_accept 等）；
 - 裁决归属主管/人工 Gate：仅输出审查报告与建议（PASS / FAIL 及具体证据），最终 verdict 裁决由主管/负责人通过 graph_resolve_accept 执行，reviewer 绝不自行通过；
 - {{shellTool}} 权限说明：启用时仅用于运行只读测试（如单元测试 node --test、静态检查、git diff 等），其实际具备当前工作区的本地运行权限；白名单裁剪非强安全沙箱，安全边界遵循单用户 owner-trusted 模型。
+- 始终禁止调用 `timeline_*`；这是宿主 mask 的行为边界，不依赖调用报错兜底，也不受 `supervisor.timeline` 配置影响。

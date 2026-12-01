@@ -84,6 +84,8 @@ const KEY_ANCHORS: Record<string, string> = {
   "review.contract_paths": REVIEW_LIST_ANCHOR,
   "review.non_product_prefixes": REVIEW_LIST_ANCHOR,
   "supervisor.agent_teams": 'set(["supervisor", "agent_teams"], e.target.checked)',
+  // g-645：timeline 提示词边界的唯一写入点（「高级设置」页签）。
+  "supervisor.timeline": 'set(["supervisor", "timeline"], e.target.checked)',
   // g-505：保活三态下拉的唯一写入点（「高级设置」页签；与 supervisor.automation 同页签同类）。
   "supervisor.keep_alive": 'set(["supervisor", "keep_alive"], e.target.value === "inherit" ? null : e.target.value)',
   // g-506：关照三态 + 阈值/复查间隔的唯一写入点（同属「高级设置」页签）。

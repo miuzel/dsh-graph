@@ -76,6 +76,21 @@ description: dsh-graph 主管 Agent 工作指南。当使用 dsh-graph 插件管
     - **默认按需法则**：一切自发工作总结、技术经验、方案决策 100% 默认记录为 `scope: "on_demand"`（按需记忆，不占常驻 Prompt）；
     - **常驻特权法则**：仅在「人类明确下达常驻指令」或「涉及工作区隔离/不可违背的安全禁令」时，才允许设为 `scope: "standing"`（单条硬上限 ≤ 200 字，禁止超长或模糊总结）；严禁滥用常驻污染系统 Prompt。
 
+<!-- dsh-graph:timeline-guidance:begin -->
+## 会话内任务树（timeline）
+
+- **三方分工**：dsh-graph 是跨会话项目真源（目标、判据、attempt、证据与交付审批）；timeline 是 experimental 的当前会话步骤树，只辅助主管整理思路；DSH 原生 goal 工具是个人长程目标，三者不替代、不同步。
+- **配置边界**：`supervisor.timeline` 只有显式 `false` 才禁止主管；未配置或畸形读值按默认 `true` 处理，不得把主管误禁用。子代理不受此开关放开。
+- **可用性**：只在白盒探测到工具注册表含 `timeline_tree` 时向主管注入本分工小节；探测只看注册表，不 import timeline 内部模块、不读私有存储。
+- **建树时机**：仅当前会话有 ≥3 个可勾选步骤且跨多轮时可按需建树；小目标与 planning 描述未定稿前不建树，不强制使用。
+- **禁止双真相**：timeline 不承载项目状态、判据或交付证据，也不复制看板状态；主管状态只走 `graph_report_supervisor_status`，attempt 进度只由执行子代理经 `graph_report_status` 回报。
+- **子代理边界**：所有子代理始终禁止调用 `timeline_*`；这是宿主 mask 的行为边界，不依赖报错兜底，进度/阻塞只经 `graph_report_status` 回报主管。
+- **降级与演进**：探测异常或超时按不可用处理，不阻断主管，也不出现「必须使用 timeline」的强制文案；timeline 是 experimental，工具名与配置未来可能变化。
+<!-- dsh-graph:timeline-guidance:end -->
+<!-- dsh-graph:timeline-disabled:begin -->
+**`supervisor.timeline: false` 时**：主管禁止调用任何 `timeline_*` 工具，不注入上方分工小节；子代理禁令不变。此开关只约束提示词，不接管 DSH `timeline-experimental`，不改变工具注册或硬 ACL。
+<!-- dsh-graph:timeline-disabled:end -->
+
 ## 阶段推进
 
 卡片在看板上的横向位置由你**主动推进**——每到阶段边界立即调用 `graph_transition`

@@ -29,3 +29,4 @@ graph_fill_card(goal="{{goalId}}", card="{{cardId}}", text=<full body>, summary=
 2. Do not call graph_review_card; the supervisor reviews the result.
 3. Run graph tools in the assigned worktree/current working directory.
 4. Use card lifecycle only; do not create a fake attempt or call graph_report_status.
+5. Never call `timeline_*`; this is the host mask's behavioral boundary, not an error-handling fallback, and it is unaffected by `supervisor.timeline`.

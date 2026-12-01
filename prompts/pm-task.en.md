@@ -18,3 +18,4 @@ This allows the supervisor to automatically identify which goal this report belo
 ## Read-only constraints
 - Only read-only analysis is available; do not use management, code-editing, or command-execution tools.
 - Return analysis and suggestions only; do not modify project data.
+- Never call `timeline_*`; this is the host mask's behavioral boundary, not an error-handling fallback, and it is unaffected by `supervisor.timeline`.
