@@ -24,6 +24,13 @@
         h(CareCountdown, { sessionId, workspace }));
     }
 
+    // g-646：关照面板几何 token（唯一定义处，测试按名断言之）。
+    // PANEL_WIDTH 面板宽；PANEL_EDGE_MARGIN 与视口边缘的安全内缩；
+    // PANEL_MAX_HEIGHT 视口下方剩余空间的判定基准（放不下就翻到 chip 上方）。
+    const PANEL_WIDTH = 300;
+    const PANEL_EDGE_MARGIN = 8;
+    const PANEL_MAX_HEIGHT = 320;
+
     // g-506：主管会话「GRAPH主管」标签旁的关照倒计时与控制（服务端唯一真源）。
     //
     // 设计约束（逐条对应判据 5/6）：
@@ -44,6 +51,19 @@
       const [busy, setBusy] = React.useState(false);
       const [note, setNote] = React.useState(null);
       const [, setTick] = React.useState(0);
+      // g-646：chip 的 DOM 引用——portal 出去的面板要靠它现算视口坐标。
+      const chipRef = React.useRef?.(null) ?? { current: null };
+      // g-646：面板打开期间监听 resize/scroll，把坐标重新量一次（否则改窗口后停在旧位置）。
+      React.useEffect(() => {
+        if (!open) return () => {};
+        const remeasure = () => setTick((v) => v + 1);
+        window.addEventListener("resize", remeasure);
+        window.addEventListener("scroll", remeasure, true);
+        return () => {
+          window.removeEventListener("resize", remeasure);
+          window.removeEventListener("scroll", remeasure, true);
+        };
+      }, [open]);
 
       const load = React.useCallback(() => {
         if (!workspace) return () => {};
@@ -157,13 +177,46 @@
         color: "var(--dsw-alias-label-secondary, inherit)", cursor: "pointer",
         fontVariantNumeric: "tabular-nums",
       };
+      // g-646：关照面板必须**逃出**宿主会话头部子树。
+      //
+      // 真实复现（DSH 宿主 3080，窗口 2195×1044，devicePixelRatio 1.75，会话「Graph 主管接管并推进 g-072」）：
+      // chip 落在 `conversation.session.header.actions` slot ⇒ 祖先 `.wSkVaW_titleCluster`
+      // 是 **overflow: clip**（rect bottom = 43），面板从 y=41 起、高 337 ⇒ 仅 1.7px（0.5%）可见；
+      // 同时 `.wSkVaW_tabs`（z-index:1）与面板宿主（z-index:auto）并列竞争层叠。
+      //   ⇒ 根因**不是**单纯 z-index：先被父容器 clip 裁掉，再叠加 Tab 栏竞争。
+      // 只提高 z-index 无效（曾实测 z=60/70/100 均被裁剪）；抬高宿主祖先层级又会改动宿主布局。
+      //
+      // 修法（负责人已确认「允许覆盖 Tab 栏」）：面板经 dgOverlay portal 到 document.body，
+      // 用 position:fixed + 由 chip 矩形算出的坐标脱离所有 clip/stacking 祖先，
+      // 从而「面板自身完整可见、可操作，可暂时覆盖部分会话 Tab」；关闭即卸载，Tab 栏自然恢复。
+      // 层级取 1000：高于宿主 Tab 栏/composer（个位数），**低于**本插件既有浮层
+      // S.overlay(99998)/drawer(99999)/modal(100000) ⇒ 不制造全局弹层层级回归。
       const panelStyle = {
-        position: "absolute", top: "calc(100% + 6px)", right: 0, zIndex: 60, width: 300,
+        position: "fixed", zIndex: 1000, width: PANEL_WIDTH,
         padding: 10, borderRadius: 8, fontSize: 12, lineHeight: 1.5,
         border: "1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.3))",
         background: "var(--dsw-alias-bg-elevated, #262626)",
         color: "var(--dsw-alias-label-primary, inherit)",
         boxShadow: "0 6px 24px rgba(0,0,0,.35)",
+        // 最小支持尺寸的降级：视口再矮也不让面板溢出/消失，超出即面板自身滚动（判据 3）。
+        maxHeight: `calc(100vh - ${PANEL_EDGE_MARGIN * 2}px)`, overflowY: "auto", boxSizing: "border-box",
+      };
+      // 由 chip 的视口矩形推导面板位置：右缘与 chip 对齐、上缘在 chip 下方 6px；
+      // 视口边界夹取（窄窗口/贴边时不跑出屏幕），下方空间不足则翻到 chip 上方（降级位置）。
+      const panelPos = () => {
+        const R = PANEL_EDGE_MARGIN, W = PANEL_WIDTH;
+        const rect = chipRef.current?.getBoundingClientRect?.() ?? null;
+        if (!rect) return {};
+        const vw = (globalThis.innerWidth || globalThis.document?.documentElement?.clientWidth || 0);
+        const vh = (globalThis.innerHeight || globalThis.document?.documentElement?.clientHeight || 0);
+        const maxLeft = Math.max(R, vw - W - R);
+        const left = Math.min(Math.max(R, rect.right - W), maxLeft);
+        const below = (rect.bottom ?? 0) + 6;
+        const above = (rect.top ?? 0) - 6;
+        // 屏幕下半部空间不足 ⇒ 翻到 chip 上方；两者都放不下时贴顶并允许面板自身滚动。
+        const flip = vh > 0 && below + PANEL_MAX_HEIGHT > vh - R && above > PANEL_MAX_HEIGHT;
+        const top = flip ? Math.max(R, above - PANEL_MAX_HEIGHT) : Math.max(R, below);
+        return { left: Math.round(left), top: Math.round(top) };
       };
       const btn = (labelText, action, disabled) => h("button", {
         type: "button", className: "dg-btn dg-care-" + action,
@@ -212,6 +265,7 @@
       },
         h("button", {
           type: "button",
+          ref: chipRef,
           className: "dg-care-chip",
           "aria-haspopup": "dialog",
           "aria-expanded": open ? "true" : "false",
@@ -222,9 +276,12 @@
           style: chipStyle,
           onClick: () => setOpen((v) => !v),
         }, "⏱ " + label),
+        // g-646：面板 portal 到 body（dgOverlay），脱离宿主 header 的 overflow:clip /
+        // stacking context；坐标由 chipRef 的视口矩形现算 ⇒ 与 chip 同渲染帧、随窗口变化重渲染。
         open
-          ? h("div", {
-              role: "dialog", "aria-label": dgT("care.title"), className: "dg-care-panel", style: panelStyle,
+          ? dgOverlay({
+              role: "dialog", "aria-label": dgT("care.title"), className: "dg-care-panel",
+              style: { ...panelStyle, ...panelPos() },
             },
               h("div", { style: { fontWeight: 700, marginBottom: 4 } }, dgT("care.title")),
               status

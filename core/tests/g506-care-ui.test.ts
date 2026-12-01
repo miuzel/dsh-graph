@@ -75,9 +75,19 @@ function makeHarness(opts: {
       effectSlots[i] = { deps: key, cleanup: fn() };
     },
     useCallback(fn: any) { return fn; },
+    // g-646：关照面板的 chipRef 需要真实 ref 容器；测试里用普通对象即可。
+    useRef(init: any) {
+      const i = cursor++;
+      if (!(i in hookStates)) hookStates[i] = { current: init };
+      return hookStates[i];
+    },
   };
   const timers: any[] = [];
   sandbox.React = React;
+  // g-646：面板改为经 dgOverlay portal 到 body。测试沙箱没有真实 DOM，
+  // 故这里让其退化成 h("div", …) 就地节点——保留本文件既有「按 className 找面板」的断言语义，
+  // 门户契约本身由 g646-care-panel-overlay.test.ts 专门覆盖。
+  sandbox.dgOverlay = (props: any, ...children: any[]) => h("div", props, ...children);
   sandbox.h = h;
   sandbox.S = new Proxy({}, { get: () => ({}) });
   sandbox.useLocaleRevision = () => 0;
