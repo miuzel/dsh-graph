@@ -1,11 +1,12 @@
 # 测试分层（按文件集合 × 两条正交轴）与 g-326 三档（按改动性质）
 
-> 本文件是 **g-629** 的交付说明。**三条维度正交并存**，互不替代：
+> 本文件是 **g-629** 的交付说明，**g-644** 增补 §4.2（一次性 mutation 套件）。**三条维度正交并存**，互不替代：
 >
 > | 维度 | 问的问题 | 真源 | 产物 |
 > | --- | --- | --- | --- |
 > | **日常回归梯度**（本文件 §2） | 日常该跑哪一档 | `core/tests/tier-manifest.json` 的 `tiers` | `node scripts/test-tier.mjs <层>` |
 > | **focused 专题集合**（本文件 §3） | 某次重大修复/事故后，**按需**重跑哪些验证 | 同文件的 `focused.topics` | `node scripts/test-tier.mjs focused/<专题>` |
+> | **一次性 mutation 套件**（本文件 §4.2，g-644） | 新测试/断言变更时，它**有没有判别力**（改坏必红） | 同文件的 `mutation.suites` | `node scripts/test-mutation.mjs <套件>` |
 > | **g-326 三档** | 这一次改动**该配多重的测试力度** | `prompts/executor-discipline.zh.md` 第 3 条 | 执行者遵守的纪律，无命令 |
 >
 > 举例：一次「纯文案」改动（g-326 一档）日常只跑 `shakedown`；一次「核心层重写」（三档）
@@ -21,6 +22,9 @@
 ```bash
 node scripts/run-tests.mjs          # ← 发布门禁：磁盘全集，权威，自证
 ```
+
+**g-644 明确不变**：变异测试（`core/tests/mutations/*.mut.ts`）从来没有、今后也不进这条门禁；
+门禁覆盖的确定性回归与安全/鉴权负向用例**一个都没少**（只是把「改坏必红」的自我验证搬到 §4.2）。
 
 ## 2. 日常回归梯度（`tiers`）
 
@@ -147,13 +151,81 @@ node scripts/test-tier.mjs full --labels perf     # 层 ∩ 标签（交，不�
 node scripts/test-tier.mjs --list                 # 只打印规模，不运行
 ```
 
-### 4.1 性能 / 变体是**正交维度**，不是层
+### 4.1 `perf` 是**正交维度**，不是层
 
-`perf`（真实等待/计时敏感）与 `variant`（含变异/反向对照）是**标签**，与选择项取**交**：
+`perf`（真实等待/计时敏感）是**标签**，与选择项取**交**：
 
 - `node scripts/test-tier.mjs everything --labels perf`
-- `node scripts/test-tier.mjs everything --labels variant`
-- 标签**不会**把文件挤出它所在的层；含 `variant` 标签的文件若属三大家族，**仍须在日常层**。
+- 标签**不会**把文件挤出它所在的层。
+
+> **g-644 变更**：`variant`（变异/反向对照）标签**已取消**。变异测试改由 §4.2 的独立一次性入口承载，
+> 不再挂在任何层上 —— 用层标签承载变异的旧做法会让变异随 `full`/`everything` 一起跑，与负责人裁定冲突。
+
+### 4.2 一次性 `mutation` 套件（按需，**不属于任何层**）
+
+负责人裁定（g-644）：变异测试**只**用于「新测试首次生成 / 修改断言」时验证测试有效性；验证通过后
+**不**每次回归重跑，**不**进 `shakedown`/`integration`/`full`/`everything`，**不**进发布门禁。
+
+真源：`core/tests/tier-manifest.json` 的 **`mutation`** 块（`suites.<id>.files`）。入口：**`scripts/test-mutation.mjs`**。
+
+```bash
+node scripts/test-mutation.mjs --list                      # 列出全部变异套件，不运行
+node scripts/test-mutation.mjs --all                       # 跑全部套件
+node scripts/test-mutation.mjs g615-live-panel             # 跑单个套件（可多个，取并集）
+node scripts/test-mutation.mjs g627-host-compat --list     # 打印该套件文件清单，不运行
+node scripts/test-mutation.mjs g428-mutation-check --evidence docs/mutation-evidence.md   # 追加 PASS/FAIL 留痕
+```
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 全部通过，**且** `tests > 0`、`fail/skipped/todo/cancelled` 全 0、事件通道 ≡ 逐事件累加 ≡ 人类可读汇总、逐文件完成事件覆盖完整、临时根已清理 |
+| `1` | 有失败或上述自证不达标（含临时根未清理） |
+| `2` | **fail-closed**：用法错误 / 未知套件 / 空集合 / 清单缺 `mutation` 块 / 缺构建产物 / `NODE_OPTIONS` 带选集或分片开关 / 留痕写不进去 |
+
+**为什么变异文件不叫 `*.test.ts`**：发布门禁的 `TEST_GLOB = "core/tests/*.test.ts"` **逐字不可改**，
+分层也把磁盘 `core/tests/*.test.ts` 全集与 `full ∪ microTests` 双向对齐。变异测试改用
+`core/tests/mutations/*.mut.ts` 命名，就**物理上**退出磁盘全集 —— 不需要任何层级特判，
+也不可能「漏登记成未分类」或「被顺手跑进 everything」。
+
+| 套件 id | 文件 | 为什么属于「测试有效性变异」 |
+| --- | --- | --- |
+| `g615-live-panel` | `core/tests/mutations/g615-live-panel.mut.ts` | 原 `g615-live-panel-mutation.test.ts`：内存里改坏 `dist/lib/client.js` 后同一套断言必红（M1–M12） |
+| `g428-mutation-check` | `core/tests/mutations/g428-mutation-check.mut.ts` | 原 g428「判据 4」已构建分支：`win-smoke --mutation-check` 定向突变后对应检查必红 |
+| `g627-host-compat` | `core/tests/mutations/g627-host-compat.mut.ts` | 原 g627「负向对照」一支：只改 peer/engines、旧分支回潮必红，合法变更不得误红 |
+
+#### 4.2.1 盘点与分类（g-644 判据 1，逐项标注）
+
+全仓「变异 / 反向对照」测试逐项分类结果。**只有「测试有效性变异」进 §4.2 套件**；
+安全、鉴权、隔离、门禁防伪绿的负向用例**一律留在日常层**（搬走即判红，见 §6.1 ①）。
+
+| 文件 / 用例 | 现有位置 | 分类 | 处置 |
+| --- | --- | --- | --- |
+| `g615-live-panel-mutation.test.ts`（M1–M12，内存里改坏 bundle 断言必红） | 原 `integration` + `variant` | **测试有效性变异** | → `mutations/g615-live-panel.mut.ts`（套件 `g615-live-panel`） |
+| `g428-win-os-ledger.test.ts`「判据 4：`--mutation-check` 负向对照必红（已构建包）」 | 原 `full` | **测试有效性变异**（证明定向突变后对应检查有判别力） | → `mutations/g428-mutation-check.mut.ts`（套件 `g428-mutation-check`） |
+| `g428-win-os-ledger.test.ts`「判据 4：未构建 ⇒ fail-closed」 | `full` | **门禁诚信语义**（防伪绿，不是变异对照） | **留日常层**，拆出为独立用例，断言不削弱 |
+| `g627-host-compat-narrowing.test.ts`「负向对照：只改 peer/engines、旧分支回潮必红」 | 原 `shakedown` + `variant` | **测试有效性变异** | → `mutations/g627-host-compat.mut.ts`（套件 `g627-host-compat`） |
+| `g627-host-compat-narrowing.test.ts`「判据：真源唯一…」+「hermetic」 | `shakedown` | **正向判据 / 隔离** | **留日常层**；判据实现抽到 `fixtures/g627-host-compat-rules.ts`，与套件共用同一份（不复制） |
+| `g350 / g407 / g413 / g415 / g416–g424 / g629`（嵌套 runner 负向裁决、自证闸门） | `shakedown` | **门禁防伪绿负向用例** | **留日常层**（`families.gateIntegrity`） |
+| `g507-auth-negative-controls` / `g507-http-auth-surface` / `g623-service-security` 等 | `shakedown` | **安全/鉴权负向用例** | **留日常层**（`families.security`） |
+| `g406 / g414 / g448 / g449 / worktree-isolation-g283` 等 | `shakedown` | **隔离负向用例** | **留日常层**（`families.isolation`） |
+| `g348-atomic-build` / `g630-events-index` 等（内含变异手法，但主要断言是正向行为） | `integration` | **正向回归（含变异手法）** | **留日常层**（不属「一次性有效性验证」） |
+
+判据：一个测试属「测试有效性变异」，当且仅当它**唯一目的**是「把产品代码改坏，证明另一套断言会红」；
+只要它还承担日常行为/安全/隔离/门禁的**正向或负向**覆盖，就必须留在日常层。
+
+**留在日常层、不得搬走的**（判据 1 的分类红线，守卫机器化）：
+
+- 安全/鉴权/隔离/门禁防伪绿（`families` 三大家族）的负向用例 —— 它们是日常判别力，不是一次性验证；
+- `g627-host-compat-narrowing.test.ts` 的**正向判据 + hermetic**；
+- `g428-win-os-ledger.test.ts` 的「未构建 ⇒ fail-closed」—— 那是门禁诚信语义，不是变异对照。
+
+**临时物纪律**（判据 4）：变异入口只在 `<repo>/tmp/mutation-*`（已 `.gitignore`）建临时根，
+运行结束（含失败/异常）`rm -rf` 并复核消失；`--keep` 供人工排查且不影响判定。打包层只读 `dist/`，
+`core/tests/mutations/` 永不进发布包。
+
+**新测试作者怎么用**：新写/改了断言的测试**首次**要证明它「改坏必红」→ 把该验证写成
+`core/tests/mutations/<name>.mut.ts` 并登记进 `mutation.suites` → 跑一次入口 →
+把命令与 PASS/FAIL 写进留痕（`--evidence`）→ 之后普通回归**不再**重复跑它。
 
 ## 5. 分层入口只做「集合展开」
 
@@ -208,6 +280,18 @@ node scripts/test-tier.mjs --list                 # 只打印规模，不运行
 
 **新增测试文件时**：把它登记进 `core/tests/tier-manifest.json` 的某一层 `files`（并考虑 `labels`、
 是否属于某个 `focused` 专题），否则下一次跑该守卫就会 fail-closed 判红并点名。
+**变异测试例外**：登记进 `mutation.suites`（不是任何层），文件放 `core/tests/mutations/*.mut.ts`。
+
+### 6.1 g-644 变异套件守卫（`core/tests/g644-mutation-suite.test.ts`，8 个用例）
+
+| 判据 | 守卫断言 |
+| --- | --- |
+| ① 盘点/分类 | `mutation.suites` 恰好覆盖三类历史变异点（g615/g428/g627）、每项有 `class=validation-mutation` + 目的说明；**三大家族文件不得进套件**（红因点名中文家族名） |
+| ② 入口契约 | 套件文件必须以 `.mut.ts` 结尾；`run-tests.mjs` 的 `TEST_GLOB` 字面量逐字不变；入口不得 spawn `run-tests.mjs` |
+| ③ 物理隔离 | `core/tests` 根目录出现 `*-mutation.test.ts` ⇒ 判红；套件成员出现在任何 `tiers`/`microTests`/`focused`/`labels` ⇒ 判红；`labels.variant` 复活 ⇒ 判红 |
+| ④ 临时物 | 入口只在 `<repo>/tmp/mutation-*` 建根、`rm -rf` 并复核消失、不 import `node:os`；打包层不含 `core/tests/mutations` |
+| ⑤ 覆盖不丢失 | 日常层仍含 g428/g615-lifecycle/g627-narrowing/g507/g415 等正常回归；变异文件一个都不在分层里 |
+| ⑥ 负向对照 | **真进程**：合法清单 `--list` exit 0 → 把 `g615-live-panel.mut.ts` 混回 `tiers.full` ⇒ 入口 exit≠0 并点名「变异混回了日常层」；改名回 `*.test.ts` / 复活 `variant` / 清空套件 / 删套件 / 未知套件 / 缺 `mutation` 块 逐条判红（专属红因，不是子串巧合） |
 
 ## 7. 实测数据
 

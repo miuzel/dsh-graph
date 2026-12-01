@@ -337,19 +337,31 @@ test("g-428 判据 2/5：--static-only . 端到端全绿并打印覆盖清单（
   assert.match(r.out, /总判定：PASS/);
 });
 
-test("g-428 判据 4：--mutation-check 负向对照必红（已构建包）／未构建时 fail-closed", () => {
+/**
+ * g-644：`--mutation-check` 是「测试有效性变异」（定向突变 ⇒ 对应检查必红），按负责人裁定
+ * **只**在新测试首次生成/断言变更时一次性运行，**不进**日常层与发布门禁。判据 4 因此拆两条：
+ *
+ *   - 判据 4（本条）**留在日常层**：未构建时必须 fail-closed —— 这是门禁诚信（防伪绿）语义，
+ *     不是变异对照本身，故不随变异搬迁；
+ *   - 判据 4'（`core/tests/mutations/g428-mutation-check.mut.ts`）：已构建时的「突变必红」实拍，
+ *     属一次性变异验证，按需跑 `node scripts/test-mutation.mjs g428-mutation-check`。
+ *
+ * 日常层**不**再触发 `--mutation-check`：既省下真实突变开销，也避免「未构建环境下把
+ * `dist/core/ops.js` 的缺失与变异对照混为一谈」。
+ */
+test("g-428 判据 4：--mutation-check 在日常层**只**核未构建 fail-closed（突变必红已移到 mutation 套件）", () => {
   const hasDist = existsSync(join(repoRoot, "dist", "core", "ops.js"));
-  const r = runScript(["--mutation-check"], 600_000);
-  if (!hasDist) {
-    assert.notEqual(r.status, 0, "未构建 dist 时必须 fail-closed（不得静默 PASS）");
-    assert.match(r.out, /未找到 core\/ops\.js/);
+  const script = readFileSync(SCRIPT, "utf8");
+  // 形状守卫：未构建前置必须**仍然存在**于执行件里（不得为了解耦把 fail-closed 一并删掉）。
+  assert.match(script, /未找到 core\/ops\.js/, "执行件必须保留「未找到 core/ops.js」的 fail-closed 文案");
+  if (hasDist) {
+    // 已构建环境下本层不做端到端实拍（那是 mutation 套件的事），但仍断言失败文案与基线行的**源码**存在，
+    // 保证「判据 4' 被搬到 mutation 套件」不是在执行件里删代码实现的。
+    assert.match(script, /基线对照/, "执行件必须保留基线对照行（判据 4' 在 mutation 套件里实拍）");
+    assert.match(script, /文案泄漏=EPERM|EPERM/, "执行件必须保留「不泄漏错误码」的判别力证据");
     return;
   }
-  assert.equal(r.status, 0, `--mutation-check 必须 exit 0（两种突变都要被捕获）\n${r.out.slice(-3000)}`);
-  assert.match(r.out, /基线对照（未突变，同一夹具）[^\n]*必|基线对照/);
-  assert.match(r.out, /还原 g-427 旧顺序[^\n]*必红已实拍/);
-  assert.match(r.out, /文案泄漏=EPERM/, "旧顺序突变必须同时证明「不泄漏错误码」这条断言有鉴别力");
-  assert.match(r.out, /搬迁退化为复制[^\n]*必红已实拍/);
-  assert.match(r.out, /双份检出=true/);
-  assert.doesNotMatch(r.out, /FAIL ❌/);
+  const r = runScript(["--mutation-check"], 600_000);
+  assert.notEqual(r.status, 0, "未构建 dist 时必须 fail-closed（不得静默 PASS）");
+  assert.match(r.out, /未找到 core\/ops\.js/);
 });
