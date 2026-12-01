@@ -336,7 +336,7 @@ test("g-237 判据 3：绑定失败时中断已启动 child 并给出可追溯�
   assert.equal(h.interruptCalls.length, 1, "必须请求中断已启动的 child，避免无主运行 child");
   // g-627：authority 必须是 ancestor（插件只用祖先身份，绝不退回 user 语义）
   assert.equal(h.interruptCalls[0].mode, "ancestor");
-  assert.ok(res.child_error?.includes("已请求中断该 child"), "错误中必须说明收敛动作");
+  assert.ok(res.child_error?.includes("已发出取消信号"), "错误中必须说明收敛动作（g-650：只声称信号已发出，不声称已停）");
 });
 
 test("g-237 判据 2：ensureExecutionInProgress 幂等——已在 in_progress 不抛“状态未变化”，真实拒绝仍抛出", () => {

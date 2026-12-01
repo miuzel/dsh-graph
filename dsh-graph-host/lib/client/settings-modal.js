@@ -626,6 +626,38 @@
       // viewport 矩形（fixed 定位 + 边界翻转依据），`hintLastEnterRef` 记录最近一次 mouseenter
       // 时刻（抑制触屏上 emulated mouseenter→click 的「开了又立刻被切关」）。
       const [openHint, setOpenHint] = React.useState(null);
+      // ===== g-650 att-003：显式能力自检（`interrupt`/`resume` 的实测记录唯一写入面）=====
+      // 位置要求（g-479 夹具按 0..12 槽位覆写 useState 初值，12 = openHint）：新增 hook 必须
+      // **排在 openHint 之后**（追加在既有槽位之后），否则槽位整体后移、夹具会把 form 注入成
+      // openHint 的初值 ⇒ `(?)` 浮层渲染证据全灭（实测踩过）。
+      // 自检有真实副作用（向 child 发探针消息并尝试中断），故：① 按钮文案 + 一行说明先说清后果；
+      // ② 结果只刷新状态，绝不改动未保存的 form/baseline（不产生假脏、不吞掉用户草稿）。
+      const [selfCheckBusy, setSelfCheckBusy] = React.useState(false);
+      const [selfCheckNote, setSelfCheckNote] = React.useState(null);
+      const runSelfCheck = () => {
+        if (selfCheckBusy) return;
+        setSelfCheckBusy(true); setSelfCheckNote(null);
+        fetch(graphUrl("/api/dsh-graph/care/self-check"), {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          // `confirm:true` 是服务端的显式性护栏（缺失即 400）：本按钮就是那次显式确认。
+          body: JSON.stringify({ workspace: currentWorkspace(), confirm: true }),
+        })
+          .then(async (r) => {
+            const data = await r.json().catch(() => null);
+            if (!r.ok) {
+              setSelfCheckNote({ kind: "err", text: dgT("settings.careSelfCheckFailed") });
+              return;
+            }
+            // 只把状态投影换新；`form` / `baselineRef` 保持不动。
+            setForm((prev) => (prev ? { ...prev, supervisor: { ...(prev.supervisor ?? {}), care_status: data?.status ?? prev.supervisor?.care_status } } : prev));
+            const okNow = data?.ok === true;
+            setSelfCheckNote({ kind: okNow ? "ok" : "err", text: dgT(okNow ? "settings.careSelfCheckOk" : "settings.careSelfCheckNotOk") });
+          })
+          .catch(() => setSelfCheckNote({ kind: "err", text: dgT("settings.careSelfCheckFailed") }))
+          .finally(() => { setSelfCheckBusy(false); });
+      };
       const hintGeomRef = React.useRef(null);
       const hintLastEnterRef = React.useRef(0);
       /** g-490（判据 3 收口，负责人 2026-10-12 裁决「现在就补」）：浮层宽度**上界** = CSS 最大宽。
@@ -1565,6 +1597,54 @@
                   ? h("div", { className: "dg-care-unverified", style: { ...S.meta, marginTop: 2, fontSize: 11 } },
                       dgT("settings.careUnverified") + ": " + unverifiedCaps.join(listSep))
                   : null,
+                // g-650 判据 8：能力**自检明细**的产品归宿就是这里（设置页诊断面）与帮助文档，
+                // 不再挤进关照弹窗。逐项给出实测结论 + 具体成因，措辞不得暗示未验证项可用。
+                (() => {
+                  const details = status?.capable?.details ?? {};
+                  const caps = ["progress_read", "interrupt", "resume"];
+                  const statusKey = { available: "care.detail.status.available", unverified: "care.detail.status.unverified", missing: "care.detail.status.missing" };
+                  const rows = caps
+                    .map((cap) => ({ cap, d: details[cap] }))
+                    // 可用项排最后：用户先看到需要关注的缺口，但**可用项也要显示**（否则「没列出来」会被误读成未知）。
+                    .sort((a, b) => Number(a.d?.status === "available") - Number(b.d?.status === "available"));
+                  return h("div", { className: "dg-care-cap-details", style: { ...S.meta, marginTop: 6, fontSize: 11 } },
+                    h("div", { style: { fontWeight: 700, fontSize: 11 } }, dgT("care.detail.title")),
+                    h("div", { style: { opacity: 0.8, marginTop: 2 } }, dgT("care.detail.hint")),
+                    ...rows.map(({ cap, d }) => h("div", {
+                      className: "dg-care-cap-detail dg-care-cap-detail-" + cap,
+                      "data-status": d?.status ?? "missing",
+                      style: { marginTop: 2, opacity: d?.status === "available" ? 0.75 : 1 },
+                    },
+                      dgT("care.detail." + cap) + " · " + dgT(statusKey[d?.status] ?? statusKey.missing)
+                        + (d?.reason ? " · " + dgT("care.detail.reason." + d.reason) : ""))));
+                })(),
+                // g-650 att-003：**显式能力自检**按钮 —— `interrupt`/`resume` 的 available 由此可达。
+                // 这是唯一写入「实测成功记录」的入口，且**只能由人点击触发**（绝不挂在巡检/定时上）。
+                // 副作用必须点击前就说清楚：会向真实子代理发一条探针消息，并**尝试中断它**。
+                // 自检结果不影响未保存的配置草稿 ⇒ 只刷新状态，不动 form/baseline。
+                h("div", { className: "dg-care-self-check", style: { marginTop: 8 } },
+                  h("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" } },
+                    h("button", {
+                      type: "button",
+                      className: "dg-btn dg-care-self-check-btn",
+                      style: { ...S.btn, padding: "4px 10px", fontSize: 11 },
+                      disabled: selfCheckBusy || !status?.supervisor_live,
+                      onClick: runSelfCheck,
+                    }, selfCheckBusy ? dgT("settings.careSelfCheckRunning") : dgT("settings.careSelfCheckBtn")),
+                    (status?.tasks ?? []).length === 0
+                      ? h("span", { style: { ...S.meta, fontSize: 11 } }, dgT("settings.careSelfCheckNoTarget"))
+                      : null),
+                  h("div", { style: { ...S.meta, marginTop: 2, fontSize: 11 } }, dgT("settings.careSelfCheckHint")),
+                  selfCheckNote
+                    ? h("div", {
+                        className: "dg-care-self-check-note",
+                        "data-kind": selfCheckNote.kind,
+                        style: {
+                          ...S.meta, marginTop: 2, fontSize: 11,
+                          color: selfCheckNote.kind === "err" ? "var(--dsw-alias-state-error-primary, #f08080)" : undefined,
+                        },
+                      }, selfCheckNote.text)
+                    : null),
                 malformedKey
                   ? h("div", { style: { ...S.meta, color: "var(--dsw-alias-state-error-primary, #f08080)", marginTop: 2, fontSize: 11 } }, dgT(malformedKey))
                   : null);

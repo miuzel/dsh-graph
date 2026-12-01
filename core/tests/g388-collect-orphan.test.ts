@@ -192,7 +192,9 @@ test("g-388 ④工具入口：spawn 成功但 bind 失败 ⇒ 请求中断并保
   assert.equal(r.child_id, "child-1", "bind 失败必须保留可追溯 child_id");
   assert.match(String(r.child_error), /绑定失败/);
   assert.match(String(r.child_error), /child-1/);
-  assert.match(String(r.child_error), /已请求中断/, "必须请求中断刚启动的 child");
+  // g-650：措辞收紧为「已发出取消信号」——宿主 interrupt 是 fire-and-return，
+  // 对不在 resident 的目标还是静默 no-op，故不得再声称「已请求中断/已停止」。
+  assert.match(String(r.child_error), /已发出取消信号/, "必须请求中断刚启动的 child");
   assert.equal(r.child_interrupted, true);
   assert.equal(m.interruptCalls.length, 1, "interrupt 恰被调用一次");
   assert.equal(m.interruptCalls[0][2], "ancestor", "必须用祖先身份（绝不退回 user 语义）");
@@ -217,7 +219,7 @@ test("g-388 ⑤中断能力缺失：如实上报「无法中断」，不得虚�
   const r = await host.registered.get("graph_start_attempt").execute({ goal, card }, exFor(ws));
   assert.equal(r.child_id, "child-1", "中断不可用也必须保留 child_id");
   assert.match(String(r.child_error), /无法中断/);
-  assert.doesNotMatch(String(r.child_error), /已请求中断/, "不得虚称已停止");
+  assert.doesNotMatch(String(r.child_error), /已发出取消信号/, "不得虚称已停止");
   assert.equal(r.child_interrupted, undefined, "未成功请求中断 ⇒ 不得标记已中断");
 });
 
@@ -253,7 +255,7 @@ test("g-388 ④REST 入口：spawn 成功但 bind 失败 ⇒ 同一套收敛（�
   assert.equal(r._code, 200);
   assert.equal(r._body.child_id, "child-1", "REST 也必须保留 child_id，而不是丢掉");
   assert.match(String(r._body.child_error), /绑定失败/);
-  assert.match(String(r._body.child_error), /已请求中断/);
+  assert.match(String(r._body.child_error), /已发出取消信号/);
   assert.equal(m.interruptCalls.length, 1);
   assert.equal(m.interruptCalls[0][0], "child-1");
   assert.equal(m.interruptCalls[0][2], "ancestor");

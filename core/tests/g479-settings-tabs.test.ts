@@ -435,6 +435,9 @@ function renderSettingsModal(modalSrc: string, form: any, zh: Dict, opts: { tab?
   // useState 槽位序（与源码一致）：0 loading, 1 form, 2 saving, 3 note, 4 error, 5 activeTab,
   // 6 configFile, 7 refreshIntervalInput, 8 intervalWarn, 9 catalog, 10 suggestedRegions,
   // 11 trimSupported, 12 openHint（g-490 新增；打开态由 opts.openHint 注入）
+  // ⚠️ 12 之后的槽位由**本夹具不覆写**的用例自身初值决定（如 g-650 att-003 的 selfCheckBusy
+  //    / selfCheckNote）。新增 hook 必须**排在 12 之后**（追加），否则槽位整体后移：夹具把 `form`
+  //    注入成 openHint 的初值 ⇒ `(?)` 浮层渲染证据全灭（实测踩过，判据 1/5 同时变红）。
   // ⚠️ 稀疏赋值（overrides[12] = …）会在 7..11 留"洞"——useState stub 以 hasOwnProperty 判定
   //    "是否被覆盖"，洞视为未覆盖（回落到组件自身的初始值），不得把 undefined 当覆盖值注入。
   const overrides: any[] = [false, form, false, null, null];

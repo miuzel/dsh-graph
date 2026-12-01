@@ -289,7 +289,8 @@
         "g647-host-profile-matrix.test.ts",
         "g649-minor-batch-verification.test.ts",
         "prompt-newline-escape-g331.test.ts",
-        "root.test.ts"
+        "root.test.ts",
+        "g650-care-capabilities.test.ts"
       ]
     },
     "full": {
@@ -436,7 +437,8 @@
           "g612-real-host-budget.test.ts",
           "g616-care-coalesce-scheduler.test.ts",
           "g616-care-coalesce.test.ts",
-          "g628-resumed-care-effects.test.ts"
+          "g628-resumed-care-effects.test.ts",
+          "g650-care-capabilities.test.ts"
         ]
       },
       "local-service": {
@@ -455,7 +457,8 @@
           "g474-child-reuse.test.ts",
           "g505-keepalive.test.ts",
           "g506-care.test.ts",
-          "g506-care-bootstrap.test.ts"
+          "g506-care-bootstrap.test.ts",
+          "g650-care-capabilities.test.ts"
         ],
         "extraSuites": {
           "description": "矩阵 `--suite` 可追加的真实宿主文件及其**不进默认集合**的理由（归类口径，与 docs/test-tiers.md §3.1 一致）。",
@@ -517,7 +520,8 @@
         "g623-service-security.test.ts",
         "g623-service.test.ts",
         "g632-write-mode-and-custom-root.test.ts",
-        "g637-stdio-mcp-autostart.test.ts"
+        "g637-stdio-mcp-autostart.test.ts",
+        "g650-care-capabilities.test.ts"
       ]
     },
     "isolation": {

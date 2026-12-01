@@ -25,6 +25,7 @@ import vm from "node:vm";
 const ROOT = join(import.meta.dirname, "../..");
 const BAR = join(ROOT, "dsh-graph-host", "lib", "client", "supervisor-bar.js");
 const I18N = join(ROOT, "dsh-graph-host", "lib", "client", "i18n.js");
+const HELPERS = join(ROOT, "dsh-graph-host", "lib", "client", "helpers.js");
 
 const SRC = readFileSync(BAR, "utf8");
 
@@ -119,7 +120,13 @@ function makeHarness(opts: HarnessOpts) {
   const full = opts.sourceOverride ?? SRC;
   const cut = full.indexOf("    function CardSummary(props) {");
   const source = cut >= 0 ? full.slice(0, cut) : full;
-  vm.runInNewContext(`${source}\n;this.CareCountdown = CareCountdown;`, sandbox);
+  // g-650：弹窗唯一一句能力提示的判据来自 helpers.js（真实 bundle 里 helpers 先于 supervisor-bar），
+  // 按同一顺序注入真实函数源码，不在测试里复制判断。
+  const helpersSrc = readFileSync(HELPERS, "utf8");
+  const hintCut = helpersSrc.indexOf("    function carePanelCapabilityHint(caps) {");
+  assert.ok(hintCut >= 0, "helpers.js 必须提供 carePanelCapabilityHint（g-650）");
+  const hintSrc = helpersSrc.slice(hintCut, helpersSrc.indexOf("\n    }\n", hintCut) + 7);
+  vm.runInNewContext(`${hintSrc}\n${source}\n;this.CareCountdown = CareCountdown;`, sandbox);
 
   // 找到 chip 按钮后把 chipRef 指向一个模拟 DOM 元素（真实宿主由 React ref 填）。
   const render = () => {

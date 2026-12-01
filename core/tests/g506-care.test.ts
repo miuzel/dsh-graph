@@ -2051,7 +2051,21 @@ test("g506 B7 能力如实投影：进展读取不等于可干预；interrupt/re
     assert.ok(st.capable.missing.includes("interrupt"));
     assert.ok(st.capable.missing.includes("resume"));
     assert.deepEqual(st.capable.unverified.sort(), ["interrupt", "resume"]);
-    assert.equal(st.capable.available.progress_read, true, "真实 child session 可读进展");
+    // g-650：本判据**收紧**了 —— 本夹具未装载 `sessionQuery`，故「拿不到工具证据」必须如实为 false。
+    // 旧断言之所以曾是 true，是因为它只检查 `session.deriveMessages/toolHistory` 是否**存在**
+    //（本夹具的 child 会话对象上有这两个方法），那证明不了「能读到 tool/call + tool/result」。
+    // 这不是削弱断言，而是把「接口存在」换成「证据可读」；真实可读路径由
+    // `g650-care-capabilities.test.ts` 在 alpha.3 真宿主上端到端证明。
+    assert.equal(st.capable.available.progress_read, false, "缺 sessionQuery ⇒ 无工具证据可读，必须如实标缺口");
+    assert.ok(st.capable.missing.includes("progress_read"));
+    assert.equal(st.capable.details?.progress_read?.reason, "session_query_unavailable",
+      "缺口必须给出可机读的**具体**成因，而不是一句笼统的「不可用」");
+    // 干预明细同样机读：seam 在、但没有证据通道 ⇒ unverified（绝不 available）。
+    assert.equal(st.capable.details?.interrupt?.status, "unverified");
+    assert.ok((st.capable.details?.interrupt?.reasons ?? []).includes("evidence_channel_missing"));
+    // 判据 11：安全边界随投影下发，且明确 interrupt/resume 绝不自动执行。
+    assert.deepEqual([...(st.safety?.never_automatic ?? [])].sort(), ["abandon_and_restart", "interrupt", "resume"]);
+    assert.equal(st.safety?.auto_intervention_default, false);
     const wake = events.find((e) => e.event === "care.inspection");
     assert.ok(wake);
   } finally {
