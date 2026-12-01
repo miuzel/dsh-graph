@@ -141,13 +141,39 @@ function isSafeAttachmentName(name: string): boolean {
  * 再整段交给安全校验：任何非法字节都让整段判 unsafe（丢弃），绝不选择性地只保留合法子串。
  */
 const AT_ATT_RAW_START = "@att/";
-const TOKEN_STOP = /[\s"'`<>()\[\]{}|，。！？；：、（）【】《》〈〉「」『』“”‘’…]/;
 
-function readRawAttToken(src: string, from: number): string {
+/**
+ * 扫描 `@att/` token 的原始片段，并判定它是否**被截断**（g-643 修复）。
+ *
+ * 上一版直接以 `TOKEN_STOP`（含空白与 `|`）截断取片段。问题：`@att/proof/g/a|b.png`
+ * 会被截成 `proof/g/a` 且判为**合法**（无 problem code）——虽然截断结果仍受
+ * {@link isSafeAttachmentName} 约束、也需真实文件存在才 `exists:true`，不构成越界或伪造，
+ * 但它属于「静默修复成合法名」，与本文件注释「绝不选择性只保留合法子串」的承诺相悖。
+ *
+ * 现在区分两种终止：
+ *   - **正常收尾**：分隔符之后不是「附件名可能延续」的字符（如 `@att/a.png` 后跟表格分隔
+ *     ` |`、中文标点、结尾换行、右括号等）⇒ 视为完整 token，照常做安全校验；
+ *   - **被截断**：分隔符属于 `|` 或空白，且紧随其后的仍是 `[A-Za-z0-9._\-/]`（说明作者其实
+ *     写了一个更长的名字，只是被我们停了） ⇒ 整段判 unsafe，不返回截断后的短名。
+ *
+ * 这样既能堵住 `a|b.png` / `a b.png` 的静默合法化，又不会误伤 `@att/a.png | 说明` 这类
+ * 正常表格写法。
+ */
+const TRUNCATING_STOP = /[\s|]/;
+const NAME_CONTINUATION = /[A-Za-z0-9._\-/]/;
+
+function readRawAttToken(src: string, from: number): { token: string; truncated: boolean } {
   let i = from;
   while (i < src.length && !TOKEN_STOP.test(src[i])) i++;
-  return src.slice(from, i);
+  const token = src.slice(from, i);
+  // 未遇到分隔符即到字符串末尾 ⇒ 完整 token。
+  if (i >= src.length) return { token, truncated: false };
+  // 分隔符本身不属于「名字内出现即解析歧义」的那类（如中文句号、右括号）⇒ 正常收尾。
+  if (!TRUNCATING_STOP.test(src[i])) return { token, truncated: false };
+  return { token, truncated: NAME_CONTINUATION.test(src[i + 1] ?? "") };
 }
+
+const TOKEN_STOP = /[\s"'`<>()\[\]{}|，。！？；：、（）【】《》〈〉「」『』“”‘’…]/;
 
 /** `@att/<name>` token 捕获；尾部标点由 {@link stripTrailing} 剥离后再整段安全校验。 */
 const AT_ATT_RE = /@att\//g;
@@ -182,7 +208,10 @@ export function extractAttachmentRef(text: string): { name: string | null; raw: 
   while ((m = AT_ATT_RE.exec(src)) !== null) {
     // URL 语境内的 @att（`https://x/@att/a.png`）不是附件引用：继续找下一个 token。
     if (isInUrlContext(src, m.index)) continue;
-    const rawTok = readRawAttToken(src, m.index + AT_ATT_RAW_START.length);
+    const scan = readRawAttToken(src, m.index + AT_ATT_RAW_START.length);
+    const rawTok = scan.token;
+    // 被分隔符截断且后接名字延续字符 ⇒ 整段判 unsafe（不把 `a|b.png` 静默修成 `a`）。
+    if (scan.truncated) return { name: null, raw: null, unsafe: rawTok };
     const cleaned = stripTrailing(rawTok);
     if (isSafeAttachmentName(cleaned)) return { name: cleaned, raw: `@att/${cleaned}`, unsafe: null };
     return { name: null, raw: null, unsafe: rawTok };

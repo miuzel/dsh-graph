@@ -45,6 +45,7 @@ import {
   normalizeProofType,
   sectionText,
   validate,
+  extractAttachmentRef,
 } from "../ops.ts";
 import {
   PROOF_COLLAPSE_LINES,
@@ -282,6 +283,37 @@ test("g-643 ③ @att/../evil 越界引用 ⇒ unsafe-ref、attachment=null、**�
     assert.ok(!JSON.stringify(parsed).includes("evil") || !parsed.attachments.includes("evil.png"), "越界路径不得进入附件清单");
     assert.deepEqual(parsed.attachments, [], "越界引用绝不进附件清单");
   }
+});
+
+test("g-643 ③ 被分隔符截断的 @att 不得静默修成合法短名（a|b.png / a b.png）", () => {
+  // 评审修复回归：TOKEN_STOP 含 `|` 与空白，旧实现会把 `@att/proof/g/a|b.png` 截成
+  // `proof/g/a` 并**判为合法**（无 problem code）——这正是与「绝不选择性只保留合法子串」
+  // 承诺相悖的静默修复。现在截断且后接名字延续字符时，整段判 unsafe。
+  //
+  // 注意：本测试直接测 `extractAttachmentRef` 这一层，因为在 markdown 表格里 `|` 本身就是
+  // 列分隔符、根本到不了解析器（表格路径另由下方 parseProofSection 用例覆盖空白情形）。
+  for (const bad of ["@att/proof/g/a|b.png", "@att/proof/g/a b.png", "@att/proof/g/a\tb.png"]) {
+    const r = extractAttachmentRef(bad);
+    assert.equal(r.name, null, `被截断的引用不得归一成附件名：${bad}`);
+    assert.equal(r.unsafe, "proof/g/a", `必须记录被截断的原始片段：${bad}`);
+  }
+  // 表格路径：空白同样会截断，必须记 unsafe-ref。
+  const parsed = parseProofSection([HEADER, SEP, row("p1", "截图", "截断", "@att/proof/g/a b.png")].join("\n"));
+  assert.equal(parsed.entries[0].attachment, null, "被截断的引用不得归一成附件名");
+  assert.ok(parsed.problems.some((p) => p.code === "unsafe-ref"), "被截断必须记 unsafe-ref");
+  assert.deepEqual(parsed.attachments, [], "被截断绝不进附件清单");
+});
+
+test("g-643 ③ 正常收尾（表格分隔/中文标点/结尾括号）仍判合法，不误伤", () => {
+  // 反向护栏：修复不得过头。这些是**正常**写法，分隔符后没有名字延续字符。
+  for (const ok of ["@att/proof/g/a.png | 说明", "@att/proof/g/a.png", "@att/proof/g/a.png。", "@att/proof/g/a.png）"]) {
+    const r = extractAttachmentRef(ok);
+    assert.equal(r.name, "proof/g/a.png", `正常收尾必须仍归一为附件名：${ok}`);
+    assert.equal(r.unsafe, null, `正常收尾不得记 unsafe：${ok}`);
+  }
+  const parsed = parseProofSection([HEADER, SEP, row("p1", "截图", "正常", "@att/proof/g/a.png")].join("\n"));
+  assert.equal(parsed.entries[0].attachment, "proof/g/a.png");
+  assert.ok(!parsed.problems.some((p) => p.code === "unsafe-ref"), "正常收尾不得记 unsafe-ref");
 });
 
 test("g-643 ③ URL 语境内的 @att 不识别为附件（unparsed-ref 提示）", () => {
@@ -536,7 +568,11 @@ test("g-643 ⑥ 折叠前后不写文件：结构断言客户端折叠只读 Rea
   // 折叠相关代码在 doRefresh 之前（doRefresh 是既有「更新摘要」动作，与本折叠无关）
   const body = bodyAll.slice(0, bodyAll.indexOf("const doRefresh"));
   assert.match(body, /expandedBlocks/, "展开状态按块记录在 React state 里");
-  assert.match(body, /const collapsePreview = /, "折叠预览自包含在 AttemptResults 内（vm 沙箱只需这一个函数）");
+  // g-643 评审修复：折叠**不再**在组件内自带副本，必须复用 proof-view 的模块导出。
+  // 反向断言：组件内不得再出现 `const collapsePreview =`（那会遮蔽模块导出、让生产路径脱离测试覆盖）。
+  assert.doesNotMatch(body, /const collapsePreview = /, "折叠预览不得在 AttemptResults 内自带副本（会遮蔽 proof-view 导出、使生产路径脱离测试覆盖）");
+  assert.match(body, /collapsePreview\(r\?\.body, foldLimit\)/, "折叠调用 proof-view 导出的同一份 collapsePreview");
+  assert.match(body, /const foldLimit = PROOF_COLLAPSE_LINES;/, "阈值引用模块导出的 PROOF_COLLAPSE_LINES，不自持字面量 10");
   assert.match(body, /h\(GoalMarkdown, \{ text: r2\.body \}\)/, "折叠仍复用 GoalMarkdown，只替换喂给它的正文长度");
   assert.match(body, /const r2 = r && fold\.collapsed && !open \? \{ \.\.\.r, body: fold\.head \} : r;/, "折叠通过局部副本喂前缀，不改渲染器");
   assert.match(body, /React\.useState\(false\)/, "展开状态只活在 React state");
@@ -822,7 +858,7 @@ test("g-643 ⑪ 构建接线：proof-view 纳入 build-client.sh（goal-modal �
   const dg = build.indexOf('"drag-prompts"');
   assert.ok(dg > 0 && pv < dg, "proof-view 必须排在 drag-prompts 之前（工厂作用域）");
   // 引用方是 goal-modal（更早），函数声明提升保证渲染期取用安全——断言引用存在
-  assert.match(readRepo("dsh-graph-host/lib/client/goal-modal.js"), /collapsePreview\(r\?\.body, PROOF_COLLAPSE_LINES\)/);
+  assert.match(readRepo("dsh-graph-host/lib/client/goal-modal.js"), /collapsePreview\(r\?\.body, foldLimit\)/);
   assert.ok(existsSync(join(repoRoot, "dsh-graph-host/lib/client/proof-view.js")));
   // dist 产物（若已构建）必须含新组件：未构建时跳过（构建证据由 attempt 命令给出）
   const distClient = join(repoRoot, "dist/lib/client.js");
@@ -832,6 +868,10 @@ test("g-643 ⑪ 构建接线：proof-view 纳入 build-client.sh（goal-modal �
       assert.ok(bundle.includes(sym), `dist/lib/client.js 必须含 ${sym}`);
     }
     assert.doesNotMatch(bundle, />>>ESM-EXPORTS-START>>>/, "ESM 导出块必须被剥离");
+    // g-643 评审修复：折叠实现**只能有一份**。若组件内又长出副本，bundle 里会出现第二处
+    // `function collapsePreview`——那正是「生产路径脱离测试覆盖」的回潮信号。
+    const collapseDefs = (bundle.match(/function collapsePreview\s*\(/g) ?? []).length;
+    assert.equal(collapseDefs, 1, `dist 中 collapsePreview 实现必须唯一（生产与测试同一份），实际 ${collapseDefs} 处`);
   }
 });
 

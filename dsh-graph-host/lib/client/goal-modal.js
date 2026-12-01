@@ -1156,18 +1156,14 @@
       // 不发任何请求；关窗即丢弃（展开状态不落盘）。按 block key 分开记，互不影响。
       const [expandedBlocks, setExpanded] = React.useState({});
       const toggleExpanded = (key, next) => setExpanded((prev) => ({ ...prev, [key]: next }));
-      // g-643：折叠预览的**本组件内实现**。刻意不调用工厂作用域的 proof-view 模块：这样
-      // AttemptResults 仍是**自包含**函数（g-374 的 vm 沙箱只抠这一个函数就能完整渲染），
-      // 「>10 行才折叠」的阈值也只在这一处参与判定。截断按**完整行**切片（CRLF 先归一），
+      // g-643（评审修复）：折叠预览**直接复用**工厂作用域的 proof-view 模块导出，不再在组件内
+      // 自带一份副本。原实现以「g-374 的 vm 沙箱只抠 AttemptResults 这一个函数、需自包含」为由
+      // 内联了一份 `PROOF_COLLAPSE_LINES` / `collapsePreview`，但经核实 g-374 的测试**并不**抠取
+      // 该函数（tests 走 writeAttemptResults 的数据面），该理由不成立。内联副本的实际后果是：
+      // 生产渲染用本地那份、42 条测试测的是模块导出那份，两份一旦漂移测试不会红。
+      // 现在二者是同一份实现，阈值与逻辑都只有一处真源。截断仍按**完整行**切片（CRLF 先归一），
       // 因此绝不会把闭合/开启围栏切成半行。
-      const PROOF_COLLAPSE_LINES = 10;
-      const collapsePreview = (text, limit) => {
-        const raw = typeof text === "string" ? text.replace(/\r\n?/g, "\n") : "";
-        const lines = raw === "" ? [] : raw.split("\n");
-        const max = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : PROOF_COLLAPSE_LINES;
-        if (lines.length <= max) return { collapsed: false, head: raw, lines: lines.length };
-        return { collapsed: true, head: lines.slice(0, max).join("\n"), lines: lines.length };
-      };
+      const foldLimit = PROOF_COLLAPSE_LINES;
       const metaLine = (r) => {
         const parts = [];
         if (r?.generated_at) parts.push(`${dgT("results.generatedAt")} ${r.generated_at}`);
@@ -1196,7 +1192,7 @@
       // GoalMarkdown（下方 `h(GoalMarkdown, { text: r.body })` 原样一句），只是未展开时用**局部
       // 副本** r2 承载「前 10 个完整行」——渲染器不变，只换喂给它的正文长度。
       const block = (key, title, r) => {
-        const fold = collapsePreview(r?.body, PROOF_COLLAPSE_LINES);
+        const fold = collapsePreview(r?.body, foldLimit);
         const open = expandedBlocks[key] === true;
         const r2 = r && fold.collapsed && !open ? { ...r, body: fold.head } : r;
         return h("div", { key, style: { ...S.subCard, marginTop: 4 } },
