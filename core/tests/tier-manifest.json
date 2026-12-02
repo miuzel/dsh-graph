@@ -290,7 +290,8 @@
         "g649-minor-batch-verification.test.ts",
         "prompt-newline-escape-g331.test.ts",
         "root.test.ts",
-        "g650-care-capabilities.test.ts"
+        "g650-care-capabilities.test.ts",
+        "g651-care-panel-config.test.ts"
       ]
     },
     "full": {

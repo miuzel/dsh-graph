@@ -1218,6 +1218,19 @@
       'care.warnGlobalMalformed': '全局关照取值非法，已按关闭处理',
       'care.warnGlobalThresholdMalformed': '全局关照阈值非法，已按默认处理',
       'care.warnGlobalRecheckMalformed': '全局复查间隔非法，已按默认处理',
+      // g-651：弹窗内就地开关关照 / 编辑时长阈值（写入复用设置页同一条受保护入口）。
+      'care.switchLabel': '关照',
+      'care.switchOn': '开启关照',
+      'care.switchOff': '关闭关照',
+      'care.switchAria': '切换子代理长任务关照开关',
+      'care.switchInherit': '改为跟随全局',
+      'care.thresholdLabel': '时长阈值（秒）',
+      'care.thresholdApply': '应用',
+      'care.thresholdHint': '留空 = 跟随全局（当前默认 {d}s）；范围 30~86400 秒。',
+      'care.thresholdInvalid': '请输入整数秒（30~86400），留空表示跟随全局',
+      'care.thresholdRange': '只允许 30~86400 之间的整数秒',
+      'care.settingSaved': '已保存',
+      'care.settingFailed': '保存失败',
 
       // === 被复用徽章 ===
       'reused.label': '♻️ 被复用→{goalId}',
@@ -2805,6 +2818,19 @@
       'care.warnGlobalMalformed': 'Invalid global care value; treated as off',
       'care.warnGlobalThresholdMalformed': 'Invalid global care threshold; default used',
       'care.warnGlobalRecheckMalformed': 'Invalid global recheck interval; default used',
+      // g-651：panel-local care toggle and threshold editing (writes reuse the protected settings entry).
+      'care.switchLabel': 'Care',
+      'care.switchOn': 'Turn care on',
+      'care.switchOff': 'Turn care off',
+      'care.switchAria': 'Toggle subagent long-task care',
+      'care.switchInherit': 'Follow the global setting',
+      'care.thresholdLabel': 'Threshold (seconds)',
+      'care.thresholdApply': 'Apply',
+      'care.thresholdHint': 'Empty = follow the global setting (default {d}s); range 30-86400 seconds.',
+      'care.thresholdInvalid': 'Enter whole seconds (30-86400); leave empty to follow the global setting',
+      'care.thresholdRange': 'Only whole seconds between 30 and 86400 are allowed',
+      'care.settingSaved': 'Saved',
+      'care.settingFailed': 'Save failed',
 
       // === Reused badge ===
       'reused.label': '♻️ Reused→{goalId}',

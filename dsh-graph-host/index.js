@@ -11357,7 +11357,18 @@ export function apply(ctx, config) {
           const canonical = resolveCanonicalRoot(config, resolve(workspace));
           const status = careStatusOf(canonical.root);
           if (!status) return json(res, 503, { error: "care_runtime_unavailable" });
-          return json(res, 200, { ...status, workspace });
+          // g-651：弹窗要就地改关照开关，而开关是**三态**（inherit/true/false）。
+          // `configured` 只给生效值，无法如实表达「当前是跟随全局」；这里补上项目原始三态
+          // `care_mode` 与生效投影 `care_effective`——两者直接取自设置页同一份投影
+          //（`settingsConfigForUi`），不新造第二套推导，故弹窗与设置页读数必然一致。
+          let careMode = null;
+          let careEffective = null;
+          try {
+            const ui = settingsConfigForUi(canonical.root);
+            careMode = ui?.supervisor?.care ?? null;
+            careEffective = ui?.supervisor?.care_effective ?? null;
+          } catch { /* 投影失败时保持 null：客户端据此不显示三态标签，绝不猜 */ }
+          return json(res, 200, { ...status, care_mode: careMode, care_effective: careEffective, workspace });
         } catch (e) {
           return json(res, e instanceof GraphError ? 400 : 500, { error: String(e?.message ?? e) });
         }
