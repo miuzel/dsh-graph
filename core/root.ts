@@ -30,7 +30,7 @@
  */
 import { resolve, relative, isAbsolute, sep } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, statSync, realpathSync, writeFileSync } from "node:fs";
 
 /** Default TTL for canonical root / git worktree cache: 30 seconds. */
 export const DEFAULT_CANONICAL_CACHE_TTL_MS = 30_000;
@@ -490,4 +490,169 @@ export function resolveCanonicalRoot(
   }
 
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// g-652：确保自动生成的目录（`.worktrees/`、`tmp/`）被仓库根 `.gitignore` 覆盖
+// ---------------------------------------------------------------------------
+
+/** `.gitignore` 中必须覆盖的条目（规则名 → 追加时写入的字面量）。 */
+export const REQUIRED_IGNORE_ENTRIES = [
+  { name: ".worktrees", line: ".worktrees/" },
+  { name: "tmp", line: "tmp/" },
+] as const;
+
+/** 追加区段的注释头（只在**确有追加**时才写入，幂等空操作不产生任何字节）。 */
+const IGNORE_SECTION_HEADER = "# dsh-graph：自动生成目录（隔离 attempt 工作树 / 临时区），不可入库";
+
+/** 结果：是否追加、追加了哪些规则、跳过原因（供 CLI 以可读方式降级报告）。 */
+export interface EnsureIgnoresResult {
+  /** 是否**实际**向 `.gitignore` 追加了条目（false = 已覆盖或跳过，文件一个字节都没动）。 */
+  changed: boolean;
+  /** 本次追加的规则字面量（如 `[".worktrees/", "tmp/"]`）。 */
+  appended: string[];
+  /** 未执行的原因：非 git 工作树，或写盘失败（`skipReason` 非空时 `changed` 恒为 false）。 */
+  skipReason?: string;
+  /** `.gitignore` 绝对路径（跳过时为仓库根下 `.gitignore` 的候选路径）。 */
+  file: string;
+}
+
+/**
+ * 判定一条 `.gitignore` 规则行是否等价覆盖 `name`（`.worktrees` 或 `tmp`）。
+ *
+ * 覆盖的等价写法（g-652 判据 3）：`tmp/`、`/tmp/`、`tmp`、`/tmp`、`**\/tmp/`、`tmp/**`、
+ * `tmp/*`、`tmp*`，以及 `/*`、`*`、`/**` 这类整体忽略全部未跟踪项的写法（含目录）。
+ * **不**把注释行（`#`/`\#` 开头）与否定规则（`!tmp/`，忽略后又重新纳入）当作覆盖。
+ *
+ * 刻意**不**把 `sub/tmp/`（落在子目录下）算作覆盖：本函数要的是仓库根那一层。
+ */
+export function ignoreRuleCovers(line: string, name: string): boolean {
+  const raw = line.trim();
+  if (!raw || raw.startsWith("#") || raw.startsWith("\\#") || raw.startsWith("!")) return false;
+  // 去掉行内注释（git 只在「空白 + #」处把后续当注释）与前后空白
+  const rule = raw.replace(/\s+#.*$/, "").trim();
+  if (!rule) return false;
+  // 整体忽略：覆盖一切未跟踪项（含目录）
+  if (rule === "*" || rule === "/*" || rule === "**" || rule === "/**") return true;
+  // 归一：去掉前导 `/`（锚定到仓库根）、去掉尾部 `/`（只匹配目录）、去掉 `**/` 前缀。
+  // 注意：这里的值**不是相对路径**，而是 `.gitignore` 的匹配模式文本（永远 POSIX `/`），
+  // 因此不做 g-429 的 `\` 分隔符归一化——用正则一次性剥离，避免出现路径样式的 startsWith。
+  let r = rule.replace(/^\/+/, "").replace(/\/+$/, "").replace(/^(\*\*\/)+/, "");
+  // `tmp/**` / `tmp/*` 这类「目录下所有内容」等价于忽略目录本体
+  r = r.replace(/\/\*\*?$/, "");
+  // 落在子目录下的规则不覆盖仓库根的 name
+  if (r.includes("/")) return false;
+  // 无 glob 字符 ⇒ 字面比较；有 glob（`tmp*`）⇒ 按 gitignore 语义展开
+  if (!/[*?[]/.test(r)) return r === name;
+  try {
+    return globToRegExp(r).test(name);
+  } catch {
+    return false;
+  }
+}
+
+/** 极简 gitignore glob → RegExp（只处理 `*` / `?` / `[...]`，足够 `tmp*` 这类写法）。 */
+function globToRegExp(pattern: string): RegExp {
+  let out = "^";
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "*") out += "[^/]*";
+    else if (c === "?") out += "[^/]";
+    else if (c === "[" && pattern.indexOf("]", i + 2) > 0) {
+      const close = pattern.indexOf("]", i + 2);
+      let cls = pattern.slice(i + 1, close);
+      if (cls.startsWith("!")) cls = "^" + cls.slice(1);
+      out += `[${cls}]`;
+      i = close;
+    } else out += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(out + "$");
+}
+
+/**
+ * g-652：确保仓库根 `.gitignore` 覆盖 `.worktrees/` 与 `tmp/`（缺失则**追加**）。
+ *
+ * 语义（对应 g-652 判据 1/3/4/5）：
+ * - **只追加、绝不改写**：`.gitignore` 既有行序、注释、其它规则逐字节保留；只在文件末尾
+ *   追加区段。已有等价写法（`/tmp/`、`tmp`、`.worktrees`、`**\/.worktrees/` …）时不重复追加
+ *   该条；全部已覆盖时**不写文件**（mtime 不变，真正幂等）。
+ * - 文件不存在时创建；追加前保证与前文以换行分隔，不会把新规则粘到最后一行。
+ * - `root` 可以是**仓库根**也可以是**看板根**（`.dsh-graph`）：一律向上解析到最近的 git 工作树根，
+ *   在其 `.gitignore` 上操作。
+ * - **不在 git 工作树内**（祖先链上没有 `.git`）时静默跳过——返回 `skipReason`，不写任何文件，
+ *   **绝不抛错**（不能让 `init` 失败）。
+ * - 写盘失败（权限、只读盘）同样降级为 `skipReason`，不抛错：忽略规则是**性能/卫生**优化，
+ *   不是看板正确性的前提，不能因此阻断初始化。
+ */
+export function ensureGitIgnores(root: string): EnsureIgnoresResult {
+  const dir = resolve(root);
+  const empty = (skipReason: string): EnsureIgnoresResult => ({
+    changed: false,
+    appended: [],
+    skipReason,
+    file: resolve(dir, ".gitignore"),
+  });
+
+  // ① 定位仓库根。`root` 既可能是仓库根，也可能是**看板根**（`<repo>/.dsh-graph`——这是
+  //    host 与 CLI 的真实调用形态：`init(canonical.root)` / `init(args.root)`），故向上查找
+  //    最近一个含 `.git`（目录，或 linked worktree 的 gitdir 指针文件）的祖先。
+  //    只做 `existsSync` 判定、不起 git 子进程，也不依赖 git 二进制（判据 5「不引入对 git 版本的新依赖」）。
+  const repoRoot = findGitWorktreeRoot(dir);
+  if (!repoRoot) return empty("不在 git 工作树内（祖先链上无 .git），跳过 .gitignore 检查");
+  const file = resolve(repoRoot, ".gitignore");
+
+  try {
+    // ② 读既有内容（不存在 ⇒ 视作空文件，稍后创建）
+    const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+    const lines = text.split("\n");
+
+    // ③ 逐条判定覆盖；缺失的才追加（已有等价写法 ⇒ 不重复追加）
+    const missing = REQUIRED_IGNORE_ENTRIES.filter((e) => !lines.some((l) => ignoreRuleCovers(l, e.name)));
+    if (missing.length === 0) return { changed: false, appended: [], file };
+
+    // ④ 拼追加区段：确保与前文以换行分隔（末行无换行时不粘连）
+    let out = text;
+    if (out.length > 0 && !out.endsWith("\n")) out += "\n";
+    // 区段与上方内容之间留一个空行便于人读；文件为空/只有空白时不凭空多出空行
+    if (out.trim().length > 0) out += "\n";
+    out += IGNORE_SECTION_HEADER + "\n";
+    for (const e of missing) out += e.line + "\n";
+
+    writeFileSync(file, out, "utf8");
+    return { changed: true, appended: missing.map((e) => e.line), file };
+  } catch (e) {
+    // ⑤ 读/写失败 ⇒ 可读降级，不抛错
+    return empty(`.gitignore 补齐失败（已跳过，不影响初始化）：${(e as Error)?.message ?? String(e)}`);
+  }
+}
+
+/**
+ * g-652：从 `dir` 向上查找最近的 **git 工作树根**（含 `.git` 目录或 gitdir 指针文件的目录）。
+ *
+ * 为什么要向上找：`init(root)` 的 `root` 是**看板根**（`.dsh-graph`），仓库根在它的父级；
+ * 只判定 `root/.git` 会让 `init` 永远跳过（判据 1 形同虚设）。
+ *
+ * **安全边界（关键）**：仓库内 `tmp/` 下的测试沙箱、隔离实例 workspace 的祖先链上就有
+ * **外层仓库自己的 `.git`**。若无边界，`ensureGitIgnores(<repo>/tmp/x)` 会去改写外层仓库的
+ * `.gitignore` —— 跨项目串扰，正是本仓隔离红线禁止的形态。因此沿用 g-363 的 scratch 语义：
+ * 若 `dir` 是外层工作树中**被 git 忽略**的子目录（scratch/隔离区，`tmp/` 正属此类），
+ * 它就是一个**独立项目根**、不属于外层仓库 ⇒ 返回 null（静默跳过），绝不越界写外层仓库。
+ *
+ * 边界：停在文件系统根，不会越界；不跟随软链（只做词法 `resolve`）。
+ *
+ * @returns 工作树根绝对路径；不在任何工作树内、或 `dir` 是外层工作树里的 scratch 子目录时返回 null。
+ */
+export function findGitWorktreeRoot(dir: string): string | null {
+  const start = resolve(dir);
+  let cur = start;
+  for (;;) {
+    if (existsSync(resolve(cur, ".git"))) {
+      // 命中的仓库根：`start` 若落在它**内部**且被它忽略，则是 scratch ⇒ 不属于该仓库
+      if (cur !== start && isScratchWorkspace(start)) return null;
+      return cur;
+    }
+    const parent = resolve(cur, "..");
+    if (parent === cur) return null; // 已到文件系统根
+    cur = parent;
+  }
 }
