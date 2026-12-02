@@ -153,6 +153,11 @@ export function makeFastTrackFixture(opts: FastTrackFixtureOptions = {}): FastTr
   writeFileSync(join(repo, "scripts", "run.sh"), "#!/bin/sh\necho baseline\n");
   writeFileSync(join(repo, "core", "schema.ts"), "export const SCHEMA_VERSION = 1;\n");
   writeFileSync(join(repo, "README.md"), "# fixture\n");
+  // g-652：`init()` 现在会在仓库根补齐 `.gitignore`（覆盖 `.worktrees/`、`tmp/`）。夹具把这个
+  // 文件当作**项目自己的基线内容**预先提交（真实项目里它就是被跟踪的），于是 g-437 门禁③
+  // 的语义保持原样：唯一被豁免的未跟踪项仍是插件自有看板 `.dsh-graph/`，真实用户文件照样阻断。
+  // 放在基线提交**之前**是为了不移动 baseline —— 门禁比对区间（baseline..attempt HEAD）不变。
+  writeFileSync(join(repo, ".gitignore"), ".worktrees/\ntmp/\n");
   git(repo, ["add", "-A"]);
   git(repo, ["commit", "-q", "-m", "baseline"]);
   const baseline = git(repo, ["rev-parse", "HEAD"]).trim();

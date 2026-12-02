@@ -65,6 +65,16 @@ import {
   findGoalFile as findGoalFileImpl,
   readRulesVersion as readRulesVersionImpl,
 } from "./cli/goal-files.ts";
+// g-652：确保自动生成目录（`.worktrees/`、`tmp/`）被 gitignore 的唯一实现（轻量叶子模块，
+// 不引入 yaml/ops 的依赖），init 与 rebuild 两个入口共用同一份，不内联第二套逻辑。
+import {
+  ensureGitIgnores,
+  ignoreRuleCovers,
+  REQUIRED_IGNORE_ENTRIES,
+  type EnsureIgnoresResult,
+} from "./root.ts";
+export { ensureGitIgnores, ignoreRuleCovers, REQUIRED_IGNORE_ENTRIES };
+export type { EnsureIgnoresResult };
 import {
   parseDoc,
   serializeDoc,
@@ -654,7 +664,10 @@ export function findGoalFile(root: string, id: string): string {
 }
 
 /** 初始化图根目录骨架（幂等，g-112）：重复调用不重复建、不重复记 project.initialized。
- *  建 backlog/goals/versions/memory + events.jsonl/index.json/rules.md；不建 project.yaml、不带 demo 数据。 */
+ *  建 backlog/goals/versions/memory + events.jsonl/index.json/rules.md；不建 project.yaml、不带 demo 数据。
+ *  g-652：同时确保仓库根 `.gitignore` 覆盖 `.worktrees/` 与 `tmp/`（引擎自己会在这两处生成
+ *  完整工作树与临时区；不忽略会让 `git status` 递归扫描每个工作树，实测从 21~26s 掉到 0.1s）。
+ *  非 git 工作树、或 .gitignore 不可写时静默降级，**不影响**初始化本身。 */
 export function init(root: string): void {
   const events = join(root, "events.jsonl");
   const fresh = !existsSync(events); // 以事件流是否存在判定「是否首次初始化」
@@ -673,6 +686,9 @@ export function init(root: string): void {
     );
   }
   if (fresh) appendEvent(root, { actor: "core", event: "project.initialized", details: { root } });
+  // g-652：看板骨架建好之后补齐 `.gitignore`（放在事件之后：忽略规则属于仓库卫生，
+  // 任何失败都不得回滚/阻断初始化——ensureGitIgnores 自身也保证不抛错）。
+  ensureGitIgnores(root);
 }
 
 /** 读取规则库版本；frontmatter 允许 JSON 或简单 `version: x` 行。 */
@@ -5172,8 +5188,15 @@ export function validate(root: string): string[] {
  * g-487：并**幂等**回填「评审报告正文已给出合规结论行、而 `reviews/<id>.md` 快照仍是
  * UNVERIFIED」的历史误记（追加 `review.conclusion_reconciled` 事件后刷新快照；报告正文逐字节不变）。
  * 该回填是「显式回填入口」，只读预演用 `reconcileReviewConclusions(root, { apply: false })`。
+ * g-652：作为**归一化/修复入口**，同时**报告**看板对应仓库还缺哪些 `.gitignore` 规则
+ * （与 `init` 共用 `ensureGitIgnores`）。
+ * g-652 返工（rev-att-001-01 G）：`rebuild` 是 `"diag"` 诊断工具，**不再写盘**——它只预演
+ * （`apply: false`），把缺口写进返回的 drift 行让人**显式**决定，绝不在诊断操作里改掉
+ * 用户/他人仓库已提交的 `.gitignore`。真补齐只在 `init` 与显式归一化入口做。
  */
 export function rebuild(root: string): string[] {
+  // g-652：只**报告**仓库根 .gitignore 缺口（`.worktrees/`、`tmp/`），不写盘（见 docstring）。
+  const ignorePlan = ensureGitIgnores(root, { apply: false });
   const events = readEvents(root);
   const replayed = replayStatuses(events);
   const versionLanes = replayVersionLanes(events);
@@ -5225,6 +5248,14 @@ export function rebuild(root: string): string[] {
   }
 
   invalidateGeneration(root);
+  // g-652 返工：把「仓库 .gitignore 还缺哪些规则」作为**可读提示**附在 drift 尾（不是状态漂移）。
+  // 走 drift 是为了让诊断工具如实报告；改不改由用户/`init` 决定（这里一个字节都没写）。
+  if (ignorePlan.wouldAppend && ignorePlan.wouldAppend.length > 0) {
+    drift.push(
+      `仓库 .gitignore 未覆盖 ${ignorePlan.wouldAppend.join("、")}（${ignorePlan.file}；` +
+      `rebuild 只报告不改写，跑 init 或手动追加即可消除）`,
+    );
+  }
   return drift;
 }
 

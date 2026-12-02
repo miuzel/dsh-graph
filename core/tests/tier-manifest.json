@@ -288,6 +288,7 @@
         "g642-tool-registry-stack-shape.test.ts",
         "g647-host-profile-matrix.test.ts",
         "g649-minor-batch-verification.test.ts",
+        "g652-ensure-gitignores.test.ts",
         "prompt-newline-escape-g331.test.ts",
         "root.test.ts",
         "g650-care-capabilities.test.ts",
@@ -538,6 +539,7 @@
         "g611-private-workspace-isolation.test.ts",
         "g632-write-mode-and-custom-root.test.ts",
         "g637-stdio-mcp-autostart.test.ts",
+        "g652-ensure-gitignores.test.ts",
         "worktree-isolation-g283.test.ts"
       ]
     },
