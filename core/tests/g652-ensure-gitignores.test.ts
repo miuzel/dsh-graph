@@ -25,8 +25,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -34,7 +36,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { ensureGitIgnores, ignoreRuleCovers, REQUIRED_IGNORE_ENTRIES } from "../root.ts";
+import {
+  ensureGitIgnores,
+  findGitWorktreeRoot,
+  findGitWorktreeRootReport,
+  ignoreRuleCovers,
+  REQUIRED_IGNORE_ENTRIES,
+} from "../root.ts";
 import { init, rebuild } from "../ops.ts";
 import { makeRepoTmpSandbox } from "./_clean-sandbox.ts";
 
@@ -370,10 +378,10 @@ test("g-652 判据 5：.gitignore 不可写时降级为 skipReason，init 仍成
 });
 
 // ---------------------------------------------------------------------------
-// 判据 2：归一化入口 rebuild 同样补齐；核心层有可复用能力
+// 判据 2：归一化入口 rebuild **报告**缺口但不再写盘；核心层有可复用能力
 // ---------------------------------------------------------------------------
 
-test("g-652 判据 2：rebuild（归一化/修复入口）也对既有看板补齐 .gitignore", () => {
+test("g-652 判据 2（返工后语义）：rebuild 只**报告** .gitignore 缺口，绝不改写外层文件", () => {
   const { dir, cleanup } = sandbox("g652-rebuild");
   try {
     makeGitRepo(dir, "node_modules/\n"); // 既有看板，但 .gitignore 缺两条
@@ -382,16 +390,26 @@ test("g-652 判据 2：rebuild（归一化/修复入口）也对既有看板补�
     // 把 init 刚补的规则删掉，模拟「init 之前就已存在的老看板」
     writeFileSync(join(dir, ".gitignore"), "node_modules/\n", "utf8");
     assert.equal(countRule(dir, ".worktrees/"), 0, "前置：老看板的 .gitignore 缺 .worktrees/");
+    // 记下「用户既有内容」的逐字节快照：rebuild 是诊断工具，不得弄脏它。
+    const before = readFileSync(join(dir, ".gitignore"), "utf8");
 
     const drift = rebuild(graphRoot);
 
-    assert.deepEqual(drift, [], "补齐 .gitignore 是归一化动作，不得产生 drift");
-    assert.equal(countRule(dir, ".worktrees/"), 1, "rebuild 必须补上 .worktrees/");
-    assert.equal(countRule(dir, "tmp/"), 1, "rebuild 必须补上 tmp/");
-    // 幂等：再 rebuild 一次零写入
-    const before = readFileSync(join(dir, ".gitignore"), "utf8");
-    rebuild(graphRoot);
-    assert.equal(readFileSync(join(dir, ".gitignore"), "utf8"), before, "重复 rebuild 必须逐字节不变");
+    // ① **不写盘**（rev-att-001-01 G）：诊断操作不得改掉他人仓库的 .gitignore
+    assert.equal(readFileSync(join(dir, ".gitignore"), "utf8"), before, "rebuild 必须逐字节不改 .gitignore");
+    assert.equal(countRule(dir, ".worktrees/"), 0, "rebuild 不得补上 .worktrees/（只报告）");
+    assert.equal(countRule(dir, "tmp/"), 0, "rebuild 不得补上 tmp/（只报告）");
+    assert.deepEqual(porcelain(dir, ["--", ".gitignore"]), [], "rebuild 不得把用户已提交的 .gitignore 弄脏");
+
+    // ② **如实报告**缺口：drift 里必须出现可读提示（否则诊断价值归零）
+    assert.equal(drift.length, 1, `必须恰好报告一条 .gitignore 缺口提示（实际：${JSON.stringify(drift)}）`);
+    assert.match(drift[0]!, /\.gitignore 未覆盖 \.worktrees\/、tmp\//, `提示必须点明缺哪两条（实际：${drift[0]}）`);
+
+    // ③ 根治要走显式入口：init 才补齐；补齐后 rebuild 不再报（幂等静默）
+    init(graphRoot);
+    assert.equal(countRule(dir, ".worktrees/"), 1, "init 仍必须补上 .worktrees/（判据 1 不变）");
+    assert.equal(countRule(dir, "tmp/"), 1, "init 仍必须补上 tmp/");
+    assert.deepEqual(rebuild(graphRoot), [], "补齐后 rebuild 必须零提示");
   } finally {
     cleanup();
     assert.ok(!existsSync(dir));
@@ -473,6 +491,267 @@ test("g-652 判据 7 负向对照：**跳过** init 的仓库（未忽略）会�
       lines.some((l) => l.includes(".worktrees")),
       `未跑 init/ensure 时 git status 必须出现 .worktrees（否则判据 7 的用例无法变红；实际：${JSON.stringify(lines)}）`,
     );
+  } finally {
+    cleanup();
+    assert.ok(!existsSync(dir));
+  }
+});
+
+// ===========================================================================
+// g-652 返工（rev-att-001-01 B）：scratch 越界保护必须**失败关闭**
+//
+// 旧实现的根因（`core/root.ts`）：`isIgnoredInsideWorktree` 在 git **任何**失败时
+// `catch { return false }`，而 `findGitWorktreeRoot` 只在 scratch 判定为 `true` 时拦截、
+// `false` 直接放行 ⇒ 一次 `git` 超时（正是当初导致 `rev-parse` 超时的同型故障）就会把
+// **外层仓库**的 `.gitignore` 改写掉。评审实测三种故障（git 缺失 / 非零退出 / 挂起 5s）
+// 均越界写入，外层哈希 `1466daf2…` → `5478c64e…`。
+//
+// 本组用例守住三条线：
+// ① 外层仓库 + 其被忽略的 `tmp/` 子目录 ⇒ 正常路径就返回 null、外层逐字节不变；
+// ② 注入 git 故障（exit 1 / 挂起超时 / 不可执行）⇒ 仍返回 null、外层逐字节不变（**失败关闭**）；
+// ③ 经**真实 `init()`** 路径同样不写 —— 这才是线上真正会走到的入口。
+// ===========================================================================
+
+/** `.gitignore` 的字节级快照（逐字节比较，不用文本 trim）。 */
+function ignoreBytes(dir: string): Buffer | null {
+  const f = join(dir, ".gitignore");
+  return existsSync(f) ? readFileSync(f) : null;
+}
+
+/** 造一个「外层真实仓库 + 其被忽略的 `tmp/` 子目录」现场，返回仓库根与 scratch 目录。 */
+function makeOuterRepoWithScratch(prefix: string): { dir: string; scratch: string; cleanup: () => void } {
+  const { dir, cleanup } = sandbox(prefix);
+  // 外层仓库**已提交**的 .gitignore：只忽略 tmp/，用于复现「会越界追加 .worktrees/」
+  makeGitRepo(dir, "node_modules/\n/tmp/\n");
+  const scratch = join(dir, "tmp", "x");
+  mkdirSync(scratch, { recursive: true });
+  return { dir, scratch, cleanup };
+}
+
+/**
+ * 在 PATH 前置一个假的 git（`script` 为其 shell 正文），并对调用体隔离恢复。
+ * 正文里写 `@REAL_GIT@` 会被替换成真实 git 的绝对路径（用于「只让某子命令故障、
+ * 其余照常」的注入形态）。
+ */
+function withFakeGit(prefix: string, script: string, body: (binDir: string) => void): void {
+  const { dir: binDir, cleanup } = sandbox(prefix);
+  try {
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    assert.ok(realGit && realGit.startsWith("/"), `前置：必须能解析到真实 git（实际：${realGit}）`);
+    const fake = join(binDir, "git");
+    writeFileSync(fake, `#!/bin/sh\n${script.replaceAll("@REAL_GIT@", realGit)}\n`, "utf8");
+    // POSIX 沙箱（与既有 scratch 用例一致）：给假 git 可执行位
+    chmodSync(fake, 0o755);
+    const origPath = process.env.PATH;
+    try {
+      // 假 git 必须排在真实 git 之前；保留其余 PATH 以便 `sh`、`sleep` 等仍可用
+      process.env.PATH = `${binDir}:${origPath ?? ""}`;
+      body(binDir);
+    } finally {
+      if (origPath === undefined) delete process.env.PATH;
+      else process.env.PATH = origPath;
+    }
+  } finally {
+    cleanup();
+  }
+}
+
+test("g-652 返工 B1（正常路径）：外层仓库的 tmp/ 子目录 = scratch ⇒ 返回 null，外层 .gitignore 逐字节不变", () => {
+  const { dir, scratch, cleanup } = makeOuterRepoWithScratch("g652-b1");
+  try {
+    const before = ignoreBytes(dir);
+
+    // ① 边界判定：findGitWorktreeRoot 必须返回 null（不把 scratch 归到外层仓库）
+    assert.equal(findGitWorktreeRoot(scratch), null, "外层仓库的 tmp/ 子目录必须判为 scratch（返回 null）");
+    const report = findGitWorktreeRootReport(scratch);
+    assert.equal(report.root, null, "Report 版本同样返回 null");
+    assert.match(report.skipReason!, /不在 git 工作树内/, `skipReason 必须说明「不在工作树内」（实际：${report.skipReason}）`);
+
+    // ② 能力面：ensureGitIgnores 必须不写
+    const res = ensureGitIgnores(scratch);
+    assert.equal(res.changed, false, "scratch 目录不得触发任何追加");
+    assert.ok(res.skipReason, "必须给出可读跳过原因");
+    assert.deepEqual(ignoreBytes(dir), before, "外层 .gitignore 必须逐字节不变");
+
+    // ③ 对照：同仓库内**被跟踪**的子目录仍正常返回仓库根（不是一律 null）
+    mkdirSync(join(dir, "src"), { recursive: true });
+    assert.equal(findGitWorktreeRoot(join(dir, "src")), dir, "被跟踪子目录必须照旧归到外层仓库");
+    assert.equal(findGitWorktreeRoot(dir), dir, "仓库根自身必须返回自身");
+  } finally {
+    cleanup();
+    assert.ok(!existsSync(dir));
+  }
+});
+
+test("g-652 返工 B2（失败关闭 · git 非零退出）：check-ignore 致命退出(128) ⇒ 无法确证 ⇒ 不写外层", () => {
+  const { dir, scratch, cleanup } = makeOuterRepoWithScratch("g652-b2");
+  try {
+    const before = ignoreBytes(dir);
+    // 只让 check-ignore 以**非 1** 的失败退出（git 的真实「未忽略」恰好是 exit 1，不能被当成故障）；
+    // 其余子命令照常走真实 git，否则连仓库都发现不了、用例退化成空转。
+    withFakeGit("g652-b2-git", `case "$1" in check-ignore) exit 128;; esac\nexec "@REAL_GIT@" "$@"`, () => {
+      // ① 判定：无法确证归属 ⇒ null（**不是**返回外层仓库根）
+      assert.equal(findGitWorktreeRoot(scratch), null, "git 故障时不得返回外层仓库根（必须失败关闭）");
+      const report = findGitWorktreeRootReport(scratch);
+      assert.equal(report.root, null, "Report 版本同样返回 null");
+      assert.match(report.skipReason!, /无法确证/, `skipReason 必须点明「无法确证」而非「不在工作树内」（实际：${report.skipReason}）`);
+
+      // ② 能力面：绝不写盘
+      const res = ensureGitIgnores(scratch);
+      assert.equal(res.changed, false, "git 故障时不得改写任何 .gitignore");
+      assert.equal(res.appended.length, 0, "不得声称追加了任何规则");
+      assert.deepEqual(ignoreBytes(dir), before, "外层 .gitignore 必须逐字节不变（失败关闭）");
+
+      // ③ 经**真实 init()** 路径同样不写（线上入口）
+      init(join(scratch, ".dsh-graph"));
+      assert.deepEqual(ignoreBytes(dir), before, "init() 经 scratch 目录时同样不得改写外层 .gitignore");
+    });
+  } finally {
+    cleanup();
+    assert.ok(!existsSync(dir));
+  }
+});
+
+test("g-652 返工 B3（失败关闭 · git 挂起超时）：check-ignore 挂起 ⇒ 超时 ⇒ 不写外层", () => {
+  const { dir, scratch, cleanup } = makeOuterRepoWithScratch("g652-b3");
+  try {
+    const before = ignoreBytes(dir);
+    // 只让 check-ignore 挂起（其余 git 子命令照常）：这正是评审指出的「rev-parse 超时」同型故障。
+    // 5s 超时由 isIgnoredInsideWorktree/probeIgnoredInsideWorktree 内部控制。
+    withFakeGit("g652-b3-git", `case "$1" in check-ignore) sleep 30;; esac\nexec "@REAL_GIT@" "$@"`, () => {
+      const started = Date.now();
+      const res = ensureGitIgnores(scratch);
+      const elapsed = Date.now() - started;
+
+      assert.equal(res.changed, false, "git 挂起超时时不得改写任何 .gitignore");
+      assert.deepEqual(ignoreBytes(dir), before, "外层 .gitignore 必须逐字节不变（失败关闭）");
+      // 自证「挂起真的发生了」：若假 git 没被用上，耗时会接近 0，本用例就退化成假绿
+      assert.ok(elapsed >= 4000, `必须真的走到 5s 超时路径（实际耗时 ${elapsed}ms；太小说明假 git 未生效）`);
+      assert.match(String(res.skipReason), /无法确证/, `skipReason 必须点明探测失败（实际：${res.skipReason}）`);
+
+      // 真实 init() 路径同样不写
+      init(join(scratch, ".dsh-graph"));
+      assert.deepEqual(ignoreBytes(dir), before, "init() 经 scratch 目录时同样不得改写外层 .gitignore");
+    });
+  } finally {
+    cleanup();
+    assert.ok(!existsSync(dir));
+  }
+});
+
+test("g-652 返工 B4（失败关闭 · git 根本不可用）：PATH 里没有 git ⇒ 不写外层", () => {
+  const { dir, scratch, cleanup } = makeOuterRepoWithScratch("g652-b4");
+  try {
+    const before = ignoreBytes(dir);
+    const origPath = process.env.PATH;
+    try {
+      // 把 git 从 PATH 里摘掉（保留 /usr/bin:/bin 之外的路径全部移除会更激进，
+      // 但这里只需保证 `git` 解析失败 —— 用一个空目录垫在最前并清掉真实 git 所在处）
+      process.env.PATH = "/nonexistent-g652";
+      const res = ensureGitIgnores(scratch);
+      assert.equal(res.changed, false, "git 不可用时不得改写任何 .gitignore");
+      assert.deepEqual(ignoreBytes(dir), before, "外层 .gitignore 必须逐字节不变（失败关闭）");
+      assert.ok(res.skipReason, "必须给出可读跳过原因（失败关闭后可读呈现）");
+    } finally {
+      if (origPath === undefined) delete process.env.PATH;
+      else process.env.PATH = origPath;
+    }
+  } finally {
+    cleanup();
+    assert.ok(!existsSync(dir));
+  }
+});
+
+test("g-652 返工 B5（skipReason 三分）：三种跳过原因文案必须各不相同，可读区分", () => {
+  // ① 完全不在 git 工作树内。注意：仓库自己的 `tmp/` 沙箱**不能**用来测这条——它在仓库内且
+  //    被忽略，属于下面的 ②（scratch）。要得到「祖先链上确实没有 .git」的真实路径，只能落在
+  //    仓库外；`/tmp` 本身及其祖先（/、/tmp）都没有 .git，且本用例立即删除自己。
+  {
+    const dir = mkdtempSync(join("/tmp", "g652-b5-nogit-"));
+    try {
+      const res = ensureGitIgnores(dir);
+      assert.equal(res.changed, false);
+      assert.match(String(res.skipReason), /不在 git 工作树内（祖先链上无 \.git）/, `非 git 目录文案（实际：${res.skipReason}）`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      assert.ok(!existsSync(dir));
+    }
+  }
+  // ② 是外层仓库里被忽略的 scratch 目录
+  {
+    const { dir, scratch, cleanup } = makeOuterRepoWithScratch("g652-b5-scratch");
+    try {
+      const res = ensureGitIgnores(scratch);
+      assert.match(String(res.skipReason), /被 git 忽略的目录/, `scratch 文案（实际：${res.skipReason}）`);
+      assert.doesNotMatch(String(res.skipReason), /无法确证/, "scratch 是**确证**的结论，不得冒充探测失败");
+    } finally { cleanup(); }
+  }
+  // ③ 探测失败（git 不可用/超时）—— 与 ② 必须是不同文案
+  {
+    const { dir, scratch, cleanup } = makeOuterRepoWithScratch("g652-b5-fail");
+    try {
+      const origPath = process.env.PATH;
+      try {
+        process.env.PATH = "/nonexistent-g652";
+        const res = ensureGitIgnores(scratch);
+        assert.match(String(res.skipReason), /无法确证/, `探测失败文案（实际：${res.skipReason}）`);
+        assert.match(String(res.skipReason), /宁可不补，绝不越界/, "必须让人看懂为什么没补（失败关闭的取舍）");
+        assert.doesNotMatch(String(res.skipReason), /^不在 git 工作树内/, "探测失败不得冒充「不在工作树内」");
+      } finally {
+        if (origPath === undefined) delete process.env.PATH;
+        else process.env.PATH = origPath;
+      }
+    } finally { cleanup(); }
+  }
+});
+
+test("g-652 返工 B6（预演）：apply:false 只报告缺口、一个字节都不写", () => {
+  const { dir, cleanup } = sandbox("g652-b6");
+  try {
+    makeGitRepo(dir, "node_modules/\n");
+    const before = ignoreBytes(dir);
+    const res = ensureGitIgnores(dir, { apply: false });
+    assert.equal(res.changed, false, "预演模式绝不写盘");
+    assert.deepEqual(res.wouldAppend, [".worktrees/", "tmp/"], "预演必须如实报告缺哪两条");
+    assert.equal(res.planOnly, true, "必须标记这是预演结果");
+    assert.deepEqual(ignoreBytes(dir), before, "预演模式文件必须逐字节不变");
+
+    // 对照：默认（apply 省略）= 真写
+    const applied = ensureGitIgnores(dir);
+    assert.equal(applied.changed, true, "默认模式必须真写");
+    assert.equal(countRule(dir, ".worktrees/"), 1);
+  } finally {
+    cleanup();
+    assert.ok(!existsSync(dir));
+  }
+});
+
+test("g-652 返工 B7（写盘面收敛）：看板根在**别人的仓库**祖先链上时，ensure 只报告不写", () => {
+  // 真实形态：workspace 是某仓库里的一个子目录（不是仓库根），看板根在它下面，
+  // 仓库根却在祖先链上。此时若给定了 workspace 边界，仓库根必须与它重合才允许写。
+  const { dir, cleanup } = sandbox("g652-b7");
+  try {
+    makeGitRepo(dir, "node_modules/\n");
+    const ws = join(dir, "app");
+    mkdirSync(ws, { recursive: true });
+    const board = join(ws, ".dsh-graph");
+    mkdirSync(board, { recursive: true });
+    const before = ignoreBytes(dir);
+
+    const res = ensureGitIgnores(board, { workspace: ws });
+    assert.equal(res.changed, false, "仓库根在 workspace 之外时不得写盘");
+    assert.deepEqual(res.wouldAppend, [".worktrees/", "tmp/"], "必须如实报告缺什么");
+    assert.match(String(res.skipReason), /不在当前 workspace .* 内/, `文案要点明越界（实际：${res.skipReason}）`);
+    assert.deepEqual(ignoreBytes(dir), before, "他人仓库的 .gitignore 必须逐字节不变");
+
+    // 对照①：workspace 就是仓库根本身 ⇒ 允许写（init 的真实形态）
+    const ok = ensureGitIgnores(board, { workspace: dir });
+    assert.equal(ok.changed, true, "workspace = 仓库根时必须照常补齐");
+
+    // 对照②：不给 workspace 边界（init 的既有语义）⇒ 照常写
+    writeFileSync(join(dir, ".gitignore"), "node_modules/\n", "utf8");
+    const noBound = ensureGitIgnores(board);
+    assert.equal(noBound.changed, true, "不传 workspace 时保持 init 的既有语义（允许仓库根是祖先）");
   } finally {
     cleanup();
     assert.ok(!existsSync(dir));

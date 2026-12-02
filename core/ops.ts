@@ -5188,13 +5188,15 @@ export function validate(root: string): string[] {
  * g-487：并**幂等**回填「评审报告正文已给出合规结论行、而 `reviews/<id>.md` 快照仍是
  * UNVERIFIED」的历史误记（追加 `review.conclusion_reconciled` 事件后刷新快照；报告正文逐字节不变）。
  * 该回填是「显式回填入口」，只读预演用 `reconcileReviewConclusions(root, { apply: false })`。
- * g-652：作为**归一化/修复入口**，同时对既有看板补齐 `.gitignore`（与 `init` 共用
- * `ensureGitIgnores`；幂等，已覆盖时零写入；非 git 工作树静默降级，不进入 drift）。
+ * g-652：作为**归一化/修复入口**，同时**报告**看板对应仓库还缺哪些 `.gitignore` 规则
+ * （与 `init` 共用 `ensureGitIgnores`）。
+ * g-652 返工（rev-att-001-01 G）：`rebuild` 是 `"diag"` 诊断工具，**不再写盘**——它只预演
+ * （`apply: false`），把缺口写进返回的 drift 行让人**显式**决定，绝不在诊断操作里改掉
+ * 用户/他人仓库已提交的 `.gitignore`。真补齐只在 `init` 与显式归一化入口做。
  */
 export function rebuild(root: string): string[] {
-  // g-652：归一化时补齐仓库根 .gitignore（`.worktrees/`、`tmp/`）——先做，与状态对账无关，
-  // 失败也不抛错、不污染 drift 列表（drift 专指「frontmatter 与事件流不一致」）。
-  ensureGitIgnores(root);
+  // g-652：只**报告**仓库根 .gitignore 缺口（`.worktrees/`、`tmp/`），不写盘（见 docstring）。
+  const ignorePlan = ensureGitIgnores(root, { apply: false });
   const events = readEvents(root);
   const replayed = replayStatuses(events);
   const versionLanes = replayVersionLanes(events);
@@ -5246,6 +5248,14 @@ export function rebuild(root: string): string[] {
   }
 
   invalidateGeneration(root);
+  // g-652 返工：把「仓库 .gitignore 还缺哪些规则」作为**可读提示**附在 drift 尾（不是状态漂移）。
+  // 走 drift 是为了让诊断工具如实报告；改不改由用户/`init` 决定（这里一个字节都没写）。
+  if (ignorePlan.wouldAppend && ignorePlan.wouldAppend.length > 0) {
+    drift.push(
+      `仓库 .gitignore 未覆盖 ${ignorePlan.wouldAppend.join("、")}（${ignorePlan.file}；` +
+      `rebuild 只报告不改写，跑 init 或手动追加即可消除）`,
+    );
+  }
   return drift;
 }
 
