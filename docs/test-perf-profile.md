@@ -1,0 +1,225 @@
+# 测试套件性能剖析（g-653）
+
+> 采集环境：Node v26.13.1 / Linux WSL2 / `os.availableParallelism()` = 20（采集期间 3 次全量并发
+> 曾令 loadavg 升至 ~20）。基线 commit `b2b1c7b`，worktree `.worktrees/g-653-att-01`。
+> **本文所有耗时均来自真实运行**，原始数据与采集脚本见文末「可复现」。
+
+## 0. 一句话结论
+
+`node --test` **本来就是并行的**（默认 `--test-concurrency` = availableParallelism−1 = **19**），
+`run-tests.mjs` 不传该参数**不是缺陷**：默认已把 307.5s 的串行工作量压到 52.0s（5.92×）。
+真正的耗时不在并行度，而在 **4 个用例吃掉了 36% 的串行工时**（113.5s / 316.3s），
+其中 3 个是等真实 30s 预算定时器、1 个是故意等满 20s 超时。
+
+## 1. 各层实测总耗时
+
+每层用 `run-tests` 同口径（`--test` + spec + 事件通道）实跑，`duration_ms` 取 runner 汇总。
+
+| 层 | 文件数 | tests | pass | fail | duration_ms | 备注 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| shakedown | 220 | 2660 | 2656 | 4 | 51 903 | 默认并发（=19） |
+| integration | 277 | 3386 | 3367 | 19 | 62 740 | 默认并发 |
+| full | 284 | 3455 | 3434 | 21 | 95 889 | 默认并发 |
+| everything | 284 | 3455 | 3434 | 21 | ≈96 000 | 与 full 同文件集合（本机 full 已含 everything 全部文件） |
+
+> fail 数非零是**本机既有环境红**，与并行无关（见 §5）：`g316/g317/g637`（沙箱祖先链）、
+> `g314/g359/g362/g374/g428/g650` 等。本文只记录耗时，不修这些红。
+
+## 2. 单文件耗时排名（隔离计时 top 20）
+
+方法：每个文件**单独起一个 `node --test` 进程**（并发 6 跑采集，不影响单文件读数）。
+
+| # | 文件 | wall (s) | 用例数 | 最慢单例 (s) |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | g612-att009-budget-fields | 35.19 | 6 | 30.36 |
+| 2 | g612-d2-old-outcome-multitarget | 32.08 | 1 | 31.79 |
+| 3 | g612-d1-budget-edit-after-care | 31.12 | 1 | 30.82 |
+| 4 | g507-evidence-collect | 20.16 | 7 | 20.02 |
+| 5 | g612-att011-start-budget-race | 10.76 | 8 | 3.40 |
+| 6 | g316-claim | 8.25 | 22 | 2.32 |
+| 7 | g315-sync-projection | 7.28 | 26 | 1.18 |
+| 8 | g317-submit | 6.72 | 24 | 0.99 |
+| 9 | inject-handoffs | 6.44 | 42 | 0.31 |
+| 10 | g612-pause-resume-budget-field | 5.77 | 13 | 0.79 |
+| 11 | g612-idle-cold-resume | 5.18 | 8 | 1.03 |
+| 12 | g436-review-wiring | 4.30 | 20 | 0.83 |
+| 13 | worktree | 4.02 | 27 | 0.28 |
+| 14 | g474-baseline | 3.90 | 14 | 0.34 |
+| 15 | inject-cards | 3.73 | 13 | 0.56 |
+| 16 | g505-keepalive | 3.69 | 33 | 0.64 |
+| 17 | g311-review-policy | 3.16 | 23 | 1.26 |
+| 18 | g406-dispatch-isolation-verdict | 3.13 | 10 | 0.86 |
+| 19 | g612-budget-cooldown-fake-clock | 3.08 | 6 | 0.80 |
+| 20 | g374-attempt-results-host | 3.03 | 13 | 0.26 |
+
+- shakedown 220 个文件**隔离串行总和 = 341.9s**；top 20 = 201.0s（**58.8%**），top 4 = 118.6s（**34.7%**）。
+- 其余 216 个文件平均仅 **1.03s/文件**。
+- **207 个文件（94%）没有任何单例 >1s** —— 尾部长得离谱但极窄。
+
+## 3. 单用例耗时排名（top 30，取 5 次运行中位数）
+
+| # | 中位 (s) | 文件::用例 |
+| ---: | ---: | --- |
+| 1 | 31.87 | g612-d2-old-outcome-multitarget::D2 旧 open inspection 的晚 unknown 不覆盖新消息预算 |
+| 2 | 30.98 | g612-d1-budget-edit-after-care::D1 首次关照后 unknown → 预算 30→120 |
+| 3 | 30.42 | g612-att009-budget-fields::att009-FIELD1 **real public timer** |
+| 4 | 20.02 | g507-evidence-collect::S6 token 只经 stdin 给探针 |
+| 5 | 4.14 | g612-att011-start-budget-race::att011-C 33 次真实 owner 修改 |
+| 6 | 2.50 | g612-att011-start-budget-race::att011-A2 |
+| 7 | 2.38 | g316-claim::判据7 反向变异·真源码副本 |
+| 8 | 2.29 | g612-att009-budget-fields::att009-FIELD2 边界 31/32 |
+| 9 | 1.60 | g316-claim::判据5 锁被外部持有 |
+| 10 | 1.46 | g311-review-policy::判据3 负向对照 |
+
+第 11–30 名全部落在 **0.94–1.27s** 区间（`g612-supervisor-switch`、`g315`、`g406`、`g637`、
+`windows-compat-g284`、`tags` 等），已属「单个真实 IO 进程 + 一次调度」的正常量级。
+
+**top 30 合计 149.1s = 全部用例中位总和 316.3s 的 47.1%；其中前 4 名就占 113.3s（35.8%）。**
+
+## 4. 耗时性质归类
+
+| 类别 | 代表项 | 合计 (s) | 占 316.3s |
+| --- | --- | ---: | ---: |
+| **sleep / 轮询（真实 30s 预算）** | g612-d2 / d1 / att009-FIELD1 | 93.3 | **29.5%** |
+| **串行等待（故意等超时）** | g507 S6：`spawnSync(..., {timeout: 20_000})` 打 `127.0.0.1:1` 必死端口 | 20.0 | 6.3% |
+| 真实 IO（文件/进程，单例 <1.3s） | 其余 **2653** 个用例：第 5–30 名 26 个共 35.8s，第 31 名以后 2627 个共 167.2s | 203.0 | 64.2% |
+| CPU 密集 | 无显著项（全仓测试以文件/进程 IO 为主，无大循环/加密基准） | ~0 | ~0% |
+| 构建 / 编译 | 未落在计时用例内（`bash scripts/build.sh` 前置完成，不属层内用例） | ~0 | ~0% |
+
+依据（源码证据）：
+- `g612-d2:71,77` —— `dueAt = min(aPre,bPre) + 30_000`，随后 `await sleep(dueAt - Date.now() + 300)`，真等 30s。
+- `g612-d1:87` —— 同上，按真实 `dueInMs` 等满 30s。
+- `g612-att009:180` —— 用例名即 `real public timer`，`waitFor(..., 45000)` 等真实 t30 关照（**故意不注入时钟**，
+  与同文件 FIELD2 用 `fakeClock` 形成「生产路径 / 加速路径」对照）。
+- `g507-evidence-collect:209-212` —— `spawnSync(process.execPath,[PROBE,"http://127.0.0.1:1",dir],{timeout:20_000})`：
+  探针连必然拒绝的端口，**只能烧满 20s 超时才返回**。
+- **30s 是硬下限**：`core/care.ts:114` `CARE_THRESHOLD_MIN_SECONDS = 30`，`normalizeCareSeconds` 低于 30 直接返回 `null`，
+  故这三例**无法**把预算调小来加速。
+
+## 5. 并行度分析
+
+### 5.1 `node --test` 默认真的是并行
+
+实测（8 个各 busy-wait 300ms 的文件）：总 `duration_ms` **357ms** 而非 2400ms，8 个进程启动时间戳几乎同一毫秒。
+
+实测默认值：40 个各 busy-wait 500ms 的文件，总耗时 **1692ms** ≈ 3 波，日志统计**最大同时存活 worker = 19**
+⇒ 默认 `--test-concurrency` = `availableParallelism() − 1` = **19**（本机 20 核）。
+
+**单文件内用例是严格串行**：同文件 4 个各 `setTimeout(200)` 的用例，起止为 5→205→407→608→809ms，即
+「文件级并行、文件内串行」。这是 `node --test` 的固有语义，不是本仓配置。
+
+### 5.2 当前 `run-tests.mjs` 的实际并发度
+
+它把 220/284 个文件一次性交给**一个** `node --test` 子进程，未传 `--test-concurrency` ⇒ **隐式使用默认 19**。
+所以「单进程 spawn」≠「串行」：**没有整层级别的串联，并发度已经接近核数**。
+（`--test-concurrency=1` 才退化为串行。）
+
+### 5.3 `--test-concurrency` 实测曲线（shakedown，220 文件 / 2660 用例）
+
+| N | duration_ms | 相对 N=1 |
+| ---: | ---: | ---: |
+| 1 | 307 542 | 1.00× |
+| 4 | 85 836 | 3.58× |
+| 8 | 55 165 | 5.57× |
+| **16** | **51 391** | **5.98×** |
+| 默认(19) | 51 903 | 5.92× |
+
+full 层（284 文件 / 3455 用例）：`N=1` 552.4s → 默认 96.0s（5.75×）→ `N=16` 106.5s → `N=32` 105.2s。
+
+**结论：本机最优 N = 16，收益 ≈ 0.5s（相对默认 19 仅 1%）—— 完全不值得改。**
+判据是「按核数饱和」：N=4→8 每翻倍仍有 +56%，8→16 只剩 +7%，说明 **N≈8–16 已撞到 CPU 上限**，
+提速只能来自减少实际工作量，不能来自提高并发度。重负载下（loadavg≈20）**默认 19 甚至略快于 16**。
+
+### 5.4 并行安全性 —— 实测无新增 flake
+
+把「串行基线」与「各并发档」的失败集合做**逐用例身份比对**：
+
+| 集合 | 失败数 | 与 N=1 失败集合完全相同 |
+| --- | ---: | :--- |
+| shakedown N=1 | 4 | （基线） |
+| shakedown N=4 / N=8 / N=16 / 默认 | 4 / 4 / 4 / 4 | ✅ 全部 identical |
+| full N=1 | 21 | （基线） |
+| full N=16 / N=32 / 默认 | 21 / 21 / 21 | ✅ 全部 identical |
+
+**并行相对串行「只在并行才出现」的失败 = 0 条。** 隔离性有结构性支撑：
+181 个测试文件用 `mkdtempSync` 建私有临时目录；固定端口仅 3 处且均为配置字符串构造（不真 bind）；
+`g637` 用 `port: 0` 随机端口。
+
+现有 4/21 条红是**本机既有环境红**，与并发无关：`core/tests/_clean-sandbox.ts:54` 的
+`cleanSandboxContainer` 要求沙箱祖先链无 `.dsh-graph`，而 `findGraphWorkspace` 会一直上溯到
+主仓根 `/home/miuzel/workspace/personal/dsh-graph` 并命中其 `.dsh-graph` —— **任何 worktree 都必然命中**，
+N=1 时同样红。
+
+## 6. 优化建议（按收益/风险排序）
+
+### A. 只调运行方式（不改测试代码）
+
+| # | 建议 | 预估收益 | 风险 |
+| ---: | --- | ---: | --- |
+| A1 | **把已 `perf` 标签的文件移出日常层**：17 个 perf 文件中有 **7 个当前在 shakedown 路径上，合计 133.9s 串行（39% 串行工时）** | 日常 shakedown 串行工时 341.9→208s；实际 wall 约 **52s→38s（≈14s）** | 低。与 AGENTS.md「性能敏感测试独立打标、不进日常层」一致；`perf` 标签已存在，仅需调 manifest 归属 |
+| A2 | 显式钉 `--test-concurrency=8`（给 CI/低核机一个下界） | 本机 ~0s（默认 19 已饱和）；在 2–4 核 CI 上有意义 | 低。`nested-runner` 的 `VALUE_TAKING_TEST_OPTIONS` **已含** `--test-concurrency`，无需改 helper；但本机无收益，属「防御性」而非提速 |
+| A3 | 保持默认并发不变 | — | — |
+
+> **不建议**改默认 N=16：收益 0.5s（1%），却要在重负载机上引入过订阅风险。
+
+### B. 需改测试本身
+
+| # | 建议 | 预估收益 | 风险 |
+| ---: | --- | ---: | --- |
+| B1 | **g507 S6**：用「端口已被自己 bind 后立刻 close 的地址」或直接注入失败 fixture，替代「打 `127.0.0.1:1` 等满 20s 超时」 | **-20s** | 低。断言（token 不进 argv/env、不回显、不留文件）全部保留 |
+| B2 | **g612-d1 / g612-d2**：把「真等 30s 预算到期」改成注入假时钟（同文件/同族 `g612-budget-cooldown-fake-clock` 与 `att009-FIELD2` 已有 `fakeClock`+`fakeScheduler` 范式可复用） | **-62s** | **中**。这两例目前刻意走真实 timer 语义；改后需保留至少**一条**真实 timer 的端到端证据，建议二选一保留 d2 的真实路径、只加速 d1 |
+| B3 | **g612-att009-FIELD1**：同上，但它**自述是 production public-path 用例** | **-30s** | **中高**。若改成假时钟，会与 FIELD2（已是假时钟）语义重复、丢失「真实 production 定时器」覆盖。**建议保留**，只把它标记为「性能敏感、按需单跑」（即 A1 已覆盖） |
+
+**若 A1 落实，则 B1–B3 的收益只在「特意跑 perf 专题」时体现**；日常层不再受其拖累。
+因此 B 类里**唯一值得优先做的是 B1**（-20s，风险低，且是纯浪费）。
+
+## 7. 如果只能做三件事
+
+1. **A1 —— 把 7 个 perf 文件移出 shakedown 日常层**（-14s wall / -133.9s 串行工时，风险低，且纠正了与
+   AGENTS.md「perf 不进日常层」的现有偏差）。
+2. **B1 —— 修 g507 S6 的 20s 纯超时等待**（-20s，断言零损失，是唯一「纯浪费」）。
+3. **什么都不做于并发度**：默认 19 已到 CPU 上限，`--test-concurrency` 各种取值实测收益 ≤1%，
+   **不要**为它改 `run-tests.mjs`。
+
+> 剩余大头（g612 的 92s 真实 30s 定时器）属**有意的生产语义覆盖**，且受
+> `CARE_THRESHOLD_MIN_SECONDS = 30` 硬约束无法缩短墙钟；把它留给按需 `perf` 专题即可，不建议为提速削弱。
+
+## 8. 可复现
+
+采集脚本（只读，不写仓库源码；产物全部落 `tmp/`，已被 `.gitignore` 忽略）：
+
+```bash
+cd .worktrees/g-653-att-01
+export NODE_PATH=$PWD/tmp/build-deps/node_modules
+node scripts/host-profile.mjs install 0.2.2-rc.5     # 装到本树 tmp/
+bash scripts/build.sh                                 # 前置构建（部分测试依赖 dist/）
+
+# 分层总耗时（默认并发）
+node tmp/perf/collect.mjs --tier shakedown   --tag shake-default
+node tmp/perf/collect.mjs --tier integration --tag integration-default
+node tmp/perf/collect.mjs --tier full        --tag full-default
+
+# 并发曲线
+node tmp/perf/collect.mjs --tier shakedown --concurrency 1  --tag shake-c1
+node tmp/perf/collect.mjs --tier shakedown --concurrency 4  --tag shake-c4
+node tmp/perf/collect.mjs --tier shakedown --concurrency 8  --tag shake-c8
+node tmp/perf/collect.mjs --tier shakedown --concurrency 16 --tag shake-c16
+
+# 逐文件隔离计时（220 文件，约 6 分钟）
+node tmp/perf/per-file.mjs --tier shakedown --concurrency 6
+```
+
+产物：`tmp/perf/results/*.json`（逐用例 `duration_ms`）、`*.spec.log`、`file-times-shakedown.json`。
+
+默认并发度自证（不依赖本仓，可直接跑）：
+
+```bash
+mkdir -p /tmp/nc && cd /tmp/nc
+for i in $(seq 1 40); do printf 'import {test} from "node:test";import {appendFileSync} from "node:fs";\ntest("w%s",()=>{appendFileSync(process.env.PLOG,"S "+process.pid+" "+Date.now()+"\\n");const s=Date.now();while(Date.now()-s<500){}appendFileSync(process.env.PLOG,"E "+process.pid+" "+Date.now()+"\\n");});\n' $i > t$i.test.mjs; done
+PLOG=/tmp/nc/log.txt node --test        # 40×500ms 若串行≈20s；实测≈1.7s、最大同时在跑 19 个
+```
+
+## 附：本次未改动任何测试
+
+本目标为**度量任务**，worktree 内只新增本文档与 `tmp/perf/` 采集脚本，
+**未修改任何测试文件、未改 `run-tests.mjs`、未删除测试、未削弱断言、未跳过任何层**。
