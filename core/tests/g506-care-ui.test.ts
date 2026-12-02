@@ -148,6 +148,31 @@ function makeHarness(opts: {
 }
 
 const NOW = 1_700_000_000_000;
+/** g-651：关照面板的**运行时控制**按钮闭集（`btn()` 由 `"dg-btn dg-care-" + action` 生成，
+ *  action ∈ {pause, resume, reset}）。配置控件（开关/跟随全局/阈值应用）不在其内——
+ *  它们只写 project.yaml，不驱动巡检，不属于「关闭/无任务/能力缺口时不得可点」的安全边界。 */
+const ROUTINE_CONTROL_BUTTONS = ["dg-btn dg-care-pause", "dg-btn dg-care-resume", "dg-btn dg-care-reset"];
+/** g-651：配置控件闭集。穷举而非前缀匹配 ⇒ 将来任何新的 `dg-care-*` 按钮都必须显式归类，
+ *  不会悄悄绕过「运行时控制不得出现」这条安全断言。 */
+const CONFIG_BUTTONS = ["dg-btn dg-care-toggle", "dg-btn dg-care-inherit", "dg-btn dg-care-threshold-apply"];
+/**
+ * 断言面板里没有**可点的运行时控制**，但允许配置控件存在（且必须可点）。
+ * 判据是穷举式的：每个 `dg-btn dg-care-*` 必须落在两个闭集之一（否则判红点名），
+ * 运行控制一个都不许有，配置控件一个都不许被禁用。
+ */
+function assertNoRuntimeControls(nodes: any[], label: string) {
+  const care = nodes.filter((n) => typeof n.props?.className === "string" && n.props.className.startsWith("dg-btn dg-care-"));
+  for (const b of care) {
+    const cls = b.props.className;
+    assert.ok(ROUTINE_CONTROL_BUTTONS.includes(cls) || CONFIG_BUTTONS.includes(cls),
+      `${label}：未知的关照按钮类名 ${cls}（必须显式归入运行控制或配置控件闭集）`);
+  }
+  assert.deepEqual(care.filter((n) => ROUTINE_CONTROL_BUTTONS.includes(n.props.className)).map((n) => n.props.className),
+    [], `${label}：不得出现可点的暂停/继续/重置`);
+  for (const b of care.filter((n) => CONFIG_BUTTONS.includes(n.props.className))) {
+    assert.notEqual(b.props.disabled, true, `${label}：配置控件 ${b.props.className} 必须始终可点（否则关了关照就再也打不开）`);
+  }
+}
 function status(over: any = {}) {
   return {
     root: "/ws", supervisor: "sup-1", supervisor_live: true, supervisor_idle: true,
@@ -381,8 +406,11 @@ test("g506 UI B6：真实 plugin header 注册的 GRAPH主管 旁有倒计时/�
   assert.ok(textOf(idleChip).includes(zh["care.noTasks"]));
   idleChip.props.onClick();
   await idleHarness.flush();
-  const btns = findAll(idleHarness.nodes(), (n) => n.props?.className?.startsWith?.("dg-btn dg-care-"));
-  assert.equal(btns.length, 0, "idle 无任务时不提供可点击操作（面板明确显示原因）");
+  // g-651：关照面板新增了「关照开关 / 跟随全局 / 阈值应用」三个**配置**控件。它们只写 project.yaml、
+  // 不驱动巡检，且必须在「关闭 / 无任务 / 能力缺口」时仍可用（否则关了关照就再也没法从弹窗打开）。
+  // 原始意图（不得出现可点击的暂停/继续/重置）由 `assertNoRuntimeControls` 以**穷举闭集**表达：
+  // 任何新按钮都必须显式归类，闭集外的类名直接判红 ⇒ 比原来的前缀匹配更严，不是放宽。
+  assertNoRuntimeControls(idleHarness.nodes().filter((n) => n.props?.className?.startsWith?.("dg-btn dg-care-")), "idle");
   assert.ok(idleHarness.nodes().some((n) => textOf(n).includes(zh["care.noTasks"])), "idle 面板显示不可操作原因");
 });
 
@@ -413,7 +441,12 @@ test("g506 B9 补充 / g-650：header 面板只留一句影响判断的能力提
     capable: { available: { idle_probe: true, children_probe: true, wake_dispatch: false }, missing: ["wake_dispatch", "progress_read"], minimal: false },
   }));
   assert.equal(broken.nodes().filter((n) => n.props?.className === "dg-care-missing").length, 0);
-  assert.equal(broken.nodes().filter((n) => n.props?.className?.startsWith?.("dg-btn dg-care-")).length, 0, "缺 runMaintenance 不得出现可操作按钮");
+  // g-651：同上，「可操作按钮」按**穷举闭集**判定——能力缺口绝不放开 pause/resume/reset；
+  // 配置控件（开关/跟随全局/阈值）不驱动巡检，不属于该安全边界（且必须在缺口下仍可用）。
+  assertNoRuntimeControls(
+    broken.nodes().filter((n) => n.props?.className?.startsWith?.("dg-btn dg-care-")),
+    "缺 runMaintenance",
+  );
   // 干预通道 unverified：弹窗不出现能力提示（证据可读 ⇒ 本次判断不受影响）
   const unv = await openPanel(status({
     capable: { available: { idle_probe: true, children_probe: true, wake_dispatch: true, progress_read: true }, missing: [], unverified: ["interrupt", "resume"], minimal: true },

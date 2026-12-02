@@ -256,6 +256,9 @@ test("g-507 S5：迁移清单上的旧套件全部经唯一门禁入口驱动（
     "g474-child-reuse.test.ts",
     // g-506：关照 REST 门禁证据套件（同样经唯一入口驱动）。
     "g506-care.test.ts",
+    // g-651：关照弹窗就地开关/阈值——它断言「弹窗写入只走既有 /settings 唯一受保护入口」，
+    // 并真实装配插件入口验证未鉴权 401 零触达。属于**新增合法项**，不是放宽匹配。
+    "g651-care-panel-config.test.ts",
   ]);
   // 清单不得漏（有端点引用 + 装配入口 + 已适配）的套件
   const missingFromList = outsideList.filter(

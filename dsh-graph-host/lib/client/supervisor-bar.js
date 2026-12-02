@@ -29,7 +29,10 @@
     // PANEL_MAX_HEIGHT 视口下方剩余空间的判定基准（放不下就翻到 chip 上方）。
     const PANEL_WIDTH = 300;
     const PANEL_EDGE_MARGIN = 8;
-    const PANEL_MAX_HEIGHT = 320;
+    // g-651：关照开关/阈值编辑是新增的第三组控件（原「暂停/继续/重置」之上），
+    // 故面板的「必要时翻到 chip 上方」判定基线上调；这只是**翻面阈值**，不是硬高——
+    // 真正的限高仍是 `calc(100vh - 2*边距)` + 自身滚动，窄/矮窗口照样不溢出。
+    const PANEL_MAX_HEIGHT = 460;
 
     // g-506：主管会话「GRAPH主管」标签旁的关照倒计时与控制（服务端唯一真源）。
     //
@@ -51,6 +54,10 @@
       const [busy, setBusy] = React.useState(false);
       const [note, setNote] = React.useState(null);
       const [, setTick] = React.useState(0);
+      // g-651：阈值输入框是「未修改 = null」的草稿；null 表示跟随服务端下发的生效值显示，
+      // 这样轮询/重连刷新后输入框不会残留一个过期的本地草稿（脏状态只在你真的在编辑时存在）。
+      const [thresholdDraft, setThresholdDraft] = React.useState(null);
+      const [thresholdErr, setThresholdErr] = React.useState(null);
       // g-646：chip 的 DOM 引用——portal 出去的面板要靠它现算视口坐标。
       const chipRef = React.useRef?.(null) ?? { current: null };
       // g-646：面板打开期间监听 resize/scroll，把坐标重新量一次（否则改窗口后停在旧位置）。
@@ -80,6 +87,10 @@
         return () => { cancelled = true; };
       }, [workspace]);
 
+      // g-651：写配置成功后**立即**重拉一次 status（生效状态/阈值/来源/倒计时全部来自服务端）。
+      // 与轮询/焦点刷新走同一个 `load`，故不存在第二套状态推导。
+      const refreshStatus = React.useCallback(() => { load(); }, [load]);
+
       React.useEffect(() => {
         if (!workspace) return () => {};
         let cleanup = load();
@@ -104,6 +115,13 @@
       const status = snap.status;
       const cfg = status?.configured ?? null;
       const effective = cfg ? cfg.effective === true : null;
+      // g-651：项目的**原始三态**（inherit/true/false）来自 host 下发的 `care_mode`
+      //（= 项目半边解析值），生效值来自 `care_effective`（= 项目覆盖全局后的真实生效）。
+      // 两者都只读服务端，客户端不重算 ⇒ 与设置页同源、不会漂移。
+      const careMode = typeof status?.care_mode === "string" ? status.care_mode : null;
+      const careEffectiveNow = typeof status?.care_effective?.effective === "boolean"
+        ? status.care_effective.effective
+        : effective;
       const phase = status?.phase ?? null;
       const serverNow = typeof status?.server_now === "number" ? status.server_now : null;
       const dueAt = typeof status?.next_due_at === "number" ? status.next_due_at : null;
@@ -167,6 +185,68 @@
           }
         }).catch(() => setNote({ kind: "err", text: dgT("care.failed") }))
           .finally(() => { setBusy(false); });
+      };
+
+      // ===== g-651：弹窗内就地改关照开关 / 时长阈值 =====
+      //
+      // 写入通道**不新造**：复用设置页同一条受保护入口 `POST /api/dsh-graph/settings`
+      // ⇒ 服务端 `validateSchema` + `validateConfigPatch` + `writeProjectConfig(…, "human:gui")` 是
+      // **唯一裁决者与唯一落盘路径**（g507 单入口鉴权、actor 留痕与设置页同口径）。
+      // 客户端**不复制一份校验规则**：这里只做「脏状态/稀疏 patch」的搬运，
+      // 非法值一律交给服务端拒绝，并把它的 error 文案原样显示出来（可见反馈 + 不落盘）。
+      //
+      // 稀疏 patch 口径（与 settings-modal 的 buildSettingsPatch 同义，此处更窄——只涉及两个叶子）：
+      //   · 未改动 ⇒ 不提交（不发请求、不写盘）；
+      //   · `supervisor.care` 只提交 "true"/"false"；`inherit`/null ⇒ 提交 null（清空叶子 = 跟随全局）。
+      //     这与 `graph_update_settings` 完全同口径（它直接把 `"inherit"` 归一成 null 再落盘）。
+      const submitSettings = (patch, done) => {
+        if (busy) return;
+        setBusy(true);
+        setNote(null);
+        const url = "/api/dsh-graph/settings?workspace=" + encodeURIComponent(workspace);
+        fetch(url, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(patch),
+        }).then(async (res) => {
+          const data = await res.json().catch(() => null);
+          if (!res.ok) {
+            // 失败**绝不**乐观改本地：门控/阈值仍显示上一次真实服务端值，另给出可见原因。
+            setNote({ kind: "err", text: dgT("care.settingFailed") + (data?.error ? ": " + String(data.error) : "") });
+            return;
+          }
+          setNote({ kind: "ok", text: dgT("care.settingSaved") });
+          // 立即重拉 status：生效状态 / 阈值 / 来源 / 倒计时提示都由服务端重算后下发，
+          // 客户端不自备第二套推导（判据 1/5「无需刷新页面」「两处读数一致」）。
+          done?.();
+        }).catch(() => setNote({ kind: "err", text: dgT("care.settingFailed") }))
+          .finally(() => { setBusy(false); });
+      };
+      // 关闭关照**只是写一个配置**：不派发、不唤醒、不改 automation 口径，
+      // 也不碰既有的暂停/重置运行时状态（安全边界与 `careRuntime` 调度判定原样不动）。
+      const toggleCare = () => {
+        if (!cfg || busy) return;
+        // 当前是「跟随全局」且全局开着 ⇒ 显式 force off（写 false）；
+        // 当前生效开（项目显式开）⇒ 写 false 关掉；当前生效关 ⇒ 写 true 打开。
+        // 不清空叶子：用户在开关上的这一下点击必须**真的**改变生效值，而不是把他送回 inherit。
+        const next = effective === true ? "false" : "true";
+        submitSettings({ supervisor: { care: next } }, refreshStatus);
+      };
+      // 阈值：`input` 是**文本草稿**，只在「已修改且格式上像个整数」时才提交。
+      // 空串 = 继承全局（清空叶子）；null 提交同样等价于 inherit（core 写侧一致）。
+      const applyThreshold = () => {
+        if (!cfg || busy) return;
+        // 未修改 ⇒ 不提交（注意 `String(null)` 是 "null"，必须显式归一成空串，否则会误判为「已修改」）。
+        const raw = String(thresholdDraft || "").trim();
+        const base = cfg.threshold_seconds === null || cfg.threshold_seconds === undefined ? "" : String(cfg.threshold_seconds);
+        if (raw === base) { setThresholdDraft(null); setThresholdErr(null); return; } // 未修改 ⇒ 不提交
+        if (raw === "") { submitSettings({ supervisor: { care_threshold_seconds: null } }, refreshStatus); return; }
+        // 前置提示（**不是**裁决）：明显非整数形态不提交，直接给可见反馈；
+        // 范围/类型的最终裁决仍由服务端 validateConfigPatch 做（越界值会把它原样报回来）。
+        if (!/^\d+$/.test(raw)) { setThresholdErr(dgT("care.thresholdInvalid")); return; }
+        setThresholdErr(null);
+        submitSettings({ supervisor: { care_threshold_seconds: Number(raw) } }, refreshStatus);
       };
 
       const chipStyle = {
@@ -318,6 +398,76 @@
                 ? h("div", { style: { opacity: 0.85, marginTop: 4 } }, dgT("care.awaitingHumanHint"))
                 : null,
               warnText.length ? h("div", { style: { color: "var(--dsw-alias-state-error-primary, #f08080)", marginTop: 4 } }, warnText.join(" · ")) : null,
+              // ── g-651：关照开关 + 时长阈值就地编辑 ──────────────────────────────
+              //
+              // 位置刻意放在「不可操作原因」与 pause/resume/reset **之前**：那一组按钮会因
+              // 「已关闭 / 无任务 / 无在线主管 / 能力缺口」被禁用，而**关闭关照恰恰需要能再打开**、
+              // 阈值也随时可调 ⇒ 这两项不受 disabledAction 约束（它们只写配置，不驱动巡检）。
+              // 唯一的门槛是没有可用 status 时（此时连当前值都无从显示，也就无从「改」）。
+              status
+                ? h("div", { className: "dg-care-config", style: { marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.25))" } },
+                    // 三态**如实表达**：`inherit` 不是「关」，也不能被渲染成布尔。
+                    // `care_mode` 是项目原始三态（inherit/true/false），`care_effective` 是叠加全局后的生效值；
+                    // 两者都来自服务端投影，客户端不自行推导，故面板与设置页读数必然一致。
+                    h("div", { className: "dg-care-mode", style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" } },
+                      h("span", { style: { fontWeight: 700 } }, dgT("care.switchLabel")),
+                      h("span", { className: "dg-care-mode-state", style: { opacity: 0.85 } },
+                        dgT(careMode === "true" ? "settings.careOn" : careMode === "false" ? "settings.careOff" : "settings.careInherit")
+                          + (status?.care_effective
+                            ? " · " + dgT(careEffectiveNow === true ? "care.effectiveOn" : "care.effectiveOff")
+                            : "")),
+                      h("button", {
+                        type: "button",
+                        className: "dg-btn dg-care-toggle",
+                        "aria-label": dgT("care.switchAria"),
+                        disabled: busy,
+                        onClick: toggleCare,
+                        style: { ...S.btn, fontSize: 11, padding: "3px 10px", marginLeft: "auto", opacity: busy ? 0.5 : 1 },
+                      }, dgT(careEffectiveNow === true ? "care.switchOff" : "care.switchOn"))),
+                    // 「关闭」不是单点布尔写死：共用同一份「跟随全局」出口（清空叶子），
+                    // 让用户能真的回到继承态，而不是只能靠去设置页。
+                    careMode === "inherit"
+                      ? null
+                      : h("div", { style: { marginTop: 4 } },
+                          h("button", {
+                            type: "button",
+                            className: "dg-btn dg-care-inherit",
+                            disabled: busy,
+                            onClick: () => submitSettings({ supervisor: { care: null } }, refreshStatus),
+                            style: { ...S.btn, fontSize: 11, padding: "2px 8px", opacity: busy ? 0.5 : 1 },
+                          }, dgT("care.switchInherit"))),
+                    h("div", { style: { display: "flex", alignItems: "center", gap: 6, marginTop: 8, flexWrap: "wrap" } },
+                      h("label", { htmlFor: "dg-care-threshold", style: { fontSize: 11, opacity: 0.8 } }, dgT("care.thresholdLabel")),
+                      h("input", {
+                        id: "dg-care-threshold",
+                        className: "dg-care-threshold-input",
+                        type: "number", min: 30, max: 86400, step: 1,
+                        "aria-label": dgT("care.thresholdLabel"),
+                        "aria-invalid": thresholdErr ? "true" : "false",
+                        // 未编辑时显示服务端生效值（同样不能直接用 `?? ""`——null 会变成字符串 "null"）。
+                        value: thresholdDraft !== null
+                          ? thresholdDraft
+                          : (cfg?.threshold_seconds === null || cfg?.threshold_seconds === undefined ? "" : String(cfg.threshold_seconds)),
+                        placeholder: String(cfg?.defaults?.threshold_seconds ?? 300),
+                        // 只更新草稿；真正提交在「应用」按钮（或回车）⇒ 不在每次击键写盘。
+                        onChange: (e) => { setThresholdDraft(e.target.value); setThresholdErr(null); },
+                        onKeyDown: (e) => { if (e?.key === "Enter") { e.preventDefault?.(); applyThreshold(); } },
+                        style: { ...S.promptInput, width: 84, boxSizing: "border-box", fontSize: 11, padding: "2px 6px" },
+                      }),
+                      h("button", {
+                        type: "button",
+                        className: "dg-btn dg-care-threshold-apply",
+                        disabled: busy,
+                        onClick: applyThreshold,
+                        style: { ...S.btn, fontSize: 11, padding: "3px 10px", opacity: busy ? 0.5 : 1 },
+                      }, dgT("care.thresholdApply"))),
+                    h("div", { style: { fontSize: 11, opacity: 0.7, marginTop: 2 } },
+                      dgT("care.thresholdHint").replace("{d}", String(cfg?.defaults?.threshold_seconds ?? 300))),
+                    // 非法输入的**可见反馈**（服务端拒绝的原样文案也落在同一条 note 通道里）。
+                    thresholdErr
+                      ? h("div", { className: "dg-care-threshold-error", style: { marginTop: 2, fontSize: 11, color: "var(--dsw-alias-state-error-primary, #f08080)" } }, thresholdErr)
+                      : null)
+                : null,
               disabledAction
                 ? h("div", { style: { opacity: 0.8, marginTop: 4 } },
                     !status ? dgT("care.statusUnavailable")
