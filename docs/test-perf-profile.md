@@ -14,6 +14,10 @@
 真正的耗时不在并行度，而在 **4 个用例吃掉约 42% 的用例工时**（112.64s / 268.5s，c1 真串行事件口径），
 其中 3 个是等真实 30s 预算定时器、1 个是故意等满 20s 超时。
 
+> **本结论在 shakedown 口径下成立**：「4 个用例 / 3 个等 30s + 1 个等 20s」是对 **shakedown 层**
+> （220 文件 / 2660 用例）的刻画。integration / full 的文件集合更大（277 / 284），其中同样含这几例，
+> 但本文**未**对 integration / full 做逐用例工时排名，故不把这组占比外推到其它层。
+
 > **§0 这组占比只走一条口径**：分子分母**都**取自 `shake-c1.events.ndjson`（真串行、无重叠）里
 > 逐用例 `duration_ms` 的加总 268.5s。本文**不再**把它与「逐文件隔离计时」的 290.4s 相除
 > （那会把分子换成一种口径、分母换成另一种，历史草稿里的「113.5/290.4=39.0%」即犯此病，**已废弃**）。
@@ -83,6 +87,9 @@
 | 20 | g374-attempt-results-host | 3.03 | 13 | 0.26 |
 
 - shakedown 220 个文件**隔离串行总和 = 341.9s**；top 20 = 201.0s（**58.8%**），top 4 = 118.6s（**34.7%**）。
+  **口径：隔离计时**——上述 341.9s / 201.0s / 118.6s 全部是「每个文件单独起进程、`wallMs` 直接相加」
+  的**串行总时长**，**不是墙钟**，也**不是**顶层跑一遍 shakedown 的耗时（后者见 §1 的 51.9s）。
+  201.0s 占 341.9s 的 58.8%，是「串行工时内部的集中度」，不可读作「占实际等待时间的 58.8%」。
 - 其余 216 个文件（220 − top 4）平均仅 **1.03s/文件**；若只看 top 20 之外的 200 个文件，平均 **0.70s/文件**。
 - **207 个文件（94%）没有任何单例 >1s** —— 尾部长得离谱但极窄。
 
@@ -146,7 +153,7 @@
 | --- | --- | ---: | ---: |
 | **sleep / 轮询（真实 30s 预算）** | g612-d2 / g612-d1 / g612-att009-FIELD1 三例的 `maxCaseMs` 之和 | 93.0 | 32.0% |
 | **串行等待（故意等超时）** | g507 S6：`spawnSync(..., {timeout: 20_000})` 打 `127.0.0.1:1` 必死端口（取该文件 `caseSumMs`） | 20.0 | 6.9% |
-| 真实 IO（文件/进程，单例 <1.3s） | **余额** = 290.4 − 93.0 − 20.0 = **177.4s**；含其余 2645 个用例 | 177.4 | 61.1% |
+| 真实 IO（文件/进程，**绝大多数单例 <1.3s**） | **余额** = 290.4 − 93.0 − 20.0 = **177.4s**；含其余 2645 个用例 | 177.4 | 61.1% |
 | CPU 密集 | 无显著项（全仓测试以文件/进程 IO 为主，无大循环/加密基准） | ~0 | ~0% |
 | 构建 / 编译 | 未落在计时用例内（`bash scripts/build.sh` 前置完成，不属层内用例） | ~0 | ~0% |
 | **合计** | | **290.4** | **100.0%** |
@@ -154,6 +161,12 @@
 > **三桶口径一致且精确可拆**：`93.0 + 20.0 + 177.4 = 290.4s`，与分母严格相等（无「略超 100%」，无残差）。
 > 「真实 IO」是**余额法**定义的桶（除非睡眠/超时之外的其余一切），故按构造不可能与分母冲突；
 > 其内部细分（第 5–30 名 vs 第 31 名以后）属同口径内的再切分，见 §3 的计数口径说明。
+
+> **「绝大多数 <1.3s」是实测界，不是期望值**：该说法只针对「真实 IO」桶（即剔除 sleep 三例与 g507
+> 之后的 **216** 个文件）。按 `file-times-shakedown.json` 的 `maxCaseMs` 排序，其中仍有 **2 个 File
+> 的最慢单例 >1.3s**：`g612-att011-start-budget-race`（3.40s）与 `g316-claim`（2.32s）。
+> 故桶内 **214 / 216 个文件**的最慢单例 ≤1.3s，另有上述 2 个 >1.3s。早期表述「单例 <1.3s」把这两处
+> 排除在外，属**过度泛化，已改为「绝大多数」**。复算见 §8 第 1 段末条。
 
 依据（源码证据）：
 - `g612-d2:71,77` —— `dueAt = min(aPre,bPre) + 30_000`，随后 `await sleep(dueAt - Date.now() + 300)`，真等 30s。
@@ -233,9 +246,31 @@ full 层（284 文件 / 3455 用例，源 `full-c*.json`，同取 `summary.durat
 | full N=1 | 21 | （基线） |
 | full N=16 / N=32 / 默认 | 21 / 21 / 21 | ✅ 全部 identical |
 
-**并行相对串行「只在并行才出现」的失败 = 0 条。** 隔离性有结构性支撑：
-181 个测试文件用 `mkdtempSync` 建私有临时目录；固定端口仅 3 处且均为配置字符串构造（不真 bind）；
-`g637` 用 `port: 0` 随机端口。
+**并行相对串行「只在并行才出现」的失败 = 0 条。**
+
+> **该比对的方法学边界（先读，否则会把「失败集合 identical」读过头）**：本比对以 **N=1 为基线、只比
+> 失败集合**（`file::name` 的身份集合，不比耗时、不比执行顺序）。因此它对「**无论何档都执行、且不改变
+> 失败集合**」的断言**无判别力**——这类断言在 N=1 就已经执行并通过，后面各档再怎么一致也不会新增信息。
+> 文件内并发用例（如下述 `g637` ⑤）正属此类：它们**不受 `--test-concurrency` 影响**，该比对既不能证伪
+> 也不能证实它们。换言之，「各档失败集合 identical」只支持「提高文件级并发度没有引入新失败」，
+> **不支持**「任意并发配置下都安全」这一更强的命题。
+
+隔离性有结构性支撑：181 个测试文件用 `mkdtempSync` 建私有临时目录；固定端口仅 3 处且均为配置字符串构造（不真 bind）。
+
+> **`g637` 不计入本节「跨并发度安全」的证据（曾误用，已更正）**：此前把「`g637` 用 `port: 0` 随机端口」
+> 列为默认并发安全的结构性支撑，这是**证据引用越界**。更正如下：
+> - `core/tests/tier-manifest.json` 的 `families.security.files` 共 **13** 项，**包含**
+>   `g637-stdio-mcp-autostart.test.ts`（它同时登记在 `tiers.shakedown`，**未**带 `perf` 标签）。
+> - 该文件 `:407` 起的 **⑤**「多工作区并发分配不同随机端口 + 同工作区复用…」断言「两工作区均必须成功
+>   分配随机端口」+「多工作区并发启动必须分配不同端口、互不冲突」（断言见 `:422-423`）。这里的「并发」是
+>   **测试自己在一个用例内部**用 `Promise.all` 同时拉起两个 MCP 子进程（`spawnMcp` 见 `:412-413`，
+>   `Promise.all` 见 `:416`），**独立于 `--test-concurrency`**。
+> - 机理：`node --test` 是「文件级并行、文件内严格串行」（§5.1 第 3 行自证）。⑤ 位于**文件内**，
+>   文件被调度即执行，**与并发度取值无关**。实测亦如此：**N=1 与默认两档都执行 ⑤ 且均 `test:pass`**
+>   （`shake-c1.events.ndjson` 744ms / `shake-default.events.ndjson` 1398ms）。
+> - ⇒ ⑤ 证明的是「服务端 `port: 0` 下**两个实例不撞端口**」（源头 `core/service/stdio-mcp.ts:322` 的 `port: 0`），
+>   **不证明**「不同文件级并发度下整层安全」。故本节 `identical` 结论**不**用于为 `g637` 的跨并发度安全性背书；
+>   `g637` 的安全性应由其自身在 shakedown 内每次执行来保证，而不是由本节的并发比对来保证。
 
 现有 4/21 条红是**本机既有环境红**，与并发无关：`core/tests/_clean-sandbox.ts:54` 的
 `cleanSandboxContainer` 要求沙箱祖先链无 `.dsh-graph`，而 `findGraphWorkspace` 会一直上溯到
@@ -395,6 +430,15 @@ node -e 'const f=require("./file-times-shakedown.json").files;
    .reduce((a,s)=>a+f.find(y=>y.file.endsWith("/"+s+".test.ts")).maxCaseMs,0)/1000;
  const sw=f.find(y=>y.file.endsWith("/g507-evidence-collect.test.ts")).caseSumMs/1000;
  console.log({tot,sleep:sl,serialWait:sw,realIO:+(tot-sl-sw).toFixed(1)});'
+# §4「真实 IO 桶内绝大多数 <1.3s」：剔除 sleep 三例与 g507 后，仍有哪 2 个 File 的 maxCaseMs >1300
+node -e 'const f=require("./file-times-shakedown.json").files;
+ const skip=["g612-d2-old-outcome-multitarget","g612-d1-budget-edit-after-care",
+             "g612-att009-budget-fields","g507-evidence-collect"];
+ const o=f.filter(x=>!skip.some(n=>x.file.endsWith("/"+n+".test.ts")));
+ const over=o.filter(x=>x.maxCaseMs>1300).sort((a,b)=>b.maxCaseMs-a.maxCaseMs);
+ console.log("bucketFiles",o.length,"over1300",over.length,"within1300",o.length-over.length);
+ over.forEach(x=>console.log("  ",x.file.split("/").pop(),x.maxCaseMs));'
+# 期望：bucketFiles 216 / over1300 2 / within1300 214；两个 File 为 g612-att011-start-budget-race 3404、g316-claim 2322
 ```
 
 **② §3 单用例排名与 top 30 / 前 4 名（`shake-c1.events.ndjson`，真串行）**
