@@ -37,12 +37,39 @@
   - **Linux / WSL2**：✅ 已实测。构建、类型检查、版本一致性等守卫全绿；全集 `tests 3494 / pass 3488 / fail 6`，6 条均为 g-647 已裁定的结构性红线（`_clean-sandbox` 要求祖先链无看板，而工作树根必然有本项目看板），**负责人已确认按现状放行**；排除这 6 例所在的 4 个文件后 **3422/3422 全绿**。详见 [release-checklist-v1.2.0.md](release-checklist-v1.2.0.md) §4–§5。
   - **原生 Windows**：✅ **已实测通过（2026-12-03）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 86 项 / 296 处 / 忽略 0）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](windows-gate-v1.2.0.md)。
   - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](platform-gate.md)）。
-- **发布产物**：本版发布 4 个包（`goal-graph-mcp` 跳过），tarball 指纹与逐包判定见
-  [release-checklist-v1.2.0.md](release-checklist-v1.2.0.md) §6；校验和清单以 `SHA256SUMS.txt` 为准。
-  本次采用**直发 tarball**（`npm publish <tgz>`），registry 不重打，注册表侧可做字节级（sha1 + sha512）对账。
+- **发布产物**：本版发布 **4 个包**，`goal-graph-mcp` 按多包按需发布口径**跳过**（留在 `1.1.0`）。release 附件即下列 4 个 tarball + `SHA256SUMS.txt`：
+
+  | 包 | 大小 (B) | sha256 |
+  | --- | --- | --- |
+  | `dsh-graph-1.2.0.tgz` | 2257130 | `49a11a718870f1fcf50e094ac77df43eeea4acc3c781f90eb2145802d51a773d` |
+  | `goal-graph-cli-1.2.0.tgz` | 551334 | `900980be65967ce873388f0c69c05d0e9b03c82140cba3ce7c1009e89a8c2d19` |
+  | `goal-graph-service-1.2.0.tgz` | 495903 | `02666383c945e1ee1c2bc098c54a1e67ec5b8c099b58056152c31b05f300bdf2` |
+  | `goal-graph-skills-1.2.0.tgz` | 92770 | `53d6fd17324c307ab1e68a1b3cb557f712e52d851f7f21d277668aaa15764374` |
+
+  逐包判定依据见 [release-checklist-v1.2.0.md](release-checklist-v1.2.0.md) §6。本次采用**直发 tarball**
+  （`npm publish <绝对路径>`），按手册 §4.1 的 v0.20.0 实证，registry 不重打 ⇒ 注册表侧可做**字节级**
+  （sha1 + sha512）对账；registry 侧对账结论见下方「发布后核对」。
+
+#### 发布后核对：registry 字节级对账（2026-12-03 实测）
+
+直发 tarball 时 registry **不重打**，四个包的 `dist.shasum`（sha1）与 `dist.integrity`（sha512）
+与本地终版包**逐字一致**：
+
+| 包 | registry sha1 | 与本地一致 |
+| --- | --- | --- |
+| `dsh-graph@1.2.0` | `ddb3da62ffad849c7e173404f4d018b63f6c0c2d` | ✅ |
+| `goal-graph-cli@1.2.0` | `0f758b59055032e60d822c9e07232e474ed72771` | ✅ |
+| `goal-graph-service@1.2.0` | `1bffbc99c02e803a53721b46a2fb8f3d036f601f` | ✅ |
+| `goal-graph-skills@1.2.0` | `fa9c26a389b4dc4ae84a36001e084fed11c5649a` | ✅ |
+
+sha512（`integrity`）同样逐字一致。⇒ **被测产物 == 发布产物 == release 附件**是同一份字节。
+
+`goal-graph-mcp` 线上仍为 `1.1.0`（本版按 §4.0 判定跳过，内容与 v1.1.0 逐字节相同）。
 - **发布记录**：指向 [docs/release-checklist-v1.2.0.md](release-checklist-v1.2.0.md)。
 - **可复现性**：`bash scripts/build.sh` → `node scripts/pack-packages.mjs --tarballs`；
-  `--check` 已校验五包版本统一 `1.2.0`；发布源树为 `v1.2.0` tag 所指提交。
+  `--check` 已校验五包版本统一 `1.2.0`；发布源树为 `v1.2.0` tag 所指提交（`c3865fe`）。
+  独立构建路径核对：集成分支 `.worktrees/v1.2.0-test` 与 `main` 主工作树**各自独立构建并打包**，
+  五个包的 sha256 逐字一致 ⇒ 本地侧字节可复现。
 
 ### 本版在收敛门禁时修掉的真实回归（透明记录）
 
