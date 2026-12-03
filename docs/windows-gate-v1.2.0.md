@@ -30,12 +30,35 @@ node scripts/win-smoke-test.mjs --static-only .
 
 **台账核心指标：86 项 / 296 处命中 / 忽略 0 行**（未登记即判红）——与 v1.1.0 记录逐项一致，说明本版未新增未登记的 OS 调用点。
 
-> **补跑时的环境差异说明（如实记录，不冒充通过）**：该次 Linux 补跑整体判 FAIL（6 通过 / 2 失败），失败项为 H1/H2，原因是扫描到了本机 DSH 安装目录下的**未登记工具插件** `@deepseek-ai/dsh-tool-registry-native` 与 `@deepseek-ai/dsh-tool-registry-ptc`（DSH 0.2.3-alpha.3 新增），并非 Windows 平台问题。证据：
-> - Windows 真机上同一脚本的 H1/H2 **均 PASS**（组合来源 105 个声明文件，扫描面为 `C:\Users\mingxuan\.dsh\profiles`）
-> - Linux 补跑扫描到 68 个声明文件，来源为 npx 全局安装目录
-> - 台账层判定（86/296/0）与 H1/H2 无关，两个平台一致
+> **补跑时的环境差异说明（如实记录，不冒充通过）**：首次 Linux 补跑整体判 FAIL，失败项为 H1/H2，原因是扫描到了本机 DSH 安装目录下的**未登记工具插件**（DSH 0.2.3-alpha.3 新增），并非 Windows 平台问题。
 >
-> 该差异属宿主工具插件登记表的覆盖缺口，不是本版引入的回归；若后续要让跨平台补跑也全绿，需把上述两个插件登记进 `DSH_TOOL_PLUGIN_REGISTRY`。
+> 已按台账口径补齐登记（逐项核实「不注册模型面向工具」或「不在角色白名单」后才登记为非目标）：
+> - `dsh-tool-registry-native`：`apply()` 仅 `ctx.tools.setRoot(new NativeToolRegistry())`，不注册任何工具
+> - `dsh-tool-registry-ptc`：PTC 注册根，仅暴露 `run_code`，组合里默认 `disabled`
+> - `dsh-tool-document`：`document_convert` / `document_recalculate` / `document_render`，均不在角色白名单
+> - `dsh-tool-session-control`：`session_send_message`，不在角色白名单
+>
+> 补齐后本机复跑 `--static-only .` 得 **PASS 8/0/0**，台账 **86 项 / 296 处命中 / 忽略 0 行**，与 v1.1.0 记录逐项一致。
+
+## Linux 全集门禁（`node scripts/run-tests.mjs`）
+
+`tests 3494 / pass 3488 / fail 6 / skipped 0 / cancelled 0 / todo 0`。
+
+6 条失败**全部**属于 g-647 已裁定的结构性红线：`_clean-sandbox.ts` 要求沙箱祖先链上无 `.dsh-graph`，
+而在 `.worktrees/` 下的工作树里，`tmp/` 的祖先链必然包含主工作树根（其上有看板）。受影响的 4 个文件
+（`g314` ×2、`g316-claim` ×1、`g317-submit` ×2、`g637-stdio-mcp-autostart` ×1）即
+[docs/host-test-environment.md](host-test-environment.md) §7.2 表格所列的同一批用例。
+
+排除这 4 个文件后重跑：**`tests 3422 / pass 3422 / fail 0`** —— 失败范围被完整限定，其余全部用例全绿。
+
+本版在收敛此门禁时修掉的**真实回归**（v1.1.0 基线不存在、v1.2.0 候选引入）：
+
+| 问题 | 根因 | 修复 |
+| --- | --- | --- |
+| `g-374` ×4：`ReferenceError: PROOF_COLLAPSE_LINES is not defined` | g-643 把折叠实现收口到 `proof-view.js`，但 `build-client.sh` 中 `proof-view` 排在 `goal-modal` **之后**；该常量是 `const`（无提升），拼装后引用行（dist:10406）落在声明行（13784）之前 | 把 `proof-view` 前移到 `goal-modal` 之前；`g374` 沙箱同步注入 proof-view 真源（剥 ESM 导出后执行），不另抄常量 |
+| `g-352`：fixture 与源码不同步 | v1.2.0 改了 `supervisor-bar.js` 与 `constants.js`，命中签名覆盖面 | 按维护者工具重冻：**正文与 `content-sha256` 逐字节未变**（`G352_SIG_DUMP` 只读导出 diff 为 0 行），仅 `source-sha256`/`source-commit` 更新 |
+| `g-359`：期望 dist 117 个文件 | v1.2.0 新增 `core/domain/proof.js` 与 `prompts/minor-batch-verification.{zh,en}.md` | 常量更新为 120，并在注释里逐条列出增量来源 |
+| `g-362` / `g-428`：`--static-only .` 非零退出 | DSH 0.2.3-alpha.3 新增 4 个工具插件未登记 | 逐项核实性质后登记为非目标（见上节） |
 
 ## 结论
 
