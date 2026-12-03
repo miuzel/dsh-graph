@@ -31,6 +31,11 @@
           // g-440：Agent Teams 开关三态归一——真布尔 true/false 保留；null/未配置/畸形一律归一为
           // null（＝off）。归一后同态不产生假脏（判据 2），且绝不会把畸形值回填成「开启」。
           agent_teams: form?.supervisor?.agent_teams === true ? true : form?.supervisor?.agent_teams === false ? false : null,
+          // g-645：timeline 与默认开启模块同口径——真布尔保留，null/未配置/畸形归一 null（=默认 true）。
+          timeline: normalizeModuleSwitchDraft(form?.supervisor?.timeline),
+          // g-649：小改动批量验证豁免开关——同口径三态归一（只有真布尔保留，其余回 null=未配置）。
+          // 语义与 agent_teams **相反**：null = **默认开启**，只有显式 false 才关闭。
+          minor_batch_verification: form?.supervisor?.minor_batch_verification === true ? true : form?.supervisor?.minor_batch_verification === false ? false : null,
           // g-505：保活三态归一（与 core `normalizeKeepAliveMode` 同口径）——只有三种合法形态保留，
           // 其余（未配置/畸形/未知字符串）一律归一为 null（＝inherit 跟随全局）。
           keep_alive: normalizeKeepAliveDraft(form?.supervisor?.keep_alive),
@@ -333,6 +338,18 @@
         const from = getLeafPath(base, ["supervisor", "agent_teams"]);
         if (to === true || to === false || from === true || from === false) leaf(["supervisor", "agent_teams"]);
       }
+      // g-645：timeline 同默认开启模块口径——无基线且 null 不实体化；显式布尔或从布尔清回 null 才提交。
+      {
+        const to = getLeafPath(draft, ["supervisor", "timeline"]);
+        const from = getLeafPath(base, ["supervisor", "timeline"]);
+        if (to === true || to === false || from === true || from === false) leaf(["supervisor", "timeline"]);
+      }
+      // g-649：同一口径——未配置（null）不实体化；草稿为布尔或基线为布尔而草稿回 null 时才提交。
+      {
+        const to = getLeafPath(draft, ["supervisor", "minor_batch_verification"]);
+        const from = getLeafPath(base, ["supervisor", "minor_batch_verification"]);
+        if (to === true || to === false || from === true || from === false) leaf(["supervisor", "minor_batch_verification"]);
+      }
       leaf(["prompt_overrides", "subagent"]);
       // g-505：保活三态同 agent_teams/modules 口径——「无基线且草稿为 null（=inherit）」= 无话可说
       //（不把「跟随全局」实体化进 project.yaml）；只有草稿是 "true"/"false"，或基线是这两者而
@@ -421,7 +438,7 @@
       // g-488：`supervisor.agent_teams` 自「评审与质量」归位到「模型与执行」——它与 executor.mode
       // 同属**派发链路真实消费**的执行面（core `resolveAgentTeamsInjection`），归属页签只影响
       // 渲染位置：默认 off / 三态归一 / 派发语义（off 时提示词 diff=0）**逐字未动**。
-      executor: ["executor.provider", "executor.model", "executor.reasoning_effort", "executor.mode", "supervisor.agent_teams"],
+      executor: ["executor.provider", "executor.model", "executor.reasoning_effort", "executor.mode", "supervisor.agent_teams", "supervisor.minor_batch_verification"],
       review: ["review.policy", "review.regions", "review.contract_paths", "review.non_product_prefixes"],
       ui: ["local.refresh_interval", "local.live_display"],
       // g-480：harness 模块开关（workspace 级）——五个模块默认全开，关闭 = 真裁剪（工具从模型可选集
@@ -445,6 +462,8 @@
         "supervisor.automation.memory_promotion",
         "supervisor.automation.skill_proposal",
         "supervisor.automation.release",
+        // g-645：timeline 提示词边界（主管会话行为面，与 supervisor.automation 同页签）
+        "supervisor.timeline",
         // g-505：保活三态（主管会话行为面，与 supervisor.automation 同页签）
         "supervisor.keep_alive",
         // g-506：关照三态 + 阈值/复查间隔（同为主管会话行为面）
@@ -607,6 +626,38 @@
       // viewport 矩形（fixed 定位 + 边界翻转依据），`hintLastEnterRef` 记录最近一次 mouseenter
       // 时刻（抑制触屏上 emulated mouseenter→click 的「开了又立刻被切关」）。
       const [openHint, setOpenHint] = React.useState(null);
+      // ===== g-650 att-003：显式能力自检（`interrupt`/`resume` 的实测记录唯一写入面）=====
+      // 位置要求（g-479 夹具按 0..12 槽位覆写 useState 初值，12 = openHint）：新增 hook 必须
+      // **排在 openHint 之后**（追加在既有槽位之后），否则槽位整体后移、夹具会把 form 注入成
+      // openHint 的初值 ⇒ `(?)` 浮层渲染证据全灭（实测踩过）。
+      // 自检有真实副作用（向 child 发探针消息并尝试中断），故：① 按钮文案 + 一行说明先说清后果；
+      // ② 结果只刷新状态，绝不改动未保存的 form/baseline（不产生假脏、不吞掉用户草稿）。
+      const [selfCheckBusy, setSelfCheckBusy] = React.useState(false);
+      const [selfCheckNote, setSelfCheckNote] = React.useState(null);
+      const runSelfCheck = () => {
+        if (selfCheckBusy) return;
+        setSelfCheckBusy(true); setSelfCheckNote(null);
+        fetch(graphUrl("/api/dsh-graph/care/self-check"), {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          // `confirm:true` 是服务端的显式性护栏（缺失即 400）：本按钮就是那次显式确认。
+          body: JSON.stringify({ workspace: currentWorkspace(), confirm: true }),
+        })
+          .then(async (r) => {
+            const data = await r.json().catch(() => null);
+            if (!r.ok) {
+              setSelfCheckNote({ kind: "err", text: dgT("settings.careSelfCheckFailed") });
+              return;
+            }
+            // 只把状态投影换新；`form` / `baselineRef` 保持不动。
+            setForm((prev) => (prev ? { ...prev, supervisor: { ...(prev.supervisor ?? {}), care_status: data?.status ?? prev.supervisor?.care_status } } : prev));
+            const okNow = data?.ok === true;
+            setSelfCheckNote({ kind: okNow ? "ok" : "err", text: dgT(okNow ? "settings.careSelfCheckOk" : "settings.careSelfCheckNotOk") });
+          })
+          .catch(() => setSelfCheckNote({ kind: "err", text: dgT("settings.careSelfCheckFailed") }))
+          .finally(() => { setSelfCheckBusy(false); });
+      };
       const hintGeomRef = React.useRef(null);
       const hintLastEnterRef = React.useRef(0);
       /** g-490（判据 3 收口，负责人 2026-10-12 裁决「现在就补」）：浮层宽度**上界** = CSS 最大宽。
@@ -1213,6 +1264,19 @@
               }),
               h("label", { htmlFor: "dg-agent-teams", style: { fontWeight: 700, fontSize: 12, flexShrink: 0, cursor: "pointer" } }, dgT("settings.agentTeams")),
               settingsHintIcon(dgT("settings.agentTeamsHint"))),
+            // ===== g-649：小改动批量验证豁免开关（**默认开启**，与上方 agent_teams 相反）=====
+            // 语义：未配置 = 开启（复选框显示为勾选但**不被实体化**）；取消勾选 = 写入显式 false
+            // ⇒ 派发提示词逐字回到改动前。判定权仍在主管：引擎不判定改动大小、不新增强制门禁。
+            h("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0, marginTop: 6 } },
+              h("input", {
+                id: "dg-minor-batch",
+                type: "checkbox",
+                checked: form.supervisor?.minor_batch_verification !== false,
+                onChange: (e) => set(["supervisor", "minor_batch_verification"], e.target.checked ? null : false),
+                style: { flexShrink: 0 },
+              }),
+              h("label", { htmlFor: "dg-minor-batch", style: { fontWeight: 700, fontSize: 12, flexShrink: 0, cursor: "pointer" } }, dgT("settings.minorBatchVerification")),
+              settingsHintIcon(dgT("settings.minorBatchVerificationHint"))),
           ]),
           tabPanel("review", [
             // g-342：顶层 review.policy 四态下拉（继承未配置 / auto / strict / none）。
@@ -1348,6 +1412,24 @@
                   // g-490：只要该键的未配置项显示具体 human/ai（= 服务端下发了它的 gate 范围来源），
                   // 就必须**同屏**渲染口径来源标注——绝不出现无来源的具体 human/ai。
                   automationUnsetScope[k] ? automationUnsetScopeNote(automationUnsetScope[k]) : null))),
+
+            // g-645：主管 timeline 提示词边界。未配置/null/畸形读值均勾选（默认 true）；
+            // 只控制 dsh-graph 提示词，不接管 timeline-experimental，也不改变工具注册或硬 ACL。
+            h("hr", { style: { border: "none", borderTop: "1px solid rgba(128,128,128,.25)", margin: "10px 0" } }),
+            h("div", { style: { display: "flex", alignItems: "flex-start", gap: 6, minWidth: 0 } },
+              h("input", {
+                id: "dg-supervisor-timeline",
+                type: "checkbox",
+                checked: form.supervisor?.timeline !== false,
+                onChange: (e) => set(["supervisor", "timeline"], e.target.checked),
+                "aria-label": dgT("settings.timelineLabel"),
+                style: { flexShrink: 0, marginTop: 2 },
+              }),
+              h("div", { style: { minWidth: 0 } },
+                h("div", { style: { display: "flex", alignItems: "center", gap: 4 } },
+                  h("label", { htmlFor: "dg-supervisor-timeline", style: { fontWeight: 700, fontSize: 12, cursor: "pointer" } },
+                    dgT("settings.timelineLabel")),
+                  settingsHintIcon(dgT("settings.timelineHint"))))),
 
             // ===== g-505：主管上下文缓存保活（项目级三态 + 生效值/能力读数）=====
             // 归属「高级设置」：它是**主管会话的行为面**开关（与上方 supervisor.automation 同类）。
@@ -1515,6 +1597,54 @@
                   ? h("div", { className: "dg-care-unverified", style: { ...S.meta, marginTop: 2, fontSize: 11 } },
                       dgT("settings.careUnverified") + ": " + unverifiedCaps.join(listSep))
                   : null,
+                // g-650 判据 8：能力**自检明细**的产品归宿就是这里（设置页诊断面）与帮助文档，
+                // 不再挤进关照弹窗。逐项给出实测结论 + 具体成因，措辞不得暗示未验证项可用。
+                (() => {
+                  const details = status?.capable?.details ?? {};
+                  const caps = ["progress_read", "interrupt", "resume"];
+                  const statusKey = { available: "care.detail.status.available", unverified: "care.detail.status.unverified", missing: "care.detail.status.missing" };
+                  const rows = caps
+                    .map((cap) => ({ cap, d: details[cap] }))
+                    // 可用项排最后：用户先看到需要关注的缺口，但**可用项也要显示**（否则「没列出来」会被误读成未知）。
+                    .sort((a, b) => Number(a.d?.status === "available") - Number(b.d?.status === "available"));
+                  return h("div", { className: "dg-care-cap-details", style: { ...S.meta, marginTop: 6, fontSize: 11 } },
+                    h("div", { style: { fontWeight: 700, fontSize: 11 } }, dgT("care.detail.title")),
+                    h("div", { style: { opacity: 0.8, marginTop: 2 } }, dgT("care.detail.hint")),
+                    ...rows.map(({ cap, d }) => h("div", {
+                      className: "dg-care-cap-detail dg-care-cap-detail-" + cap,
+                      "data-status": d?.status ?? "missing",
+                      style: { marginTop: 2, opacity: d?.status === "available" ? 0.75 : 1 },
+                    },
+                      dgT("care.detail." + cap) + " · " + dgT(statusKey[d?.status] ?? statusKey.missing)
+                        + (d?.reason ? " · " + dgT("care.detail.reason." + d.reason) : ""))));
+                })(),
+                // g-650 att-003：**显式能力自检**按钮 —— `interrupt`/`resume` 的 available 由此可达。
+                // 这是唯一写入「实测成功记录」的入口，且**只能由人点击触发**（绝不挂在巡检/定时上）。
+                // 副作用必须点击前就说清楚：会向真实子代理发一条探针消息，并**尝试中断它**。
+                // 自检结果不影响未保存的配置草稿 ⇒ 只刷新状态，不动 form/baseline。
+                h("div", { className: "dg-care-self-check", style: { marginTop: 8 } },
+                  h("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" } },
+                    h("button", {
+                      type: "button",
+                      className: "dg-btn dg-care-self-check-btn",
+                      style: { ...S.btn, padding: "4px 10px", fontSize: 11 },
+                      disabled: selfCheckBusy || !status?.supervisor_live,
+                      onClick: runSelfCheck,
+                    }, selfCheckBusy ? dgT("settings.careSelfCheckRunning") : dgT("settings.careSelfCheckBtn")),
+                    (status?.tasks ?? []).length === 0
+                      ? h("span", { style: { ...S.meta, fontSize: 11 } }, dgT("settings.careSelfCheckNoTarget"))
+                      : null),
+                  h("div", { style: { ...S.meta, marginTop: 2, fontSize: 11 } }, dgT("settings.careSelfCheckHint")),
+                  selfCheckNote
+                    ? h("div", {
+                        className: "dg-care-self-check-note",
+                        "data-kind": selfCheckNote.kind,
+                        style: {
+                          ...S.meta, marginTop: 2, fontSize: 11,
+                          color: selfCheckNote.kind === "err" ? "var(--dsw-alias-state-error-primary, #f08080)" : undefined,
+                        },
+                      }, selfCheckNote.text)
+                    : null),
                 malformedKey
                   ? h("div", { style: { ...S.meta, color: "var(--dsw-alias-state-error-primary, #f08080)", marginTop: 2, fontSize: 11 } }, dgT(malformedKey))
                   : null);

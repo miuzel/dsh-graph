@@ -65,6 +65,16 @@ import {
   findGoalFile as findGoalFileImpl,
   readRulesVersion as readRulesVersionImpl,
 } from "./cli/goal-files.ts";
+// g-652：确保自动生成目录（`.worktrees/`、`tmp/`）被 gitignore 的唯一实现（轻量叶子模块，
+// 不引入 yaml/ops 的依赖），init 与 rebuild 两个入口共用同一份，不内联第二套逻辑。
+import {
+  ensureGitIgnores,
+  ignoreRuleCovers,
+  REQUIRED_IGNORE_ENTRIES,
+  type EnsureIgnoresResult,
+} from "./root.ts";
+export { ensureGitIgnores, ignoreRuleCovers, REQUIRED_IGNORE_ENTRIES };
+export type { EnsureIgnoresResult };
 import {
   parseDoc,
   serializeDoc,
@@ -92,6 +102,33 @@ export {
   findSectionBounds,
   computeClosedFenceMask,
 };
+// g-643：完成证明（`## 完成证明`）的解析/渲染唯一真源在 domain/proof.ts（纯函数、零 fs）；
+// 本文件负责把「磁盘存在性」注入进去并组装只读投影，不复制任何解析语义。
+import {
+  parseProofSection,
+  ensureProofSection,
+  PROOF_SECTION,
+  type ProofEntry,
+  type ProofProblem,
+} from "./domain/proof.ts";
+export {
+  PROOF_SECTION,
+  PROOF_SECTION_HEADING,
+  PROOF_COLUMNS,
+  PROOF_TYPES,
+  PROOF_TYPE_KEYS,
+  proofTypeKey,
+  normalizeProofType,
+  extractAttachmentRef,
+  parseProofSection,
+  buildProofSection,
+  ensureProofSection,
+  isScreenshotProof,
+  type ProofEntry,
+  type ProofParseResult,
+  type ProofProblem,
+  type ProofProblemCode,
+} from "./domain/proof.ts";
 export const ATTEMPT_STATUS_STATES = ["working", "blocked", "done", "error"] as const;
 export type AttemptStatusState = (typeof ATTEMPT_STATUS_STATES)[number];
 
@@ -627,7 +664,10 @@ export function findGoalFile(root: string, id: string): string {
 }
 
 /** 初始化图根目录骨架（幂等，g-112）：重复调用不重复建、不重复记 project.initialized。
- *  建 backlog/goals/versions/memory + events.jsonl/index.json/rules.md；不建 project.yaml、不带 demo 数据。 */
+ *  建 backlog/goals/versions/memory + events.jsonl/index.json/rules.md；不建 project.yaml、不带 demo 数据。
+ *  g-652：同时确保仓库根 `.gitignore` 覆盖 `.worktrees/` 与 `tmp/`（引擎自己会在这两处生成
+ *  完整工作树与临时区；不忽略会让 `git status` 递归扫描每个工作树，实测从 21~26s 掉到 0.1s）。
+ *  非 git 工作树、或 .gitignore 不可写时静默降级，**不影响**初始化本身。 */
 export function init(root: string): void {
   const events = join(root, "events.jsonl");
   const fresh = !existsSync(events); // 以事件流是否存在判定「是否首次初始化」
@@ -646,6 +686,9 @@ export function init(root: string): void {
     );
   }
   if (fresh) appendEvent(root, { actor: "core", event: "project.initialized", details: { root } });
+  // g-652：看板骨架建好之后补齐 `.gitignore`（放在事件之后：忽略规则属于仓库卫生，
+  // 任何失败都不得回滚/阻断初始化——ensureGitIgnores 自身也保证不抛错）。
+  ensureGitIgnores(root);
 }
 
 /** 读取规则库版本；frontmatter 允许 JSON 或简单 `version: x` 行。 */
@@ -1448,6 +1491,10 @@ export interface RoleProfile {
   bashPermissionNote?: string;
 }
 
+/** 所有子代理共有的 timeline 行为边界：不读 supervisor.timeline，也不依赖工具报错兜底。 */
+export const TIMELINE_SUBAGENT_MASK_BOUNDARY =
+  "始终禁止调用 timeline_*；这是宿主 mask 的行为边界，不依赖调用报错兜底";
+
 export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
   supervisor: {
     id: "supervisor",
@@ -1488,6 +1535,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
       // g-312（断言化证据）：与 formatAttemptDiscipline 的 zh 纪律条目 4 同口径——persona 与 attempt
       // prompt 必须是同一套证据规范（真源在此，prompt 侧是投递副本）。
       "7. 证据形式：交付证据只写单行结构化概要（一套件一行、单条 ≤160 字符），格式为 `evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n> diff=<files>f/+<a>/-<d> commit=<sha7>`，并给出断言命令与结论；禁止向证据台账、评论区或回复倾倒多行 JSON、DOM dump、切片数据、原始日志与围栏代码块；运行态不变式一律沉淀为自动化断言，仅 UI 视觉层不可代码化的部分保留轻量截图核验。",
+      `8. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；执行 attempt 的进度/阻塞只经 graph_report_status 回报主管。`,
     ],
     requiredTools: ["graph_report_status", "graph_transition", "read", "write", "edit", SHELL_TOOL_SLOT],
     allowedTools: {
@@ -1508,6 +1556,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
       "3. 附件安全：若有附件统一调用 graph_store_attachment 安全落盘，正文使用 @att/<name> 引用，禁止越界路径；",
       "4. 绝不自行复核：禁止调用 graph_review_card，卡片回填后等待主管/负责人复核；",
       "5. 严格限定范围：只收集并回填指定绑定的卡片，不得修改其他 goal 或 card，不进行目标状态流转或派发执行。",
+      `6. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；收集进度仍只走卡片生命周期，不创建 attempt。`,
     ],
     requiredTools: ["graph_fill_card", "graph_store_attachment", "read"],
     allowedTools: {
@@ -1527,6 +1576,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
       "2. 不篡改代码与管理状态：不暴露且不调用 edit/write 修改代码，不调用任何 graph_* 管理写工具（如 graph_create_goal, graph_start_attempt, graph_transition, graph_resolve_accept 等）；",
       "3. 裁决归属 Human Gate：评审通过与否由主管/负责人根据审查报告进行 verdict 裁决，reviewer 绝不越权自行通过或关闭目标；",
       `4. ${SHELL_TOOL_TOKEN} 权限说明：如保留 ${SHELL_TOOL_TOKEN}，仅用于运行只读测试（如单元测试、静态检查、git diff 等），其实际拥有当前工作区的本地执行权限；工具过滤非强安全沙箱，遵循单用户 owner-trusted 安全基线。`,
+      `5. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；评审结论只写入既定 review 回报。`,
     ],
     requiredTools: ["read", SHELL_TOOL_SLOT],
     allowedTools: {
@@ -1546,6 +1596,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
       "2. 物理拦截管理写工具：不暴露且不调用任何 graph_* 管理写工具，不改变状态、版本、判据或执行语义；",
       "3. 不暴露代码修改与执行工具：不暴露 edit、write 与 shell 执行工具（bash、pwsh 均不暴露），物理防止篡改源码或产生非预期执行副作用；",
       "4. 保留原意：围绕价值、背景、范围、可验证判据与风险给出简洁润色，供人工或主管决策采纳。",
+      `5. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；建议只经既定 PM 回报返回主管。`,
     ],
     requiredTools: ["read"],
     allowedTools: {
@@ -1568,6 +1619,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
       "3. 落盘方式：正文写好后必须调用 graph_refresh_results(goal=…, content=…) 落盘——旧版归档、机器头、路径与截断由写入器统一负责，不得用 write/edit 直接写 results.md；",
       "4. 如实与克制：只写有据可查的事实（判据原文、文件路径、commit、命令），不编造未发生的改动与验证结论；不确定的写成「未验证 / 待确认」；",
       "5. 语言与篇幅：与目标 locale 一致，主干精炼（建议 ≤ 4000 字），不做跨目标汇总、不画图表。",
+      `6. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；摘要只经 graph_refresh_results 落盘。`,
     ],
     requiredTools: ["graph_refresh_results", "read"],
     allowedTools: {
@@ -1921,6 +1973,16 @@ export interface ProjectConfig {
     automation: Record<string, string | null>;
     /** g-440：Agent Teams 最小契约开关（负责人资格判定）。null/未配置 = off。 */
     agent_teams: boolean | null;
+    /**
+     * g-645：主管 timeline 提示词开关。`null`/缺失/畸形读值 = 未配置 = 默认 true；
+     * 只有显式 false 禁止主管并 suppress 分工段。子代理禁令不读此字段。
+     */
+    timeline: boolean | null;
+    /**
+     * g-649：小改动批量验证豁免开关。**默认开启**：`null`/未配置/畸形值都按 `true` 消费
+     * （`normalizeMinorBatchVerification`），只有显式 `false` 才关闭注入。
+     */
+    minor_batch_verification?: boolean | null;
     /**
      * g-505：主管上下文缓存保活的项目级三态（归一读值）。`null`/缺失 = 未配置 = `inherit`。
      * 写侧 schema 只接受 `inherit`/`true`/`false`/null（拒绝隐式形态）。
@@ -2297,7 +2359,7 @@ export function readProjectConfig(root: string): ProjectConfig {
     return {
       executor: { provider: null, model: null, mode: null },
       defaults: { review: { reviewer: null, prompt: null }, pk: { lanes: null, sandbox: null } },
-      supervisor: { automation: Object.fromEntries(AUTOMATION_KEYS.map((k) => [k, null])), agent_teams: null, keep_alive: null, keep_alive_ttl: null, keep_alive_ttl_malformed: false, care: null, care_malformed: false, care_threshold_seconds: null, care_recheck_seconds: null, care_threshold_seconds_malformed: false, care_recheck_seconds_malformed: false, care_wake_compact: null },
+      supervisor: { automation: Object.fromEntries(AUTOMATION_KEYS.map((k) => [k, null])), agent_teams: null, timeline: null, minor_batch_verification: null, keep_alive: null, keep_alive_ttl: null, keep_alive_ttl_malformed: false, care: null, care_malformed: false, care_threshold_seconds: null, care_recheck_seconds: null, care_threshold_seconds_malformed: false, care_recheck_seconds_malformed: false, care_wake_compact: null },
       prompt_overrides: { subagent: { state: "default", value: null } },
       // g-480：文件缺省 ⇒ 五个模块全部 null（未配置 = 全开），无旧键可迁移。
       modules: Object.fromEntries(HARNESS_MODULE_IDS.map((k) => [k, null])) as Record<HarnessModuleId, boolean | null>,
@@ -2339,9 +2401,10 @@ export function readProjectConfig(root: string): ProjectConfig {
     return readScalarByPath(lines, path);
   };
 
-  // g-440：布尔标量读取（fail-safe）。仅接受**真布尔**（YAML `true`/`false`）或行级 `true`/`false`
-  // 字面量；其余（缺失 / null / 字符串 / 数字 / 映射）一律视为**未配置（off）**——绝不把畸形值
-  // 放行为「开启」，也就不会因手写 project.yaml 的 `agent_teams: yes` 之类误开扇出注入。
+  // 布尔标量读取（fail-safe）。仅接受**真布尔**（YAML `true`/`false`）或行级 `true`/`false`
+  // 字面量；其余（缺失 / null / 字符串 / 数字 / 映射）一律视为**未配置（null）**，由各字段自己的
+  // 默认口径决定开/关：agent_teams 默认 off，modules 与 supervisor.timeline 默认 on。
+  // 因而 `agent_teams: yes` 不会误开扇出，畸形 timeline 也不会把主管误禁用。
   const boolScalar = (path: string[]): boolean | null => {
     if (parsedDoc && typeof parsedDoc === "object") {
       let cur: any = parsedDoc;
@@ -2599,7 +2662,9 @@ export function readProjectConfig(root: string): ProjectConfig {
       review: { reviewer: scal(["defaults", "review", "reviewer"]), prompt: scal(["defaults", "review", "prompt"]) },
       pk: { lanes: lanesRaw === null ? null : parseInt(lanesRaw, 10), sandbox: scal(["defaults", "pk", "sandbox"]) },
     },
-    supervisor: { automation: auto, agent_teams: boolScalar(["supervisor", "agent_teams"]), ...keepAliveConfig, ...keepAliveTtlConfig, ...careConfig },
+    // g-649：`minor_batch_verification` 读侧保留三态原值（null=未配置），消费侧统一走
+    // `normalizeMinorBatchVerification`（只有显式 false 才关闭）——读与派发同一真源。
+    supervisor: { automation: auto, agent_teams: boolScalar(["supervisor", "agent_teams"]), timeline: boolScalar(["supervisor", "timeline"]), minor_batch_verification: boolScalar(["supervisor", "minor_batch_verification"]), ...keepAliveConfig, ...keepAliveTtlConfig, ...careConfig },
     // g-480：五个模块开关（真布尔或 null=未配置）；旧键 `memory.tools_enabled` 只作为 **memory 模块
     // 的读侧默认**保留一次，并在 `modules.memory` 落盘时被删除（见 writeProjectConfig）⇒ 同一时刻
     // 只有一个生效真源，且旧值不会被静默丢弃（判据 5）。
@@ -2875,6 +2940,14 @@ function validateConfigPatch(patch: any): void {
     if ("agent_teams" in s && s.agent_teams !== undefined && s.agent_teams !== null && typeof s.agent_teams !== "boolean") {
       throw new GraphError("supervisor.agent_teams 只允许 true/false 或 null（未配置）");
     }
+    // g-645：timeline 只接受真布尔或 null；字符串/数字/映射写入一律拒绝，读侧畸形旧值按未配置=true。
+    if ("timeline" in s && s.timeline !== undefined && s.timeline !== null && typeof s.timeline !== "boolean") {
+      throw new GraphError("supervisor.timeline 只允许 true/false 或 null（未配置=默认允许主管）");
+    }
+    // g-649：小改动批量验证豁免开关同样是「真布尔或 null」，拒绝字符串 "false"/0 之类隐式形态。
+    if ("minor_batch_verification" in s && s.minor_batch_verification !== undefined && s.minor_batch_verification !== null && typeof s.minor_batch_verification !== "boolean") {
+      throw new GraphError("supervisor.minor_batch_verification 只允许 true/false 或 null（未配置，等同开启）");
+    }
     // g-506：关照三态必须落在合法闭集（真布尔 / "inherit"|"true"|"false" / null）；畸形即拒绝。
     if ("care" in s && isCareModeMalformed(s.care)) {
       throw new GraphError(`supervisor.care 只允许 ${CARE_MODES.join("/")} 或 null（未配置）`);
@@ -3085,6 +3158,17 @@ export function writeProjectConfig(root: string, patch: any, actor: string): voi
   if (patch.supervisor && "agent_teams" in patch.supervisor) {
     const v = patch.supervisor.agent_teams;
     setScalar(["supervisor", "agent_teams"], v === true ? "true" : v === false ? "false" : "");
+  }
+  // g-645：timeline 开关落盘——true/false 写布尔字面量；null 清空叶子（未配置=默认 true）。
+  if (patch.supervisor && "timeline" in patch.supervisor) {
+    const v = patch.supervisor.timeline;
+    setScalar(["supervisor", "timeline"], v === true ? "true" : v === false ? "false" : "");
+  }
+  // g-649：小改动批量验证豁免开关落盘——true/false 写布尔字面量；null/undefined 清空该叶子
+  //（= 回到未配置 = 默认开启）。
+  if (patch.supervisor && "minor_batch_verification" in patch.supervisor) {
+    const v = patch.supervisor.minor_batch_verification;
+    setScalar(["supervisor", "minor_batch_verification"], v === true ? "true" : v === false ? "false" : "");
   }
   // g-505：保活三态落盘——`true`/`false` 写布尔字面量；`inherit`/null 清空该叶子（= 跟随全局，
   // 也是默认态）。「清空」而非写字符串 "inherit"：未配置与显式 inherit 语义完全相同。
@@ -3410,10 +3494,14 @@ const GOAL_BODY = `
 
 <!-- 可追溯的历史讨论/反馈；不自动注入 prompt，执行者可通过目标文件查看 -->
 
-## 证据台账
+## 完成证明
 
-| id | 内容 | 来源 | 时间 | freshness |
-|----|------|------|------|-----------|
+<!-- 证据展示小节（固定机读表格，列名与类型枚举由 core 唯一常量定义，随目标文件落盘的是本文案本身）。
+     类型枚举：截图 / 测试 / 日志 / 补丁 / 其他；附件一律用 @att/<name> 引用（约定目录 proof/<目标编号>/）；
+     来源为自述，不作为判据依据。 -->
+
+| id | 类型 | 说明 | 附件引用 | 来源 | 时间 |
+|------|------|------|------|------|------|
 
 ## 处置分支
 
@@ -5100,8 +5188,15 @@ export function validate(root: string): string[] {
  * g-487：并**幂等**回填「评审报告正文已给出合规结论行、而 `reviews/<id>.md` 快照仍是
  * UNVERIFIED」的历史误记（追加 `review.conclusion_reconciled` 事件后刷新快照；报告正文逐字节不变）。
  * 该回填是「显式回填入口」，只读预演用 `reconcileReviewConclusions(root, { apply: false })`。
+ * g-652：作为**归一化/修复入口**，同时**报告**看板对应仓库还缺哪些 `.gitignore` 规则
+ * （与 `init` 共用 `ensureGitIgnores`）。
+ * g-652 返工（rev-att-001-01 G）：`rebuild` 是 `"diag"` 诊断工具，**不再写盘**——它只预演
+ * （`apply: false`），把缺口写进返回的 drift 行让人**显式**决定，绝不在诊断操作里改掉
+ * 用户/他人仓库已提交的 `.gitignore`。真补齐只在 `init` 与显式归一化入口做。
  */
 export function rebuild(root: string): string[] {
+  // g-652：只**报告**仓库根 .gitignore 缺口（`.worktrees/`、`tmp/`），不写盘（见 docstring）。
+  const ignorePlan = ensureGitIgnores(root, { apply: false });
   const events = readEvents(root);
   const replayed = replayStatuses(events);
   const versionLanes = replayVersionLanes(events);
@@ -5153,6 +5248,14 @@ export function rebuild(root: string): string[] {
   }
 
   invalidateGeneration(root);
+  // g-652 返工：把「仓库 .gitignore 还缺哪些规则」作为**可读提示**附在 drift 尾（不是状态漂移）。
+  // 走 drift 是为了让诊断工具如实报告；改不改由用户/`init` 决定（这里一个字节都没写）。
+  if (ignorePlan.wouldAppend && ignorePlan.wouldAppend.length > 0) {
+    drift.push(
+      `仓库 .gitignore 未覆盖 ${ignorePlan.wouldAppend.join("、")}（${ignorePlan.file}；` +
+      `rebuild 只报告不改写，跑 init 或手动追加即可消除）`,
+    );
+  }
   return drift;
 }
 
@@ -6054,6 +6157,38 @@ export function attachmentContentType(name: string): { type: string; inline: boo
   return { type, inline: !forceDownload };
 }
 
+/**
+ * g-643：**可内联预览的位图扩展名白名单**（唯一真源）。
+ *
+ * 只列真正能安全 `<img>` 渲染的位图：png/jpg/jpeg/gif/webp。**svg 不在其中**（可内嵌脚本，
+ * 属 XSS 面，服务器已强制下载）；bmp 也不在其中（历史白名单里是 `image/bmp` inline，但本目标
+ * 的完成证明区不做 bmp 预览，且客户端**不得**自己复制一份白名单来补漏——见 {@link attachmentPreview}）。
+ *
+ * 客户端拿到的判定来自 {@link attachmentPreview}（由本函数派生），不解析扩展名、不持有副本，
+ * 因此「两套白名单漂移」这一类缺陷在结构上不可能发生。
+ */
+export const INLINE_IMAGE_EXTS = Object.freeze(["png", "jpg", "jpeg", "gif", "webp"] as const);
+
+/** 附件是否属于可内联预览的位图（**派生**白名单 + 服务器的 inline 判定，双重条件缺一不可）。 */
+export function isPreviewableImage(name: string): boolean {
+  const ext = (basename(String(name ?? "")).split(".").pop() ?? "").toLowerCase();
+  if (!(INLINE_IMAGE_EXTS as readonly string[]).includes(ext)) return false;
+  return attachmentContentType(name).inline;
+}
+
+/**
+ * g-643：附件**只读投影**用的安全元数据（不含任何磁盘绝对路径）。
+ *
+ * 为什么合进 core（而不是客户端自己推）：判据 5 要求「预览白名单单一真源」——客户端若按
+ * 扩展名自己判 inline，就会与服务器 `content-disposition` 的判定形成两套规则，早晚漂移。
+ * 本函数把 contentType / inline / previewable 一并算好下发，客户端只做展示。
+ */
+export function attachmentPreview(name: string): { contentType: string; inline: boolean; previewable: boolean } {
+  const ct = attachmentContentType(name);
+  return { contentType: ct.type, inline: ct.inline, previewable: isPreviewableImage(name) };
+}
+
+
 /** 读附件：校验根/子目录 symlink + 越界，返回 {buffer, size, digest, contentType, inline}。只读不创建目录。 */
 export function readAttachment(root: string, name: string): { buffer: Buffer; size: number; digest: string; contentType: string; inline: boolean } {
   const r = resolveAttachmentPath(root, name);
@@ -6201,16 +6336,51 @@ export function listAttachments(root: string): string[] {
   return out;
 }
 
-/** 附件信息：仅在文件实际存在时返回 {name,size,digest,exists}，否则 exists=false。 */
-export function attachmentInfo(root: string, name: string): { name: string; exists: boolean; size: number | null; digest: string | null } {
+/** 附件信息：仅在文件实际存在时返回 {name,size,digest,exists}，否则 exists=false。
+ *  g-643：`contentType` / `inline` / `previewable` **恒有值**（由 {@link attachmentPreview} 从扩展名
+ *  派生，与服务器 `content-disposition` 判定同源）；文件不存在时同样给出类型判定，
+ *  以便只读投影在「悬空引用」情形下仍能告诉客户端「这本该是张图，但文件不在了」。
+ *  三者都不含任何磁盘路径——安全白名单仍是**单一真源**（见 {@link INLINE_IMAGE_EXTS}）。 */
+export function attachmentInfo(root: string, name: string): {
+  name: string; exists: boolean; size: number | null; digest: string | null;
+  contentType: string; inline: boolean; previewable: boolean;
+} {
   const safeName = sanitizeAttachmentPath(name);
+  const preview = attachmentPreview(safeName);
   try {
     const { buffer } = readAttachment(root, safeName);
-    return { name: safeName, exists: true, size: buffer.length, digest: createHash("sha1").update(buffer).digest("hex").slice(0, 16) };
+    return {
+      name: safeName, exists: true, size: buffer.length,
+      digest: createHash("sha1").update(buffer).digest("hex").slice(0, 16),
+      ...preview,
+    };
   } catch {
-    return { name: safeName, exists: false, size: null, digest: null };
+    return { name: safeName, exists: false, size: null, digest: null, ...preview };
   }
 }
+
+/**
+ * g-643：**不抛错**的附件安全信息查询——给「完成证明」等只读投影用。
+ * 脏数据（越界、绝对路径、恶意名字）在这里退化为 `{ name: <原样截断>, exists: false, ... }`，
+ * 绝不因为一条坏引用让整个目标详情报错（判据 8：附件不可读/不存在时降级为明确占位）。
+ * 返回的名字**只**是引用名（attachment 目录内的相对名），不含宿主绝对路径。
+ */
+export function attachmentInfoSafe(root: string, name: string): {
+  name: string; exists: boolean; size: number | null;
+  contentType: string; inline: boolean; previewable: boolean;
+} {
+  try {
+    const info = attachmentInfo(root, name);
+    // digest 不进证明投影（与附件元数据契约无关，且没有展示价值）。
+    return { name: info.name, exists: info.exists, size: info.size, contentType: info.contentType, inline: info.inline, previewable: info.previewable };
+  } catch {
+    return {
+      name: String(name ?? "").slice(0, 200), exists: false, size: null,
+      contentType: "application/octet-stream", inline: false, previewable: false,
+    };
+  }
+}
+
 
 /** 把附件引用名解析到 **canonical 文件路径**（存在且为普通文件时）；不抛错。
  *  g-364：用于判断两个拼写是否指向**同一实体**——不敏感卷上 `Foo.md` 与 `foo.md` 是同一文件，
@@ -10239,6 +10409,67 @@ export function goalResults(
   }
 }
 
+// ---- g-643：`## 完成证明` 只读投影 ----
+
+/** 证明条目投影里的附件安全元数据（**不含**任何磁盘绝对路径）。 */
+export interface ProofAttachmentView {
+  name: string;
+  exists: boolean;
+  size: number | null;
+  contentType: string;
+  inline: boolean;
+  previewable: boolean;
+}
+
+/** `## 完成证明` 的只读投影（判据 4）。 */
+export interface GoalProofView {
+  /** 新建目标模板是否已含该小节（旧目标缺节 ⇒ false，读取为空态、**不抛错**）。 */
+  present: boolean;
+  entries: ProofEntry[];
+  /** 条目附件元数据（按 `entries` 中首次出现顺序；同一附件只出现一次）。 */
+  attachments: ProofAttachmentView[];
+  /** 解析诊断（悬空/越界/重复/无法识别）；**不阻断**读取，也**不参与**判据裁决。 */
+  problems: ProofProblem[];
+  /** 附件模块开关（`project.yaml` 的 `modules.attachments`，缺省开）。关闭时前端只渲染文本条目。 */
+  module_enabled: boolean;
+}
+
+/**
+ * 目标 `## 完成证明` 小节 → 只读投影（g-643 判据 4）。
+ *
+ * - **永不抛错**：目标不存在/不可读/小节缺失/表格脏 → 一律返回可用结构（空态或带 problems）。
+ * - 附件存在性由 core 注入（`exists` 回调）⇒ 纯解析模块仍保持零 fs。
+ * - 只返回**引用名**（`proof/g-643/a.png` 这类相对名），绝不返回 attachments 根/目标文件路径；
+ *   宿主绝对路径连解析阶段都进不来（越界引用在解析时就被判 unsafe 并丢弃）。
+ */
+export function goalProof(root: string, goalId: string): GoalProofView {
+  const empty: GoalProofView = {
+    present: false, entries: [], attachments: [], problems: [],
+    module_enabled: true,
+  };
+  let moduleEnabled = true;
+  try {
+    moduleEnabled = isModuleEnabled(readProjectConfig(root), "attachments");
+  } catch { /* 配置不可读：fail-safe 视为开启（与客户端 moduleEnabled 同口径） */ }
+  try {
+    const file = findGoalFile(root, goalId);
+    const body = loadGoal(file).body;
+    const raw = sectionText(body, PROOF_SECTION);
+    if (raw === null) return { ...empty, module_enabled: moduleEnabled };
+    const parsed = parseProofSection(raw, (name) => attachmentInfoSafe(root, name).exists);
+    const attachments = parsed.attachments.map((n) => attachmentInfoSafe(root, n));
+    return {
+      present: true,
+      entries: parsed.entries,
+      attachments,
+      problems: parsed.problems,
+      module_enabled: moduleEnabled,
+    };
+  } catch {
+    return { ...empty, module_enabled: moduleEnabled };
+  }
+}
+
 // ---- g-374 F2/F3：`results.md` 规范化摘要（零 LLM 拼装 + 旧版归档 + 单/批量） ----
 
 /** g-374 F2：`results.md` 本体的默认字节上限（UTF-8）；超限截断并在机器头与文件内双标注。 */
@@ -13060,6 +13291,9 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
     // g-374 F1：完成摘要只读投影（<goalDir>/results.md + results-att-*.md）。
     // 只在此处新增字段——不得改 getCachedBoardPayload（会牵连缓存签名与既有 fixture）。
     results: goalResults(root, goalId),
+    // g-643：`## 完成证明` 只读投影（固定机读表格 + 附件安全元数据）。
+    // 与 results 同理只在此处新增字段、不碰看板缓存签名；永不抛错（缺节/脏表格 ⇒ 空态）。
+    proof: goalProof(root, goalId),
     // g-436：独立评审可见状态（只读投影）。strict 且当前候选无可审计独立评审 PASS ⇒
     // independent_missing=true，GUI 在 accept 交互处如实标注「未独立评审」，**不阻断** accept。
     // 由事件流重放（R-02），不额外读盘；评审详情（含 stale 历史记录）随 reviews 一并下发。
@@ -14390,12 +14624,16 @@ export function readLegacySubagentPrompt(root: string): string {
  *  - `default`/未配置 → 回落遗留值：遗留 `default`/缺失 → 全局；遗留 `""` → 不注入；遗留文本 → 该文本。
  *
  *  返回 `null` 表示「不注入该段」（与返回空串区分）。
+ *
+ *  追加段顺序（g-649）：用户材料 → `agentTeamsContract`（g-440，开启时才注入）→
+ *  `minorBatchExemption`（g-649，默认开启）。两者都为缺省 null ⇒ 逐字等于 g-440 之后的返回值。
  */
 export function composeSubagentPrompt(
   globalPrompt: string,
   override: PromptOverride,
   legacyValue: string,
   agentTeamsContract: string | null = null,
+  minorBatchExemption: string | null = null,
 ): string | null {
   const base = (() => {
     if (override.state === "override") return override.value ? override.value : null;
@@ -14405,15 +14643,22 @@ export function composeSubagentPrompt(
   })();
   // g-440：启用时才注入的「扇出与独立验证」契约段——与用户材料同槽（同一 `subagentPromptSection`
   // 注入通道），不新造提示词拼装路径。默认 null ⇒ 逐字等于 g-440 之前的返回值（off 零回归）。
-  const parts = [base, agentTeamsContract].filter((s): s is string => Boolean(s && s.trim()));
+  // g-649：第三段「小改动批量验证豁免」默认开启（关闭时调用方传 null ⇒ 逐字等于改动前）。
+  const parts = [base, agentTeamsContract, minorBatchExemption].filter((s): s is string => Boolean(s && s.trim()));
   return parts.length ? parts.join("\n\n") : null;
 }
 
 /** g-333：派发侧**唯一**消费者——从 workspace 根读取 `prompt_overrides.subagent`（结构化三态，
  *  走 `readPromptOverride`）与遗留 `defaults.subagent_prompt`，按闭集优先级合成最终注入文本。
- *  g-440：`agentTeamsContract` 为启用时才注入的契约段（缺省 null ⇒ 与 g-440 之前逐字一致）。 */
-export function resolveSubagentPrompt(root: string, globalPrompt: string, agentTeamsContract: string | null = null): string | null {
-  return composeSubagentPrompt(globalPrompt, readPromptOverride(root, "subagent"), readLegacySubagentPrompt(root), agentTeamsContract);
+ *  g-440：`agentTeamsContract` 为启用时才注入的契约段（缺省 null ⇒ 与 g-440 之前逐字一致）。
+ *  g-649：`minorBatchExemption` 为默认开启的豁免段（缺省 null；关闭或资产缺失时调用方传 null）。 */
+export function resolveSubagentPrompt(
+  root: string,
+  globalPrompt: string,
+  agentTeamsContract: string | null = null,
+  minorBatchExemption: string | null = null,
+): string | null {
+  return composeSubagentPrompt(globalPrompt, readPromptOverride(root, "subagent"), readLegacySubagentPrompt(root), agentTeamsContract, minorBatchExemption);
 }
 
 /* ==========================================================================
@@ -14480,6 +14725,68 @@ export function resolveAgentTeamsInjection(opts: {
     return { inject: false, reason: "shallow_depth", contract: null };
   }
   return { inject: true, reason: "enabled", contract };
+}
+
+/* ==========================================================================
+ * g-649：小改动批量验证豁免——**默认开启**的派发注入段
+ *
+ * 负责人口径：足够小的改动（主管自行判定）可豁免子代理自行跑全量 test，由主管把多个小改动
+ * 累积成一批后**一次性**全量验证。本块只负责「把这段提示自动放进派发提示词」，判定权仍**只在主管**：
+ * 引擎不判定改动大小、不新增强制门禁、不改任何测试分层定义或发布 gate。
+ *
+ * 与 g-440 同一成熟模式（`composeSubagentPrompt` 的可选参数 + 关闭时逐字节不变 + 开启时纯追加）：
+ * 文本唯一真源是公共层 `prompts/minor-batch-verification.{zh,en}.md` 资产；默认开启意味着
+ * 「不配置即注入」，只有显式 `supervisor.minor_batch_verification: false` 才回到改动前的提示词。
+ * ========================================================================== */
+
+/** g-649：豁免块在资产中的定界标记（与 g-440 契约块同形，便于两段共存时的抽取隔离）。 */
+export const MINOR_BATCH_BEGIN = "<!-- dsh-graph:minor-batch-verification:begin -->";
+export const MINOR_BATCH_END = "<!-- dsh-graph:minor-batch-verification:end -->";
+
+/** g-649：从资产抽取豁免块（纯函数）。缺标记 / 顺序颠倒 / 空块 ⇒ null（fail-safe：不注入，不报错）。 */
+export function extractMinorBatchExemption(assetText: string): string | null {
+  const text = String(assetText ?? "");
+  const b = text.indexOf(MINOR_BATCH_BEGIN);
+  const e = text.indexOf(MINOR_BATCH_END);
+  if (b < 0 || e < 0 || e <= b) return null;
+  const inner = text.slice(b + MINOR_BATCH_BEGIN.length, e).trim();
+  return inner === "" ? null : inner;
+}
+
+/** g-649：豁免注入决策原因（闭集）。 */
+export type MinorBatchInjectionReason = "disabled" | "enabled" | "exemption_unavailable";
+
+export interface MinorBatchInjectionDecision {
+  inject: boolean;
+  reason: MinorBatchInjectionReason;
+  exemption: string | null;
+}
+
+/** g-649：豁免段注入决策（**纯函数、闭集、fail-safe**）。
+ *
+ *  三态口径（`enabled` 为**解析后的归一值**，解析在 `normalizeMinorBatchVerification`）：
+ *  - 显式关闭（`false`）⇒ `disabled`，不注入 ⇒ 派发提示词逐字回到改动前；
+ *  - **默认 / 未配置 / 畸形值** ⇒ `true`（默认开启，配置不可读也按默认开启处理——
+ *    因为它是「减负」而非「放宽门禁」，漏注入只会更保守，不会更宽松）；
+ *  - 开启但资产缺块 ⇒ `exemption_unavailable`：不注入且不报错（fail-safe，不编造正文）。
+ *
+ *  降级诚实性：缺资产时**不失败、不阻断派发**，但注入不了就如实返回原因，由调用方留痕。 */
+export function resolveMinorBatchInjection(opts: {
+  enabled: boolean;
+  exemption?: string | null;
+}): MinorBatchInjectionDecision {
+  if (opts.enabled === false) return { inject: false, reason: "disabled", exemption: null };
+  const exemption = opts.exemption == null ? null : String(opts.exemption).trim();
+  if (!exemption) return { inject: false, reason: "exemption_unavailable", exemption: null };
+  return { inject: true, reason: "enabled", exemption };
+}
+
+/** g-649：`supervisor.minor_batch_verification` 的**三态归一**（读侧与派发侧共用同一真源）。
+ *
+ *  `true`/未配置/null/畸形 ⇒ `true`（默认开启）；只有**显式布尔 `false`** ⇒ `false`。
+ *  畸形值（字符串 `"false"`、数字 0、映射等）一律按默认开启 —— 见上：漏注入更保守。 */
+export function normalizeMinorBatchVerification(value: unknown): boolean {
+  return value === false ? false : true;
 }
 
 

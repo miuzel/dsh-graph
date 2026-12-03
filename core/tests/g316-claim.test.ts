@@ -30,6 +30,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { makeCleanSandbox } from "./_clean-sandbox.ts";
 import { init, createGoal, setCriteria, moveGoal, findGoalFile, loadGoal, transition } from "../ops.ts";
 import { parseArgs } from "../cli/args.ts";
 import { runCli, EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "../cli/main.ts";
@@ -54,19 +55,9 @@ function makeSandbox(prefix: string): { dir: string; cleanup: () => void } {
   };
 }
 
-/** 仓库之外的沙箱：仅用于「非工作区」。 */
+/** 路径在仓库 tmp/ 内、祖先链干净（无 .dsh-graph）的沙箱：仅用于「非工作区 / 非 git 目录」。 */
 function makeOutsideSandbox(prefix: string): { dir: string; cleanup: () => void } {
-  const dir = mkdtempSync(join(process.env.TMPDIR?.trim() || "/tmp", `${prefix}-`));
-  return {
-    dir,
-    cleanup: () => {
-      try {
-        rmSync(dir, { recursive: true, force: true });
-      } catch {
-        /* 清理失败不掩盖测试结论 */
-      }
-    },
-  };
+  return makeCleanSandbox(`OUTSIDE-${prefix}`);
 }
 
 /** 已初始化看板（复用 core init，不手写骨架）。 */

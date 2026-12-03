@@ -1048,3 +1048,17 @@
     }
 
     // ===== g-107 会话内嵌实时：复用 DSH 客户端会话机制，不自建数据通道 =====    // Contract marker: 看板数据自动刷新
+
+    // ===== g-650：关照弹窗的**唯一**一句能力提示（客户端镜像）=====
+    // 判据 8（负责人裁定）：能力自检明细不进产品弹窗，改由设置页诊断区 + 帮助文档承载。
+    // 弹窗内只保留「真正影响本次判断」的一条：进展证据不可读 ⇒ 本次巡检结论必然是 unknown，
+    // 用户看到结论前必须先知道原因。
+    //
+    // 与核心层 `core/care.ts` 的 `carePanelCapabilityHint` **判据同源**（同一条件、同一闭集），
+    // 客户端是纯 JS 拼接、无法 import 核心 TS，故镜像一份；由 `g650-care-capabilities.test.ts`
+    // 断言两侧对同一组输入给出**相同**结论，防止两套实现漂移。
+    function carePanelCapabilityHint(caps) {
+      return caps && caps.available && caps.available.progress_read === true
+        ? null
+        : "progress_evidence_unreadable";
+    }

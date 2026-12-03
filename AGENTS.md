@@ -37,7 +37,8 @@
 
 非发布的显式全集分层检查可用 `node scripts/test-tier.mjs everything`，但它不替代无参 `node scripts/run-tests.mjs` 的发布门禁。发布收口直接跑后者即覆盖 everything，无需把两个全集入口机械各跑一遍。
 
-- 用 `node scripts/test-tier.mjs --list` 查看层级、专题与标签，用 `node scripts/test-tier.mjs focused --list` 查看已登记专题；不得臆造专题名。`perf` / `variant` 是正交标签，按需与层组合，不是新层级。
+- 用 `node scripts/test-tier.mjs --list` 查看层级、专题与标签，用 `node scripts/test-tier.mjs focused --list` 查看已登记专题；不得臆造专题名。`perf` 是正交标签，按需与层组合，不是新层级。
+- **变异测试只在一次性套件里**（g-644）：`core/tests/mutations/*.mut.ts` + manifest `mutation.suites`，入口 `node scripts/test-mutation.mjs <套件|--all|--list>`；只在新测试首次生成或断言变更时跑一次并留痕，**不进任何层与发布门禁**。安全/鉴权/隔离/门禁负向用例必须留日常层，不得搬进该套件。
 - 日常层级为 `shakedown ⊂ integration ⊂ full ⊂ everything`。新增测试必须登记进 manifest 的合适层，并按需登记专题/标签；未分类文件必须 fail-closed，不得静默漏跑。
 - **可信绿证据可以复用**：同一候选（同一 commit/diff）、同一层次或专题、同一环境下已有完整自证通过记录，就直接引用，不得机械重跑。只有代码、测试、分层清单、依赖或环境变化，或证据过期、范围不再覆盖当前候选时，才重跑受影响范围。
 - 不得为省时间删除测试、跳过必要层、削弱断言或降低判据。空集、非零退出、失败、跳过、取消、todo、输出截断或覆盖不全都不得伪装成全绿；低层绿证据不得冒充高层证据。

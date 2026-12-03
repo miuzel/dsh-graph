@@ -38,6 +38,14 @@ PARTS=(
   "markdown"
   "card-drawer"
   "goal-actions"
+  # g-643/v1.2.0 修复：完成摘要折叠 + 完成证明走马灯的**纯展示计算**（唯一实现：collapsePreview /
+  # carouselStep / proofCarouselImages / proofDownloads / proofSourceLabel / PROOF_COLLAPSE_LINES）。
+  # **必须排在 goal-modal 之前**：goal-modal 的组件体内取用 `PROOF_COLLAPSE_LINES`，而它是
+  # `const` 声明（**无**函数声明那种提升）——若本模块排在其后，拼装后的单文件里引用行会落在
+  # 声明行之前，运行时直接 `ReferenceError: PROOF_COLLAPSE_LINES is not defined`
+  # （v1.2.0 发布门禁实测：引用在 dist 行 10406、声明在行 13784）。函数声明可提升、const 不可，
+  # 故这里按「最早取用者之前」放置，不依赖提升。
+  "proof-view"
   "goal-modal"
   "criteria-modal"
   # g-481：使用说明弹窗（五个页签，含并入的 lifecycle/workflow 两张随包发布交互图）。

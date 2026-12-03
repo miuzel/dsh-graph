@@ -16,7 +16,7 @@
 
 | 判据 | 内容摘要 | 证据层级 | 证据指向 | 结论 |
 | --- | --- | --- | --- | --- |
-| 1 | 同一组件持续挂载时切换身份，首帧不显示上一身份数据 | **SIMULATED-ONLY（vm + 假宿主）** | `g615-live-panel-lifecycle.test.ts` C1（真实渲染）+ `g615-live-panel-mutation.test.ts` M1/M3（删 token 守卫必红） | 模拟层成立 |
+| 1 | 同一组件持续挂载时切换身份，首帧不显示上一身份数据 | **SIMULATED-ONLY（vm + 假宿主）** | `g615-live-panel-lifecycle.test.ts` C1（真实渲染）+ `core/tests/mutations/g615-live-panel.mut.ts` M1/M3（删 token 守卫必红；g-644 起为一次性 mutation 套件） | 模拟层成立 |
 | 2 | 标准/极简 mode 下切换身份渲染与数据源一致，不错帧、不空帧 | **SIMULATED-ONLY（vm + 假宿主）** | C2（真实渲染，挂 `SessionPanel`，两侧 mode 各自渲染出自己的模式值）+ `C2 空帧负向对照`（真实渲染，抹空占位 ⇒ RecentRecords 正文为空 ⇒ 必红）+ M8 + M12（抹掉模式值必红） | 模拟层成立 |
 | 3 | 延迟/乱序（旧请求后到）不得覆盖新身份，最终态正确 | **SIMULATED-ONLY（vm + 假宿主）** | C3 两例（真迟到注入：旧身份在切换后才首次回包；含 A→B→A 回切）+ M2（**alive + token 双删**时迟到写入必泄漏 `MSG_A` ⇒ 可归属的反向证据）+ M11（注入判别力元证据）。⚠️ 单删 alive（M9，说明性）与单删 token 都不泄漏 ⇒ **该判据的泄漏路径需两道守卫同时缺失才可观测，单机制不可分离**（见 §5.1/§5.2） | 模拟层成立（att-004 改为真迟到语义后才成立，见 §5.1） |
 | 4 | 子代理绑定失败补偿触发**真实中断**时宿主侧确实中断已起的执行 | **UNVERIFIED** | 无（见 §2） | **未验证（不构成缺陷）** |

@@ -1,59 +1,53 @@
-/** g-507 B 层依赖解析：**可复现、可移植、不靠作者机器绝对路径**。
+/** g-507 B 层依赖解析（g-647 收口）：**可复现、可移植、不靠作者机器绝对路径**。
  *
  * 真实宿主栈需要 `@deepseek-ai/cordis`、`@deepseek-ai/dsh-host-webserver`、
  * `@deepseek-ai/dsh-client-connection`（版本与 DSH 宿主一致；本仓库 **不** 声明这些运行时依赖，
- * 它们是宿主侧包）。解析顺序固定为：
+ * 它们是宿主侧包）。
  *
- *   ① `process.env.G507_HOST_STACK_DIR`（显式指定宿主 `node_modules/@deepseek-ai` 目录）—— 供 CI/离线显式接线；
- *   ② 已安装的 DSH 宿主：`node_modules/@deepseek-ai/dsh`（本仓库或被检 profile 的依赖树里）；
- *   ③ 仓库内**私有副本** `tmp/g507-host-stack/node_modules/@deepseek-ai`（安装缓存与包同在此目录，
- *      绝不写共享 `node_modules`，也绝不跑 pnpm）。
+ * g-647 起解析**只有两条来源**，都经 `_host-profiles.ts` 的预检（包齐备 / 版本 = profile / 不混栈 / 能力形状）：
+ *   ① 显式栈：`DSH_GRAPH_HOST_STACK_DIR` / `G505_HOST_STACK_DIR` / `G507_HOST_STACK_DIR`（任一非空）；
+ *   ② 文档固定默认栈：`tmp/host-profiles/<profile>/node_modules/@deepseek-ai`
+ *      （profile 由 `DSH_GRAPH_HOST_PROFILE` 指定，缺省 = 参考栈 `0.2.2-rc.5`）。
  *
- * 三者都拿不到 ⇒ **显式失败**（`G507HostStackMissing`），绝不静默跳过、绝不用 mock 顶替；
- * 缺失时的安装命令写在错误信息里（`npm install --no-save --prefix tmp/g507-host-stack …`），
- * 版本由本文件 `HOST_STACK_PINS` 固定，保证可复现。
+ * **已删除的旧行为**（它们正是「隐性混合栈 / 跑半小时才发现不对」的来源）：
+ *   · `npm root -g` 全局安装自动发现 —— 结果取决于当前机器装了什么，且不记录版本；
+ *   · 测试进程内的**隐式安装** —— 安装动作只能显式发生：`node scripts/host-profile.mjs install <profile>`
+ *     （产物落在 `tmp/host-profiles/<profile>/`；旧路径 `tmp/g507-host-stack` 已不再被任何代码引用，
+ *     仅作历史目录存在，可随时手工删除）。
  *
+ * 两条来源都拿不到 ⇒ **显式失败**（{@link G507HostStackMissing}），绝不静默跳过、绝不用 mock 顶替。
  * 真实宿主包只在测试里使用；产品代码不 import 任何 `@deepseek-ai/*` 包。
  */
-import { createRequire } from "node:module";
-import { mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  HOST_STACK_TRIO,
+  HostProfileError,
+  resolveHostProfile,
+  selectHostProfile,
+  type HostStackBinding,
+} from "./_host-profiles.ts";
 
 /**
- * 宿主栈固定版本（g-617：已对齐本机安装的 DSH **0.2.2-rc.1** 及其 cordis 4.1.0；升级宿主时**必须**同步改这里）。
+ * 宿主栈「三件套」的**版本口径**（g-647 取代旧的 rc.1 字面量 pins）。
  *
- * 为什么钉版本而不是「随便取最新的」：真实宿主栈是**宿主侧包**，本仓库不声明这些运行时依赖。
- * 钉死版本让「测试在哪个宿主上跑」可复现，也让版本漂移**显式失败**而不是静默用错接口。
- * 但「钉死」不等于「写死单一版本即可」：见 {@link HOST_STACK_COMPATIBLE}——同一 cordis 主版本内的
- * 补丁/预发布位差异仍应可用，判定按**能力探测**（包是否齐备 + 主版本相符）而非逐字相等。
+ * 不再钉死某一个宿主版本 —— 那样每次宿主升级都要改这里，且「钉住 rc.1」会与声明区间
+ * `>=0.2.2-rc.5 <0.2.4-0` 分叉。现在只有一条口径：
+ *   · `dsh-*` 三件套必须**整栈同一发布版本**（= 当前 profile 名），这是宿主自身的发布纪律；
+ *   · `cordis` 走自己的版本线（host 包 manifest 的 `~x.y.z` 区间决定），只要求**存在且可读**，
+ *     不参与跨包同版本比较（rc.5 的 cordis 是 4.1.0，alpha.2/alpha.3 是 4.2.0-alpha.x）。
+ *
+ * 具体的「是否同一版本 / 是否与 profile 一致」判定全部在 `_host-profiles.ts` 的
+ * {@link preflightHostProfile} 里，本文件不复制第二套口径。
  */
 export const HOST_STACK_PINS = Object.freeze({
-  "@deepseek-ai/cordis": "4.1.0",
-  "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.1",
-  "@deepseek-ai/dsh-client-connection": "0.2.2-rc.1",
+  /** 三件套必须同版本（值 = 当前 profile 的期望版本，由真源表决定）。 */
+  samePublishVersion: true,
+  /** 不参与跨包同版本的包（独立版本线）。 */
+  independent: ["@deepseek-ai/cordis"] as const,
 });
 
-const PACKAGES = Object.keys(HOST_STACK_PINS);
-
-/**
- * g-617：**能力探测**式的宿主栈兼容判定（取代 g-507 的「版本逐字相等」）。
- *
- * 为什么改：旧实现要求 `dsh-host-webserver`/`dsh-client-connection` 与 `cordis` 三个包**逐字**等于
- * 固定版本，于是宿主补丁位一升（0.2.1-rc.2 → 0.2.2-rc.1）就把「已安装的宿主」整体判为不可用，
- * 夹具只好回落到 `tmp/` 私有副本或直接抛错 —— 这正是「钉死版本」在宿主升级时的失败形态。
- * 现在按**真实能力**判定：
- *   ① 三个包都必须**存在且版本可读**（缺包 = 真不可用，明确失败，不 skip）；
- *   ② `cordis` 必须与固定版本**同一主版本**（跨主版本是真实的破坏性跃迁：Context/Service 契约会变）；
- *   ③ `dsh-host-webserver` / `dsh-client-connection` 必须与固定版本**同一 `major.minor.patch` 主干**
- *      （预发布/修版本位可以不同），因为它们必须与运行中的 DSH 宿主同批发布。
- */
-export function hostStackCompatible(version: string | undefined, expected: string): boolean {
-  if (typeof version !== "string" || !version) return false;
-  const majorOf = (v: string) => v.split(/[.\-+]/)[0];
-  const trunkOf = (v: string) => v.split(/[+\-]/)[0]; // 去掉预发布/构建元数据：0.2.2-rc.1 → 0.2.2
-  return majorOf(version) === majorOf(expected) && trunkOf(version) === trunkOf(expected);
-}
+const PACKAGES = HOST_STACK_TRIO.map((name) => `@deepseek-ai/${name}`);
 
 /** 依赖缺失（明确失败，不是 skip）。 */
 export class G507HostStackMissing extends Error {
@@ -74,147 +68,69 @@ function versionOf(scopeDir: string, pkg: string): string | undefined {
   }
 }
 
-/** 某个 `node_modules/@deepseek-ai` 目录是否同时具备三个包且版本与固定值**能力兼容**（见 {@link hostStackCompatible}）。 */
-function scopeMatches(scopeDir: string): boolean {
-  return PACKAGES.every((pkg) => hostStackCompatible(versionOf(scopeDir, pkg), HOST_STACK_PINS[pkg]));
-}
-
-/** 从 `dsh` 包位置推出同级的 `@deepseek-ai` 目录。 */
-function scopeFromDsh(dshDir: string): string | undefined {
-  // …/node_modules/@deepseek-ai/dsh → …/node_modules/@deepseek-ai
-  // g-617：全局安装形态是 `<globalRoot>/@deepseek-ai/dsh`，它**没有** `node_modules/` 这一层；
-  // 实际承载宿主栈的是它自己的 `<dsh>/node_modules/@deepseek-ai`（npm 按依赖就近放置）。
-  // 两处都探测，命中即返回，避免只认一种目录形态而静默落到私有副本。
-  const candidates = [
-    dirname(dshDir),
-    join(dshDir, "node_modules", "@deepseek-ai"),
-  ];
-  for (const scope of candidates) if (scopeMatches(scope)) return scope;
-  return undefined;
-}
-
-/** ① 显式环境变量。 */
-function fromEnv(): string | undefined {
-  const dir = process.env.G507_HOST_STACK_DIR;
-  if (!dir) return undefined;
-  if (!scopeMatches(dir)) {
-    const found = PACKAGES.map((p) => `${p}@${versionOf(dir, p) ?? "missing"}`).join(", ");
-    throw new G507HostStackMissing(
-      `G507_HOST_STACK_DIR=${dir} 不含预期的宿主栈版本（期望 ${JSON.stringify(HOST_STACK_PINS)}，实得 ${found}）`,
-    );
-  }
-  return dir;
-}
-
-/** ② 仓库/被检 profile 依赖树里已安装的 DSH 宿主（含 `npm root -g` 的全局安装）。 */
-function fromInstalledHost(): string | undefined {
-  const candidates: string[] = [];
-  try {
-    const require = createRequire(new URL("../../package.json", import.meta.url));
-    candidates.push(dirname(require.resolve("@deepseek-ai/dsh/package.json")));
-  } catch {
-    /* 本仓库不依赖 dsh ⇒ 继续按全局安装探测 */
-  }
-  // g-617：本仓库**从不**声明 @deepseek-ai/dsh 为依赖，所以上面那条在本仓库内必然落空；
-  // 若不补全局探测，解析就会退到 ③ 私有副本（可能是旧版本），从而与实际运行的宿主分叉。
-  // 判据 4 要求「装配到当前已安装 DSH」，故这里按 `npm root -g` 显式探测已安装宿主。
-  try {
-    const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8", stdio: "pipe" }).trim();
-    candidates.push(join(globalRoot, "@deepseek-ai", "dsh"));
-  } catch {
-    /* npm 不可用 ⇒ 只剩 ③ */
-  }
-  for (const base of candidates) {
-    const scope = scopeFromDsh(base);
-    if (scope) return scope;
-  }
-  return undefined;
-}
-
-/** ③ 仓库内私有副本（安装缓存也在此目录）。 */
-export function privateStackDir(): string {
-  return join(process.cwd(), "tmp", "g507-host-stack");
-}
-
-function fromPrivateCopy(): string | undefined {
-  const scope = join(privateStackDir(), "node_modules", "@deepseek-ai");
-  return scopeMatches(scope) ? scope : undefined;
-}
-
 /**
- * 解析宿主栈目录（不安装）。返回 `node_modules/@deepseek-ai` 的绝对路径。
- * @returns {{dir: string, source: "env"|"installed-host"|"private-copy"}}
+ * 能力探测式的「三件套是否齐备」（取代 g-507 的「版本逐字相等」）。
+ *
+ * @param version 实测版本
+ * @param expected 期望版本（当前 profile 名）
+ * @returns 仅当**两者主干 (`major.minor.patch`) 相同**时视为兼容 —— 预发布/修版本字面量可以不同，
+ *   但**不同发布版本的 stack 不能被当成同一宿主**（这一点由 `preflightHostProfile` 的混栈检测另行判红）。
  */
-export function resolveHostStack() {
-  const env = fromEnv();
-  if (env) return { dir: env, source: "env" as const };
-  const host = fromInstalledHost();
-  if (host) return { dir: host, source: "installed-host" as const };
-  const priv = fromPrivateCopy();
-  if (priv) return { dir: priv, source: "private-copy" as const };
-  // 仍不存在 ⇒ 尝试在仓库 tmp/ 私有副本里安装（缓存同在 tmp），失败则明确报错。
-  return { dir: installPrivateCopy(), source: "private-copy" as const };
+export function hostStackCompatible(version: string | undefined, expected: string): boolean {
+  if (typeof version !== "string" || !version) return false;
+  const trunkOf = (v: string) => v.split(/[+\-]/)[0];
+  return trunkOf(version) === trunkOf(expected);
 }
 
-/**
- * 在仓库 `tmp/` 私有副本里安装固定版本宿主栈（不跑 pnpm、不写共享 node_modules、不用绝对路径）。
- * 安装命令与版本都打进错误信息，便于复现。
- */
-export function installPrivateCopy(): string {
-  const root = privateStackDir();
-  const scope = join(root, "node_modules", "@deepseek-ai");
-  if (scopeMatches(scope)) return scope;
-  if (process.env.G507_SKIP_HOST_STACK_INSTALL === "1") {
-    throw new G507HostStackMissing(
-      `宿主栈缺失且已设置 G507_SKIP_HOST_STACK_INSTALL=1（不自动安装）。请先执行：`
-      + ` npm install --no-save --prefix ${root} ${PACKAGES.map((p) => `${p}@${HOST_STACK_PINS[p]}`).join(" ")}`,
-    );
-  }
-  const args = ["install", "--no-save", "--no-audit", "--no-fund", "--prefix", root];
-  args.push(...PACKAGES.map((p) => `${p}@${HOST_STACK_PINS[p]}`));
+/** 哪个 profile 被选中（未显式给出时是文档默认参考栈）。 */
+export function hostProfile(): string {
   try {
-    mkdirSync(root, { recursive: true });
-    execFileSync("npm", args, {
-      stdio: "pipe",
-      // 缓存必须同在仓库 tmp/（不污染全局 npm cache，便于清理与复现）
-      env: { ...process.env, npm_config_cache: join(root, ".npm-cache") },
-    });
-  } catch (cause: any) {
-    throw new G507HostStackMissing(
-      `无法准备宿主栈（npm ${args.join(" ")} 失败：${String(cause?.message ?? cause).slice(0, 400)}）。`
-      + `可改用 G507_HOST_STACK_DIR 指向已安装 DSH 的 node_modules/@deepseek-ai 目录。`,
-    );
+    return selectHostProfile();
+  } catch (error: any) {
+    throw new G507HostStackMissing(error?.message ?? String(error));
   }
-  // 安装后复检（npm 可能把包 hoist 到上一层 node_modules/@deepseek-ai，故两处都看）
-  for (const candidate of [scope, join(root, "node_modules", "@deepseek-ai")]) {
-    if (scopeMatches(candidate)) return candidate;
-  }
-  throw new G507HostStackMissing(
-    `安装后仍未找到预期版本（${JSON.stringify(HOST_STACK_PINS)}），目录：${scope}`,
-  );
 }
 
 /**
- * 加载真实宿主栈模块（全部来自同一份已解析目录，版本已校验）。
- * @returns {Promise<{Context: any, WebServer: any, connectionApi: any, dir: string, source: string}>}
+ * 解析宿主栈目录（**不安装**）。返回 `node_modules/@deepseek-ai` 的绝对路径。
+ *
+ * @returns {{dir: string, source: "explicit-env"|"profile-dir", profile: string}}
+ */
+export function resolveHostStack(): HostStackBinding {
+  try {
+    return resolveHostProfile();
+  } catch (error: any) {
+    if (error instanceof HostProfileError) throw new G507HostStackMissing(error.message);
+    throw error;
+  }
+}
+
+/**
+ * **已删除**（g-647 返工）：`privateStackDir` / `installPrivateCopy` / `hostStackAvailable` /
+ * `hostStackSummary` 曾在这里。它们已无调用方，且语义与现行纪律冲突：
+ *   · 隐式安装（`installPrivateCopy`）已被 `node scripts/host-profile.mjs install <profile>` 取代；
+ *   · `hostStackAvailable` 会诱发「不可用就 skip」的写法 —— 现行要求是 fail-closed（缺栈必须判红）；
+ *   · 一行摘要统一由 `_host-profiles.ts` 的 `describeHostProfile(report)` 提供（带版本与栈目录）。
+ * 需要这些能力请直接用 `_host-profiles.ts` 的同名职责，不要在本文件重新长出第二套。
+ */
+
+/**
+ * 加载真实宿主栈模块（全部来自同一份已解析目录，已完成预检）。
+ * @returns {Promise<{Context: any, WebServer: any, connectionApi: any, dir: string, source: string, profile: string}>}
  */
 export async function loadHostStack() {
-  const { dir, source } = resolveHostStack();
+  const binding = resolveHostStack();
+  const dir = binding.dir;
   const url = (pkg: string, file: string) => new URL(`file://${join(dir, pkg, "lib", file)}`).href;
   const { Context } = await import(url("cordis", "index.js"));
   const { WebServer } = await import(url("dsh-host-webserver", "index.js"));
   const connectionApi = await import(url("dsh-client-connection", "index.js"));
-  return { Context, WebServer, connectionApi, dir, source };
+  return { Context, WebServer, connectionApi, dir, source: binding.source, profile: binding.profile };
 }
 
-/** 宿主栈目录是否存在（用于报告，不据此 skip）。 */
-export function hostStackAvailable(): boolean {
-  try {
-    resolveHostStack();
-    return true;
-  } catch {
-    return false;
-  }
+/** 当前 profile 的三件套版本（报告/断言用；缺失 = `undefined`）。 */
+export function hostStackVersions(binding: HostStackBinding = resolveHostStack()): Record<string, string | undefined> {
+  return Object.fromEntries(PACKAGES.map((pkg) => [pkg, versionOf(binding.dir, pkg)]));
 }
 
 /**

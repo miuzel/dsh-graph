@@ -15,6 +15,7 @@ import vm from "node:vm";
 const ROOT = join(import.meta.dirname, "../..");
 const BAR_PATH = join(ROOT, "dsh-graph-host", "lib", "client", "supervisor-bar.js");
 const I18N_PATH = join(ROOT, "dsh-graph-host", "lib", "client", "i18n.js");
+const HELPERS_PATH = join(ROOT, "dsh-graph-host", "lib", "client", "helpers.js");
 
 function loadI18n(): { zh: any; en: any } {
   const sandbox: any = { React: {} };
@@ -75,9 +76,19 @@ function makeHarness(opts: {
       effectSlots[i] = { deps: key, cleanup: fn() };
     },
     useCallback(fn: any) { return fn; },
+    // g-646：关照面板的 chipRef 需要真实 ref 容器；测试里用普通对象即可。
+    useRef(init: any) {
+      const i = cursor++;
+      if (!(i in hookStates)) hookStates[i] = { current: init };
+      return hookStates[i];
+    },
   };
   const timers: any[] = [];
   sandbox.React = React;
+  // g-646：面板改为经 dgOverlay portal 到 body。测试沙箱没有真实 DOM，
+  // 故这里让其退化成 h("div", …) 就地节点——保留本文件既有「按 className 找面板」的断言语义，
+  // 门户契约本身由 g646-care-panel-overlay.test.ts 专门覆盖。
+  sandbox.dgOverlay = (props: any, ...children: any[]) => h("div", props, ...children);
   sandbox.h = h;
   sandbox.S = new Proxy({}, { get: () => ({}) });
   sandbox.useLocaleRevision = () => 0;
@@ -101,7 +112,14 @@ function makeHarness(opts: {
   const full = readFileSync(BAR_PATH, "utf8");
   const cut = full.indexOf("    function CardSummary(props) {");
   const source = cut >= 0 ? full.slice(0, cut) : full;
-  vm.runInNewContext(`${source}\n;this.CareCountdown = CareCountdown;`, sandbox);
+  // g-650：弹窗只留一句能力提示，其判据来自 `helpers.js` 的 `carePanelCapabilityHint`
+  //（与核心层 `core/care.ts` 同源）。真实 bundle 里 helpers 排在 supervisor-bar 之前，
+  // 这里按同一顺序把真实函数源码拼进去，而不是在测试里另写一份判断。
+  const helpersSrc = readFileSync(HELPERS_PATH, "utf8");
+  const hintCut = helpersSrc.indexOf("    function carePanelCapabilityHint(caps) {");
+  assert.ok(hintCut >= 0, "helpers.js 必须提供 carePanelCapabilityHint（g-650）");
+  const hintSrc = helpersSrc.slice(hintCut, helpersSrc.indexOf("\n    }\n", hintCut) + 7);
+  vm.runInNewContext(`${hintSrc}\n${source}\n;this.CareCountdown = CareCountdown;`, sandbox);
 
   function render(): any {
     cursor = 0;
@@ -130,6 +148,31 @@ function makeHarness(opts: {
 }
 
 const NOW = 1_700_000_000_000;
+/** g-651：关照面板的**运行时控制**按钮闭集（`btn()` 由 `"dg-btn dg-care-" + action` 生成，
+ *  action ∈ {pause, resume, reset}）。配置控件（开关/跟随全局/阈值应用）不在其内——
+ *  它们只写 project.yaml，不驱动巡检，不属于「关闭/无任务/能力缺口时不得可点」的安全边界。 */
+const ROUTINE_CONTROL_BUTTONS = ["dg-btn dg-care-pause", "dg-btn dg-care-resume", "dg-btn dg-care-reset"];
+/** g-651：配置控件闭集。穷举而非前缀匹配 ⇒ 将来任何新的 `dg-care-*` 按钮都必须显式归类，
+ *  不会悄悄绕过「运行时控制不得出现」这条安全断言。 */
+const CONFIG_BUTTONS = ["dg-btn dg-care-toggle", "dg-btn dg-care-inherit", "dg-btn dg-care-threshold-apply"];
+/**
+ * 断言面板里没有**可点的运行时控制**，但允许配置控件存在（且必须可点）。
+ * 判据是穷举式的：每个 `dg-btn dg-care-*` 必须落在两个闭集之一（否则判红点名），
+ * 运行控制一个都不许有，配置控件一个都不许被禁用。
+ */
+function assertNoRuntimeControls(nodes: any[], label: string) {
+  const care = nodes.filter((n) => typeof n.props?.className === "string" && n.props.className.startsWith("dg-btn dg-care-"));
+  for (const b of care) {
+    const cls = b.props.className;
+    assert.ok(ROUTINE_CONTROL_BUTTONS.includes(cls) || CONFIG_BUTTONS.includes(cls),
+      `${label}：未知的关照按钮类名 ${cls}（必须显式归入运行控制或配置控件闭集）`);
+  }
+  assert.deepEqual(care.filter((n) => ROUTINE_CONTROL_BUTTONS.includes(n.props.className)).map((n) => n.props.className),
+    [], `${label}：不得出现可点的暂停/继续/重置`);
+  for (const b of care.filter((n) => CONFIG_BUTTONS.includes(n.props.className))) {
+    assert.notEqual(b.props.disabled, true, `${label}：配置控件 ${b.props.className} 必须始终可点（否则关了关照就再也打不开）`);
+  }
+}
 function status(over: any = {}) {
   return {
     root: "/ws", supervisor: "sup-1", supervisor_live: true, supervisor_idle: true,
@@ -363,12 +406,15 @@ test("g506 UI B6：真实 plugin header 注册的 GRAPH主管 旁有倒计时/�
   assert.ok(textOf(idleChip).includes(zh["care.noTasks"]));
   idleChip.props.onClick();
   await idleHarness.flush();
-  const btns = findAll(idleHarness.nodes(), (n) => n.props?.className?.startsWith?.("dg-btn dg-care-"));
-  assert.equal(btns.length, 0, "idle 无任务时不提供可点击操作（面板明确显示原因）");
+  // g-651：关照面板新增了「关照开关 / 跟随全局 / 阈值应用」三个**配置**控件。它们只写 project.yaml、
+  // 不驱动巡检，且必须在「关闭 / 无任务 / 能力缺口」时仍可用（否则关了关照就再也没法从弹窗打开）。
+  // 原始意图（不得出现可点击的暂停/继续/重置）由 `assertNoRuntimeControls` 以**穷举闭集**表达：
+  // 任何新按钮都必须显式归类，闭集外的类名直接判红 ⇒ 比原来的前缀匹配更严，不是放宽。
+  assertNoRuntimeControls(idleHarness.nodes().filter((n) => n.props?.className?.startsWith?.("dg-btn dg-care-")), "idle");
   assert.ok(idleHarness.nodes().some((n) => textOf(n).includes(zh["care.noTasks"])), "idle 面板显示不可操作原因");
 });
 
-test("g506 B9 补充：header 面板逐项显示非最小能力缺口与 unverified，不伪称可用；无缺口不显示", async () => {
+test("g506 B9 补充 / g-650：header 面板只留一句影响判断的能力提示，逐项明细移去诊断区（不伪称可用）", async () => {
   const { zh, en } = loadI18n();
   const openPanel = async (st: any) => {
     const h = makeHarness({ zh, status: st });
@@ -378,41 +424,43 @@ test("g506 B9 补充：header 面板逐项显示非最小能力缺口与 unverif
     await h.flush();
     return h;
   };
-  // wake 可用但 progress_read 缺失：minimal 仍 true，但缺口必须常态可见
+  // g-650 判据 8：负责人裁定「能力自检明细不用做在产品里」⇒ 弹窗**不再**列逐项 missing/unverified。
+  // 唯一保留的是「进展证据不可读 ⇒ 本次结论只能是 unknown」这一句（它影响用户如何解读结论）。
   const partial = await openPanel(status({
     phase: "counting",
     capable: { available: { idle_probe: true, children_probe: true, wake_dispatch: true, progress_read: false }, missing: ["progress_read"], minimal: true },
   }));
-  const partialMissing = partial.nodes().filter((n) => n.props?.className === "dg-care-missing");
-  assert.equal(partialMissing.length, 1, "progress_read 缺失必须显示为能力缺口");
-  assert.ok(textOf(partialMissing[0]).includes(zh["care.cap.progress_read"]));
-  assert.equal(partial.nodes().filter((n) => n.props?.className === "dg-care-unverified").length, 0);
-  // 缺 runMaintenance：minimal=false，必须显示 wake_dispatch 缺口，且不出现可点击恢复
+  assert.equal(partial.nodes().filter((n) => n.props?.className === "dg-care-missing").length, 0, "弹窗不得再列能力缺口明细");
+  assert.equal(partial.nodes().filter((n) => n.props?.className === "dg-care-unverified").length, 0, "弹窗不得再列 unverified 明细");
+  const partialHint = partial.nodes().filter((n) => n.props?.className === "dg-care-cap-hint");
+  assert.equal(partialHint.length, 1, "证据不可读时必须给出**一句**提示（否则 unknown 无解释）");
+  assert.equal(textOf(partialHint[0]), zh["care.panelHint.progressUnreadable"]);
+  // 缺 runMaintenance：minimal=false ⇒ 仍禁止出现可点击恢复（安全边界不因搬走明细而放宽）
   const broken = await openPanel(status({
     phase: "unavailable", reason: "capability_missing", next_due_at: null, next_due_in_ms: null,
     capable: { available: { idle_probe: true, children_probe: true, wake_dispatch: false }, missing: ["wake_dispatch", "progress_read"], minimal: false },
   }));
-  const brokenMissing = broken.nodes().filter((n) => n.props?.className === "dg-care-missing");
-  assert.equal(brokenMissing.length, 1);
-  assert.ok(textOf(brokenMissing[0]).includes(zh["care.cap.wake_dispatch"]));
-  assert.equal(broken.nodes().filter((n) => n.props?.className?.startsWith?.("dg-btn dg-care-")).length, 0, "缺 runMaintenance 不得出现可操作按钮");
-  // unverified 与真正 missing 分开展示
+  assert.equal(broken.nodes().filter((n) => n.props?.className === "dg-care-missing").length, 0);
+  // g-651：同上，「可操作按钮」按**穷举闭集**判定——能力缺口绝不放开 pause/resume/reset；
+  // 配置控件（开关/跟随全局/阈值）不驱动巡检，不属于该安全边界（且必须在缺口下仍可用）。
+  assertNoRuntimeControls(
+    broken.nodes().filter((n) => n.props?.className?.startsWith?.("dg-btn dg-care-")),
+    "缺 runMaintenance",
+  );
+  // 干预通道 unverified：弹窗不出现能力提示（证据可读 ⇒ 本次判断不受影响）
   const unv = await openPanel(status({
     capable: { available: { idle_probe: true, children_probe: true, wake_dispatch: true, progress_read: true }, missing: [], unverified: ["interrupt", "resume"], minimal: true },
   }));
   assert.equal(unv.nodes().filter((n) => n.props?.className === "dg-care-missing").length, 0);
-  const unvLine = unv.nodes().filter((n) => n.props?.className === "dg-care-unverified");
-  assert.equal(unvLine.length, 1);
-  assert.ok(textOf(unvLine[0]).includes(zh["care.cap.interrupt"]));
-  assert.ok(textOf(unvLine[0]).includes(zh["care.unverifiedCapabilities"]));
+  assert.equal(unv.nodes().filter((n) => n.props?.className === "dg-care-unverified").length, 0, "unverified 明细不进弹窗");
+  assert.equal(unv.nodes().filter((n) => n.props?.className === "dg-care-cap-hint").length, 0, "证据可读时弹窗不出现能力提示");
+  assert.ok(!zh["care.panelHint.progressUnreadable"].includes("care."), "提示文案不得出现裸 key");
   // 中英文案都可理解（不出现裸 key）
-  assert.ok(!textOf(partialMissing[0]).includes("care.cap."));
   const enH = makeHarness({ zh: en, lang: "en", status: status({ capable: { available: {}, missing: ["progress_read", "wake_dispatch"], minimal: true } }) });
   enH.render(); await enH.flush(); enH.nodes().find((n) => n.props?.className === "dg-care-chip").props.onClick(); await enH.flush();
-  const enMissing = textOf(enH.nodes().find((n) => n.props?.className === "dg-care-missing"));
-  assert.ok(enMissing.includes(en["care.cap.progress_read"]));
-  assert.ok(enMissing.includes(", "), "英文缺口列表必须用逗号分隔");
-  assert.ok(!enMissing.includes("、"), "英文缺口列表不得用中文顿号");
+  const enHint = textOf(enH.nodes().find((n) => n.props?.className === "dg-care-cap-hint"));
+  assert.equal(enHint, en["care.panelHint.progressUnreadable"], "英文提示必须来自 en 词典（逐行对偶）");
+  assert.ok(!/[一-龥]/.test(enHint), "英文提示不得含 CJK");
 });
 
 test("g506 B10：delivery_failed_limit 面板提供唯一 reset（真实 POST request_id/revision），普通 unavailable/idle 无假恢复", async () => {

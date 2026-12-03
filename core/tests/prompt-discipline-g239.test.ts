@@ -35,11 +35,13 @@ function estimateCl100kTokens(text: string): number {
  *
  * 登记项（新增一律追加到数组末尾，不要插队）：
  *   - g-326：测试力度按改动性质分级（4 条子项，280 字符）；
- *   - g-312：断言化证据的证据形式条目（无子项，单行）。
+ *   - g-312：断言化证据的证据形式条目（无子项，单行）；
+ *   - g-645：timeline 宿主 mask 行为边界（无子项，单行）。
  */
 const DISCIPLINE_INCREMENT_MARKERS = [
   "3. 测试力度按改动性质分级（不为不值得单测的改动凑断言）：",
   "4. 证据形式：交付证据只写单行结构化概要（一套件一行、单条 ≤160 字符）",
+  "5. **Timeline 边界**：",
 ] as const;
 
 /** g-326 的登记项（保留单数名以兼容既有引用；多条目请用 DISCIPLINE_INCREMENT_MARKERS）。 */
@@ -267,7 +269,7 @@ test("g-239 判据 3：固定 fixture 修改前后 prompt 字符/token（cl100k_
   g-326 已登记增量（测试力度分级条目，测量前精确剔除；四个阈值未动）:
   - 纪律段含增量原始值: ${newDisciplineRaw.length} 字符 / ${estimateCl100kTokens(newDisciplineRaw)} Token
   - 剔除增量后（参与上面各项收缩比计算）: ${newDiscipline.length} 字符 / ${newTokens} Token
-  - 剔除字符数: ${newDisciplineRaw.length - newDiscipline.length}（登记项 ${DISCIPLINE_INCREMENT_MARKERS.length} 条：g-326 分级 / g-312 证据形式）`);
+  - 剔除字符数: ${newDisciplineRaw.length - newDiscipline.length}（登记项 ${DISCIPLINE_INCREMENT_MARKERS.length} 条：g-326 分级 / g-312 证据形式 / g-645 timeline 边界）`);
 
   // 断言冗余明确下降
   assert.ok(statusCharReduction >= 20, "状态汇报与流转纪律段字符减少应 ≥ 20%");

@@ -92,6 +92,87 @@ gh repo edit miuzel/dsh-graph --add-topic dsh-plugin --add-topic dsh --add-topic
 >
 > `dist/` 被 `.gitignore` 忽略 ⇒ **发布树里必须先构建**（见步骤 3）。
 
+### 4.0 多包按需发布：没改的包**不必**发（现行口径）
+
+发布物是**五个包**，不是单包。历史阶段「每次全发五个」的做法会让 registry 上堆出大量
+内容完全相同的版本号——用户看到 `goal-graph-mcp@X.Y.Z` 有更新，装下来发现**文件逐字节没变**。
+现行口径：**按包的实际变更决定发不发，未变的包留在旧版本号上。**
+
+**五个包与 `core/` 的关系**（`node scripts/pack-packages.mjs` 按真实模块图推导闭包，不是手写清单）：
+
+| 包 | 含 `core/` | 承载什么 | 典型触发变更的改动 |
+| --- | --- | --- | --- |
+| `dsh-graph` | ✅（插件本体闭包） | DSH 插件：`graph_*` 工具、看板前端、`cordis.patch.yml` | `core/**`、`dsh-graph-host/**`（含 `lib/client/**` 前端）、`prompts/**` |
+| `goal-graph-cli` | ✅（CLI 闭包） | `goal-graph` 命令行 | `core/**`、`bin/**`、`prompts/**` |
+| `goal-graph-service` | ✅（service 闭包） | 本地 Web / REST / MCP 端点 | `core/**`、`prompts/**` |
+| `goal-graph-skills` | ❌ | 外部宿主 Skill（`skills/**` + `install.mjs`） | `plugins/**`、`skills/**` |
+| `goal-graph-mcp` | ❌ | 独立 MCP 桥（`lib/*.mjs` + `bin/`） | `plugins/**`、该包自身 `lib/**` |
+
+**核心结论（本节的规则本体）**：
+
+1. **`core/` 没有改动 ⇒ 三个携带 `core/` 的包（`dsh-graph` / `goal-graph-cli` / `goal-graph-service`）
+   都不需要因为 core 而发布。**
+   注意这三个包**还各自携带 core 之外的源码**（插件前端 `dsh-graph-host/lib/client/**`、`bin/**` 等）：
+   core 不变只说明「core 这一份没变」，若那个包自己的部分也变了，它**仍然要发**。
+2. **`goal-graph-skills` 与 `goal-graph-mcp` 不携带 `core/`** ⇒ 无论 core 怎么改，只要
+   `skills/**`、`plugins/**` 与包自身 `lib/**` 没动，它们就**不用发**。
+3. 反过来：**只要 `core/` 变了**，三个携带 core 的包**全都必须发**——它们的闭包都包含同一份共享运行时
+   （`core/**` 以「复制进各包」的方式随包分发，不是包间依赖，见 `scripts/pack-packages.mjs` 头注释）。
+   漏发任何一个，用户装的就是「新版本号 + 旧 core」。
+
+**判定命令**（在发布树里跑，把改动范围换成实际的上一发布 tag）：
+
+```sh
+# ① 看上一发布 tag 到本 tag 之间，各包「输入面」有没有变更
+git -C .worktrees/release-vX.Y.Z diff --name-only vPREV vX.Y.Z -- core plugins skills bin \
+  | sed 's|/.*||' | sort -u          # ⇒ core / plugins / skills / bin 哪些顶层目录变了
+
+# ② core 变没变（决定三个携带 core 的包是否必须发）
+git -C .worktrees/release-vX.Y.Z diff --quiet vPREV vX.Y.Z -- core && echo "core 未改" || echo "core 有改动 ⇒ 三包必发"
+
+# ③ 插件本体的前端变了没（core 未改但前端改了 ⇒ dsh-graph 仍要发）
+git -C .worktrees/release-vX.Y.Z diff --quiet vPREV vX.Y.Z -- dsh-graph-host && echo "插件源码未改" || echo "插件源码有改动 ⇒ dsh-graph 要发"
+
+# ④ 逐包核对产物字节是否真的变了（最可靠：直接比两份 tarball 的内容；① ② ③ 是同比，④ 是最终判据）
+#    prev/ 是**上一发布版本的 tarball 目录**（如 v1.1.0 的 out/ 备份）；中间文件一律落仓库 tmp/，不写系统临时目录
+mkdir -p tmp/cmp
+for p in dsh-graph goal-graph-cli goal-graph-service goal-graph-skills goal-graph-mcp; do
+  printf '%-20s ' "$p"
+  if ls prev/$p-*.tgz >/dev/null 2>&1; then
+    rm -rf tmp/cmp/$p && mkdir -p tmp/cmp/$p/new tmp/cmp/$p/old
+    tar -xzf out/$p-X.Y.Z.tgz -C tmp/cmp/$p/new --strip-components=1
+    tar -xzf prev/$p-*.tgz     -C tmp/cmp/$p/old --strip-components=1
+    # ⚠️ package.json 的 version 必然不同（那是「要不要发版」的输入，不是「内容变没变」的证据）
+    #    ⇒ 先剔除 version 字段再比；否则每个包都会「有差异」，规则形同虚设。
+    #    注意 require() 只吃绝对路径：这里用 readFileSync + JSON.parse。
+    for s in old new; do
+      node -e "const fs=require('fs'),f=process.argv[1],j=JSON.parse(fs.readFileSync(f,'utf8'));delete j.version;fs.writeFileSync(f,JSON.stringify(j))" \
+        "$PWD/tmp/cmp/$p/$s/package.json"
+    done
+    diff -rq tmp/cmp/$p/old tmp/cmp/$p/new >/dev/null && echo "内容相同（仅版本号不同）⇒ 可不发" || echo "内容有实质差异 ⇒ 需要发"
+  else
+    echo "上一版无此包 ⇒ 首发布"
+  fi
+done
+rm -rf tmp/cmp
+```
+
+> **为什么以 ④ 为准**：① ② ③ 看的是**输入面**（源码有没有动），④ 看的是**产物**（装到用户机器上的字节有没有变）。
+> 输入动了但产物没变（例如只改了注释、或改动落在未进包的文件里）⇒ 按 ④ 可以不发；
+> 反之输入看着没动但产物变了（构建链、依赖升级）⇒ 按 ④ 必须发。**两条路径不一致时，以 ④ 的产物结论为最终依据，并在清单里写明差异原因。**
+
+**首例实证（v1.1.0 → v1.2.0，2026-12-03）**：用上一节命令实测，`goal-graph-mcp` 剔除 `version`
+后与 v1.1.0 **逐字节相同** ⇒ 按本节规则**不发布**，留在 `1.1.0`；其余四包均有实质差异 ⇒ 发布。
+这正是本规则要挡掉的情形——按旧「五包一起发」的做法，会多出一个内容与上一版完全相同的 `1.2.0`。
+
+**发布与跳过都要留痕**：发布清单（`docs/release-checklist-vX.Y.Z.md`）必须逐包写明
+「发布 / 跳过 + 判定依据（哪条命令、哪个结论）」。**不允许**用「反正一起发省事」代替判定，
+也不允许跳过而不写理由。
+
+**跳过的包版本号怎么办**：留在上一发布版本号，**不要**为它们单独打 tag 或改 `package.json`。
+`docs/release-checklist-vX.Y.Z.md` 里要有一行「本次跳过的包 + 它们当前线上版本号」，
+便于用户对照（`npm view goal-graph-mcp version` 得到的会是旧版本，这是**预期行为**，不是漏发）。
+
 ```sh
 # 0. 前置：确认 registry 与登录态（人工 gate）
 npm config get registry                             # 期望 https://registry.npmjs.org/
@@ -117,6 +198,7 @@ node -p "require('./.worktrees/release-vX.Y.Z/dist/package.json').version"   # �
 # 4'. 或（v0.20.0 起**推荐**）：直发已验 tarball —— registry **不重打**，指纹与本地逐字一致（见下方 v0.20.0 实证）
 npm publish /abs/path/dsh-graph-X.Y.Z.tgz --registry=https://registry.npmjs.org
 #     注意：tarball 必须来自「与 tag 树 tree 逐字相等」的构建树（发布源树），并已记录 sha256
+#     ⚠️ 多包发布时**逐包按需发布**，先读 §4.0 判定哪些包真的变了
 
 # 5. 核验线上版本 + 内容级对账
 npm view dsh-graph version                       # 期望 X.Y.Z
@@ -216,6 +298,8 @@ gh release edit vX.Y.Z -R miuzel/dsh-graph --notes-file docs/release-notes-vX.Y.
    - **平台真机门禁**：已实测平台写通过事实（分层结论 + 指向 `docs/platform-gate.md` 的具体小节）；
      **未实测平台必须如实标注「本版未验证」**，不得留空、不得读作「已通过」；
    - **发布产物**：文件名 + **sha256 与 sha1**（+ 成员数），并写明 registry `dist.shasum` / `dist.integrity` 的对账结论；
+     **多包必须逐包列**，并按 §4.0 的判定给出「本次发布 / 本次跳过（理由 + 当前线上版本号）」。release 附件
+     只需挂**本次实际发布**的 tarball；跳过的包在正文里以文字说明即可，不需要挂旧包。
    - **发布记录**：指向 `docs/release-checklist-v<版本>.md`；
    - **可复现性**：从源码构建是否与本 tag 逐字节可复现（含独立构建路径数）。
 
@@ -236,6 +320,9 @@ DSH_HOME=/tmp/dsh-pub-check dsh --profile web "ping"   # 断言插件加载激�
 
 验收点：profile 内安装包（非 link:）、root 解析正确（g-112 后不再硬编码）、
 `/api/dsh-graph` 端点在 web 模式可访问。
+
+> **本次跳过的包怎么验收**：跳过的包留在旧版本号上，**不需要**重装验收——它们的内容与上一版逐字节相同
+> （§4.0 第 ④ 条已证）。发布清单里写明「跳过 + 线上版本号未变」即可；只有**本次实际发布**的包才走上面的复验。
 
 > att-003 已用**真实全新 profile（隔离 DSH_HOME）+ tgz 安装**验证加载链路：headless 启动 marker
 > 落盘（14 工具注册 + validate PASS）、web 启动 `/api/dsh-graph` 返回正确 JSON 且首页含
@@ -365,11 +452,14 @@ PR 合并后，dsh-market / DshMarketPlace / DSH Get 三家自动带出（同源
 > ⚠️ **本节为历史存档（v0.4.0 / v0.5.1 时期），已不作当前版本的操作依据。**
 > §0–§7 的流程仍然有效（尤其 **§4 发布树标准流程**），但**每版本的检查清单已按版本独立成文**：
 >
-> - 当前版本：**[`docs/release-checklist-v0.15.0.md`](release-checklist-v0.15.0.md)**
-> - 上一版本：`docs/release-checklist-v0.10.0.md`
+> - 当前版本：**[`docs/release-checklist-v1.1.0.md`](release-checklist-v1.1.0.md)**
+> - 上一版本：`docs/release-checklist-v1.0.0.md`
 >
 > 另注意：**跨版本发布红线（Windows 真机 T1–T5 门禁、版本号三处一致、tarball + sha256 对账）
 > 的权威定义在仓库根 [`AGENTS.md`](../AGENTS.md) 的「发布门禁」段，不在本手册内。**
+>
+> **多包按需发布**（现行，见 **§4.0**）：五包各自判定「发 / 不发」，**core 未改则三个携带 core 的包
+> 不必因 core 而发；不带 core 的两包（skills / mcp）与 core 无关**。发布清单必须逐包写明判定依据。
 
 - [x] g-112 root 通用化完成（client patch 无硬编码路径，host/client 同一解析基准）
 - [x] B7 打包结构实现（boardPayload 移 core、core 副本进包、sync-core.sh、import 改包内路径）

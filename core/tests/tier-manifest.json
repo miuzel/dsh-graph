@@ -7,9 +7,6 @@
       "description": "日常回归主力层：全部核心状态机/持久化/事件先行/防伪绿同域单元 + 三大家族全部文件（安全/鉴权、隔离、门禁防伪绿）。零真实宿主、零构建链、零长时间真实等待。",
       "include": [],
       "files": [
-        "g642-standalone-context-marker.test.ts",
-        "g636-bootstrap.test.ts",
-        "g636-open-readiness.test.ts",
         "amend-goal.test.ts",
         "archive.test.ts",
         "attempt-prompt.test.ts",
@@ -187,8 +184,13 @@
         "g629-tier-manifest.test.ts",
         "g632-write-mode-and-custom-root.test.ts",
         "g633-host-plugins.test.ts",
+        "g636-bootstrap.test.ts",
+        "g636-open-readiness.test.ts",
         "g637-stdio-mcp-autostart.test.ts",
         "g638-external-supervisor.test.ts",
+        "g642-standalone-context-marker.test.ts",
+        "g644-mutation-suite.test.ts",
+        "g645-timeline.test.ts",
         "goal-markdown.test.ts",
         "goal-type.test.ts",
         "guide-injection.test.ts",
@@ -221,7 +223,10 @@
         "version-sort.test.ts",
         "windows-compat-g284.test.ts",
         "worktree-isolation-g283.test.ts",
-        "worktree.test.ts"
+        "worktree.test.ts",
+        "g643-completion-proof.test.ts",
+        "g646-care-panel-overlay.test.ts",
+        "g643-version-consistency.test.ts"
       ]
     },
     "integration": {
@@ -270,7 +275,6 @@
         "g612-run-budget-history.test.ts",
         "g612-run-restart.test.ts",
         "g615-live-panel-lifecycle.test.ts",
-        "g615-live-panel-mutation.test.ts",
         "g623-service-e2e.test.ts",
         "g623-service-security.test.ts",
         "g623-service.test.ts",
@@ -282,8 +286,13 @@
         "g631-multi-package.test.ts",
         "g635-standalone.test.ts",
         "g642-tool-registry-stack-shape.test.ts",
+        "g647-host-profile-matrix.test.ts",
+        "g649-minor-batch-verification.test.ts",
+        "g652-ensure-gitignores.test.ts",
         "prompt-newline-escape-g331.test.ts",
-        "root.test.ts"
+        "root.test.ts",
+        "g650-care-capabilities.test.ts",
+        "g651-care-panel-config.test.ts"
       ]
     },
     "full": {
@@ -430,7 +439,8 @@
           "g612-real-host-budget.test.ts",
           "g616-care-coalesce-scheduler.test.ts",
           "g616-care-coalesce.test.ts",
-          "g628-resumed-care-effects.test.ts"
+          "g628-resumed-care-effects.test.ts",
+          "g650-care-capabilities.test.ts"
         ]
       },
       "local-service": {
@@ -441,6 +451,57 @@
           "g623-service-e2e.test.ts",
           "g637-stdio-mcp-autostart.test.ts",
           "g635-standalone.test.ts"
+        ]
+      },
+      "hostProfiles": {
+        "description": "g-647 真实宿主 profile 矩阵的**默认专题集合**：三 profile（0.2.2-rc.5 参考栈 / 0.2.3-alpha.2 / 0.2.3-alpha.3）各自必跑的真实宿主用例——g474 真实宿主 child 工作目录基线、g505 保活、g506 关照、g506 启动自举。为 g-645 回归「未固定栈 + 整层无输出重跑」事故而建；防「用本机当前全局宿主冒充兼容证据」与「隐性混栈跑到中途才炸」复发。**只是矩阵默认集合**，不是层级、不被任何层 include；矩阵另可用 --suite 追加 g507/g610/g612/g618/g628 等文件（它们的归类口径见 docs/test-tiers.md §3.1）。",
+        "files": [
+          "g474-child-reuse.test.ts",
+          "g505-keepalive.test.ts",
+          "g506-care.test.ts",
+          "g506-care-bootstrap.test.ts",
+          "g650-care-capabilities.test.ts"
+        ],
+        "extraSuites": {
+          "description": "矩阵 `--suite` 可追加的真实宿主文件及其**不进默认集合**的理由（归类口径，与 docs/test-tiers.md §3.1 一致）。",
+          "files": {
+            "g507-http-auth-real-host.test.ts": "真实 WebServer + 宿主鉴权链路；B2–B6 需要宿主签发 owner cookie —— alpha.2/alpha.3 无公开 mint 面（见环境文档 §9），故不进默认集合，按 --suite 显式跑并如实报告。",
+            "g610-single-active-real-host.test.ts": "单活派发/管理动作；rev-02/rev-03 的 owner HTTP 路径同 g507 的认证面依赖，其余用例三 profile 可跑。",
+            "g612-pause-budget-realhost.test.ts": "关照暂停/预算计时的真实宿主版；慢（真实等待），归 perf 标签按需单跑。",
+            "g618-care-wake-compact.test.ts": "curator/唤醒压缩真实宿主版；单轮约 60s 真实等待，归 full + perf 标签按需单跑。",
+            "g628-real-cold-child.test.ts": "冷启动子代理真实宿主版；慢，归 focused/reuse-baseline 与按需运行。"
+          }
+        }
+      }
+    }
+  },
+  "mutation": {
+    "description": "g-644 **一次性变异套件**（唯一真源）：变异测试只用于「新测试首次生成 / 修改断言」时验证测试有效性，验证通过后不在普通回归重跑，**不属任何日常层**（shakedown/integration/full/everything）、不进发布门禁。成员是 `core/tests/mutations/*.mut.ts`（`.mut.ts` 后缀不是 `.test.ts` ⇒ 物理上退出 `run-tests.mjs` 的 `core/tests/*.test.ts` 磁盘全集，分层守卫也不会把它当未分类）。入口：`node scripts/test-mutation.mjs <套件|--all|--list>`；退出码 0=全绿 / 1=失败或自证不达标 / 2=用法或前置 fail-closed。分类硬约束：只收**测试有效性变异**；安全/鉴权/隔离/门禁防伪绿的负向用例仍留在日常层（`families` 里的文件不得进本块）。",
+    "entry": "scripts/test-mutation.mjs",
+    "className": {
+      "validation-mutation": "测试有效性变异：改坏产品代码后同一套断言必须变红（证明断言有判别力）。",
+      "security-negative": "安全/鉴权/门禁负向用例——**不得**登记进 mutation 套件，必须留日常层（此类别仅用于标注 why 被拒）。"
+    },
+    "suites": {
+      "g615-live-panel": {
+        "class": "validation-mutation",
+        "description": "g-615 实时面板负向对照：内存内对 dist/lib/client.js 的 RecentRecords/SessionPanel 定点变异后，同一套行为断言必红（M1–M12）。原 core/tests/g615-live-panel-mutation.test.ts，g-644 起迁入一次性套件；依赖构建产物 dist/lib/client.js。",
+        "files": [
+          "g615-live-panel.mut.ts"
+        ]
+      },
+      "g428-mutation-check": {
+        "class": "validation-mutation",
+        "description": "g-428 判据 4'：`scripts/win-smoke-test.mjs --mutation-check` 定向突变（还原 g-427 旧顺序 / 搬迁退化为复制）后对应检查必红，含「不泄漏 EPERM」「双份检出」判别力实拍。原 g428 用例的已构建分支，g-644 起迁入一次性套件；依赖 dist/core/ops.js。",
+        "files": [
+          "g428-mutation-check.mut.ts"
+        ]
+      },
+      "g627-host-compat": {
+        "class": "validation-mutation",
+        "description": "g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删迁移引用必红、合法变更不误红。原 g627 文件中的负向对照用例，g-644 起迁入一次性套件；判据实现与日常层共用 core/tests/fixtures/g627-host-compat-rules.ts。",
+        "files": [
+          "g627-host-compat.mut.ts"
         ]
       }
     }
@@ -461,7 +522,8 @@
         "g623-service-security.test.ts",
         "g623-service.test.ts",
         "g632-write-mode-and-custom-root.test.ts",
-        "g637-stdio-mcp-autostart.test.ts"
+        "g637-stdio-mcp-autostart.test.ts",
+        "g650-care-capabilities.test.ts"
       ]
     },
     "isolation": {
@@ -477,6 +539,7 @@
         "g611-private-workspace-isolation.test.ts",
         "g632-write-mode-and-custom-root.test.ts",
         "g637-stdio-mcp-autostart.test.ts",
+        "g652-ensure-gitignores.test.ts",
         "worktree-isolation-g283.test.ts"
       ]
     },
@@ -520,40 +583,6 @@
         "g628-resumed-care-effects.test.ts",
         "g630-events-index.test.ts"
       ]
-    },
-    "variant": {
-      "description": "含变异/反向对照（改坏必须红），可按需单跑（与层取交）。若属三大家族仍须在日常层。",
-      "files": [
-        "g348-atomic-build.test.ts",
-        "g350-test-hygiene.test.ts",
-        "g383-lock-ownership.test.ts",
-        "g406-dispatch-isolation-verdict.test.ts",
-        "g413-gate-integrity.test.ts",
-        "g414-dispatch-prediction-readonly.test.ts",
-        "g415-gate-hardening.test.ts",
-        "g416-nested-runner-coverage.test.ts",
-        "g417-nested-runner-selection-and-paths.test.ts",
-        "g418-nested-runner-strict-targets.test.ts",
-        "g419-nested-runner-fallback-injection.test.ts",
-        "g420-nested-runner-crosscheck-and-shell-subset.test.ts",
-        "g421-nested-runner-negative-verdict.test.ts",
-        "g424-negative-verdict-skip-todo.test.ts",
-        "g448-cross-board-worktree-ownership.test.ts",
-        "g449-cross-board-clean-ownership.test.ts",
-        "g451-board-owner-atomic-write.test.ts",
-        "g507-auth-negative-controls.test.ts",
-        "g507-http-auth-surface.test.ts",
-        "g613-reuse-idle-child.test.ts",
-        "g623-service-e2e.test.ts",
-        "g623-service-security.test.ts",
-        "g628-real-cold-child.test.ts",
-        "g628-real-ownership-matrix.test.ts",
-        "g628-real-stale-caller.test.ts",
-        "g629-tier-manifest.test.ts",
-        "g630-events-index.test.ts",
-        "g631-multi-package.test.ts",
-        "g637-stdio-mcp-autostart.test.ts"
-      ]
     }
   },
   "uncertain": [
@@ -568,9 +597,7 @@
     {
       "file": "g613-reuse-idle-child.test.ts",
       "tier": "full",
-      "labels": [
-        "variant"
-      ],
+      "labels": [],
       "why": "真实 child 复用 + 负向对照，成本高，归 full。"
     },
     {
@@ -612,14 +639,6 @@
       "tier": "integration",
       "labels": [],
       "why": "vm 装载构建产物 dist/lib/client.js 做真实组件渲染（与 g352/g498/g506 同口径依赖构建产物），归 integration；无真实宿主、无真实等待。"
-    },
-    {
-      "file": "g615-live-panel-mutation.test.ts",
-      "tier": "integration",
-      "labels": [
-        "variant"
-      ],
-      "why": "负向变异对照：内存内改坏 bundle 后跑同一套断言必红；依赖构建产物，标 variant，归 integration。"
     }
   ]
 }
