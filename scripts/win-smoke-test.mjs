@@ -1438,6 +1438,23 @@ export const DSH_TOOL_PLUGIN_REGISTRY = Object.freeze([
   // ⇒ 按既有台账口径登记为非目标（若将来写进角色白名单，必须同步改成工具名数组并由 description 佐证）。
   ["@deepseek-ai/dsh-tool-agent-team", null, "Agent Teams 工具（team_task_*），不在角色白名单"],
   ["@deepseek-ai/dsh-tool-office", null, "Office 文档工具（office_*），不在角色白名单"],
+  // DSH 0.2.3-alpha.3 组合新增（v1.2.0 发布门禁暴露）：0.2.2 的 setExecutor 单执行器模型在 0.2.3
+  // 改为 `ctx.tools.setRoot(<registry>)` 的**注册根**模型，故新增这两个 registry 提供者。
+  // 二者都不是「模型面向工具的直接注册方」，登记为非目标：
+  //   - registry-native：`apply()` 仅 `ctx.tools.setRoot(new NativeToolRegistry())`，**不注册任何工具**，
+  //     只是为挂载作用域提供「该作用域可见工具」的根（源码 lib/index.js 可核）。
+  //   - registry-ptc：挂载 PTC 注册根，对外只暴露 `run_code`（源码 `name: RUN_CODE_NAME`，
+  //     `RUN_CODE_NAME = "run_code"`），且组合里默认 `disabled` —— 与既有 tool-executor-ptc 同理互斥。
+  // 若将来它们开始注册 role 白名单内的工具，必须改成工具名数组并由 description 佐证。
+  ["@deepseek-ai/dsh-tool-registry-native", null, "工具注册根提供者（setRoot），不注册模型面向工具"],
+  ["@deepseek-ai/dsh-tool-registry-ptc", null, "PTC 注册根提供者（仅暴露 run_code），组合里默认 disabled"],
+  // DSH 0.2.3-alpha.3 组合新增：模型面向工具 document_convert / document_recalculate / document_render
+  // （源码 `name: "document_*"` 三处可核）。与 office_* 同理，**不在** `toolFilterForRole` 的角色白名单里
+  // ⇒ 按既有台账口径登记为非目标。
+  ["@deepseek-ai/dsh-tool-document", null, "Office/文档工具（document_*），不在角色白名单"],
+  // DSH 0.2.3-alpha.3 组合新增：模型面向工具 session_send_message（源码 `name:` 一处可核）。
+  // 不在 `toolFilterForRole` 的角色白名单里 ⇒ 登记为非目标。
+  ["@deepseek-ai/dsh-tool-session-control", null, "会话控制工具（session_send_message），不在角色白名单"],
 ]);
 
 /** `@deepseek-ai/dsh-tool-x/sub/path` → `@deepseek-ai/dsh-tool-x`（台账按包名比对）。 */

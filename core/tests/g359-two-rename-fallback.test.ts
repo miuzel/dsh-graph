@@ -89,7 +89,8 @@ const FALLBACK_RE = /退回两次 rename/;
 // v1.0.0 architecture diagram: dsh-graph-host/diagrams/design-philosophy.architecture.{html,json,png}（+3）⇒ 109 + 3 = 112。
 // g-635: web-routes.js + offline React shim lib/standalone.js + extracted lib/client.css (+3).
 // g-636: isolated one-time bootstrap mailbox and system-browser launcher (+2).
-const DIST_FILE_COUNT = 117;
+// v1.2.0: core/domain/proof.js（g-643 完成证明抽取）+ prompts/minor-batch-verification.{zh,en}.md（g-649 小改动批量验证）(+3) ⇒ 117 + 3 = 120。
+const DIST_FILE_COUNT = 120;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）
