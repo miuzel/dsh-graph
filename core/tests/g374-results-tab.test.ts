@@ -13,6 +13,19 @@ import vm from "node:vm";
 const hostRoot = join(import.meta.dirname, "../../dsh-graph-host");
 const i18nSource = readFileSync(join(hostRoot, "lib/client/i18n.js"), "utf8");
 const modalSource = readFileSync(join(hostRoot, "lib/client/goal-modal.js"), "utf8");
+// g-643 后 `AttemptResults` 的折叠逻辑取自工厂作用域的 proof-view 模块（唯一真源，
+// 组件内不再内联副本）。本测试只抠 `AttemptResults` 函数体进沙箱 ⇒ 必须把这两个符号
+// 一并注入，否则沙箱内 `PROOF_COLLAPSE_LINES` 未定义（v1.2.0 发布门禁实测报
+// `ReferenceError: PROOF_COLLAPSE_LINES is not defined`）。注入的是**模块真源**而不是
+// 在测试里另抄一份常量/实现——抄一份就又变成「生产一份、测试测另一份」的老问题。
+const proofViewSource = readFileSync(join(hostRoot, "lib/client/proof-view.js"), "utf8");
+// 剥掉 ESM 导出语句（vm 沙箱跑的是脚本，不认 `export {…}`），其余逐字保留。
+const proofViewBody = proofViewSource.replace(/^export \{[^}]*\};?$/m, "");
+const proofViewSandbox: any = {};
+vm.runInNewContext(
+  proofViewBody + ";\nthis.PROOF_COLLAPSE_LINES = PROOF_COLLAPSE_LINES; this.collapsePreview = collapsePreview;",
+  proofViewSandbox,
+);
 const distRoot = join(import.meta.dirname, "../../dist");
 const bundleSource = readFileSync(join(distRoot, "lib/client.js"), "utf8");
 
@@ -34,6 +47,9 @@ function loadAttemptResults(ofLanguage: "zh" | "en" = "zh", fetchImpl?: (url: st
   let currentProps: any = null;
   const sandbox: any = {};
   sandbox.h = h;
+  // g-643：AttemptResults 依赖 proof-view 模块的两个符号（见文件头说明）。
+  sandbox.PROOF_COLLAPSE_LINES = proofViewSandbox.PROOF_COLLAPSE_LINES;
+  sandbox.collapsePreview = proofViewSandbox.collapsePreview;
   sandbox.React = {
     createElement: h,
     useState: (init: any) => {
