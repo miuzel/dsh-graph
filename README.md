@@ -15,14 +15,15 @@
   <a href="https://github.com/miuzel/dsh-graph/blob/main/dsh-graph-host/package.json"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.2.4--0-2f6feb?style=flat-square" alt="DSH host range"></a>
 </p>
 
-**当前版本 v1.1.0** —— DSH 插件本体 npm 包名 `dsh-graph`，同时提供面向 Agent 的 53 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
+**当前版本 v1.2.0** —— DSH 插件本体 npm 包名 `dsh-graph`，同时提供面向 Agent 的 53 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
 
-**最新亮点（v1.1.0）**
+**最新亮点（v1.2.0）**
 
-- **独立 Web 看板与人工交付审批**：`goal-graph serve` 直接复用插件看板前端（离线打包，不需要 CDN、DSH profile 或活跃会话），浏览器内即可完成版本/目标创建、判据、排期、归档与交付接受等全部人工操作；Web 写入与交付审批走独立的本地凭据（登录表单 + HttpOnly 会话 Cookie），外部 MCP 客户端即使开启写模式也**永远**不能审批交付。详见 [docs/standalone-web.md](docs/standalone-web.md)。
-- **一次性令牌打开看板**：本地服务打印的打开链接携带一次性令牌，浏览器经 302 一次性交换为会话 Cookie 后令牌即失效，地址栏与浏览器历史不再留存凭据。
-- **外部宿主主管 Skill**：面向 Claude Code / Codex / OpenCode 的主管 Skill，外部 Agent 宿主可按同一套目标生命周期（判据、派发、复核、交付）接管主管职责；人工裁决仍 fail-closed。
-- **支持 DSH 0.2.2-rc.5 与 0.2.3-alpha 宿主**：`engines.dsh` 与 peer 声明为 `>=0.2.2-rc.5 <0.2.4-0`；修复宿主缺少鉴权判定能力时的 `503` fail-closed 行为与独立模式问题。**低于 rc.5 的宿主将无法安装**，本版不提供版本豁免。
+- **完成证明：截图终于能点开看了**：目标详情新增「完成证明」小节，用固定机读表格登记证据，正文一律写 `@att/<name>` 引用，图片、日志、产物直接可点可预览。此前 414 个目标里 9 张 UI 截图**零张**被真正引用——它们只以裸文件名写在纯文本评论区，既不可点也搜不到。证明条目**不计入**判据判定，也不新增必填校验。
+- **关照能力升级，但永不自动动手**：关照巡检会逐项报告宿主到底支持哪些能力（空闲探测 / 子代理探测 / 进度读取 / 唤醒派发 / 中断 / 续轮），给出可用、缺失或未验证，不再用「看起来支持」糊弄。底线写死：`interrupt`、`resume`、`abandon_and_restart` 属 `CARE_NEVER_AUTOMATIC_ACTIONS`，只能由人触发，自动介入默认关闭。关照小弹窗里可直接开关关照、改为跟随全局、调整时长阈值。
+- **新项目自动补忽略规则**：`graph_init` 与归一化入口自动把 `.worktrees/` 和 `tmp/` 写进仓库根 `.gitignore`。判定用三态（已忽略 / 未忽略 / 无法确认），git 缺失、超时或探测失败时**一律不写盘**并如实报告缺口。
+- **小改动不再逼子代理跑全量**：新增配置键 `minor_batch_verification`（默认开启）。子代理做零行为逻辑小改动时，派发提示词不再要求它自行跑 full 或全集，改由主管按批次统一验证；判定权仍在主管，引擎不判断改动大小。
+- **主管不再被 timeline 分心**：新增配置键 `supervisor.timeline`（默认 `true`）。显式设为 `false` 时主管提示词不再注入 timeline 分工段并禁止调用 `timeline_*`；子代理始终禁止，不受此键影响。
 
 变更史见 [CHANGELOG.md](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md)。
 
@@ -30,9 +31,9 @@
 
 | 平台 | 本版状态 |
 |------|----------|
-| Linux / WSL2 | ✅ 已实测通过（本版全量测试见 [docs/release-checklist-v1.1.0.md](docs/release-checklist-v1.1.0.md)；已在 DSH `0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3` 上完成安装、生命周期与浏览器看板端到端验证） |
-| macOS | ⚠️ **本版未验证**：v1.1.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](docs/platform-gate.md)） |
-| 原生 Windows | ✅ **已实测通过（2026-11-30）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。tarball 模式 T1 台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 86 项/296 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](docs/windows-gate-v1.1.0.md) |
+| Linux / WSL2 | ✅ 已实测通过（本版门禁结论见 [docs/release-checklist-v1.2.0.md](docs/release-checklist-v1.2.0.md)） |
+| macOS | ⚠️ **本版未验证**：v1.2.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](docs/platform-gate.md)） |
+| 原生 Windows | ✅ **已实测通过（2026-12-03）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。tarball 模式 T1 台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 86 项/296 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](docs/windows-gate-v1.2.0.md) |
 
 三平台共用同一安装包。已知限制：① macOS 默认文件系统 APFS 大小写不敏感——仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上**经显式传入且含符号链接**的工作区路径（如位于 `/tmp`、`/var` 之下）会被拒绝并报 `graph root symlink is not allowed`，由 `process.cwd()` 推导的路径不受影响。
 
