@@ -67,11 +67,11 @@
                                                                                       └─ 不合法 ⇒ 拒绝转发 + 诊断日志 + request.rejected
 
   [主管自主决策与消费（双轨信任边界）]
-  · DSH 插件侧：强校验 sessionId === readSupervisorSession(root)（verified: true, auth_basis: "dsh-session-bound"）
+  · DSH 插件侧：双锁序 "requests"→"project.yaml" 下强校验 sessionId === readSupervisorSession(root)（verified: true, auth_basis: "dsh-session-bound"）
   · 独立 HTTP MCP 侧：单机默认信任可写目录主体，持合法 Bearer 消费（诚实标 session_id: "unknown", verified: false, auth_basis: "trusted-local-bearer"）
-    ├─ claimRequest(id) : withLocalLock(root, "requests") + 授权校验 + appendEvent("request.claimed") + renameSync(todo→doing)
+    ├─ claimRequest(id) : 锁内前置目录/事件/盘面校验 + appendEvent("request.claimed", claim_tx_id) + renameSync(todo→doing)
     ├─ [主管自主判断是否派发/回复，永不自动执行，不放宽 mcp.ts:211 与 Human Gate]
-    └─ ackRequest(id)   : withLocalLock(root, "requests") + 授权校验 + appendEvent("request.acked")   + 渲染含回执 done/<id>.md + 移除 doing/
+    └─ ackRequest(id)   : 锁内授权校验 + appendEvent("request.acked") + 渲染含回执 done/<id>.md + 移除 doing/
 
   [清理与存活隔离 GC 兜底]
   · 正常：request 方调用 cleanDoneRequest(id) ⇒ withLocalLock("requests") + appendEvent("request.cleaned") + unlink(done/<id>.md)
@@ -89,9 +89,9 @@
 ```text
 <graphRoot>/requests/
   .authorities/ <authority_id>.json           # 非秘密权威进程存活租约元数据（绝不含密钥/secret）
-  todo/         202612091204.2d711642a9c0e1b3.md  # 待主管领用
-  doing/        202612091204.2d711642a9c0e1b3.md  # 已被领用处理中
-  done/         202612091204.2d711642a9c0e1b3.md  # 已回复/结单（仅人类可读凭证）
+  todo/         202612091204.7d831290a9e5d06e.md  # 待主管领用
+  doing/        202612091204.7d831290a9e5d06e.md  # 已被领用处理中
+  done/         202612091204.7d831290a9e5d06e.md  # 已回复/结单（仅人类可读凭证）
 ```
 
 ### 3.2 文件名契约、排序规则与防撞名
@@ -106,18 +106,22 @@
   1. **防篡改**：消费/校验前必须对 frontmatter 规范化串重算 SHA-1 前 16 位，与文件名 `<shortHash>` 及 frontmatter `content_hash` 严格比对，且同时校验 `created_at` 折算 UTC 后的 `YYYYMMDDHHmm` 严格等于文件名时间前缀；任一不一致即视为篡改或损坏，拒绝消费并留痕。
   2. **同分钟并发写去重与防撞名**：规范化串包含毫秒级 `created_at` 与 64 bit CSPRNG 随机 `nonce`（`randomBytes(8).toString("hex")`，严格 16 位小写 hex）。即使同一分钟甚至同一毫秒有多个会话并发写相同目标与理由，不同 `nonce` 仍产生不同 `<shortHash>`。
 
-### 3.3 单一锁域、原子抢占、细化 `ENOENT` 与主管切换重验
+### 3.3 单一锁域、固定双锁序、原子抢占、细化 `ENOENT` 与主管切换重验
 
 - **单一锁域铁律（修复多锁名不互斥风险）**：`core/transaction.ts:452-465` 的 `withLocalLock(root, name, fn)` 按 `name` 生成不同锁文件（`lockFilePath(root, name)`）；若写、迁、恢复、GC 使用不同锁名，并发操作将失去互斥保护。因此契约强制要求：**纸条状态机上的全部写盘、领用、结单、清理、崩溃恢复与 GC 回收操作，一律共享同一锁名 `withLocalLock(root, "requests", ...)`**，且临界区保持严格同步短时（不跨 `await`，契合 `core/transaction.ts:445-448`）。
+- **DSH 插件侧固定锁序防授权竞态（消除主管切换 TOCTOU）**：`writeSupervisorSession`（`core/ops.ts:719-725`）持有的是 `withTx(..., { lockName: "project.yaml" })` 锁，与 `"requests"` 锁互不排斥；若 DSH 侧仅持 `"requests"` 锁读取 `readSupervisorSession(root)`，在核验通过至写入 `request.claimed` / `request.acked` 提交前可能并发发生主管切换。因此契约规定：**DSH 插件侧执行 `claim` 与 `ack` 时，强制按全局唯一锁序 `"requests"` → `"project.yaml"` 嵌套加锁**——先获取外层 `withLocalLock(root, "requests", ...)`，再获取内层 `withLocalLock(root, "project.yaml", ...)`，在双锁共同保护的同步临界区内原子完成 `readSupervisorSession(root)` 核验、状态对账与事件追加提交，反序释放。由于 `writeSupervisorSession`（`core/ops.ts:719-725`）仅持有 `"project.yaml"` 锁、**绝不反向申请 `"requests"` 锁**，单向全序从结构上完全杜绝死锁。
 - **写盘防覆盖保障**：在 `withLocalLock(root, "requests", ...)` 内，先检查 `todo/`、`doing/`、`done/` 三目录均不存在同名 `<id>.md`（极低概率 64 bit 撞名时自动换新 16 位 `nonce` 重算，最多重试 3 次，绝不覆盖既有纸条），再先 `appendEvent("request.created")` 后以 `atomicWrite(targetPath, content)`（`core/transaction.ts:469`：临时文件 + rename + 拒写 symlink）一次性落盘到 `todo/<id>.md`。
 - **原子抢占（`todo/ → doing/`）与细化 `ENOENT` 判定**：
-  - 在 `withLocalLock(root, "requests", ...)` 内先完成身份授权与状态机对账（确认事件流无 `claimed`/`acked`/`cleaned`/`gc_reclaimed`），先追加 `request.claimed` 事件（或走 `withTx` `core/transaction.ts:413`），再执行跨目录原子 `renameSync(todoPath, doingPath)`。
-  - 若 `renameSync(todoPath, doingPath)` 仍返回 **`ENOENT`**（例如跨进程锁极端竞争或盘面外部变更），**禁止无条件一概判为 `already_claimed`**，必须在同一 `"requests"` 锁内按盘面与事件流细化判定：
-    1. `doing/<id>.md` 已存在，或事件流已记 `request.claimed`（无终态）⇒ **正常并发竞争失败**：`{ claimed: false, reason: "already_claimed" }`；
-    2. `done/<id>.md` 已存在，或事件流已记 `request.acked` ⇒ **已结单**：`{ claimed: false, reason: "already_acked" }`；
-    3. 事件流已记 `request.cleaned` / `request.gc_reclaimed` / `request.rejected` ⇒ **已清理或作废回收**：`{ claimed: false, reason: "already_reclaimed_or_cleaned" }`；
-    4. `requests/todo/` 或 `requests/doing/` 目录本身不存在 ⇒ **目录基础设施异常**：`{ claimed: false, reason: "directory_missing" }`，写错误诊断日志并上抛结构化存储错误（`E_STORAGE`），绝不静默伪装成并发竞争；
-    5. 三目录均无该文件且事件流仅停在 `request.created` ⇒ **外部删除/落盘缺失**：`{ claimed: false, reason: "file_missing" }`，记录诊断。
+  - **写入 `request.claimed` 之前的前置校验（先验后记，绝不误写幽灵事件）**：在 `withLocalLock(root, "requests", ...)`（DSH 插件侧同步嵌套内层 `"project.yaml"` 锁）内，**必须先按序完成以下三项校验，任一项不通过直接返回对应结果且绝不写入 `request.claimed`**：
+    1. **目录基础设施存在性校验**：检查 `requests/todo/` 与 `requests/doing/` 两个目录均存在；任一缺失则直接返回 `{ claimed: false, reason: "directory_missing" }`，写错误诊断日志并上抛结构化存储错误（`E_STORAGE`），**不写 `request.claimed`**；
+    2. **授权与事件流既有状态校验**：完成身份授权校验（DSH 侧在双锁内复核 `readSupervisorSession(root)`），并回放 `events.jsonl` 确认该 `<id>` 尚无 `request.claimed`、`request.acked`、`request.cleaned`、`request.gc_reclaimed` 或 `request.rejected`；若已存在则按最新状态直接返回 `already_claimed` / `already_acked` / `already_reclaimed_or_cleaned`，**不写 `request.claimed`**；
+    3. **盘面与完整性校验**：确认 `todo/<id>.md` 存在且通过文件名前缀与 `created_at` UTC 分钟一致性、`content_hash` 与 `timingSafeEqual(HMAC)` 校验；若 `todo/<id>.md` 不存在，则按盘面（`doing/` / `done/`）与事件流直接判定 `already_claimed` / `already_acked` / `file_missing`，**不写 `request.claimed`**（若校验失败则按非法/篡改处理并记 `request.rejected`）。
+  - **提交与抢占**：仅当以上全部前置校验通过，才生成本次调用唯一的 `claim_tx_id`（`randomBytes(8).toString("hex")`），在锁内追加携带 `claim_tx_id` 的 `request.claimed` 事件（或走 `withTx` `core/transaction.ts:413`），随后执行跨目录原子 `renameSync(todoPath, doingPath)`。
+  - **极端竞态下 `renameSync` 返回 `ENOENT` 的严格分流（绝不被本次刚写的 `request.claimed` 遮蔽）**：若在写入 `request.claimed` 后因极端外部干预或目录删除导致 `renameSync` 仍抛出 `ENOENT`，必须在同一 `"requests"` 锁内按以下**固定先后顺序**判定：
+    1. **先查目录存在性**：`requests/todo/` 或 `requests/doing/` 目录不存在 ⇒ **目录基础设施异常**：`{ claimed: false, reason: "directory_missing" }`，写错误诊断日志、追加补偿诊断事件 `request.rejected`（`reason: "claim_rename_directory_missing"`, `claim_tx_id: currentClaimTxId`）并上抛结构化存储错误（`E_STORAGE`），绝不伪装成并发竞争；
+    2. **次查终态盘面与事件**：`done/<id>.md` 已存在，或事件流已记 `request.acked` ⇒ **已结单**：`{ claimed: false, reason: "already_acked" }`；事件流已记 `request.cleaned` / `request.gc_reclaimed` / 既有 `request.rejected` ⇒ **已清理或作废回收**：`{ claimed: false, reason: "already_reclaimed_or_cleaned" }`；
+    3. **再查他方领用**：`doing/<id>.md` 已存在，或事件流存在**其他调用方**（`claim_tx_id !== currentClaimTxId`）写入的 `request.claimed` ⇒ **正常并发竞争失败**：`{ claimed: false, reason: "already_claimed" }`；
+    4. **其余（三目录均无该文件，且事件流仅有本次 `claim_tx_id === currentClaimTxId` 刚写入的 `request.claimed`）** ⇒ **外部删除/落盘缺失**：`{ claimed: false, reason: "file_missing" }`，立即追加补偿诊断事件 `request.rejected`（`reason: "claim_rename_file_missing"`, `claim_tx_id: currentClaimTxId`）并写 stderr 诊断日志，**绝不伪装成 `already_claimed`**。
 - **主管切换时对未结纸条的重验规则**：
   - `todo/` 中未领用的纸条：只要签发权威进程未重启且 HMAC 仍合法，不因 `supervisor.session` 切换而作废，由新主管按正常口径读取决策。
   - `doing/` 中由旧主管领用但尚未 `acked` 的未结纸条：
@@ -145,7 +149,7 @@
 ---
 {
   "schema_version": 1,
-  "id": "202612091204.2d711642a9c0e1b3",
+  "id": "202612091204.7d831290a9e5d06e",
   "created_at": "2026-12-09T20:04:15.382+08:00",
   "nonce": "8f31c0b9a47e2d10",
   "root_fingerprint": "a1b2c3d4e5f60718",
@@ -169,7 +173,7 @@
     }
   },
   "reason": "用户在看板点击派发，希望主管评估并启动执行。",
-  "content_hash": "2d711642a9c0e1b3",
+  "content_hash": "7d831290a9e5d06e",
   "token": "hmac-sha256:e4b90a17c3f28d51b604e9a2c71f38d0"
 }
 ---
@@ -223,10 +227,22 @@
 
 ### 4.3 规范化串（Canonicalization）算法
 
-为消除键序与空白差异、同时允许 `done/` 阶段在未签名展示区派生「主管回执」而不破坏原始签名，规范化串**仅覆盖不可变签发载荷**，由 `core/requests.ts` 的单一函数 `canonicalizeRequestPayload(input)` 生成（固定顺序的 JSON 数组序列化，无额外空格，UTF-8 编码）：
+为消除键序与空白差异、同时允许 `done/` 阶段在未签名展示区派生「主管回执」而不破坏原始签名，规范化串**仅覆盖不可变签发载荷**，由 `core/requests.ts` 的单一函数 `canonicalizeRequestPayload(input)` 生成（固定顺序的 JSON 数组一次性序列化，无额外空格，UTF-8 编码）。其中 **`sortKeysDeep(value)` 明确返回「键名按 ASCII 字典序递归排序后的规范纯对象/数组/基本值」（绝不先转成 JSON 字符串再嵌套进外层数组，避免二次转义歧义）**，且 `target.payload` 入参禁止包含 `undefined`、`NaN`、`Infinity`、`BigInt`、函数或 Symbol 等非 JSON 值：
 
 ```ts
 // 拟议伪代码（归属 core/requests.ts，当前未实现）
+function sortKeysDeep(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeysDeep);
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = sortKeysDeep((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
 const canonicalPayload = JSON.stringify([
   1, // schema_version
   created_at,
@@ -241,7 +257,7 @@ const canonicalPayload = JSON.stringify([
   source.auth_basis,
   target.goal,
   target.action,
-  stableJson(target.payload), // 按键名 ASCII 字典序递归排序
+  sortKeysDeep(target.payload), // 返回递归键排序后的规范对象，由外层一次性 JSON.stringify
   reason,
 ]);
 
@@ -252,6 +268,8 @@ const content_hash = createHash("sha1").update(canonicalPayload, "utf8").digest(
 const tokenHex = createHmac("sha256", memorySecret).update(canonicalPayload, "utf8").digest("hex").slice(0, 32);
 const token = `hmac-sha256:${tokenHex}`;
 ```
+
+> **样例 A 复算锚点**：按上述 `sortKeysDeep` + 一次性 `JSON.stringify([...])` 对 §4.1 样例 A 实算，`canonicalPayload` 中 `target.payload` 序列化为 `{"card":null,"task_type":"fix"}`，SHA-1 前 16 位精确等于 **`7d831290a9e5d06e`**，与样例 A 的 `content_hash` 及 `id` 后缀（`202612091204.7d831290a9e5d06e`）零误差一致。
 
 > **为什么 `token` 保留 32 hex（128 bit）而文件名 `<shortHash>` 用 16 hex（64 bit）**：文件名 `<shortHash>` 为求短沿用 `core/ops.ts:6354` 的 16 hex；正文 frontmatter 内的 `token` 不占文件名长度，保留 128 bit（32 hex）可提供充分抗碰撞与防爆破裕度，校验时必须对等长 `Buffer` 使用 `timingSafeEqual`（复用 `core/service/credentials.ts:19` 惯例）。
 
@@ -333,7 +351,7 @@ TUI 宿主的 hook 脚本**绝不持有 HMAC secret、绝不直接读 `.dsh-grap
   "consumer_session_verified": false,
   "pending": [
     {
-      "id": "202612091204.2d711642a9c0e1b3",
+      "id": "202612091204.7d831290a9e5d06e",
       "created_at": "2026-12-09T20:04:15.382+08:00",
       "source": {
         "harness": "web-board",
@@ -342,7 +360,7 @@ TUI 宿主的 hook 脚本**绝不持有 HMAC secret、绝不直接读 `.dsh-grap
         "verified": false,
         "auth_basis": "web-session-cookie"
       },
-      "target": { "goal": "g-657", "action": "dispatch", "payload": { "task_type": "fix" } },
+      "target": { "goal": "g-657", "action": "dispatch", "payload": { "task_type": "fix", "card": null } },
       "reason": "用户在看板点击派发，希望主管评估并启动执行。"
     }
   ],
@@ -354,12 +372,12 @@ TUI 宿主的 hook 脚本**绝不持有 HMAC secret、绝不直接读 `.dsh-grap
 }
 ```
 
-**典型拒绝响应与文案（错误码严格沿用 `core/service/queries.ts:24-31` 的 7 个稳定 `ServiceErrorCode`）**：
+**典型拒绝响应与文案（错误码严格沿用 `core/service/queries.ts:24-31` 的 7 个稳定 `ServiceErrorCode`；现行 `core/service/server.ts:201-205` 的 `noteReject` 仅更新内存计数与 `audit` 行、不写 `events.jsonl`，下表中对纸条端点 401 追加 `request.consume_denied` 为本次拟议新增扩展）**：
 
 | 场景 | HTTP 状态码 | `code`（`ServiceErrorCode`） / `reason` | 拒绝文案 | 留痕动作 |
 |---|---|---|---|---|
-| 缺 Bearer 或 Bearer 错误 | `401` | `E_FORBIDDEN` / `mcp_unauthorized` | `未认证：请提供合法的 Authorization: Bearer <GOAL_GRAPH_MCP_TOKEN>` | `noteReject("mcp_unauthorized")`（`core/service/server.ts:274`），不触碰 store |
-| URL query 携带 token | `401` | `E_FORBIDDEN` / `mcp_query_token_forbidden` | `MCP 端点不接受 URL query 凭据参数` | `noteReject("mcp_query_token_forbidden")` |
+| 缺 Bearer 或 Bearer 错误（指向 `GET /mcp/requests/pending` 或 `/mcp` 纸条工具消费请求） | `401` | `E_FORBIDDEN` / `mcp_unauthorized` | `未认证：请提供合法的 Authorization: Bearer <GOAL_GRAPH_MCP_TOKEN>` | 除调用既有 `noteReject("mcp_unauthorized")`（`core/service/server.ts:201-205,274`）外，**向 `events.jsonl` 追加 `request.consume_denied`**（`reason: "mcp_unauthorized"`, `endpoint`, `token_present: boolean`，**绝不记录任何 token 原文或前缀**；同类原因每 **10 秒**滑动窗口限频落盘 1 条并附 `suppressed_count` 防刷爆）；不触碰纸条文件 |
+| URL query 携带 token（指向纸条端点或 `/mcp` 纸条工具） | `401` | `E_FORBIDDEN` / `mcp_query_token_forbidden` | `MCP 端点不接受 URL query 凭据参数` | 除调用既有 `noteReject("mcp_query_token_forbidden")`（`core/service/server.ts:201-205`）外，**向 `events.jsonl` 追加 `request.consume_denied`**（`reason: "mcp_query_token_forbidden"`, `endpoint`, `token_present: true`，零 token 脱敏 + 10 秒滑动窗口限频并附 `suppressed_count`）；不触碰纸条文件 |
 | 省略 `expected_root_fp` 或格式非法 | `400` | `E_INPUT` / `missing_root_fingerprint` | `缺少必填参数 expected_root_fp：调用方必须基于当前工作区独立计算 16 位规范化 graphRoot 指纹` | stderr 诊断日志 |
 | `expected_root_fp` 与权威不符 | `409` | `E_INPUT` / `root_fingerprint_mismatch` | `graphRoot 不一致：调用方指纹 <exp>，当前权威指纹 <act>（<canonicalGraphRoot>），拒绝读/写纸条` | stderr 诊断日志（绝不返回空待办列表） |
 | 写入前未检测到同源活跃接收方（如纯 `stdio` 或未连入本权威） | `409` | `E_FORBIDDEN` / `receiver_not_bound` | `写入被拒：未检测到接入当前 serve 权威且同 graphRoot（指纹 <act>）的 HTTP MCP / hook 接收方；纯 stdio 形态下纸条不可达，请将外部宿主切换至 --transport http 连接本服务后重试` | stderr 诊断日志，不写事件、不落盘 |
@@ -378,12 +396,12 @@ TUI 宿主的 hook 脚本**绝不持有 HMAC secret、绝不直接读 `.dsh-grap
    - **子代理明确排除在外**：子代理直接向主代理回报，不得通过纸条通道反向指挥主管。
 2. **消费侧双轨授权口径（遵循 2026-12-10 负责人裁决：单机默认信任可写 `.dsh-graph/` 目录的本地主体）**：
    - **轨道 A —— DSH 插件侧（具备运行时强确认 `sessionId`）**：
-     - 领用（`todo → doing`）与结单（`doing → done`）继续严格校验 `callerSessionId === readSupervisorSession(root)`（`core/ops.ts:702`）。
+     - 领用（`todo → doing`）与结单（`doing → done`）继续严格校验 `callerSessionId === readSupervisorSession(root)`（`core/ops.ts:702`）；且提交时强制采用固定双锁序 **`withLocalLock(root, "requests", ...)` → `withLocalLock(root, "project.yaml", ...)`**，在双锁保护下原子完成 `readSupervisorSession(root)` 核验与事件追加，与 `writeSupervisorSession`（`core/ops.ts:719-725` 仅持 `"project.yaml"` 锁、绝不反向申请 `"requests"` 锁）完全互斥且无死锁，彻底消除主管切换 TOCTOU 授权竞态。
      - 非主管会话尝试消费 ⇒ 明确返回 `E_FORBIDDEN` 可读拒绝文案并写 `request.consume_denied` 事件，禁止静默失败。
      - 事件与响应标注真实会话：`session_id: "<realSessionId>"`、`verified: true`、`auth_basis: "dsh-session-bound"`。
    - **轨道 B —— 独立本地 HTTP MCP 侧（`goal-graph serve`）**：
      - `core/service/write-commands.ts:64-70` 的 `MCP_WRITE_ACTOR = "mcp:local-service"` 是**固定通道 actor，不是唯一会话 ID**；当前 HTTP MCP 协议层不携带宿主内部会话 ID。
-     - 依据 2026-12-10 负责人裁决，单机场景下默认信任可写 `.dsh-graph/` 目录的本地主体，**不收紧为「因协议层无法识别唯一主管会话 ID 而 fail-closed 拒绝消费」**：持合法本地 MCP Bearer token（经 `credentials.verify(bearer)` 核验）即可在本地信任边界内领用与结单同一 `serve` 权威签发的纸条；**无合法 Bearer（缺失、错误或置于 URL query）一律返回 `401 E_FORBIDDEN` 并留痕**。
+     - 依据 2026-12-10 负责人裁决，单机场景下默认信任可写 `.dsh-graph/` 目录的本地主体，**不收紧为「因协议层无法识别唯一主管会话 ID 而 fail-closed 拒绝消费」**：持合法本地 MCP Bearer token（经 `credentials.verify(bearer)` 核验）即可在本地信任边界内领用与结单同一 `serve` 权威签发的纸条；**无合法 Bearer（缺失、错误或置于 URL query）的纸条消费/查询请求一律返回 `401 E_FORBIDDEN` 可读文案，除调用既有 `noteReject`（`core/service/server.ts:201-205`）外，还须向 `events.jsonl` 追加脱敏且 10s 限频的 `request.consume_denied` 事件（拟议新增，绝不记录 token 原文或前缀）**。
      - **诚实审计铁律**：独立 HTTP MCP 消费产生的所有响应、`request.claimed` / `request.acked` 事件与 `done/` 人读回执，必须如实标注 **`session_id: "unknown"`、`verified: false`、`auth_basis: "trusted-local-bearer"`**，绝不把 `mcp:local-service` 冒充为已验证的唯一主管会话 ID，也绝不将 `unknown` 误标为 `verified: true`。
      - **跨权威边界保护**：由于独立 `serve` 权威与 DSH 插件权威各自持有独立内存 secret 与 `authority.id`（§5.2），独立 HTTP MCP 只能消费同一 `serve` 权威签发的纸条，不会越界消费 DSH 插件主管的纸条。
 3. **为何该边界仍确保纸条永不自动执行、不绕过 `core/service/mcp.ts:211` 与 Human Gate**：
@@ -442,13 +460,18 @@ log_err() {
 }
 
 # 1. 本地独立计算当前工作区的规范化 root 指纹（不得省略，绝不从服务端反查回传）
-ROOT_FP="${GOAL_GRAPH_ROOT_FP:-$(goal-graph root-fingerprint --cwd "$PWD" 2>/dev/null || true)}"
+#    始终基于当前 $PWD（及可选自定义目录名）实时计算；禁止通过静态环境变量跳过本地求值
+FP_ARGS=(--cwd "$PWD")
+if [ -n "${GOAL_GRAPH_DIR_NAME:-}" ]; then
+  FP_ARGS+=(--graph-dir-name "$GOAL_GRAPH_DIR_NAME")
+fi
+ROOT_FP="$(goal-graph root-fingerprint "${FP_ARGS[@]}" 2>/dev/null || true)"
 if ! [[ "$ROOT_FP" =~ ^[0-9a-f]{16}$ ]]; then
   log_err "无法从当前工作区计算合法的 16 位 expected_root_fp（cwd=$PWD），中止轮询"
   exit 10
 fi
 
-# 2. 节流冷却（最小 15s；注意仅在成功请求或正常无待办后刷新时间戳，避免故障时掩盖后续自检）
+# 2. 节流冷却（最小 15s；仅在 HTTP 200 且 JSON 结构校验通过后再刷新时间戳，避免畸形响应掩盖后续重试）
 STAMP="${XDG_RUNTIME_DIR:-/tmp}/gg-req-hook-${ROOT_FP}.ts"
 NOW="$(date +%s)"
 if [ -f "$STAMP" ] && [ $((NOW - $(cat "$STAMP" 2>/dev/null || echo 0))) -lt 15 ]; then
@@ -457,7 +480,7 @@ fi
 
 # 3. 发起本地 loopback 请求，分离 body 与 HTTP status（禁止 || exit 0 吞错）
 TMP_BODY="$(mktemp)"
-trap 'rm -f "$TMP_BODY"' EXIT
+trap 'rm -f "$TMP_BODY" "${TMP_BODY}.err"' EXIT
 CURL_RC=0
 HTTP_CODE="$(curl -sS --max-time 1.5 -o "$TMP_BODY" -w '%{http_code}' \
   -H "Authorization: Bearer ${GOAL_GRAPH_MCP_TOKEN}" \
@@ -473,7 +496,7 @@ rm -f "${TMP_BODY}.err"
 # 4. 严格按 HTTP 状态码分流；异常一律仅写 stderr/日志，stdout 保持空白（不污染模型上下文）
 case "$HTTP_CODE" in
   200)
-    printf '%s' "$NOW" > "$STAMP"
+    # 不在此处提前刷新 $STAMP，待下方完成 JSON 结构合法性校验后再刷新
     ;;
   401)
     log_err "HTTP 401 未授权：GOAL_GRAPH_MCP_TOKEN 无效或与当前 serve 不匹配"
@@ -489,15 +512,36 @@ case "$HTTP_CODE" in
     ;;
 esac
 
-# 5. 仅当 HTTP 200 且 pending 非空时输出紧凑摘要到 stdout（强制字符硬限，绝不读未签名正文）
+# 5. 校验 HTTP 200 JSON 合法性 → 刷新冷却时间戳 → 汇报作废/篡改诊断 → 仅 pending 非空时渲染摘要到 stdout
 node -e '
   const fs = require("node:fs");
-  const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  if (!d || d.ok !== true || !Array.isArray(d.pending)) {
-    process.stderr.write("[goal-graph-hook] HTTP 200 响应结构异常\n");
+  const [bodyPath, stampPath, nowStr, logPath] = process.argv.slice(1);
+  const writeDiag = (msg) => {
+    const line = `[goal-graph-hook ${new Date().toISOString()}] ${msg}\n`;
+    process.stderr.write(line);
+    try { fs.appendFileSync(logPath, line); } catch {}
+  };
+  let d;
+  try {
+    d = JSON.parse(fs.readFileSync(bodyPath, "utf8"));
+  } catch {
+    writeDiag("HTTP 200 响应 JSON 解析失败（未刷新冷却时间戳）");
     process.exit(15);
   }
-  if (d.pending.length === 0) process.exit(0); // 无待办：正常静默空退出
+  if (!d || d.ok !== true || !Array.isArray(d.pending)) {
+    writeDiag("HTTP 200 响应结构异常（未刷新冷却时间戳）");
+    process.exit(15);
+  }
+  // 仅在 HTTP 200 且 JSON 结构合法后刷新 15s 冷却时间戳
+  try { fs.writeFileSync(stampPath, nowStr); } catch {}
+  const diag = d.diagnostics && typeof d.diagnostics === "object" ? d.diagnostics : {};
+  const invalidated = Number(d.invalidated_count ?? diag.rejected_invalid_token ?? 0) || 0;
+  const rejected = Number(d.rejected_count ?? diag.rejected_tampered_hash ?? 0) || 0;
+  if (invalidated > 0 || rejected > 0) {
+    // 不吞重启作废/篡改诊断：写入 stderr 与日志，但保持不向 stdout 注入异常噪点
+    writeDiag(`检测到 ${invalidated} 条因权威重启作废 / ${rejected} 条校验被拒的纸条，请由发起方重发`);
+  }
+  if (d.pending.length === 0) process.exit(0); // 无待办：stdout 保持空白正常退出
   const shown = d.pending.slice(0, 5);
   const lines = shown.map((r) => {
     const reason = String(r.reason ?? "").replace(/\s+/g, " ").slice(0, 100);
@@ -507,7 +551,7 @@ node -e '
   const extra = d.pending.length > 5 ? `\n（其余 ${d.pending.length - 5} 条请调用 graph_pending_requests 查看）` : "";
   const out = `[goal-graph 待办纸条 ${d.pending.length} 条（已由权威进程校验）]\n${lines.join("\n")}${extra}\n请主管自主判断是否领用处理。`;
   process.stdout.write(out.slice(0, 1400) + "\n");
-' "$TMP_BODY"
+' "$TMP_BODY" "$STAMP" "$NOW" "$LOG_FILE"
 ```
 
 #### 8.1.2 Claude Code 挂载点与示例配置（拟议，回合注入协议标 `UNVERIFIED`）
@@ -614,14 +658,18 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
      "count": 2,
      "oldest_age_sec": 45,
      "items": [
-       { "id": "202612091204.2d711642a9c0e1b3", "goal": "g-657", "action": "dispatch", "from": "web-board" }
+       { "id": "202612091204.7d831290a9e5d06e", "goal": "g-657", "action": "dispatch", "from": "web-board" }
      ],
      "hint": "调用 graph_pending_requests 查看完整理由并自主决定是否领用"
    }
    ```
-3. **最坏情况兜底（无 hooks 且 TUI 长时间未调用任何 `graph_*` 工具）**：
-   - 浏览器看板绝不假装「已送达执行」，而是在提交纸条后真实展示状态流转与等待时长（如：`已投递至 todo/ · 等待主管查收（已等待 1m 20s）`）；
-   - 当一条纸条停留 `todo/` 超过 **60 秒**仍未被领入 `doing/` 时，看板弹出明确提示条，说明原因（「TUI 宿主未启用 hooks 或主管尚未轮询」）并提供**一键复制唤起短句**（如 `请调用 graph_pending_requests 查收我刚在看板提交的待办纸条`）以及连接诊断入口（查看 `ReceiverRegistry` 最后活跃时间与 `root_fingerprint`）。
+3. **双阶段人工兜底（与 §9.2 写入前门禁及 `ReceiverRegistry` 严格衔接，零语义脱节）**：
+   - **阶段一 —— 写入前门禁拦截（无有效同源接收方绑定 / 纯 `stdio` / HTTP MCP 会话已断开或超时过期）**：
+     - 触发 §9.2 写入前门禁 fail-closed 返回 HTTP `409`（`code: "E_FORBIDDEN"`, `reason: "receiver_not_bound"`），**纸条绝不落盘成无人消费的孤儿文件**；
+     - 看板**立即**展示连接诊断（当前 `root_fingerprint`、`ReceiverRegistry` 最近活跃状态）并提供**一键复制绑定短句**（例如：`请先在 TUI 宿主调用一次 graph_pending_requests 建立同源 HTTP MCP 绑定，或确认已使用 --transport http 连接当前 serve 后再重新提交`）。
+   - **阶段二 —— 写入后等待兜底（无 hooks，但原生 HTTP MCP 客户端已建立有效同源长空闲会话绑定，纸条已成功落盘 `todo/`）**：
+     - 浏览器看板绝不假装「已送达执行」，而是在纸条落盘 `todo/` 后真实展示状态流转与等待时长（如：`已投递至 todo/ · 等待主管查收（已等待 1m 20s）`）；
+     - 当该纸条停留 `todo/` 超过 **60 秒**仍未被领入 `doing/`（无 hooks 且主管尚未再次调用任何 `graph_*` 工具）时，看板弹出明确提示条，说明原因（「当前宿主未启用 hooks 或主管尚未轮询」）并提供**一键复制唤起短句**（如：`请调用 graph_pending_requests 查收我刚在看板提交的待办纸条`）以及连接诊断入口。
 
 ### 8.4 对提示词体积与工具 Schema Token 成本的评估
 
@@ -651,17 +699,24 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
    - 校验 `existsSync(join(graphRoot, "events.jsonl"))`（未初始化时拒绝签发纸条，返回 `E_NOT_INITIALIZED`）；
    - 校验 `assertSeparatedRoots(graphRoot, executionWorkspace)`（沿用 `core/service/serve.ts:192`、`core/service/config.ts:77`）；
    - 计算并固化 `canonicalGraphRoot` 与 `authority.rootFingerprint`，在 `initialize` 响应 `instructions`（`core/service/mcp.ts:218`）中公开暴露供人工核对，并在内存初始化 `ReceiverRegistry`。
-2. **接收方接入与心跳绑定期（HTTP MCP & hook）**：
-   - HTTP MCP 客户端在 `initialize` / `tools/call`（请求头 `X-Goal-Graph-Root-Fp` 或参数）以及 hook 在 `GET /mcp/requests/pending?expected_root_fp=<clientFp>` 中，**强制提交客户端本地独立计算的 `clientFp`**；
-   - 权威进程逐字比对 `clientFp === authority.rootFingerprint`：
-     - **不匹配** ⇒ 立即返回 **`409 Conflict`**（`code: "E_INPUT"`, `reason: "root_fingerprint_mismatch"`）并写诊断日志，**绝不登记接收方、绝不返回空待办列表**；
-     - **匹配且 Bearer 合法** ⇒ 在内存 `ReceiverRegistry` 中登记/续期一条同源活跃接收方记录（含 `channel: "http-mcp" | "hook"`、`client_root_fp`、`last_seen_at`、`lease_ttl_ms` 默认 `120s`）。
+2. **接收方接入、同源指纹传递与分类续租期（HTTP MCP & hook）**：
+   - **客户端本地独立计算与传递 `client_root_fp` 的路径（区分既有与拟议）**：
+     - **hook 路径（拟议）**：每次轮询基于当前 `$PWD` 实时调用 `goal-graph root-fingerprint --cwd "$PWD"` 计算 16 位指纹并置于必填查询参数 `expected_root_fp=<clientFp>`；
+     - **原生 HTTP MCP 客户端路径 ①（推荐，拟议扩展）**：由配置生成器 `scripts/mcp/index.mjs:1-19` 在为当前工作区生成 `--transport http` 配置时，在本地独立计算当前工作区规范化 `graphRoot` 指纹并写入静态请求头 `X-Goal-Graph-Root-Fp: <16 hex>`（或经配套本地 launcher/wrapper 按运行期 `$PWD` 动态计算并附加到每次 HTTP 请求头）；
+     - **原生 HTTP MCP 客户端路径 ②（辅助，拟议，宿主支持度标 `UNVERIFIED`）**：对支持 MCP `roots/list` 的宿主，服务端可在 `initialize` 后请求 `roots/list` 复核客户端申报工作区并本地折算指纹（未实测确认支持 `roots/list` 的外部宿主一律标 `UNVERIFIED`，不作为唯一依赖）；
+     - 此外，所有新增纸条 MCP 工具（`graph_pending_requests`、`graph_create_request`、`graph_request_action`）均显式校验调用方本地工作区指纹（优先取请求头 `X-Goal-Graph-Root-Fp`，工具入参可辅带本地计算的 `expected_root_fp`），缺失或不一致一律 fail-closed 拒绝。
+   - **权威校验与 `ReceiverRegistry` 分类租约（区分 hook 高频心跳 vs 无 hook HTTP MCP 长空闲会话）**：
+     - 权威进程逐字比对 `clientFp === authority.rootFingerprint`：
+       - **不匹配** ⇒ 立即返回 **`409 Conflict`**（`code: "E_INPUT"`, `reason: "root_fingerprint_mismatch"`）并写诊断日志，**绝不登记接收方、绝不返回空待办列表**；
+       - **匹配且 Bearer 合法** ⇒ 在内存 `ReceiverRegistry` 中按通道分类登记/续期同源活跃接收方记录：
+         - **`channel: "hook"`（hook 心跳租约）**：由周期/回合 hook 刷新，短 TTL（默认 **`120s`**），快速检测 hook 停摆或跨目录失配；
+         - **`channel: "http-mcp"`（无 hook HTTP MCP 会话绑定）**：在 `initialize` 或任意常规 `tools/call`（以及轻量 `ping`）通过 Bearer + `client_root_fp` 校验后登记并续租，绑定会话标识（`Mcp-Session-Id` 或连接句柄），采用**长空闲会话 TTL（默认 `30 分钟` / `1800s`，可配置）**；会话显式关闭、连接断开或 `serve` 重启时立即失效。此机制确保无 hooks 的原生 HTTP MCP 宿主在正常对话空闲期（超过 120s 但仍保持会话绑定）不会被写入前门禁误拒，从而平滑衔接 §8.3 阶段二的「落盘后 60s 人工唤起提示」兜底。
 3. **写入前可达性与同源门禁（前置到看板/接口接受写纸条之前 —— 核心门禁）**：
    - 当 Web 看板调用 `POST /api/dsh-graph/requests`（或任何写纸条入口）时，**在写 `events.jsonl` 与落盘 `todo/` 之前**强制按序校验：
      1. **权威形态校验**：当前进程为纯 `stdio` 形态（非共享权威）⇒ 直接拒绝（`E_FORBIDDEN` / `request_authority_unavailable`）；
      2. **页面标签防串项目校验**：校验看板请求携带的 `expected_root_fingerprint === authority.rootFingerprint`（防止后台重启并切到另一项目端口后旧标签页误投）；
      3. **同源活跃接收方存在性校验（证明读方已接入同一权威且同 root）**：
-        - **独立 `serve` 形态**：查询内存 `ReceiverRegistry`，必须存在至少一条**未过期**且 `client_root_fp === authority.rootFingerprint` 的活跃接收方记录（来自连入本 `serve` 的 HTTP MCP 会话或 hook 心跳）；若不存在（例如外部 TUI 仍跑纯 `stdio`、连到了另一个端口或 `root` 不匹配被 409 拒掉）⇒ **立即拒绝写入（HTTP `409`，`code: "E_FORBIDDEN"`, `reason: "receiver_not_bound"`）**，**绝不落盘永远无人消费的纸条**；
+        - **独立 `serve` 形态**：查询内存 `ReceiverRegistry`，必须存在至少一条**未过期**且 `client_root_fp === authority.rootFingerprint` 的活跃接收方记录（来自连入本 `serve` 的 `channel: "http-mcp"` 长空闲会话绑定或 `channel: "hook"` 120s 心跳租约）；若不存在（例如外部 TUI 仍跑纯 `stdio`、连到了另一个端口、会话已断开/超 30 分钟过期或 `root` 不匹配被 409 拒掉）⇒ **立即拒绝写入（HTTP `409`，`code: "E_FORBIDDEN"`, `reason: "receiver_not_bound"`）**，**绝不落盘永远无人消费的纸条**，看板同步按 §8.3 阶段一立即展示诊断与一键复制绑定短句；
         - **DSH 插件形态**：校验当前插件进程内存在与本 `root_fingerprint` 绑定的活跃主管会话（`readSupervisorSession(root)` 非空且属于本 `canonicalGraphRoot`），否则直接拒绝写入并提示先在目标工作区认领主管。
 4. **hook 每次轮询期（强制必填）**：
    - `GET /mcp/requests/pending` 缺失 `expected_root_fp` 一律返回 `400 E_INPUT`，不匹配返回 `409 E_INPUT`，不存在「省略参数跳过校验」的后门。
@@ -688,10 +743,10 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 
 - **事件流 `events.jsonl` 是唯一机读真源**：所有纸条生命周期迁移均必须在 `withLocalLock(root, "requests", ...)` 保护下**事件先行**（复用 `core/events.ts:47` `appendEvent` 与 `core/transaction.ts:413` `withTx`），再落盘/搬移文件：
   - `request.created`：纸条签发入 `todo/`（完整记录 `id`、`created_at`、`authority`、`source`、`target`、`reason`、`content_hash` 等结构化字段，供崩溃重建使用）
-  - `request.claimed`：主管领用 `todo/ → doing/`（记录 `claimed_by_actor`、`claimed_by_session`、`verified`、`auth_basis`）
+  - `request.claimed`：主管领用 `todo/ → doing/`（记录 `claim_tx_id`、`claimed_by_actor`、`claimed_by_session`、`verified`、`auth_basis`）
   - `request.acked`：主管回复结单 `doing/ → done/`（记录 `verdict: accepted | deferred | rejected`、`note`、`acked_by_actor`、`acked_by_session`、`verified`、`auth_basis`、`takeover_from?`）
   - `request.rejected`：权威校验拦截非法/篡改/重启作废/未登记纸条（按 `request_id` 去重）
-  - `request.consume_denied`：DSH 非主管会话尝试消费被拒
+  - `request.consume_denied`：DSH 非主管会话尝试消费被拒，以及指向纸条端点的无合法 Bearer 消费/查询请求被拒（缺失、错误或 URL query 携带 token；记录 `reason`、`endpoint`、`token_present`、`suppressed_count?`，零 token 脱敏并配 10s 滑动窗口限频，属本次拟议新增扩展）
   - `request.cleaned`：发起方主动清理 `done/` 凭证
   - `request.gc_reclaimed`：GC 兜底回收超期 `done/`、已失活权威作废 `todo/`、损坏文件或僵死 `doing/`
 - **文件目录 `requests/{todo,doing,done}/` 仅作投递媒介与人类可读凭证**：
@@ -704,9 +759,9 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 |---|---|---|---|
 | **① 事件有 `request.created`，但三态目录均无文件** | 事件追加成功后磁盘写失败（`tx.persist_failed`），或文件被外部删除 | 未落盘 / 已失踪，不阻塞后续纸条；看板显示 `投递未落盘（可重发）` | 无需凭空补写 `todo/`（避免旧意图意外复活），发起方可重新创建新纸条 |
 | **② `todo/` 有文件，但事件流无 `request.created`** | 外部脚本/子代理手写文件，或极端异常拷贝 | HMAC 不合法 ⇒ 直接按伪造/作废拦截；即使签名合法也违反「事件先行」不变式 | 拒绝消费，写入 `request.rejected`（`reason: "token_mismatch"` 或 `"unlogged_file"`，按 id 去重），待 §11.2 隔离 GC 回收 |
-| **③ 事件已记 `request.claimed`，但文件仍滞留 `todo/`** | 写完 `request.claimed` 事件后进程崩溃，`renameSync(todo → doing)` 未完成 | **以事件流为准** ⇒ 该纸条已进入 `doing` 态，**绝不二次投递给主管或允许重复领用** | 扫描/恢复流程在 `"requests"` 锁内幂等补执行 `renameSync(todo/<id>.md, doing/<id>.md)` 并写恢复诊断日志（若事件流已有更晚的 `request.acked`，直接转按第 ⑤ 条重建 `done/` 并清理 `todo/`） |
+| **③ 事件已记 `request.claimed`，但文件仍滞留 `todo/`** | 写完 `request.claimed` 事件后进程崩溃，`renameSync(todo → doing)` 未完成 | **以事件流为准** ⇒ 该纸条已进入 `doing` 态，**绝不二次投递给主管或允许重复领用** | 扫描/恢复流程在 `"requests"` 锁内幂等补执行 `renameSync(todo/<id>.md, doing/<id>.md)` 并写恢复诊断日志（若事件流已有更晚的 `request.acked` 且无更晚清理/回收事件，转按第 ⑤ 条处理；若已有更晚的 `request.cleaned`/`request.gc_reclaimed`，仅幂等删除残留，严禁重建 `done/`） |
 | **④ 文件在 `doing/`，但事件流无 `request.claimed`** | 人工手动 `mv` 或状态撕裂 | 非法状态；绝不自动当作已领用，也绝不自动退回 `todo/` | 阻断自动流转，写 `request.rejected`（`reason: "state_mismatch"`，按 id 去重）并标诊断提示，由人工确认或所属权威失活/超期后经 GC 清理 |
-| **⑤ 事件已记 `request.acked`（终态），但文件仍滞留 `todo/`/`doing/` 或 `done/` 缺失/无回执** | 写完 `request.acked` 事件后进程崩溃，含回执的 `done/<id>.md` 尚未写出或旧文件未删除 | **以事件流为准** ⇒ 该纸条已结单，**绝不二次投递给主管** | **严禁仅将 `todo/`/`doing/` 原文件直接 `renameSync` 到 `done/`（原文件缺少主管回执段）**。必须先从 `events.jsonl` 的 `request.created` + `request.acked` 载荷**重新渲染完整包含「主管回执」段的 `done/<id>.md`** 并通过 `atomicWrite` 落盘（若 `done/` 尚无合法含回执凭证），再幂等删除 `todo/<id>.md` 与 `doing/<id>.md` 残留，并写恢复诊断日志 |
+| **⑤ 事件已记 `request.acked`，但文件仍滞留 `todo/`/`doing/` 或 `done/` 缺失/无回执** | 写完 `request.acked` 事件后进程崩溃，含回执的 `done/<id>.md` 尚未写出或旧文件未删除；或该纸条之后已被 `cleaned`/`gc_reclaimed` | **以事件流最新状态为准** ⇒ 区分「最新有效终态停留在 `request.acked`」与「其后已有更晚的 `request.cleaned` / `request.gc_reclaimed`」，**绝不二次投递、绝不复活已删凭证** | ① **仅当最新有效终态停留在 `request.acked`（其后不存在 `request.cleaned` 或 `request.gc_reclaimed`）**且 `done/<id>.md` 缺失或缺少回执段时：严禁直接 `renameSync` 原文件，必须从 `events.jsonl` 的 `request.created` + `request.acked` **重新渲染完整含「主管回执」段的 `done/<id>.md`** 并经 `atomicWrite` 落盘，再幂等删除 `todo/`、`doing/` 残留并写恢复日志；<br>② **若事件流已存在更晚的 `request.cleaned` 或 `request.gc_reclaimed`（如 `dir: "done"`）**：**严禁重建 `done/<id>.md`**，仅幂等删除任何残留文件（`todo/`、`doing/`、残留 `done/`）并写诊断日志 |
 | **⑥ 事件有 `request.claimed` 且文件在 `doing/`，但长时间无 `request.acked`** | 主管会话崩溃、切换会话或忘记结单 | 超过 `doing` 租约阈值（默认 **24 小时**）判定为僵死 | **禁止静默退回 `todo/` 自动重派**（防重复执行）；看板标「领用超时未回复」，在满足 §11.2 权威所有权/失活隔离条件下由 GC 回收文件并记 `request.gc_reclaimed`（`reason: "doing_stale"` 或 `"dead_authority_doing_stale"`），需人工/发起方按需重发 |
 
 ---
@@ -736,7 +791,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 | **本权威** `doing/` 僵死纸条 | `authority.id === currentAuthority.id` | 领用后 **24 小时**无 `request.acked` | 同上 | **必须留痕**：`request.gc_reclaimed`（`dir: "doing"`, `reason: "doing_stale"`） | 永不静默退回 `todo/` |
 | **其他仍存活权威**的任意纸条（不论 `authority.kind` 相同或不同） | 对应 `authority.id` 的租约有效且进程存活 | **永不回收（∞，直接跳过）** | 同上 | 不删盘、不写回收事件，仅记诊断计数 `skipped_live_foreign_authority` | **彻底杜绝**仅凭 `authority.id` 不同、同类双实例或文件年龄 >24h 误删另一存活权威活跃纸条 |
 | **已证实失活权威**的残留纸条（含服务重启轮换导致的作废 `todo/`） | 对应 `authority.id !== current` **且**经 §11.2.1 证实权威已失活（进程退出/租约过期） | · `todo/`（签发密钥已随进程消亡，永久作废）：失活后宽限 **1 小时**回收（留足看板展示「重启作废」提示窗口）<br>· `doing/`：超过 **24 小时**未结单回收<br>· `done/`：超过 **72 小时**回收 | 同上 | **必须留痕**：逐条先写 `request.gc_reclaimed`（`reason: "dead_authority_invalidated"` / `"dead_authority_doing_stale"` / `"done_ttl"`）再 `unlink` | **明确回答判据 #12**：重启作废纸条由 GC 一并回收，且严格受失活确认保护 |
-| **格式损坏 / `content_hash` 篡改 / 无法识别合法权威**的残留文件 | 无法解析合法 frontmatter，或 `content_hash` / 时间戳前缀校验失败 | 发现后宽限 **1 小时**（保留诊断现场）后回收 | 同上 | **必须留痕**：`request.gc_reclaimed`（`reason: "malformed_or_tampered"`） | 先留证后清理，不污染待办队列 |
+| **格式损坏 / `content_hash` 篡改 / 无法识别合法权威**的残留文件 | 无法解析合法 frontmatter，或 `content_hash` / 时间戳前缀校验失败时，**必须先按文件名 `<id>` 反查 `events.jsonl` 中 `request.created` 真源归属**：<br>· 若归属**另一仍存活权威**（按 §11.2.1 判定）⇒ **严禁删除（直接跳过并记 `skipped_live_foreign_authority` 诊断）**；<br>· 仅当归属本权威、归属已证实失活权威、或事件流无 `request.created` 登记（外部野文件）时才允许进入回收 | 满足上述归属隔离前提后，首次发现宽限 **1 小时**（保留诊断现场）后回收 | 同上 | **必须留痕**：满足隔离前提后先写 `request.gc_reclaimed`（`reason: "malformed_or_tampered"`）再 `unlink`；属他方存活权威时绝不删盘，仅记 `skipped_live_foreign_authority` | 先查真源归属、保护他方存活权威、留证后再清理 |
 
 ### 11.3 误删仍待人读凭证的风险评估
 
@@ -790,14 +845,14 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 | `core/service/mcp.ts:200-202,296` | `RESERVED_PARAM_KEYS` 拒绝客户端自报 `actor`/`approval`/`root`/`token` 等可信上下文字段 |
 | `core/service/mcp.ts:210-211,216,218` | `initialize` 说明人工裁决与主管身份/执行派发 fail-closed；`capabilities: { tools: { listChanged: false } }`；`instructions` 字段 |
 | `core/service/write-commands.ts:64-70,80-102` | `MCP_WRITE_ACTOR = "mcp:local-service"`（固定通道 actor，非唯一会话 ID）；`HUMAN_GATE_TOOLS`（`graph_resolve_accept`、`graph_start_attempt`）；`WRITE_MODE_TRANSITION_TARGETS`（不含 `delivered`） |
-| `core/service/server.ts:5-13,185,215,259-278,296-319` | 同进程 Web/API/MCP；`startService`；`/mcp` 认 Bearer、`/api/*` 认 Cookie 且拒 Bearer；`checkRequestBoundary` 传输边界；`noteReject` |
+| `core/service/server.ts:5-13,185,201-205,215,259-278,296-319` | 同进程 Web/API/MCP；`startService`；`noteReject`（现行仅更新内存计数与 `audit`，纸条端点写 `events.jsonl` 为拟议扩展）；`checkRequestBoundary` 传输边界；`/mcp` 认 Bearer、`/api/*` 认 Cookie 且拒 Bearer |
 | `core/service/serve.ts:7,192,272` | `serve init` 生成 ≥256 bit 0600 凭据；`assertSeparatedRoots`；`runServe` |
 | `core/service/credentials.ts:7-12,19,59,333` | `generateSecret`（OS CSPRNG ≥256 bit）、`timingSafeEqual`、0700/0600 私有凭据权限约束、内存态 `WebSessionStore` |
 | `core/service/config.ts:77-104` | `assertSeparatedRoots` 绝对路径与 realpath 分离校验 |
 | `core/service/stdio-mcp.ts:152,407-418` | `resolveMcpGraphRoot`、`ensureWorkspaceWebService`（`reused pid=...` / `started pid=...`） |
 | `core/service/queries.ts:24-31` | `ServiceErrorCode` 7 个稳定服务错误码（`E_NOT_INITIALIZED` / `E_NOT_FOUND` / `E_INPUT` / `E_FORBIDDEN` / `E_UNKNOWN_COMMAND` / `E_NOT_READ_ONLY` / `E_STORAGE`） |
 | `core/service/web-routes.ts:10-12` | `WEB_ACTOR = "human:web"` 与 `webGraphRoute` 入口 |
-| `core/ops.ts:702,719-764,6354` | `readSupervisorSession`、`writeSupervisorSession`（`withTx` + 事件先行 + `atomicWrite`）、`sha1(...).slice(0, 16)` 短哈希惯例 |
+| `core/ops.ts:702,719-764,6354` | `readSupervisorSession`、`writeSupervisorSession`（`719-725` 经 `withTx` 持 `lockName: "project.yaml"` + 事件先行 + `atomicWrite`）、`sha1(...).slice(0, 16)` 短哈希惯例 |
 | `core/transaction.ts:413,445-448,452-465,469` | `withTx`、同步短锁契约、`withLocalLock`（按 `name` 分锁 ⇒ 状态机统一单锁名 `"requests"`）、`atomicWrite`（临时文件 + rename + 拒写 symlink） |
 | `core/events.ts:33,47` | `nowIsoMs`（毫秒时间戳）、`appendEvent` |
 | `core/root.ts:474,565-568` | `resolveCanonicalRoot`、`REQUIRED_IGNORE_ENTRIES` |
