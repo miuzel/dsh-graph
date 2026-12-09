@@ -239,9 +239,9 @@ not passing `card` is fully valid, does not indicate missing context, does not i
 2. After dispatching a **collection subagent**, **immediately** use `graph_bind_collect_card(goal, card, child_id[, parent_session_id])`
    to bind the child_id to the card: card → collecting, write `child_id`/`parent_session_id`,
    and record a `card.collecting` event (events first)—**not binding it is a process violation**.
-   The authoritative source for `parent_session_id` is the subagent session file header (the `parentSession` field);
-   the tool defaults to the current session id (the supervisor session in a supervisor dispatch), so when it differs or when binding a historical subagent, **explicitly
-   pass the value found by reverse lookup**. **Do not infer it from workspace + time**;
+   A subagent display name (such as `agent-1`) is accepted, but only the verified UUID is stored.
+   `parent_session_id` defaults to the current session id and must still match it when explicit. The host verifies
+   `parentSession` and the workspace. **Do not infer ownership from workspace + time**; if verification fails, use `graph_start_attempt(goal, card)`;
 3. Fill back the subagent's output: `graph_fill_card` writes the full text plus a one-sentence `summary` → filled;
    **summary should be ≤100 characters or so** (the board's subcards are collapsed to two lines by default; overlong text is truncated with an ellipsis)—details
    go into the full `text`; do not cram a long document into summary; important material may use `graph_review_card` → reviewed.

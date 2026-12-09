@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { init, createGoal, addCard, findGoalFile, loadGoal, bindCardChild } from "../ops.ts";
+import { init, createGoal, addCard, findGoalFile, loadGoal, bindCardChild, loadCard, saveGoal, addSharedCardRef, writeSupervisorSession, withLocalLock } from "../ops.ts";
 import { readEvents } from "../events.ts";
 import { apply } from "../../dist/index.js";
 
@@ -22,9 +22,14 @@ import { apply } from "../../dist/index.js";
 function setup() {
   const root = mkdtempSync(join(tmpdir(), "dsh-graph-bind-"));
   init(root);
+  const identity = (id: string, parentSession?: string) => ({ id, session: { id, header: { cwd: root, parentSession } }, status: "idle" });
+  const parent = identity("session-gui");
+  const children = [identity(child1, parent.id), identity(child2, parent.id)];
+  const agents = new Map([parent, ...children].map((agent) => [agent.id, agent]));
+  const subagents = { rootOf: () => parent, resolveName: async (_: unknown, name: string) => name === "agent-1" ? child1 : name };
   const registered: any[] = [];
   const ctx: any = {
-    get: () => undefined, // 无 subagents / skills / webServer 等服务
+    get: (key: string) => key === "agents" ? agents : key === "subagents" ? subagents : undefined,
     effect: (fn: () => unknown) => fn(),
     tools: {
       register: (def: any) => { registered.push(def); return () => {}; },
@@ -32,11 +37,13 @@ function setup() {
     },
   };
   apply(ctx, { root });
-  return { root, byName: new Map(registered.map((d) => [d.name, d])) };
+  return { root, byName: new Map(registered.map((d) => [d.name, d])), ex: exec(parent), children };
 }
 
-const exec = (sessionId?: string) => ({
-  agent: sessionId ? { id: "a1", session: { id: sessionId } } : undefined,
+const child1 = "d7390900-6059-45bb-9204-f55066929815";
+const child2 = "d7390900-6059-45bb-9204-f55066929816";
+const exec = (agent?: unknown) => ({
+  agent,
   signal: new AbortController().signal,
 });
 
@@ -55,80 +62,78 @@ test("g-119 ① 工具注册：graph_bind_collect_card 已注册，goal/card/chi
 });
 
 test("g-119 ② 执行成功：写 child_id/parent_session_id/status=collecting，card.collecting 事件恰 1 条", async () => {
-  const { root, byName } = setup();
-  const ex = exec("session-gui");
+  const { root, byName, ex } = setup();
   const goal = (await byName.get("graph_create_goal").execute({ title: "t", version: "v-t" }, ex)).goal;
   const card = (await byName.get("graph_add_card").execute({ goal, title: "c", kind: "text", scope: "goal" }, ex)).card;
 
   const out = await byName.get("graph_bind_collect_card").execute(
-    { goal, card, child_id: "child-1", parent_session_id: "session-par" },
+    { goal, card, child_id: "agent-1", parent_session_id: "session-gui" },
     ex,
   );
-  assert.deepEqual(out, { ok: true, card, child_id: "child-1", parent_session_id: "session-par" });
+  assert.deepEqual(out, { ok: true, card, child_id: child1, parent_session_id: "session-gui" });
 
   const meta = cardMeta(root, goal, card);
-  assert.equal(meta.child_id, "child-1");
-  assert.equal(meta.parent_session_id, "session-par");
+  assert.equal(meta.child_id, child1);
+  assert.equal(meta.parent_session_id, "session-gui");
   assert.equal(meta.status, "collecting");
 
   const evs = collectEvents(root, goal);
   assert.equal(evs.length, 1, "执行成功应写 card.collecting 事件恰 1 条");
   assert.equal(evs[0].details.card, card);
-  assert.equal(evs[0].details.child_id, "child-1");
+  assert.equal(evs[0].details.child_id, child1);
 });
 
 test("g-119 ③ 幂等：同参重复绑定不重复记事件；换 child（重新收集）仍正常记事件", async () => {
-  const { root, byName } = setup();
-  const ex = exec("session-gui");
+  const { root, byName, ex } = setup();
   const goal = (await byName.get("graph_create_goal").execute({ title: "t", version: "v-t" }, ex)).goal;
   const card = (await byName.get("graph_add_card").execute({ goal, title: "c", kind: "text", scope: "goal" }, ex)).card;
   const bind = (child_id: string) =>
-    byName.get("graph_bind_collect_card").execute({ goal, card, child_id, parent_session_id: "session-par" }, ex);
+    byName.get("graph_bind_collect_card").execute({ goal, card, child_id }, ex);
 
-  await bind("child-1");
-  await bind("child-1"); // 同参重复 → 幂等 no-op
+  await bind(child1);
+  await bind(child1); // 同参重复 → 幂等 no-op
   assert.equal(collectEvents(root, goal).length, 1, "重复绑定同一 child 不重复记事件");
 
-  await bind("child-2"); // 换 child → 重新收集，正常写
+  await bind(child2); // 换 child → 重新收集，正常写
   const evs = collectEvents(root, goal);
   assert.equal(evs.length, 2);
-  assert.equal(evs[1].details.child_id, "child-2");
-  assert.equal(cardMeta(root, goal, card).child_id, "child-2");
+  assert.equal(evs[1].details.child_id, child2);
+  assert.equal(cardMeta(root, goal, card).child_id, child2);
 });
 
 test("g-119 ④ 缺参报错：缺 child_id / 缺 card / 缺 goal 抛错；卡片不存在抛错", async () => {
-  const { root, byName } = setup();
-  const ex = exec();
+  const { root, byName, ex } = setup();
   const goal = (await byName.get("graph_create_goal").execute({ title: "t", version: "v-t" }, ex)).goal;
   const card = (await byName.get("graph_add_card").execute({ goal, title: "c", kind: "text", scope: "goal" }, ex)).card;
   const bindTool = byName.get("graph_bind_collect_card");
 
-  assert.throws(() => bindTool.execute({ goal, card }, ex), /缺参/); // 缺 child_id
-  assert.throws(() => bindTool.execute({ goal, child_id: "c1" }, ex), /缺参/); // 缺 card
-  assert.throws(() => bindTool.execute({ card, child_id: "c1" }, ex), /缺参/); // 缺 goal
-  assert.throws(
-    () => bindTool.execute({ goal, card: "card-nope", child_id: "c1" }, ex),
+  await assert.rejects(async () => bindTool.execute({ goal, card }, ex), /缺参/);
+  await assert.rejects(async () => bindTool.execute({ goal, child_id: child1 }, ex), /缺参/);
+  await assert.rejects(async () => bindTool.execute({ card, child_id: child1 }, ex), /缺参/);
+  await assert.rejects(
+    async () => bindTool.execute({ goal, card: "card-nope", child_id: child1 }, ex),
     /卡片不存在/,
   );
   assert.equal(collectEvents(root, goal).length, 0, "报错路径不得写事件");
 });
 
-test("g-119 ⑤ parent_session_id 缺省取当前会话 id；显式传入优先", async () => {
-  const { root, byName } = setup();
-  const ex = exec("session-me");
+test("g-641 无效身份拒绝且不写卡片或事件", async () => {
+  const { root, byName, ex, children } = setup();
   const goal = (await byName.get("graph_create_goal").execute({ title: "t", version: "v-t" }, ex)).goal;
   const card = (await byName.get("graph_add_card").execute({ goal, title: "c", kind: "text", scope: "goal" }, ex)).card;
 
-  // 缺省：当前会话 id
-  await byName.get("graph_bind_collect_card").execute({ goal, card, child_id: "child-d" }, ex);
-  assert.equal(cardMeta(root, goal, card).parent_session_id, "session-me");
-
-  // 显式传入优先（换 child，非幂等路径）
-  await byName.get("graph_bind_collect_card").execute(
-    { goal, card, child_id: "child-x", parent_session_id: "session-par" },
-    ex,
-  );
-  assert.equal(cardMeta(root, goal, card).parent_session_id, "session-par");
+  const before = cardMeta(root, goal, card);
+  const eventCount = readEvents(root).length;
+  const bind = (args: object) => byName.get("graph_bind_collect_card").execute({ goal, card, ...args }, ex);
+  await assert.rejects(() => bind({ child_id: "agent-99" }), /graph_start_attempt/);
+  await assert.rejects(() => bind({ child_id: "d7390900-6059-45bb-9204-f55066929819" }), /graph_start_attempt/);
+  await assert.rejects(() => bind({ child_id: child1, parent_session_id: "session-other" }), /graph_start_attempt/);
+  children[1].session.header.parentSession = "session-other";
+  await assert.rejects(() => bind({ child_id: child2 }), /graph_start_attempt/);
+  children[0].session.header.cwd = dirname(root);
+  await assert.rejects(() => bind({ child_id: "agent-1" }), /graph_start_attempt/);
+  assert.deepEqual(cardMeta(root, goal, card), before);
+  assert.equal(readEvents(root).length, eventCount);
 });
 
 test("g-119 ⑥ core bindCardChild 幂等（直调核心层）", () => {
@@ -142,6 +147,72 @@ test("g-119 ⑥ core bindCardChild 幂等（直调核心层）", () => {
   bindCardChild(root, id, card, { childId: "child-a", parentSessionId: "session-other", actor: "test" }); // 换 parent → 正常写
   assert.equal(collectEvents(root, id).length, 2, "换 parent 应正常记事件");
   assert.equal(cardMeta(root, id, card).parent_session_id, "session-other");
+});
+
+test("g-641 历史短名双拒后只能显式修正；真实采集者随后回填", async () => {
+  const { root, byName, ex, children } = setup();
+  const goal = createGoal(root, { title: "t", actor: "test" });
+  const card = addCard(root, goal, { title: "c", actor: "test", scope: "shared" });
+  const binding = { goal, card, child_id: child1, replace_legacy_child: "agent-1" };
+  const fill = (caller: ReturnType<typeof exec>, recover = false) => byName.get("graph_fill_card").execute({ goal, card, text: "ok", recover }, caller);
+  const bind = () => byName.get("graph_bind_collect_card").execute(binding, ex);
+  bindCardChild(root, goal, card, { childId: "agent-1", actor: "test", parentSessionId: "session-gui" });
+  const old = loadCard(root, goal, card);
+  delete old.doc.meta.collection_goal;
+  saveGoal(old.file, old.doc);
+  await assert.rejects(async () => fill(exec(children[0])), /只有绑定的收集者/);
+  await assert.rejects(async () => fill(ex), /只有绑定的收集者/);
+  assert.equal(readEvents(root).filter((e) => e.event === "card.fill_mismatch").length, 2);
+  assert.equal(loadCard(root, goal, card).doc.meta.status, "collecting");
+  await assert.rejects(bind, /live 主管/);
+  writeSupervisorSession(root, "session-gui", "test");
+  await assert.rejects(async () => fill(ex, true), /历史短名/);
+  await bind();
+  assert.equal(collectEvents(root, goal).at(-1)?.details.replaced_legacy_child, "agent-1");
+  await fill(exec(children[0]));
+  assert.equal(loadCard(root, goal, card).doc.meta.filled_by, `agent:${child1}`);
+  await assert.rejects(async () => fill(ex), /只有绑定的收集者/);
+  assert.equal(readEvents(root).filter((e) => e.event === "card.filled").length, 1);
+});
+
+test("g-641 仅原工作区 live 主管可恢复其空闲采集者；不会冒充 human", async () => {
+  const { root, byName, ex, children } = setup();
+  const goal = createGoal(root, { title: "t", actor: "test" });
+  const other = createGoal(root, { title: "other", actor: "test" });
+  const card = addCard(root, goal, { title: "c", actor: "test", scope: "shared" });
+  addSharedCardRef(root, other, card, "test");
+  writeSupervisorSession(root, "session-gui", "test");
+  bindCardChild(root, goal, card, { childId: child1, actor: "test", parentSessionId: "session-gui" });
+  const fill = (caller: ReturnType<typeof exec>, goalId = goal) => byName.get("graph_fill_card").execute({ goal: goalId, card, text: "recovered", recover: true }, caller);
+  const before = readEvents(root).length;
+  assert.throws(() => fill(exec(children[1])), /live 主管/);
+  assert.throws(() => fill(ex, other), /其他目标/);
+  children[0].status = "running";
+  assert.throws(() => fill(ex), /未确认空闲/);
+  assert.equal(readEvents(root).length, before);
+  children[0].status = "idle";
+  fill(ex);
+  const event = readEvents(root).at(-1)!;
+  assert.equal(event.event, "card.filled");
+  assert.equal(event.actor, "agent:session-gui");
+  assert.equal(event.details.recovered_child, child1);
+});
+
+test("g-641 卡片锁跨目标共享；先回填后绑定不降级", async () => {
+  const { root, byName, ex, children } = setup();
+  const goal = createGoal(root, { title: "t", actor: "test" });
+  const other = createGoal(root, { title: "other", actor: "test" });
+  const card = addCard(root, goal, { title: "c", actor: "test", scope: "shared" });
+  addSharedCardRef(root, other, card, "test");
+  const opts = { childId: child1, actor: "test", parentSessionId: "session-gui" };
+  withLocalLock(root, `collection-${card}`, () => {
+    assert.throws(() => bindCardChild(root, other, card, opts), /lock|锁/i);
+  });
+  const lateBind = byName.get("graph_bind_collect_card").execute({ goal, card, child_id: "agent-1" }, ex);
+  byName.get("graph_fill_card").execute({ goal, card, text: "early" }, exec(children[0]));
+  await lateBind;
+  assert.equal(loadCard(root, goal, card).doc.meta.status, "filled");
+  assert.equal(collectEvents(root, goal).length, 0);
 });
 
 test("g-119 ⑦ supervisor-guide.md 信息收集规范含绑定硬约束文本", () => {
