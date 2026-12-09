@@ -9622,8 +9622,119 @@ export function apply(ctx, config) {
     }
   };
 
+  // Catalog proves direct parentage; board metadata only describes the assignment.
+  // Never resolve a model-supplied name via the host's tree-wide lookup.
+  const subagentControl = async (operation, args, ex) => {
+    const root = rootFor(ex);
+    const parent = ex?.agent?.session?.id;
+    const actor = parent ? `agent:${parent}` : actorOf(ex);
+    const target = operation === "message" ? args.child_id : null;
+    const audit = (outcome, row = null, extra = {}) => appendEvent(root, {
+      actor, event: `subagent.control.${operation}`, goal: row?.goal ?? null,
+      details: { outcome, parent_session_id: parent ?? null, child_id: row?.child_id ?? target,
+        attempt: row?.attempt ?? null, card: row?.card ?? null, ...extra },
+    });
+    const reject = (reason, row) => {
+      audit("rejected", row, { reason });
+      throw new GraphError(reason);
+    };
+    const subagents = ctx.get?.("subagents");
+    if (!parent) reject("需要可信调用会话 ex.agent.session");
+    const catalog = await readChildCatalogCompat({ sessionQuery: ctx.get?.("sessionQuery") }, parent, { signal: ex.signal });
+    if (!catalog.ok) reject(`无法读取宿主直接子级目录：${catalog.reason}`);
+    const catalogRows = catalog.rows.filter(row => typeof row?.id === "string" && row.id.length > 0);
+    const selected = target ? catalogRows.filter(row => row.id === target) : [];
+    if (operation === "message" && selected.length !== 1) reject("child_id 必须是本会话直接子代理的完整 ID");
+
+    // Events retain ownership after detach clears the persisted child_id. Validate
+    // the current execution record below before permitting any message.
+    const bindings = new Map();
+    for (const event of readEvents(root)) {
+      const d = event.details ?? {};
+      const kind = event.event;
+      const detached = ["attempt.detached", "attempt.unbound", "attempt.abandoned", "attempt.superseded"].includes(kind);
+      if (!event.goal) continue;
+      if ((kind === "attempt.bound" || detached) && d.child_id && d.attempt) {
+        bindings.set(d.child_id, { goal: event.goal, attempt: d.attempt, role: "attempt", detached });
+      } else if (kind === "card.collecting" && d.child_id && d.card && bindings.get(d.child_id)?.role !== "attempt") {
+        bindings.set(d.child_id, { goal: event.goal, card: d.card, role: "collector" });
+      } else if (kind === "review.bound" && d.reviewer_child_id) {
+        bindings.set(d.reviewer_child_id, { goal: event.goal, attempt: d.source_attempt, role: "reviewer" });
+      }
+    }
+    const describe = (row) => {
+      const label = typeof row.label === "string" ? row.label : null;
+      const binding = bindings.get(row.id);
+      const live = childLiveState(row.id);
+      let blocked = null;
+      if (binding?.detached) {
+        blocked = "attempt 已解绑、放弃或被替代";
+      } else if (binding) {
+        try {
+          const file = findGoalFile(root, binding.goal);
+          const { meta } = loadGoal(file);
+          if (meta.status === "delivered") blocked = "目标已 delivered";
+          if (binding.role === "attempt") {
+            if (!/^att-\d+$/.test(binding.attempt)) throw new GraphError("无效 attempt ID");
+            const att = loadGoal(join(dirname(file), "attempts", binding.attempt, "attempt.md")).meta;
+            if (att.detached || att.child_id !== row.id) blocked = "attempt 已解绑、放弃或被替代";
+          }
+        } catch { blocked = "无法确认看板绑定"; }
+      } else if (label?.startsWith("graph:")) {
+        blocked = "无法确认看板绑定";
+      }
+      return { child_id: row.id, name: row.name ?? null, label, parent_session_id: parent,
+        mode: row.mode ?? "unknown", state: live === "gone" ? "inactive" : live,
+        created_at: row.createdAt ?? null, goal: binding?.goal ?? null,
+        attempt: binding?.attempt ?? null, card: binding?.card ?? null, role: binding?.role ?? null,
+        message_blocked: row.mode !== "continuable" ? "子代理不可继续" : blocked };
+    };
+    if (operation === "list") {
+      const limit = args.limit ?? 20;
+      const offset = args.offset ?? 0;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) {
+        reject("limit 必须为 1–100，offset 必须为非负整数");
+      }
+      const children = catalogRows.slice().reverse().slice(offset, offset + limit).map(describe);
+      audit("listed", null, { offset, limit, children: children.map(({ child_id, goal, attempt, card }) => ({ child_id, goal, attempt, card })) });
+      return { children, total: catalogRows.length, next_offset: offset + children.length < catalogRows.length ? offset + children.length : null };
+    }
+    const row = describe(selected[0]);
+    if (row.message_blocked) reject(row.message_blocked, row);
+    if (typeof args.message !== "string" || !args.message.trim()) reject("message 不可为空", row);
+    if (typeof subagents?.sendMessage !== "function") reject("宿主 subagents.sendMessage 不可用", row);
+    const request_id = randomUUID();
+    audit("requested", row, { request_id, observed_state: row.state });
+    let messageId;
+    try {
+      messageId = await subagents.sendMessage(ex.agent, row.child_id, [{ type: "text", text: args.message }], { signal: ex.signal });
+      if (typeof messageId !== "string" || !messageId) throw new Error("宿主未返回 messageId");
+    } catch (error) {
+      audit("unconfirmed", row, { request_id, code: error?.code ?? null });
+      throw new GraphError(`子代理投递未确认：${error?.message ?? error}`);
+    }
+    audit("accepted", row, { request_id, message_id: messageId });
+    return { messageId };
+  };
+
   /** @type {Array<{def: object, run: (args: any, exec: any) => any}>} */
   const tools = [
+    {
+      def: {
+        name: "graph_list_subagents",
+        description: sT("tool.graph_list_subagents"),
+        parameters: params({ limit: { type: "integer", minimum: 1, maximum: 100 }, offset: { type: "integer", minimum: 0 } }, []),
+      },
+      run: (a, ex) => subagentControl("list", a, ex),
+    },
+    {
+      def: {
+        name: "graph_message_subagent",
+        description: sT("tool.graph_message_subagent"),
+        parameters: params({ child_id: str, message: str }, ["child_id", "message"]),
+      },
+      run: (a, ex) => subagentControl("message", a, ex),
+    },
     {
       def: {
         name: "graph_create_goal",

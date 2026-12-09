@@ -13,6 +13,10 @@ dsh-graph 是把工作组织成「目标看板」的插件。你有 graph_* 工�
 - graph_write_results(goal, attempt, text) 写某次 attempt 的完成摘要（默认 source=manual + 写入者标注）；graph_refresh_results(goal | goals[]) 从目标历史零 LLM 重写 results.md（旧版自动归档，可批量）——主管自做无子代理的轻量改动后必须自己补写结果，不留结果真空；需要 LLM 质量（结合目标详情写改动/影响/注意）时派专用摘要子代理并以 `graph_refresh_results(content=…)` 落盘（source=llm）。
 ## 工具细则（描述里已裁剪，按需查这里）
 
+**graph_list_subagents** —— 当前会话直接子级，含普通子代理、执行者、采集者及评审者。默认 20 条，可按 limit / offset 分页；旧记录没有短名时返回 null，不把创建时间当作最后活动时间。
+
+**graph_message_subagent** —— 使用列表返回的完整 child_id，仅向可继续的直接子级投递；不能唤醒已交付目标或已经解绑的执行者。messageId 代表宿主接受消息，不代表回合已完成；审计只存身份和投递结果，不存正文。
+
 **graph_start_attempt** —— 字段口径：`attempt_brief` 是当前 action 原文；`task_type` 取 merge/rewrite/fix；`baseline_commit`/`source_attempt` 由 supervisor 直接提供、不从 brief/handoff 推断；`acceptance_items` 为验收项 string[]（`[]`=明确无单独验收项，null/省略=未提供），空字符串非法。`baseline_commit` 省略时引擎按自身已知事实落盘区间锚点（隔离 attempt 取工作树起点，非隔离取派发那刻 HEAD）并回传，`fast_track` 的 `machine_report.baseline_commit` 必须与之相等。isolated=false 不必然是隔离失败：按类型默认在工作区根运行（patch/chore/task 干净工作区不建树），确需隔离应显式传 `worktree:true`。
 
 **graph_resolve_accept** —— `fast_track` 的**证据分层**：① tests（`exit_code=0` 且 `fail=0`）与 ② typecheck（`exit_code=0`）是**调用方证据**（引擎不复跑，须留痕 `command` / `collected_at` / `source`）；③ 变更规模由**引擎 Git 自算**。`machine_report.attempt` 必填（显式绑定执行树）。`fast_track` 的不变式：`machine_report.baseline_commit` 必填且必须等于该 attempt 的引擎锚点（锚点只取自 attempt 记录，**绝不取自报告**；隔离 attempt 亦可与 `worktree.head` 对照，短 SHA 亦可），缺失或不等即拒绝。引擎在 attempt 的实际工作树采集 Git 真源并与报告逐项对账：不一致、未提交 tracked 改动、工作树缺失/已删、git 或基线不可解析一律拒绝；rename 展开两条路径。策略层 M2 与快速放行共用同一条 150 行阈值（≥150 行先升级 strict）。

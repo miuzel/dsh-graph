@@ -515,8 +515,8 @@ function chokepointProblems(file: string): string[] {
     problems.push(`${label}：interruptChildCompat 提及应恰为 5（1 声明 + 3 收敛点 + 实测辅助 1，仅由显式自检调用），实得 ${interruptMentions}`);
   }
   const catalogMentions = [...code.matchAll(/\breadChildCatalogCompat\s*\(/g)].length;
-  if (catalogMentions !== 2) {
-    problems.push(`${label}：readChildCatalogCompat 提及应恰为 2（1 声明 + 1 孤儿判定点），实得 ${catalogMentions}`);
+  if (catalogMentions !== 3) {
+    problems.push(`${label}：readChildCatalogCompat 提及应恰为 3（声明 + 孤儿判定 + g-486 直系目录），实得 ${catalogMentions}`);
   }
   return problems;
 }
