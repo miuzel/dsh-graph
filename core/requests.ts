@@ -483,20 +483,22 @@ export class RequestAuthority {
             }
             const p = this.#fromCreated(h.created);
             if (!p || canonicalizeRequestPayload(p) !== canonicalizeRequestPayload(surviving.note)) continue;
-            const original = render({ ...p, token: surviving.note.token }, h.acked);
-            if (current === original) continue; // intact original receipt: never rewrite it
-            const rebuilt = render({ ...p, token: surviving.note.token }, h.acked, true);
-            if (current !== rebuilt) { atomicWrite(done, rebuilt); diagnostics.rebuilt++; }
+            const token = surviving.note.token;
+            // "Whether done/ must be rewritten" and "whether todo/doing residue must be cleared" are
+            // separate concerns: never let the rewrite decision skip the cleanup below (§10.2 ⑤).
+            const original = render({ ...p, token }, h.acked);
+            const rebuilt = render({ ...p, token }, h.acked, true);
+            if (current !== original && current !== rebuilt) { atomicWrite(done, rebuilt); diagnostics.rebuilt++; }
           } else {
             const p = this.#fromCreated(h.created);
             if (!p) continue;
             const token = this.#token(canonicalizeRequestPayload(p));
-            if (current === render({ ...p, token }, h.acked)) continue; // intact original receipt: never rewrite it
-            // Re-derived receipt is explicitly marked (owner ruling #3); the byte-identical
-            // original is never produced here, so a reader can always tell them apart.
+            // A re-derived receipt is explicitly marked (owner ruling #3) and is never the
+            // byte-identical original, so a reader can always tell the two apart. Existing content
+            // that already matches the original (intact) or the rebuilt form is left untouched.
+            const original = render({ ...p, token }, h.acked);
             const rebuilt = render({ ...p, token }, h.acked, true);
-            if (current === rebuilt) continue;
-            atomicWrite(done, rebuilt); diagnostics.rebuilt++;
+            if (current !== original && current !== rebuilt) { atomicWrite(done, rebuilt); diagnostics.rebuilt++; }
           }
           unlink(this.#path("todo", id)); unlink(this.#path("doing", id));
         }

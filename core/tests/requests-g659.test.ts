@@ -159,6 +159,18 @@ test("recovery moves only claimed todo, rebuilds exact ack receipt, never resurr
   // The original signed receipt carries no recovery marker.
   assert.match(original, /主管回执[\s\S]*reviewed in full/);
   assert.doesNotMatch(original, /崩溃恢复重建/);
+  // Intact original still present: recovery must not rewrite it (owner ruling #3 only governs the
+  // rebuild path, not an already-signed credential).
+  assert.equal(f.a.recoverRequests().rebuilt, 0);
+  assert.equal(f.get("done", id), original, "an intact original receipt must never be overwritten");
+  assert.doesNotMatch(f.get("done", id), /崩溃恢复重建/);
+  // ⑤ double state: ack wrote done/ then died before unlink(doing). Residue must still be cleared
+  // even though done/ is left untouched -- rewriting and cleanup are independent concerns.
+  fs.copyFileSync(f.path("done", id), f.path("doing", id));
+  assert.equal(f.a.recoverRequests().rebuilt, 0);
+  assert.equal(f.get("done", id), original, "done/ untouched while clearing residue");
+  assert.ok(!fs.existsSync(f.path("doing", id)), "residual doing/<id>.md must be removed");
+  assert.ok(!fs.existsSync(f.path("todo", id)));
   fs.unlinkSync(f.path("done", id));
   assert.equal(f.a.recoverRequests().rebuilt, 1);
   const rebuilt = f.get("done", id);
@@ -314,9 +326,15 @@ test("lost old signing key never re-signs a receipt after all files disappear", 
   const f = fixture(t), id = f.create();
   f.claim(id); f.ack(id);
   const original = f.get("done", id);
-  fs.renameSync(f.path("done", id), f.path("doing", id));
   f.a.close();
   const current = f.spawn();
+  // Old authority is gone but its intact original receipt is still in done/: a new authority must
+  // leave it exactly as signed even though it can no longer re-derive that token itself.
+  assert.equal(current.recoverRequests().rebuilt, 0);
+  assert.equal(f.get("done", id), original, "foreign intact original must never be overwritten");
+  assert.doesNotMatch(f.get("done", id), /崩溃恢复重建/);
+  assert.ok(!fs.existsSync(f.path("doing", id)) && !fs.existsSync(f.path("todo", id)));
+  fs.renameSync(f.path("done", id), f.path("doing", id));
   // The surviving file still carries the OLD authority's opaque token; the new authority may show it
   // but must never mint a receipt of its own. Rebuilt output is marked and differs from the original.
   assert.equal(current.recoverRequests().rebuilt, 1);
