@@ -23,6 +23,7 @@
         "dispatch-execution-service.test.ts",
         "evidence-summary-g312.test.ts",
         "execution-admission-g237.test.ts",
+        "g486-subagent-control.test.ts",
         "g207-integration.test.ts",
         "g212-adversarial.test.ts",
         "g215-model-catalog-compat.test.ts",
