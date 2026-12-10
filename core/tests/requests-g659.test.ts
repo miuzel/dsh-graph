@@ -155,16 +155,29 @@ test("recovery moves only claimed todo, rebuilds exact ack receipt, never resurr
   assert.equal(f.a.recoverRequests().moved, 0);
   assert.deepEqual(f.claim(id), { claimed: false, reason: "already_claimed" });
   assert.equal(f.ack(id).acked, true);
-  const expected = f.get("done", id);
+  const original = f.get("done", id);
+  // The original signed receipt carries no recovery marker.
+  assert.match(original, /主管回执[\s\S]*reviewed in full/);
+  assert.doesNotMatch(original, /崩溃恢复重建/);
   fs.unlinkSync(f.path("done", id));
   assert.equal(f.a.recoverRequests().rebuilt, 1);
-  assert.equal(f.get("done", id), expected);
-  assert.match(expected, /主管回执[\s\S]*reviewed in full/);
+  const rebuilt = f.get("done", id);
+  // Owner ruling #3: a rebuilt receipt must be visibly NOT the originally signed credential.
+  assert.notEqual(rebuilt, original, "rebuilt receipt must not be byte-identical to the original");
+  assert.match(rebuilt, /主管回执（崩溃恢复重建，非原签署凭证）/);
+  assert.match(rebuilt, /由事件流崩溃恢复重建，不是原签署凭证/);
+  // ...while still carrying the complete receipt content.
+  assert.match(rebuilt, /reviewed in full/);
+  assert.match(rebuilt, /主管回执[\s\S]*- 裁决结论：accepted/);
+  // Idempotent: a second pass must not rewrite the surviving credential.
+  const stable = f.get("done", id);
+  assert.equal(f.a.recoverRequests().rebuilt, 0);
+  assert.equal(f.get("done", id), stable);
   const done = f.decode("done", id);
   assert.equal(done.token, token);
   assert.equal(done.content_hash, createHash("sha1").update(canonicalizeRequestPayload(done)).digest("hex").slice(0, 16));
   assert.equal(f.a.cleanDoneRequest(id, bearer, f.fp).cleaned, true);
-  fs.writeFileSync(f.path("todo", id), expected);
+  fs.writeFileSync(f.path("todo", id), original);
   assert.equal(f.a.recoverRequests().rebuilt, 0);
   assert.ok(!fs.existsSync(f.path("todo", id)) && !fs.existsSync(f.path("done", id)));
   const g = f.create();
@@ -275,6 +288,28 @@ test("heartbeat renews at one minute; an unconfirmable PID stays protected until
   assert.ok(fs.existsSync(f.path("todo", id)));
 });
 
+test("double fault: old authority committed claimed then died before rename leaves a traced, never-consumed todo file", t => {
+  const f = fixture(t);
+  const id = f.create();
+  // The old authority wrote request.claimed, then crashed before renameSync(todo -> doing).
+  f.event("claimed", id, { claim_tx_id: "dead", claimed_by_session: "unknown" });
+  assert.ok(fs.existsSync(f.path("todo", id)));
+  f.a.close();
+  const current = f.spawn(); // new authority: new key, old note unverifiable
+  const first = current.recoverRequests();
+  assert.equal(first.moved, 0, "must not move a note it cannot verify as its own");
+  assert.equal(first.orphaned_claimed, 1);
+  const rejected = f.events("rejected", id);
+  assert.equal(rejected.length, 1, "the residue must be traced, not silently left");
+  assert.equal(rejected[0].details.reason, "claimed_todo_orphaned_foreign_authority");
+  assert.ok(fs.existsSync(f.path("todo", id)), "file is not deleted: it is not ours to consume");
+  // Idempotent: a second pass neither re-rejects nor duplicates the trace.
+  assert.equal(current.recoverRequests().orphaned_claimed, 0);
+  assert.equal(f.events("rejected", id).length, 1);
+  // It stays out of every machine listing and is never resurrected as pending work.
+  assert.deepEqual(current.listVerifiedRequests(f.fp).pending, []);
+});
+
 test("lost old signing key never re-signs a receipt after all files disappear", t => {
   const f = fixture(t), id = f.create();
   f.claim(id); f.ack(id);
@@ -282,9 +317,18 @@ test("lost old signing key never re-signs a receipt after all files disappear", 
   fs.renameSync(f.path("done", id), f.path("doing", id));
   f.a.close();
   const current = f.spawn();
+  // The surviving file still carries the OLD authority's opaque token; the new authority may show it
+  // but must never mint a receipt of its own. Rebuilt output is marked and differs from the original.
   assert.equal(current.recoverRequests().rebuilt, 1);
-  assert.equal(f.get("done", id), original);
-  fs.unlinkSync(f.path("done", id));
+  const recovered = f.get("done", id);
+  assert.notEqual(recovered, original);
+  assert.match(recovered, /崩溃恢复重建，非原签署凭证/);
+  assert.match(recovered, /reviewed in full/);
+  const settle = f.get("done", id);
+  assert.equal(current.recoverRequests().rebuilt, 0);
+  assert.equal(f.get("done", id), settle, "surviving recovered receipt must not be rewritten");
+  // All three copies gone: the old key is unrecoverable, so no receipt is fabricated at all.
+  for (const dir of ["done", "doing", "todo"]) if (fs.existsSync(f.path(dir, id))) fs.unlinkSync(f.path(dir, id));
   assert.equal(current.recoverRequests().unavailable_signing_authority, 1);
   assert.ok(!fs.existsSync(f.path("done", id)));
   assert.equal(f.events("acked", id)[0].details.note, receipt.note);
@@ -332,6 +376,35 @@ function spyFs(name: "writeFileSync" | "unlinkSync", hook: (file: string) => voi
   syncBuiltinESMExports();
   return () => { (fs as unknown as Record<string, unknown>)[name] = original; syncBuiltinESMExports(); };
 }
+
+// The `dsh-plugin` + harness:"dsh" path is the ONLY shape that can ever be verified:true, so the
+// unknown=>verified:false invariant must be locked there specifically. With a `serve` authority the
+// `harness:"dsh"` rule (line ~110) already refuses the forgery, which is why `serve`-only cases leave
+// the identity check on line ~81 unguarded. Removing just `x.session_id !== "unknown" &&` from that
+// line must turn this test red.
+test("hard invariant on the dsh-plugin path: harness dsh + session_id 'unknown' + verified:true is refused", t => {
+  const f = fixture(t, "dsh-plugin");
+  fs.writeFileSync(join(f.root, "project.yaml"), "supervisor:\n  session: sup-1\n");
+  const forged = {
+    source: { harness: "dsh", session_id: "unknown", actor: "agent:unknown", verified: true, auth_basis: "dsh-session-bound" as const },
+    target: input.target, reason: "forged verified dsh",
+  };
+  // create: rejected, and zero events written (no ghost request.created).
+  assert.throws(() => f.a.createRequest(forged, f.fp), { code: "E_INPUT", reason: "invalid_format" });
+  assert.equal(readEvents(f.root).length, 0);
+  // Forge onto disk: mint a valid note via a legitimate identity, then tamper session_id only.
+  const id = f.create();
+  f.replace("todo", id, { source: forged.source });
+  const listed = f.a.listVerifiedRequests(f.fp);
+  assert.deepEqual(listed.pending, [], "unknown+verified:true must never be listed on the dsh-plugin path");
+  assert.equal(listed.diagnostics.invalid_format, 1);
+  const rejected = f.events("rejected", id);
+  assert.equal(rejected.length, 1);
+  assert.equal(rejected[0].details.reason, "invalid_format");
+  // claim by the legitimate supervisor identity must still refuse it, without a ghost request.claimed.
+  assert.deepEqual(f.a.claimRequest(id, dsh("sup-1"), f.fp), { claimed: false, reason: "already_reclaimed_or_cleaned" });
+  assert.equal(f.events("claimed", id).length, 0);
+});
 
 test("event-before-disk ordering: request.created is appended before the note lands in todo/", t => {
   const f = fixture(t);
@@ -387,6 +460,10 @@ test("token field format is enforced: malformed token is rejected as token_misma
 
 test("done/ TTL honours the 72h default and the configurable floor", t => {
   const f = fixture(t);
+  // Floor guard: a TTL below 1h is refused outright (otherwise done/ could be reclaimed mid-read).
+  for (const bad of [hour - 1, 0, -1, Number.NaN]) {
+    assert.throws(() => new RequestAuthority(f.root, "serve", { doneTtlMs: bad }), { code: "E_INPUT", reason: "invalid_done_ttl" });
+  }
   const id = f.create();
   f.claim(id); f.ack(id);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 71 * hour });

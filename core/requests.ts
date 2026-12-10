@@ -121,9 +121,14 @@ function integrity(p: Omit<Note, "token">, id: string, rootFp: string): string |
   if (p.id !== id || p.content_hash !== id.slice(13) || sha("sha1", canonicalizeRequestPayload(p), 16) !== p.content_hash) return "hash_mismatch";
   if (p.root_fingerprint !== rootFp) return "root_fingerprint_mismatch";
 }
-function render(p: Note, ack?: GraphEvent) {
+/** `recovered` marks a receipt re-derived from the event log after a crash: it is NOT the
+ *  originally signed credential, and readers must be able to tell the two apart (owner ruling #3). */
+function render(p: Note, ack?: GraphEvent, recovered = false) {
   const d = ack?.details;
-  const receipt = ack && d ? `\n## 主管回执\n\n- 结单时间：${ack.ts}\n- 处理者：${d.acked_by_actor} (session_id=${d.acked_by_session}, verified=${d.verified}, auth_basis=${d.auth_basis})\n- 裁决结论：${d.verdict}\n- 说明：${d.note}\n` : "";
+  const marker = recovered
+    ? "\n> **注意：本回执由事件流崩溃恢复重建，不是原签署凭证。**\n> 原 `done/` 凭证未落盘或已丢失；以下回执内容从 `events.jsonl` 的 `request.created` + `request.acked` 重新派生，\n> 重建标记同样出现在回执段标题中，请勿将其当作原签署原件引用。\n"
+    : "";
+  const receipt = ack && d ? `\n## ${recovered ? "主管回执（崩溃恢复重建，非原签署凭证）" : "主管回执"}\n${marker}\n- 结单时间：${ack.ts}\n- 处理者：${d.acked_by_actor} (session_id=${d.acked_by_session}, verified=${d.verified}, auth_basis=${d.auth_basis})\n- 裁决结论：${d.verdict}\n- 说明：${d.note}\n` : "";
   // Escape literal CR in display as well as JSON frontmatter; file framing is LF-only.
   return `---\n${JSON.stringify(p, null, 2)}\n---\n\n## 请求说明\n\n${p.reason}\n${receipt}`.replace(/\r\n?/g, "\n");
 }
@@ -438,7 +443,7 @@ export class RequestAuthority {
     return this.#locked(() => {
       this.#requireDirs(...DIRS);
       const byId = this.#history();
-      const diagnostics = { moved: 0, rebuilt: 0, removed: 0, missing: 0, skipped_live_foreign_authority: 0, unavailable_signing_authority: 0 };
+      const diagnostics = { moved: 0, rebuilt: 0, removed: 0, missing: 0, skipped_live_foreign_authority: 0, unavailable_signing_authority: 0, orphaned_claimed: 0 };
       for (const [id, h] of byId) {
         const owner = this.#owner(h);
         if (owner && owner !== this.id && this.#stopped(owner) === undefined) { diagnostics.skipped_live_foreign_authority++; continue; }
@@ -446,8 +451,18 @@ export class RequestAuthority {
           if (DIRS.some(dir => stat(this.#path(dir, id)))) { this.#removeAll(id); diagnostics.removed++; }
         } else if (h.last.event === "request.created") {
           if (!DIRS.some(dir => stat(this.#path(dir, id)))) diagnostics.missing++;
-        } else if (h.last.event === "request.claimed" && owner === this.id && stat(this.#path("todo", id))) {
+        } else if (h.last.event === "request.claimed" && stat(this.#path("todo", id))) {
           if (stat(this.#path("doing", id))) continue;
+          if (owner !== this.id) {
+            // Double fault: the old authority committed request.claimed but died before renameSync, and
+            // its signing key is gone. We cannot re-verify, cannot claim it ourselves and GC skips it
+            // (liveness/`!h.claimed` guards). Record an explicit diagnostic once instead of leaving the
+            // file to linger in todo/ with no trace. No move, no delete: the note is not ours to consume.
+            if (terminal(h) || h.acked || h.rejected) continue;
+            this.#reject(id, "claimed_todo_orphaned_foreign_authority", h);
+            diagnostics.orphaned_claimed++;
+            continue;
+          }
           const verified = this.#verify("todo", id, h);
           if ("note" in verified) { fs.renameSync(this.#path("todo", id), this.#path("doing", id)); diagnostics.moved++; }
           else this.#reject(id, verified.reason, h);
@@ -468,13 +483,20 @@ export class RequestAuthority {
             }
             const p = this.#fromCreated(h.created);
             if (!p || canonicalizeRequestPayload(p) !== canonicalizeRequestPayload(surviving.note)) continue;
-            const display = render({ ...p, token: surviving.note.token }, h.acked);
-            if (current !== display) { atomicWrite(done, display); diagnostics.rebuilt++; }
+            const original = render({ ...p, token: surviving.note.token }, h.acked);
+            if (current === original) continue; // intact original receipt: never rewrite it
+            const rebuilt = render({ ...p, token: surviving.note.token }, h.acked, true);
+            if (current !== rebuilt) { atomicWrite(done, rebuilt); diagnostics.rebuilt++; }
           } else {
             const p = this.#fromCreated(h.created);
             if (!p) continue;
-            const display = render({ ...p, token: this.#token(canonicalizeRequestPayload(p)) }, h.acked);
-            if (current !== display) { atomicWrite(done, display); diagnostics.rebuilt++; }
+            const token = this.#token(canonicalizeRequestPayload(p));
+            if (current === render({ ...p, token }, h.acked)) continue; // intact original receipt: never rewrite it
+            // Re-derived receipt is explicitly marked (owner ruling #3); the byte-identical
+            // original is never produced here, so a reader can always tell them apart.
+            const rebuilt = render({ ...p, token }, h.acked, true);
+            if (current === rebuilt) continue;
+            atomicWrite(done, rebuilt); diagnostics.rebuilt++;
           }
           unlink(this.#path("todo", id)); unlink(this.#path("doing", id));
         }
