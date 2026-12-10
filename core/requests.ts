@@ -1,0 +1,539 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import * as fs from "node:fs";
+import { join, resolve } from "node:path";
+import { appendEvent, nowIsoMs, readEvents, type GraphEvent } from "./events.ts";
+import { readSupervisorSession } from "./ops.ts";
+import { generateSecret } from "./service/credentials.ts";
+import { atomicWrite, withLocalLock } from "./transaction.ts";
+
+const ID = /^\d{12}\.[a-f0-9]{16}$/;
+const HEX = /^[a-f0-9]{16}$/;
+const AUTH_ID = /^auth-[a-f0-9]{12}$/;
+const TOKEN = /^hmac-sha256:[a-f0-9]{32}$/;
+const MAX_BYTES = 32768;
+const HOUR = 3_600_000;
+const LEASE = 300_000;
+const DIRS = ["todo", "doing", "done"] as const;
+type Dir = typeof DIRS[number];
+type Kind = "serve" | "dsh-plugin";
+type Basis = "dsh-session-bound" | "web-session-cookie" | "trusted-local-bearer";
+export type RequestIdentity = { session_id: string; actor: string; verified: boolean; auth_basis: Basis };
+export type RequestInput = {
+  source: RequestIdentity & { harness: string };
+  target: { goal: string | null; action: "dispatch" | "review" | "nudge" | "note"; payload: Record<string, unknown> };
+  reason: string;
+};
+type Authority = { kind: Kind; id: string };
+type Unsigned = RequestInput & { schema_version: 1; created_at: string; nonce: string; root_fingerprint: string; authority: Authority };
+type Note = Unsigned & { id: string; content_hash: string; token: string };
+type Lease = {
+  authority_id: string; kind: Kind; pid: number; root_fingerprint: string;
+  started_at: string; heartbeat_at: string; lease_ttl_ms: number; stopped_at: string | null;
+};
+type History = { created?: GraphEvent; claimed?: GraphEvent; acked?: GraphEvent; rejected?: GraphEvent; last: GraphEvent };
+type Receipt = { verdict: "accepted" | "deferred" | "rejected"; note: string; takeover_from?: string };
+export type RequestSummary = Pick<Note, "id" | "created_at" | "source" | "target" | "reason">;
+
+export class RequestError extends Error {
+  readonly code: "E_INPUT" | "E_STORAGE" | "E_FORBIDDEN" | "E_NOT_INITIALIZED";
+  readonly reason: string;
+  constructor(code: RequestError["code"], reason: string) {
+    super(reason);
+    this.code = code;
+    this.reason = reason;
+  }
+}
+const input = (reason: string): never => { throw new RequestError("E_INPUT", reason); };
+const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
+const absent = (error: unknown) => errno(error) === "ENOENT";
+function stat(path: string) {
+  try { return fs.lstatSync(path); } catch (error) { if (!absent(error)) throw error; }
+}
+function unlink(path: string) {
+  try { fs.unlinkSync(path); } catch (error) { if (!absent(error)) throw error; }
+}
+function boundedText(path: string) {
+  const info = stat(path);
+  if (!info) return undefined;
+  if (!info.isFile() || info.size > MAX_BYTES) return "";
+  const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    if (!fs.fstatSync(fd).isFile()) return "";
+    const buffer = Buffer.alloc(MAX_BYTES + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const count = fs.readSync(fd, buffer, offset, buffer.length - offset, null);
+      if (!count) break;
+      offset += count;
+    }
+    if (offset > MAX_BYTES) return "";
+    try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, offset)); }
+    catch { return ""; }
+  } finally { fs.closeSync(fd); }
+}
+const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && [Object.prototype, null].includes(Object.getPrototypeOf(x));
+const shape = (x: unknown, keys: string[]): x is Record<string, unknown> => object(x) && Object.keys(x).length === keys.length && keys.every(k => Object.hasOwn(x, k));
+const matches = (x: unknown, re: RegExp): x is string => typeof x === "string" && re.test(x);
+const timestamp = (x: unknown): x is string => matches(x, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}(?:Z|[+-]\d\d:\d\d)$/) && Number.isFinite(Date.parse(x));
+const kind = (x: unknown): x is Kind => x === "serve" || x === "dsh-plugin";
+const text = (x: unknown): x is string => typeof x === "string" && !!x.trim();
+const verified = (x: Record<string, unknown>) => text(x.session_id) && text(x.actor) && typeof x.verified === "boolean"
+  && (x.verified ? x.session_id !== "unknown" && x.auth_basis === "dsh-session-bound" : x.session_id === "unknown" && (x.auth_basis === "web-session-cookie" || x.auth_basis === "trusted-local-bearer"));
+const reserved = new Set(["actor", "approval", "human", "token", "secret", "root", "__proto__", "constructor", "prototype"]);
+function sortKeysDeep(x: unknown, depth = 0): unknown {
+  if (depth > 64) return input("invalid_payload");
+  if (x === null || typeof x === "boolean" || typeof x === "string" || (typeof x === "number" && Number.isFinite(x))) return x;
+  if (Array.isArray(x)) return Array.from(x, item => sortKeysDeep(item, depth + 1));
+  if (!object(x) || Object.getOwnPropertySymbols(x).length) return input("invalid_payload");
+  return Object.fromEntries(Object.keys(x).sort().map(key => {
+    if (reserved.has(key.toLowerCase())) return input("reserved_payload_key");
+    return [key, sortKeysDeep(x[key], depth + 1)];
+  }));
+}
+export function canonicalizeRequestPayload(p: Unsigned): string {
+  return JSON.stringify([1, p.created_at, p.nonce, p.root_fingerprint, p.authority.kind, p.authority.id,
+    p.source.harness, p.source.session_id, p.source.actor, p.source.verified, p.source.auth_basis,
+    p.target.goal, p.target.action, sortKeysDeep(p.target.payload), p.reason]);
+}
+const sha = (algorithm: string, data: string, length: number) => createHash(algorithm).update(data, "utf8").digest("hex").slice(0, length);
+export function requestRootFingerprint(root: string): string {
+  const absolute = resolve(root);
+  try { return sha("sha256", fs.realpathSync(absolute), 16); }
+  catch (error) { if (!absent(error)) throw error; return sha("sha256", absolute, 16); }
+}
+const prefix = (date: string) => new Date(date).toISOString().slice(0, 16).replace(/[-T:]/g, "");
+const unsignedKeys = ["schema_version", "created_at", "nonce", "root_fingerprint", "authority", "source", "target", "reason"];
+function validUnsigned(x: Record<string, unknown>) {
+  return x.schema_version === 1 && timestamp(x.created_at) && matches(x.nonce, HEX) && matches(x.root_fingerprint, HEX)
+    && shape(x.authority, ["kind", "id"]) && kind(x.authority.kind) && matches(x.authority.id, AUTH_ID)
+    && shape(x.source, ["harness", "session_id", "actor", "verified", "auth_basis"]) && text(x.source.harness) && verified(x.source)
+    && (!x.source.verified || (x.authority.kind === "dsh-plugin" && x.source.harness === "dsh"))
+    && shape(x.target, ["goal", "action", "payload"]) && (x.target.goal === null || text(x.target.goal))
+    && ["dispatch", "review", "nudge", "note"].includes(x.target.action as string)
+    && object(x.target.payload) && text(x.reason) && x.reason.length <= 2000;
+}
+function unsigned(x: Note): Omit<Note, "token"> {
+  const { token: _token, ...data } = x;
+  return data;
+}
+function integrity(p: Omit<Note, "token">, id: string, rootFp: string): string | undefined {
+  if (prefix(p.created_at) !== id.slice(0, 12)) return "timestamp_prefix_mismatch";
+  if (p.id !== id || p.content_hash !== id.slice(13) || sha("sha1", canonicalizeRequestPayload(p), 16) !== p.content_hash) return "hash_mismatch";
+  if (p.root_fingerprint !== rootFp) return "root_fingerprint_mismatch";
+}
+function render(p: Note, ack?: GraphEvent) {
+  const d = ack?.details;
+  const receipt = ack && d ? `\n## 主管回执\n\n- 结单时间：${ack.ts}\n- 处理者：${d.acked_by_actor} (session_id=${d.acked_by_session}, verified=${d.verified}, auth_basis=${d.auth_basis})\n- 裁决结论：${d.verdict}\n- 说明：${d.note}\n` : "";
+  // Escape literal CR in display as well as JSON frontmatter; file framing is LF-only.
+  return `---\n${JSON.stringify(p, null, 2)}\n---\n\n## 请求说明\n\n${p.reason}\n${receipt}`.replace(/\r\n?/g, "\n");
+}
+const summary = ({ id, created_at, source, target, reason }: Note): RequestSummary => ({ id, created_at, source, target, reason });
+const terminal = (h?: History) => h?.last.event === "request.cleaned" || h?.last.event === "request.gc_reclaimed";
+function conflict(h?: History) {
+  if (terminal(h) || h?.last.event === "request.rejected") return "already_reclaimed_or_cleaned";
+  if (h?.last.event === "request.acked") return "already_acked";
+  if (h?.last.event === "request.claimed") return "already_claimed";
+}
+
+/** Local, trusted integration only. Adapters authenticate channels before invoking core. */
+export class RequestAuthority {
+  readonly #secret = Buffer.from(generateSecret(32), "hex");
+  readonly #lease: Lease;
+  readonly #root: string;
+  readonly #timers: NodeJS.Timeout[] = [];
+  readonly #doneTtl: number;
+  readonly #unavailableReceipts = new Set<string>();
+  #closed = false;
+  get id() { return this.#lease.authority_id; }
+  get rootFingerprint() { return this.#lease.root_fingerprint; }
+  constructor(root: string, authorityKind: Kind, options: { doneTtlMs?: number } = {}) {
+    if (!kind(authorityKind)) input("invalid_authority");
+    this.#root = fs.realpathSync(resolve(root));
+    if (!stat(join(this.#root, "events.jsonl"))?.isFile()) throw new RequestError("E_NOT_INITIALIZED", "graph_not_initialized");
+    this.#doneTtl = options.doneTtlMs ?? 72 * HOUR;
+    if (!Number.isFinite(this.#doneTtl) || this.#doneTtl < HOUR) input("invalid_done_ttl");
+    const started_at = nowIsoMs();
+    this.#lease = { authority_id: `auth-${randomBytes(6).toString("hex")}`, kind: authorityKind, pid: process.pid,
+      root_fingerprint: requestRootFingerprint(this.#root), started_at, heartbeat_at: started_at, lease_ttl_ms: LEASE, stopped_at: null };
+    this.#locked(() => {
+      for (const dir of ["", ".authorities", ...DIRS]) {
+        const path = this.#path(dir);
+        if (!stat(path)) fs.mkdirSync(path);
+        if (!stat(path)?.isDirectory()) this.#storage("directory_missing");
+      }
+      if (stat(this.#leasePath(this.id))) this.#storage("authority_id_collision");
+      this.#writeLease();
+    });
+    const safe = (fn: () => void) => { try { fn(); } catch { console.error("[requests] maintenance_failed"); } };
+    this.#timers.push(setInterval(() => safe(() => this.heartbeat()), 60_000).unref());
+    const maintain = () => {
+      safe(() => this.recoverRequests());
+      safe(() => this.gcRequests());
+    };
+    this.#timers.push(setTimeout(() => {
+      maintain();
+      this.#timers.push(setInterval(maintain, 15 * 60_000).unref());
+    }, 60_000).unref());
+  }
+  #path(dir: string, id?: string) { return join(this.#root, "requests", dir, id ? `${id}.md` : ""); }
+  #leasePath(id: string) { return join(this.#path(".authorities"), `${id}.json`); }
+  #writeLease() { atomicWrite(this.#leasePath(this.id), JSON.stringify(this.#lease) + "\n"); }
+  #locked<T>(fn: () => T): T {
+    if (this.#closed) throw new RequestError("E_FORBIDDEN", "authority_stopped");
+    return withLocalLock(this.#root, "requests", () => {
+      if (stat(this.#path(""))?.isSymbolicLink()) this.#storage("directory_missing");
+      return fn();
+    });
+  }
+  #directory(dir: string) { return !!stat(this.#path(dir))?.isDirectory(); }
+  #storage(reason: string): never {
+    console.error(`[requests] ${reason}`);
+    throw new RequestError("E_STORAGE", reason);
+  }
+  #requireDirs(...dirs: string[]) { if (!dirs.every(dir => this.#directory(dir))) this.#storage("directory_missing"); }
+  #checkId(id: string) { if (!matches(id, ID)) input("invalid_request_id"); }
+  #sameRoot(fp: string) { if (!matches(fp, HEX) || fp !== this.rootFingerprint) input("root_fingerprint_mismatch"); }
+  heartbeat() {
+    this.#locked(() => { this.#requireDirs(".authorities"); this.#lease.heartbeat_at = nowIsoMs(); this.#writeLease(); });
+  }
+  close() {
+    if (this.#closed) return;
+    try { this.#locked(() => { this.#requireDirs(".authorities"); this.#lease.stopped_at = nowIsoMs(); this.#writeLease(); }); }
+    finally { this.#closed = true; this.#secret.fill(0); this.#timers.forEach(clearTimeout); }
+  }
+  #token(canonical: string) {
+    return `hmac-sha256:${createHmac("sha256", this.#secret).update(canonical, "utf8").digest("hex").slice(0, 32)}`;
+  }
+  #read(dir: Dir, id: string): { note: Note } | { reason: string } {
+    let raw: string | undefined;
+    try { raw = boundedText(this.#path(dir, id)); }
+    catch (error) { if (absent(error)) return { reason: "file_missing" }; throw error; }
+    if (raw === undefined) return { reason: "file_missing" };
+    if (!raw.startsWith("---\n") || raw.includes("\r")) return { reason: "invalid_format" };
+    const end = raw.indexOf("\n---\n", 4);
+    if (end < 0) return { reason: "invalid_format" };
+    try {
+      const parsed: unknown = JSON.parse(raw.slice(4, end));
+      if (!shape(parsed, [...unsignedKeys, "id", "content_hash", "token"]) || !validUnsigned(parsed)) return { reason: "invalid_format" };
+      if (!matches(parsed.token, TOKEN)) return { reason: "token_mismatch" };
+      const note = parsed as unknown as Note;
+      const reason = integrity(note, id, this.rootFingerprint);
+      return reason ? { reason } : { note };
+    } catch { return { reason: "invalid_format" }; }
+  }
+  #history() {
+    const byId = new Map<string, History>();
+    for (const event of readEvents(this.#root)) {
+      const id = event.details?.request_id;
+      if (!matches(id, ID)) continue;
+      const h = byId.get(id) ?? { last: event };
+      switch (event.event) {
+        case "request.created": if (byId.has(id)) continue; h.created = event; break;
+        case "request.claimed": if (terminal(h) || h.acked || h.rejected) continue; h.claimed = event; break;
+        case "request.acked": if (terminal(h) || h.acked || h.rejected) continue; h.acked = event; break;
+        case "request.rejected": if (terminal(h) || h.acked || h.rejected) continue; h.rejected = event; break;
+        case "request.cleaned": case "request.gc_reclaimed": if (terminal(h) && byId.has(id)) continue; break;
+        default: continue;
+      }
+      h.last = event;
+      byId.set(id, h);
+    }
+    return byId;
+  }
+  #event(event: string, id: string, details: Record<string, unknown>, actor = "system:requests", ts = nowIsoMs()) {
+    return appendEvent(this.#root, { event: `request.${event}`, ts, actor, details: { ...details, request_id: id } });
+  }
+  #reject(id: string, reason: string, h?: History, extra?: Record<string, unknown>) {
+    if (h?.rejected || terminal(h) || h?.acked) return;
+    this.#event("rejected", id, { reason, ...extra });
+    console.error(`[requests] rejected id=${id} reason=${reason} current=${this.id}`);
+  }
+  #stopped(id: string): number | undefined {
+    if (!matches(id, AUTH_ID)) return undefined;
+    this.#requireDirs(".authorities");
+    const raw = boundedText(this.#leasePath(id));
+    if (raw === undefined) return 0;
+    let l: Lease;
+    try { l = JSON.parse(raw); } catch { return undefined; }
+    if (!l || l.authority_id !== id || l.root_fingerprint !== this.rootFingerprint || !timestamp(l.heartbeat_at)
+      || !Number.isSafeInteger(l.pid) || l.pid <= 0 || l.lease_ttl_ms !== LEASE) return undefined;
+    if (timestamp(l.stopped_at)) return Date.parse(l.stopped_at);
+    try { process.kill(l.pid, 0); return undefined; }
+    catch (error) {
+      const beat = Date.parse(l.heartbeat_at);
+      if (errno(error) === "ESRCH") return beat;
+      if (errno(error) !== "EPERM" && Date.now() - beat > 3 * LEASE) return beat + 3 * LEASE;
+    }
+  }
+  #owner(h: History | undefined, note?: Note): string | undefined {
+    const id = h?.created?.details.authority?.id ?? note?.authority.id;
+    return matches(id, AUTH_ID) ? id : undefined;
+  }
+  #verify(dir: Dir, id: string, h?: History): { note: Note } | { reason: string } {
+    // Event ownership takes precedence even if a foreign file has been damaged.
+    const owner = this.#owner(h);
+    if (owner && owner !== this.id) return { reason: this.#stopped(owner) === undefined ? "skipped_live_foreign_authority" : "invalidated_by_restart" };
+    const read = this.#read(dir, id);
+    if ("reason" in read) return read;
+    const p = read.note;
+    if (p.authority.id !== this.id) return { reason: this.#stopped(p.authority.id) === undefined ? "skipped_live_foreign_authority" : "invalidated_by_restart" };
+    if (p.authority.kind !== this.#lease.kind || !timingSafeEqual(Buffer.from(p.token), Buffer.from(this.#token(canonicalizeRequestPayload(p))))) return { reason: "token_mismatch" };
+    if (!h?.created) return { reason: "unlogged_file" };
+    return read;
+  }
+  #ids(dir: Dir) {
+    return fs.readdirSync(this.#path(dir)).filter(name => name.endsWith(".md") && ID.test(name.slice(0, -3))).map(name => name.slice(0, -3));
+  }
+  createRequest(data: RequestInput, expectedRootFp: string): RequestSummary {
+    this.#sameRoot(expectedRootFp);
+    return this.#locked(() => {
+      this.#requireDirs(...DIRS);
+      if (!shape(data, ["source", "target", "reason"])) return input("invalid_format");
+      const history = this.#history();
+      const created_at = nowIsoMs();
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const p = { ...data, schema_version: 1 as const, created_at, nonce: randomBytes(8).toString("hex"),
+          root_fingerprint: this.rootFingerprint, authority: { kind: this.#lease.kind, id: this.id } };
+        if (!validUnsigned(p)) return input("invalid_format");
+        const canonical = canonicalizeRequestPayload(p);
+        const content_hash = sha("sha1", canonical, 16);
+        const id = `${prefix(created_at)}.${content_hash}`;
+        if (history.has(id) || DIRS.some(dir => stat(this.#path(dir, id)))) continue;
+        const note: Note = { ...p, target: { ...p.target, payload: sortKeysDeep(p.target.payload) as Record<string, unknown> }, id, content_hash, token: this.#token(canonical) };
+        const display = render(note);
+        if (Buffer.byteLength(display) > MAX_BYTES) return input("request_too_large");
+        this.#event("created", id, unsigned(note), note.source.actor);
+        atomicWrite(this.#path("todo", id), display);
+        return summary(note);
+      }
+      return this.#storage("request_id_collision");
+    });
+  }
+  listVerifiedRequests(expectedRootFp: string) {
+    this.#sameRoot(expectedRootFp);
+    return this.#locked(() => {
+      this.#requireDirs("todo");
+      const history = this.#history();
+      const diagnostics: Record<string, number> = { rejected_invalid_token: 0, rejected_tampered_hash: 0, skipped_live_foreign_authority: 0 };
+      const pending: RequestSummary[] = [];
+      for (const id of this.#ids("todo")) {
+        const h = history.get(id);
+        if (conflict(h) && h?.last.event !== "request.rejected") continue;
+        const result = this.#verify("todo", id, h);
+        if ("note" in result) { if (!h?.rejected) pending.push(summary(result.note)); continue; }
+        const reason = result.reason;
+        const key = reason === "token_mismatch" ? "rejected_invalid_token" : reason === "hash_mismatch" ? "rejected_tampered_hash" : reason;
+        diagnostics[key] = (diagnostics[key] ?? 0) + 1;
+        if (reason !== "skipped_live_foreign_authority" && reason !== "file_missing") this.#reject(id, reason, h);
+      }
+      pending.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.slice(13).localeCompare(b.id.slice(13)));
+      return { pending, diagnostics };
+    });
+  }
+  #consume<T>(id: string, caller: RequestIdentity, op: "claim" | "ack", fn: () => T): T {
+    const run = () => {
+      const allowed = object(caller) && verified(caller) && (this.#lease.kind === "serve"
+        ? caller.auth_basis === "trusted-local-bearer" && caller.actor === "mcp:local-service"
+        : caller.verified && caller.session_id === readSupervisorSession(this.#root) && caller.actor === `agent:${caller.session_id}`);
+      if (!allowed) {
+        const now = Date.now();
+        if (!readEvents(this.#root).some(ev => ev.event === "request.consume_denied" && ev.details.endpoint === op && now - Date.parse(ev.ts) < 10_000)) {
+          this.#event("consume_denied", id, { reason: "unauthorized_consumer", endpoint: op });
+        }
+        throw new RequestError("E_FORBIDDEN", "unauthorized_consumer");
+      }
+      return fn();
+    };
+    return this.#lease.kind === "dsh-plugin" ? withLocalLock(this.#root, "project.yaml", run) : run();
+  }
+  claimRequest(id: string, caller: RequestIdentity, expectedRootFp: string) {
+    this.#checkId(id); this.#sameRoot(expectedRootFp);
+    const denied = (reason: string) => ({ claimed: false as const, reason });
+    return this.#locked(() => {
+      this.#requireDirs("todo", "doing");
+      return this.#consume(id, caller, "claim", () => {
+        const h = this.#history().get(id);
+        const prior = conflict(h);
+        if (prior) return denied(prior);
+        const path = this.#path("todo", id), doing = this.#path("doing", id), done = this.#path("done", id);
+        if (this.#directory("done") && stat(done)) return denied("already_acked");
+        if (stat(doing)) return denied("already_claimed");
+        const result = this.#verify("todo", id, h);
+        if ("reason" in result) {
+          if (!["file_missing", "skipped_live_foreign_authority"].includes(result.reason)) this.#reject(id, result.reason, h);
+          return denied(result.reason);
+        }
+        const claim_tx_id = randomBytes(8).toString("hex");
+        this.#event("claimed", id, { claim_tx_id, claimed_by_actor: caller.actor, claimed_by_session: caller.session_id,
+          verified: caller.verified, auth_basis: caller.auth_basis }, caller.actor);
+        try { fs.renameSync(path, doing); }
+        catch (error) {
+          if (!absent(error)) throw error;
+          const recent = this.#history().get(id);
+          if (!this.#directory("todo") || !this.#directory("doing")) {
+            this.#event("rejected", id, { reason: "claim_rename_directory_missing", claim_tx_id });
+            return this.#storage("directory_missing");
+          }
+          const state = conflict(recent);
+          if (state === "already_reclaimed_or_cleaned") return denied(state);
+          if (state === "already_acked" || (this.#directory("done") && stat(done))) return denied("already_acked");
+          if (stat(doing) || (recent?.claimed && recent.claimed.details.claim_tx_id !== claim_tx_id)) return denied("already_claimed");
+          this.#reject(id, "claim_rename_file_missing", recent, { claim_tx_id });
+          return denied("file_missing");
+        }
+        return { claimed: true as const, request: summary(result.note), claim_tx_id };
+      });
+    });
+  }
+  ackRequest(id: string, caller: RequestIdentity, receipt: Receipt, expectedRootFp: string) {
+    this.#checkId(id); this.#sameRoot(expectedRootFp);
+    if (!receipt || !["accepted", "deferred", "rejected"].includes(receipt.verdict) || typeof receipt.note !== "string" || receipt.note.length > 2000) input("invalid_receipt");
+    const denied = (reason: string) => ({ acked: false as const, reason });
+    return this.#locked(() => {
+      this.#requireDirs("doing", "done");
+      return this.#consume(id, caller, "ack", () => {
+        const h = this.#history().get(id);
+        if (!h?.claimed || h.last.event !== "request.claimed") return denied(conflict(h) ?? "not_claimed");
+        const result = this.#verify("doing", id, h);
+        if ("reason" in result) {
+          if (!["file_missing", "skipped_live_foreign_authority"].includes(result.reason)) this.#reject(id, result.reason, h);
+          return denied(result.reason);
+        }
+        const previous = h.claimed.details.claimed_by_session;
+        const changed = this.#lease.kind === "dsh-plugin" && previous !== caller.session_id;
+        if (changed && receipt.takeover_from !== previous) return denied("claimed_by_previous_supervisor");
+        if (!changed && receipt.takeover_from !== undefined) return denied("invalid_takeover");
+        const fields = { verdict: receipt.verdict, note: receipt.note, acked_by_actor: caller.actor,
+          acked_by_session: caller.session_id, verified: caller.verified, auth_basis: caller.auth_basis,
+          ...(changed ? { takeover_from: previous } : {}) };
+        const ts = nowIsoMs();
+        const display = render(result.note, { event: "request.acked", ts, actor: caller.actor, details: fields });
+        if (Buffer.byteLength(display) > MAX_BYTES) return input("request_too_large");
+        this.#event("acked", id, fields, caller.actor, ts);
+        atomicWrite(this.#path("done", id), display);
+        unlink(this.#path("doing", id));
+        return { acked: true as const };
+      });
+    });
+  }
+  cleanDoneRequest(id: string, caller: RequestIdentity, expectedRootFp: string) {
+    this.#checkId(id); this.#sameRoot(expectedRootFp);
+    return this.#locked(() => {
+      this.#requireDirs("done");
+      const h = this.#history().get(id);
+      const src = h?.created?.details.source;
+      if (!src || !object(caller) || !verified(caller) || !(["actor", "session_id", "verified", "auth_basis"] as const).every(key => caller[key] === src[key])) {
+        throw new RequestError("E_FORBIDDEN", "not_request_source");
+      }
+      const owner = this.#owner(h);
+      if (owner !== this.id && (!owner || this.#stopped(owner) === undefined)) throw new RequestError("E_FORBIDDEN", "foreign_authority");
+      if (h?.last.event !== "request.acked") return { cleaned: false, reason: conflict(h) ?? "not_acked" };
+      this.#event("cleaned", id, {}, caller.actor);
+      unlink(this.#path("done", id));
+      return { cleaned: true };
+    });
+  }
+  #removeAll(id: string) { for (const dir of DIRS) unlink(this.#path(dir, id)); }
+  recoverRequests() {
+    return this.#locked(() => {
+      this.#requireDirs(...DIRS);
+      const byId = this.#history();
+      const diagnostics = { moved: 0, rebuilt: 0, removed: 0, missing: 0, skipped_live_foreign_authority: 0, unavailable_signing_authority: 0 };
+      for (const [id, h] of byId) {
+        const owner = this.#owner(h);
+        if (owner && owner !== this.id && this.#stopped(owner) === undefined) { diagnostics.skipped_live_foreign_authority++; continue; }
+        if (terminal(h)) {
+          if (DIRS.some(dir => stat(this.#path(dir, id)))) { this.#removeAll(id); diagnostics.removed++; }
+        } else if (h.last.event === "request.created") {
+          if (!DIRS.some(dir => stat(this.#path(dir, id)))) diagnostics.missing++;
+        } else if (h.last.event === "request.claimed" && owner === this.id && stat(this.#path("todo", id))) {
+          if (stat(this.#path("doing", id))) continue;
+          const verified = this.#verify("todo", id, h);
+          if ("note" in verified) { fs.renameSync(this.#path("todo", id), this.#path("doing", id)); diagnostics.moved++; }
+          else this.#reject(id, verified.reason, h);
+        } else if (h.last.event === "request.acked" && h.created) {
+          const done = this.#path("done", id);
+          const current = boundedText(done);
+          if (owner !== this.id) {
+            // Old signing key is irretrievable. A surviving file may supply its opaque token
+            // only for display; no foreign token is ever accepted for machine consumption.
+            const surviving = DIRS.map(dir => this.#read(dir, id)).find(r => "note" in r && r.note.authority.id === owner);
+            if (!surviving || !("note" in surviving)) {
+              diagnostics.unavailable_signing_authority++;
+              if (!this.#unavailableReceipts.has(id)) {
+                this.#unavailableReceipts.add(id);
+                console.error(`[requests] done recovery unavailable id=${id} reason=signing_authority_unavailable`);
+              }
+              continue;
+            }
+            const p = this.#fromCreated(h.created);
+            if (!p || canonicalizeRequestPayload(p) !== canonicalizeRequestPayload(surviving.note)) continue;
+            const display = render({ ...p, token: surviving.note.token }, h.acked);
+            if (current !== display) { atomicWrite(done, display); diagnostics.rebuilt++; }
+          } else {
+            const p = this.#fromCreated(h.created);
+            if (!p) continue;
+            const display = render({ ...p, token: this.#token(canonicalizeRequestPayload(p)) }, h.acked);
+            if (current !== display) { atomicWrite(done, display); diagnostics.rebuilt++; }
+          }
+          unlink(this.#path("todo", id)); unlink(this.#path("doing", id));
+        }
+      }
+      for (const dir of ["todo", "doing"] as const) {
+        for (const id of this.#ids(dir)) {
+          const h = byId.get(id);
+          if (h?.claimed || h?.rejected || terminal(h) || h?.acked || (dir === "todo" && h?.created)) continue;
+          const result = this.#verify(dir, id, h);
+          const reason = "reason" in result ? result.reason : "state_mismatch";
+          if (reason !== "skipped_live_foreign_authority") this.#reject(id, reason, this.#history().get(id));
+        }
+      }
+      if (diagnostics.moved || diagnostics.rebuilt || diagnostics.removed) console.error("[requests] recovered committed request state");
+      return diagnostics;
+    });
+  }
+  #fromCreated(ev: GraphEvent): Omit<Note, "token"> | undefined {
+    const { request_id: id, ...d } = ev.details;
+    if (!matches(id, ID) || !shape(d, [...unsignedKeys, "id", "content_hash"]) || !validUnsigned(d)) return;
+    const p = d as unknown as Omit<Note, "token">;
+    if (!integrity(p, id, this.rootFingerprint)) return p;
+  }
+  gcRequests() {
+    return this.#locked(() => {
+      this.#requireDirs(...DIRS, ".authorities");
+      const byId = this.#history();
+      const now = Date.now();
+      const out = { reclaimed: 0, skipped_live_foreign_authority: 0 };
+      const reclaimed = new Set<string>();
+      for (const dir of DIRS) for (const id of this.#ids(dir)) {
+        if (reclaimed.has(id)) continue;
+        const h = byId.get(id);
+        const read = this.#read(dir, id);
+        const p = "note" in read ? read.note : undefined;
+        const owner = this.#owner(h, p);
+        const foreign = owner !== undefined && owner !== this.id;
+        const stopped = foreign ? this.#stopped(owner) : undefined;
+        if (foreign && stopped === undefined) { out.skipped_live_foreign_authority++; continue; }
+        if (terminal(h)) { this.#removeAll(id); reclaimed.add(id); continue; }
+        const mtime = stat(this.#path(dir, id))?.mtimeMs;
+        if (mtime === undefined) continue;
+        let reason: string | undefined;
+        const validOwn = p && !foreign && p.authority.kind === this.#lease.kind && timingSafeEqual(Buffer.from(p.token), Buffer.from(this.#token(canonicalizeRequestPayload(p))));
+        const malformed = !p || !h?.created || (!foreign && !validOwn) || (dir === "doing" && !h?.claimed);
+        if (malformed) {
+          if (!h?.rejected && !h?.acked) this.#reject(id, "malformed_or_tampered", h);
+          const first = h?.rejected ? Date.parse(h.rejected.ts) : h?.acked ? Math.max(mtime, Date.parse(h.acked.ts)) : now;
+          if (now - first >= HOUR) reason = "malformed_or_tampered";
+        } else if (dir === "done" && now - (h.acked ? Date.parse(h.acked.ts) : mtime) >= this.#doneTtl) reason = "done_ttl";
+        else if (dir === "doing" && !h.acked && now - Date.parse(h.claimed!.ts) >= 24 * HOUR) reason = foreign ? "dead_authority_doing_stale" : "doing_stale";
+        else if (dir === "todo" && !h.acked && !h.claimed && foreign && now - Math.max(stopped!, Date.parse(p.created_at)) >= HOUR) reason = "dead_authority_invalidated";
+        if (!reason) continue;
+        this.#event("gc_reclaimed", id, { dir, reason });
+        this.#removeAll(id);
+        reclaimed.add(id);
+        out.reclaimed++;
+      }
+      return out;
+    });
+  }
+}

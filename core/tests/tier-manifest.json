@@ -8,6 +8,7 @@
       "include": [],
       "files": [
         "amend-goal.test.ts",
+        "requests-g659.test.ts",
         "archive.test.ts",
         "attempt-prompt.test.ts",
         "bind-collect-card.test.ts",
