@@ -8737,6 +8737,28 @@ export function apply(ctx, config) {
     }
   };
 
+  const isCollectSessionId = (id) => typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+  const requireCollectChild = (caller, childId, parentSessionId) => {
+    const agents = ctx.get?.("agents");
+    const subagents = ctx.get?.("subagents");
+    const child = isCollectSessionId(childId) ? agents?.get?.(childId) : null;
+    const cwd = caller?.session?.header?.cwd;
+    const childCwd = child?.session?.header?.cwd;
+    if (!parentSessionId || caller?.session?.id !== parentSessionId || agents?.get?.(parentSessionId) !== caller ||
+        !child || child.session?.id !== childId || !cwd || !childCwd ||
+        realpathSync(cwd) !== realpathSync(childCwd) ||
+        ownershipProbeOf(agents, subagents, { requireLiveTree: true }).ownsAgent(child, caller) !== "yes") {
+      throw new GraphError("无法确认采集子代理的真实会话、直接父会话或工作区");
+    }
+    return child;
+  };
+
+  const requireCollectSupervisor = (root, caller) => {
+    if (!caller || resolveSpawnParent(root).parent !== caller) {
+      throw new GraphError("只有当前工作区的 live 主管可显式处理采集绑定");
+    }
+  };
+
   // g-241：统一执行派发服务（工具与 HTTP 共享核心契约、准入、快照、路由与绑定）
   const dispatchExecutionAttempt = async ({
     root,
@@ -9691,9 +9713,19 @@ export function apply(ctx, config) {
       def: {
         name: "graph_fill_card",
         description: "填充上下文卡片（正文 + 可选附件引用）。text 写卡片正文全文；正文与 goal.md 里用 @att/<相对引用名> 引用附件。summary 是一句话要点式摘要（≤100 字左右），细节写进 text。content_ref 仅为兼容读取字段。",
-        parameters: params({ goal: str, card: str, text: str, content_ref: str, summary: str }, ["goal", "card"]),
+        parameters: params({ goal: str, card: str, text: str, content_ref: str, summary: str, recover: bool }, ["goal", "card"]),
       },
-      run: (a, ex) => { fillCard(rootFor(ex), a.goal, a.card, { text: a.text, contentRef: a.content_ref, summary: a.summary, by: actorOf(ex), actor: actorOf(ex) }); return { ok: true }; },
+      run: (a, ex) => {
+        const root = a.recover === true ? resolveCanonicalRoot(config, requireWorkspace(ex)).root : rootFor(ex);
+        const authorizeRecovery = a.recover === true ? (childId, parentSessionId) => {
+          requireCollectSupervisor(root, ex?.agent);
+          if (!isCollectSessionId(childId)) throw new GraphError("历史短名绑定须先用 graph_bind_collect_card 的 replace_legacy_child 显式修正");
+          const child = requireCollectChild(ex?.agent, childId, parentSessionId);
+          if (child.status !== "idle") throw new GraphError("采集子代理未确认空闲，不能恢复回填");
+        } : undefined;
+        fillCard(root, a.goal, a.card, { text: a.text, contentRef: a.content_ref, summary: a.summary, by: actorOf(ex), actor: actorOf(ex), strictCollector: true, authorizeRecovery });
+        return { ok: true };
+      },
     },
     {
       def: {
@@ -10065,22 +10097,41 @@ export function apply(ctx, config) {
       // /api/dsh-graph/start-collection 端点走 bindCardChild，主管只能写 tmp 探针脚本 hack）
       def: {
         name: "graph_bind_collect_card",
-        description: "把已派发的收集子代理绑定到上下文卡片：写 child_id/parent_session_id、置 status=collecting，并记 card.collecting 事件（事件先行，R-02）。parent_session_id 缺省取当前会话 id（子代理会话文件头 parentSession 为权威来源，需不一致时显式传入）；重复绑定同一 child 幂等（不重复记事件）。",
-        parameters: params({ goal: str, card: str, child_id: str, parent_session_id: str, provider: str, model: str }, ["goal", "card", "child_id"]),
+        description: "绑定当前会话在同一工作区的直接采集子代理（短名解析后只保存真实 UUID）。主管可提供 replace_legacy_child（原短名）和经人工确认的真实 child UUID 显式修正历史错绑。",
+        parameters: params({ goal: str, card: str, child_id: str, parent_session_id: str, provider: str, model: str, replace_legacy_child: str }, ["goal", "card", "child_id"]),
       },
-      run: (a, ex) => {
+      run: async (a, ex) => {
         if (!a.goal || !a.card || !a.child_id) {
           throw new Error("graph_bind_collect_card 缺参：需要 goal/card/child_id（parent_session_id 可选）");
         }
-        const parentSessionId = a.parent_session_id ?? ex?.agent?.session?.id ?? null;
-        bindCardChild(rootFor(ex), a.goal, a.card, {
-          childId: a.child_id,
+        const caller = ex?.agent;
+        const parentSessionId = a.parent_session_id ?? caller?.session?.id ?? null;
+        let childId = a.child_id;
+        try {
+          if (a.replace_legacy_child !== undefined && (!/^agent-\d+$/.test(a.replace_legacy_child) || !isCollectSessionId(childId))) {
+            throw new GraphError("历史绑定修正需要原 agent-N 和显式真实 UUID");
+          }
+          const subagents = ctx.get?.("subagents");
+          if (a.replace_legacy_child !== undefined &&
+              await subagents?.resolveName?.(caller, a.replace_legacy_child, ex?.signal) !== childId) {
+            throw new GraphError("原短名无法核验为指定 UUID，不能修正历史绑定");
+          }
+          if (!isCollectSessionId(childId)) childId = await subagents?.resolveName?.(caller, childId, ex?.signal);
+          requireCollectChild(caller, childId, parentSessionId);
+        } catch (error) {
+          throw new GraphError(`无法绑定采集子代理：${error?.message ?? String(error)}；请核对直接子代理，或使用 graph_start_attempt(goal, card)`);
+        }
+        const root = resolveCanonicalRoot(config, requireWorkspace(ex)).root;
+        if (a.replace_legacy_child !== undefined) requireCollectSupervisor(root, caller);
+        bindCardChild(root, a.goal, a.card, {
+          childId,
           parentSessionId,
           actor: actorOf(ex),
           provider: a.provider ?? null,
           model: a.model ?? null,
+          replaceLegacy: a.replace_legacy_child,
         });
-        const out = { ok: true, card: a.card, child_id: a.child_id, parent_session_id: parentSessionId };
+        const out = { ok: true, card: a.card, child_id: childId, parent_session_id: parentSessionId };
         if (a.provider) out.provider = a.provider;
         if (a.model) out.model = a.model;
         return out;

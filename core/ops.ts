@@ -6537,13 +6537,33 @@ export function attachmentProblems(root: string): string[] {
 }
 
 
+function collectionGoalOf(root: string, cardId: string, meta: Record<string, any>): string | undefined {
+  if (meta.collection_goal || meta.status !== "collecting") return meta.collection_goal;
+  const event = readEvents(root).reverse().find((entry) => entry.event === "card.collecting" && entry.details?.card === cardId);
+  return event?.details?.child_id === meta.child_id ? event?.goal ?? undefined : undefined;
+}
+
 export function fillCard(
   root: string,
   goalId: string,
   cardId: string,
-  opts: { text?: string; contentRef?: string; summary?: string; by: string; actor: string },
+  opts: { text?: string; contentRef?: string; summary?: string; by: string; actor: string;
+    strictCollector?: boolean; authorizeRecovery?: (childId: string, parentSessionId: string | null) => void },
 ): void {
+  return withLocalLock(root, `collection-${assertSafeId(cardId, "卡片 id")}`, () => {
   const { file, doc, scope } = loadCard(root, goalId, cardId);
+  const collectionGoal = collectionGoalOf(root, cardId, doc.meta);
+  if ((collectionGoal !== undefined || (doc.meta.status === "collecting" && scope === "shared")) && collectionGoal !== goalId) {
+    throw new GraphError(`卡片 ${cardId} 的收集归属于其他目标`);
+  }
+  let recoveredChild: string | undefined;
+  if (opts.authorizeRecovery) {
+    if (doc.meta.status !== "collecting" || !doc.meta.child_id || collectionGoal !== goalId) {
+      throw new GraphError(`卡片 ${cardId} 没有可恢复的收集绑定`);
+    }
+    recoveredChild = String(doc.meta.child_id);
+    opts.authorizeRecovery(recoveredChild, doc.meta.parent_session_id ?? null);
+  }
 
   // g-145：绑定保护——如果卡片处于 collecting 状态且有 child_id，
   // 则只有绑定的 child 或非 collect agent（human/supervisor 通过工具调用）可以填充。
@@ -6551,10 +6571,10 @@ export function fillCard(
   // g-183 返工：共享卡（scope=shared）collecting 时只允许唯一权威收集者（或 human override）写，
   //  其他充填者硬拒绝（判据 #6「其他 goal 只能引用 filled/reviewed，不并行写入」）；
   //  goal 自有卡保持 g-145 既有软语义（记 mismatch 事件但允许写入）。
-  if (doc.meta.status === "collecting" && doc.meta.child_id) {
+  if (doc.meta.child_id && (doc.meta.status === "collecting" || (opts.strictCollector && collectionGoal))) {
     const isBoundChild = opts.by === doc.meta.child_id || opts.by === `agent:${doc.meta.child_id}`;
     const isHuman = opts.actor.startsWith("human:");
-    if (!isBoundChild && !isHuman) {
+    if (!isBoundChild && !isHuman && !recoveredChild) {
       appendEvent(root, {
         actor: opts.actor,
         event: "card.fill_mismatch",
@@ -6566,9 +6586,9 @@ export function fillCard(
           message: "填充者与绑定的 child 不匹配"
         },
       });
-      if (scope === "shared") {
+      if (scope === "shared" || opts.strictCollector) {
         throw new GraphError(
-          `共享卡 ${cardId} 正在由 ${doc.meta.child_id} 收集，只有绑定的收集者（或 human override）可写入——请等待收集完成`,
+          `${scope === "shared" ? "共享卡" : "卡片"} ${cardId} 绑定至 ${doc.meta.child_id}，只有绑定的收集者（或 human override）可写入`,
         );
       }
     }
@@ -6580,12 +6600,13 @@ export function fillCard(
   doc.meta.status = "filled";
   doc.meta.filled_by = opts.by;
   doc.meta.filled_at = nowIso();
-  saveGoal(file, doc);
   appendEvent(root, {
     actor: opts.actor,
     event: "card.filled",
     goal: goalId,
-    details: { card: cardId, by: opts.by },
+    details: { card: cardId, by: opts.by, ...(recoveredChild ? { recovered_child: recoveredChild } : {}) },
+  });
+  saveGoal(file, doc);
   });
 }
 
@@ -6704,6 +6725,9 @@ function collectConflictMessage(cardId: string, childId: string): string {
  *  自有卡（scope=goal）沿用 g-119 语义（换 child 重收仍正常写），不在此拦截。 */
 export function assertCollectAdmission(root: string, goalId: string, cardId: string): void {
   const { doc, scope } = loadCard(root, goalId, cardId);
+  if (doc.meta.status === "filled" || doc.meta.status === "reviewed") {
+    throw new GraphError(`卡片 ${cardId} 已回填，不能重新派发收集`);
+  }
   if (scope === "shared" && doc.meta.status === "collecting" && doc.meta.child_id) {
     throw new GraphError(collectConflictMessage(cardId, String(doc.meta.child_id)));
   }
@@ -6723,12 +6747,27 @@ export function bindCardChild(
     actor: string;
     provider?: string | null;
     model?: string | null;
+    replaceLegacy?: string;
   },
 ): void {
+  return withLocalLock(root, `collection-${assertSafeId(cardId, "卡片 id")}`, () => {
   const { file, doc, scope } = loadCard(root, goalId, cardId);
   const parentSessionId = opts.parentSessionId ?? null;
+  const collectionGoal = collectionGoalOf(root, cardId, doc.meta);
+  if (collectionGoal && collectionGoal !== goalId) {
+    throw new GraphError(`卡片 ${cardId} 的收集归属于其他目标`);
+  }
+  const legacyReplacement = opts.replaceLegacy !== undefined;
+  if (legacyReplacement && (doc.meta.status !== "collecting" || doc.meta.child_id !== opts.replaceLegacy ||
+      doc.meta.parent_session_id !== parentSessionId || collectionGoal !== goalId)) {
+    throw new GraphError(`卡片 ${cardId} 的历史绑定或收集目标不可确认`);
+  }
+  if (doc.meta.status === "filled" || doc.meta.status === "reviewed") {
+    if (doc.meta.filled_by === opts.childId || doc.meta.filled_by === `agent:${opts.childId}`) return;
+    throw new GraphError(`卡片 ${cardId} 已由其他调用者回填，不能覆盖收集状态`);
+  }
   // g-183：共享卡 collecting 时只允许一个权威收集者——换 child 重新收集被拒绝（判据 #6）。
-  if (scope === "shared" && doc.meta.status === "collecting" && doc.meta.child_id && doc.meta.child_id !== opts.childId) {
+  if (!legacyReplacement && scope === "shared" && doc.meta.status === "collecting" && doc.meta.child_id && doc.meta.child_id !== opts.childId) {
     throw new GraphError(collectConflictMessage(cardId, String(doc.meta.child_id)));
   }
   const provider = opts.provider !== undefined ? (opts.provider || null) : (doc.meta.provider ?? null);
@@ -6743,14 +6782,15 @@ export function bindCardChild(
     return;
   }
   doc.meta.child_id = opts.childId;
+  doc.meta.collection_goal = goalId;
   doc.meta.parent_session_id = parentSessionId;
   doc.meta.status = "collecting";
   if (provider) doc.meta.provider = provider;
   else if (doc.meta.provider) delete doc.meta.provider;
   if (model) doc.meta.model = model;
   else if (doc.meta.model) delete doc.meta.model;
-  saveGoal(file, doc);
   const details: Record<string, any> = { card: cardId, child_id: opts.childId };
+  if (legacyReplacement) details.replaced_legacy_child = opts.replaceLegacy;
   if (provider) details.provider = provider;
   if (model) details.model = model;
   appendEvent(root, {
@@ -6758,6 +6798,8 @@ export function bindCardChild(
     event: "card.collecting",
     goal: goalId,
     details,
+  });
+  saveGoal(file, doc);
   });
 }
 

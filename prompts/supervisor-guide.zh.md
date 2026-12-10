@@ -239,9 +239,9 @@ Review 严格度**不是全局默认值**。首次初始化/接手一个项目�
 2. 派发**收集子代理**后**必须立即**用 `graph_bind_collect_card(goal, card, child_id[, parent_session_id])`
    把 child_id 绑定到卡片：卡片 → collecting，写 `child_id`/`parent_session_id`，
    记 `card.collecting` 事件（事件先行）——**未绑定即流程违规**。
-   `parent_session_id` 的**权威来源是子代理会话文件头**（`parentSession` 字段）；
-   工具缺省取当前会话 id（主管派发场景即主管会话），不一致或补绑历史子代理时**显式
-   传入反查值**。**禁止按工作区+时间推断**；
+   可传子代理显示名（如 `agent-1`），工具解析后只保存核验通过的真实 UUID。
+   `parent_session_id` 缺省取当前会话 id；显式传入也必须与当前会话一致，并由宿主核对
+   `parentSession` 和工作区。**禁止按工作区+时间推断**；无法核验时改用 `graph_start_attempt(goal, card)`；
 3. 子代理产出回填：`graph_fill_card` 写全文 + 一句 `summary` → filled；
    **summary ≤100 字左右**（看板子卡片默认折叠显示 2 行，超长截断+省略号）——细节
    写进 `text` 全文，不要把长文塞进 summary；重要资料可 `graph_review_card` → reviewed。
