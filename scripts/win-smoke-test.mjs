@@ -665,6 +665,13 @@ const OS_SITE_ROWS = [
   ["core/cli/sync.ts", "statSync", 3, ["readTarget", "nearestExistingDir"],
    "目标文件存在性 / 最近存在祖先目录探测（只读，用于原子写的落点判定）",
    "exempt:只读探测，无写入语义"],
+  // ---- g-660 新增：纸条通道 hook 轮询的本地诊断日志落点（**只写 stderr + 可选日志**，不碰 requests/）
+  ["core/cli/request-hook.ts", "homedirTmpdir", 1, ["hookLogPath"],
+   "hook 诊断日志落点：$GOAL_GRAPH_REQUEST_HOOK_LOG → $XDG_RUNTIME_DIR → ~/.cache/goal-graph（Windows 下 os.homedir 走 %USERPROFILE%）",
+   "exempt:纯路径解析（不创建、不写入）；目录创建由同文件的 mkdirSync 单独登记"],
+  ["core/cli/request-hook.ts", "mkdirSync", 1, ["runRequestHookPollCommand"],
+   "诊断日志父目录创建（幂等；仅在 --log 生效时，失败被吞掉且不影响 stderr 诊断与退出码）",
+   "exempt:用户缓存目录下的诊断日志，与看板写入无关；失败静默降级只丢日志不影响判据"],
   // ---- g-630 新增：事件流增量索引（用户缓存目录下的纯缓存；不写 .dsh-graph）
   ["core/cli/events-index.ts", "homedirTmpdir", 1, ["cacheDir"],
    "索引落点解析：$DSH_GRAPH_CACHE_HOME → $XDG_CACHE_HOME → ~/.cache（Windows 为 %LOCALAPPDATA% 语义由 os.homedir 决定）",

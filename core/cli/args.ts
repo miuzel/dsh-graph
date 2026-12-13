@@ -53,6 +53,8 @@ export interface ParsedArgs {
   serveArgv?: string[];
   /** g-637：`mcp` 子命令原始参数（交由 core/service/stdio-mcp.ts 解析）。 */
   mcpArgv?: string[];
+  /** g-660：`root-fingerprint` / `request-hook-poll` 原始参数（交由 core/cli/request-hook.ts 解析）。 */
+  hookArgv?: string[];
 }
 
 export interface ParseResult {
@@ -61,7 +63,11 @@ export interface ParseResult {
 }
 
 /** 已知顶层命令（`goal` 为多子命令容器）。 */
-export const TOP_LEVEL_COMMANDS = ["info", "status", "version", "goal", "sync", "claim", "submit", "serve", "open", "mcp", "help"] as const;
+export const TOP_LEVEL_COMMANDS = [
+  "info", "status", "version", "goal", "sync", "claim", "submit", "serve", "open", "mcp",
+  // g-660：纸条通道配套子命令（hook 零密钥轮询 + 本地 root 指纹）
+  "root-fingerprint", "request-hook-poll", "help",
+] as const;
 /** `goal` 的已知子命令。 */
 export const GOAL_SUBCOMMANDS = ["list", "show"] as const;
 /** `serve` 的已知动作（g-623；其余 token 一律作为服务选项原样转交）。 */
@@ -77,6 +83,7 @@ const MAX_POSITIONALS: Record<string, number> = {
   submit: 1,
   serve: Number.POSITIVE_INFINITY,
   mcp: Number.POSITIVE_INFINITY,
+  "request-hook-poll": Number.POSITIVE_INFINITY,
   help: 0,
   "goal list": 0,
   "goal show": 1,
@@ -198,6 +205,60 @@ export function parseArgs(argv: readonly string[]): ParseResult {
           skipTests: false,
           graphDirName: null,
           mcpArgv,
+        },
+        error: null,
+      };
+    }
+  }
+
+  // ── g-660：纸条通道两个子命令走**独立**解析路径（选项由 core/cli/request-hook.ts 解析）──
+  // 原因同 serve/mcp：`--cwd` / `--url` / `--timeout-ms` / `--limit` 不是通用选项，
+  // 若先过通用扫描会被当成「未知选项」直接报用法错误。这里只认**第一个位置 token**
+  // （跳过带取值标志），避免把 `--root request-hook-poll info` 里的路径值误判成子命令。
+  {
+    const HOOK_SUBCOMMANDS = ["root-fingerprint", "request-hook-poll"] as const;
+    const VALUE_FLAGS = new Set(["--root", "--graph-dir-name", "--target", "--state-dir", "--cwd", "--url", "--timeout-ms", "--limit"]);
+    let hookIdx = -1;
+    for (let i = 0; i < argv.length; i++) {
+      const t = argv[i];
+      if (t === "--") break;
+      if (VALUE_FLAGS.has(t)) {
+        i += 1;
+        continue;
+      }
+      if (t.startsWith("-")) continue;
+      if ((HOOK_SUBCOMMANDS as readonly string[]).includes(t)) hookIdx = i;
+      break;
+    }
+    if (hookIdx >= 0) {
+      const command = argv[hookIdx];
+      const tail = [...argv.slice(0, hookIdx), ...argv.slice(hookIdx + 1)];
+      if (tail.some((t) => t === "--help" || t === "-h")) {
+        return {
+          args: {
+            command: "help", subcommand: command, positionals: [], root: null, json: false, help: true,
+            version: false, all: false, full: false, activeOnly: false, target: null, skipTests: false,
+            graphDirName: null,
+          },
+          error: null,
+        };
+      }
+      return {
+        args: {
+          command,
+          subcommand: null,
+          positionals: [],
+          root: null,
+          json: tail.includes("--json"),
+          help: false,
+          version: false,
+          all: false,
+          full: false,
+          activeOnly: false,
+          target: null,
+          skipTests: false,
+          graphDirName: null,
+          hookArgv: tail,
         },
         error: null,
       };

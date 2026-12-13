@@ -28,6 +28,7 @@ import { startService, resolveBindHost, MAX_REQUEST_BYTES } from "../service/ser
 import { validateBindHost, checkRequestBoundary, isAllowedHostHeader } from "../service/policy.ts";
 import { hasTokenLikeParam, parseBearer, RESERVED_PARAM_KEYS } from "../service/mcp.ts";
 import { executeReadOnlyCommand, RESERVED_ARG_KEYS, READ_ONLY_COMMAND_NAMES } from "../service/queries.ts";
+import { REQUEST_READONLY_TOOL_NAMES } from "../service/request-tools.ts";
 import { CredentialStore, TOKEN_FILE_NAME } from "../service/credentials.ts";
 import { initService, parseServeArgs } from "../service/serve.ts";
 import { makePrivateWorkspace, seedFixtureBoard, rawRequest, snapshotTree, diffTrees, occupyPort, dirExists, makeSymlink } from "./fixtures/g623-service.ts";
@@ -503,7 +504,13 @@ test("g-623 H 写命令矩阵：写工具名不出现在 tools/list 中（不可
     for (const n of names) {
       assert.ok(!/accept|deliver|claim|start_attempt|transition|archive|delete|write_results|update_settings|memory_/i.test(n), `tools/list 不得暴露写工具：${n}`);
     }
-    assert.equal(names.length, READ_ONLY_COMMAND_NAMES.length);
+    // g-660：共享权威形态下另注册**一个**只读纸条工具；除此之外必须恰为 g-623 只读白名单
+    // （追加名字即变红 ⇒ 「纸条工具面被悄悄扩大」不可能蒙混过关）。
+    const requestTools = names.filter((n) => (REQUEST_READONLY_TOOL_NAMES as readonly string[]).includes(n));
+    assert.deepEqual(requestTools, [...REQUEST_READONLY_TOOL_NAMES], "只读纸条工具恰为 graph_pending_requests");
+    const base = names.filter((n) => !(REQUEST_READONLY_TOOL_NAMES as readonly string[]).includes(n));
+    assert.deepEqual(base.sort(), [...READ_ONLY_COMMAND_NAMES].sort());
+    assert.equal(names.length, READ_ONLY_COMMAND_NAMES.length + REQUEST_READONLY_TOOL_NAMES.length);
   });
 });
 

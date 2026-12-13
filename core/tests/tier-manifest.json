@@ -228,7 +228,8 @@
         "worktree.test.ts",
         "g643-completion-proof.test.ts",
         "g646-care-panel-overlay.test.ts",
-        "g643-version-consistency.test.ts"
+        "g643-version-consistency.test.ts",
+        "g660-board-request-service.test.ts"
       ]
     },
     "integration": {
@@ -525,7 +526,8 @@
         "g623-service.test.ts",
         "g632-write-mode-and-custom-root.test.ts",
         "g637-stdio-mcp-autostart.test.ts",
-        "g650-care-capabilities.test.ts"
+        "g650-care-capabilities.test.ts",
+        "g660-board-request-service.test.ts"
       ]
     },
     "isolation": {

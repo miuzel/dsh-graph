@@ -198,7 +198,17 @@ test("g-623 端到端：初始化→启动→Web/API/MCP→停止→端口释放
     assert.ok(unJson.removed.some((p: string) => p.endsWith("token")), "必须删除凭据");
     assert.ok(unJson.removed.some((p: string) => p.endsWith("server.json")), "必须删除运行配置");
     assert.equal(existsSync(stateDir), false, "自有状态目录必须被移除");
-    assert.deepEqual(diffTrees(graphBefore, snapshotTree(ws.graphRoot, { withMtime: true })), [], "卸载后 graph 必须逐字节不变（含 mtime）");
+    // g-660：`requests/` 是**纸条通道的运行期状态**（由 serve 启动期的 RequestAuthority 建立，
+    // 设计与 `docs/g657-board-request-notes-design.md` §3.1 明确要求它位于 `<graphRoot>/requests/`），
+    // 因此本断言按**意图**收窄为「既有看板数据一字不动」，运行期状态单独排除。
+    // 纸条目录自身的行为、零副作用与 GC 由 `g660-board-request-service.test.ts` 专项断言。
+    const withoutRuntimeState = (tree: Map<string, any>) =>
+      new Map([...tree].filter(([rel]) => rel !== "requests" && !rel.startsWith("requests/")));
+    assert.deepEqual(
+      diffTrees(withoutRuntimeState(graphBefore), withoutRuntimeState(snapshotTree(ws.graphRoot, { withMtime: true }))),
+      [],
+      "卸载后既有看板数据必须逐字节不变（含 mtime；不含运行期 requests/ 状态）",
+    );
 
     // ⑦ 卸载后 status 如实报告未初始化
     const status = runCli(["serve", "status"], offlineEnv(ws.home));

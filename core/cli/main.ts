@@ -62,6 +62,8 @@ const HELP_TEXT = `goal-graph — 轻量目标看板命令行（默认只读；�
   open [...]       打开当前项目已登录看板（90秒一次性链接，自动302清理URL；可 --state-dir <实例目录>）
   serve [...]      独立本地只读服务（Web App + Web API + localhost MCP）：init / status / uninstall / serve
   mcp [...]        零配置 stdio MCP 服务（默认开启 38 个读写工具 + 按工作区自动起/复用本地 Web 看板）
+  root-fingerprint 打印当前工作区规范化 graphRoot 的 16 位指纹（--cwd <dir> 指定目录）
+  request-hook-poll 零密钥索取已验待办纸条摘要（hook 用；错误只写 stderr，非零退出）
   version          显示 goal-graph 版本
   help             显示本帮助
 
@@ -122,6 +124,17 @@ mcp（g-637）：
     与保留参数拒绝（actor/owner/human/approval/allowWrite/writeMode/mode）始终 fail-closed；
   · 未传 --no-web 时按工作区自动检查/复用或以 127.0.0.1:0 自动分配空闲端口启动本地 Web 看板（多工作区零端口冲突），
     stdio 关闭时自动释放自启服务、不留僵尸进程；stdout 严格仅输出 JSON-RPC 响应，诊断日志仅走 stderr。
+
+root-fingerprint / request-hook-poll（g-660）：
+  纸条通道（待办意图）配套子命令，与 core/requests.ts、服务侧、MCP 工具侧**同一指纹算法**。
+  root-fingerprint [--cwd <dir>] [--root <path>] [--graph-dir-name <name>] [--json]
+    · 输出一行 16 位小写 hex（sha256(canonicalGraphRoot)[0..16]）；错误只写 stderr 并非零退出。
+  request-hook-poll [--cwd <dir>] [--url http://127.0.0.1:<port>] [--limit 1..20] [--timeout-ms <n>] [--no-log]
+    · **零密钥**：只读环境变量 GOAL_GRAPH_MCP_TOKEN / GOAL_GRAPH_SERVE_URL，绝不触碰 requests/ 文件；
+    · 本地独立计算 expected_root_fp 后向同一 serve 权威索取**已校验**待办摘要；
+    · **错误绝不注入 stdout**（只写 stderr + 可选日志），stdout 仅在 200 且结构合法时输出摘要；
+    · 退出码：0 正常（无待办时 stdout 为空）/ 2 用法错误 / 10 本地无法算指纹 / 11 未授权 /
+      12 root 不同源 / 13 服务不可达 / 14 其他 HTTP 错误 / 15 响应结构非法 / 16 缺 token。
 
 claim（g-316）：
   唯一会写看板的命令。读取目标元信息与「质量判据」小节，经 core 状态机把
@@ -214,6 +227,31 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       writeErr: ctx.writeError,
     });
     return { exitCode, stdout: "", stderr: "" };
+  }
+
+  // g-660：纸条通道配套子命令。两者都**不**参与通用 graph root 定位：
+  // `root-fingerprint` 自己接受 `--cwd`（hook 用例必须能对任意目录求值），
+  // `request-hook-poll` 由 request-hook.ts 解析 `--cwd/--url/--limit/--timeout-ms`。
+  if (args.command === "root-fingerprint") {
+    const { runRootFingerprintCommand } = await import("./request-hook.ts");
+    const out: string[] = [];
+    const err: string[] = [];
+    const exitCode = runRootFingerprintCommand((args as any).hookArgv ?? [], {
+      write: (s) => void out.push(s),
+      writeError: (s) => void err.push(s),
+    });
+    return { exitCode, stdout: out.join(""), stderr: err.join("") };
+  }
+
+  if (args.command === "request-hook-poll") {
+    const { runRequestHookPollCommand } = await import("./request-hook.ts");
+    const out: string[] = [];
+    const err: string[] = [];
+    const exitCode = await runRequestHookPollCommand((args as any).hookArgv ?? [], {
+      write: (s) => void out.push(s),
+      writeError: (s) => void err.push(s),
+    });
+    return { exitCode, stdout: out.join(""), stderr: err.join("") };
   }
 
   // 其余命令都需要定位 graph root。
