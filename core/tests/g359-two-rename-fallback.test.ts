@@ -91,7 +91,8 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-636: isolated one-time bootstrap mailbox and system-browser launcher (+2).
 // v1.2.0: core/domain/proof.js（g-643 完成证明抽取）+ prompts/minor-batch-verification.{zh,en}.md（g-649 小改动批量验证）(+3) ⇒ 117 + 3 = 120。
 // g-659: shared paper-note core compiles to dist/core/requests.js (+1) ⇒ 120 + 1 = 121.
-const DIST_FILE_COUNT = 121;
+// g-661: DSH-side request polling policy compiles to dist/core/request-poller.js (+1) ⇒ 121 + 1 = 122.
+const DIST_FILE_COUNT = 122;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）

@@ -9,6 +9,9 @@
       "files": [
         "amend-goal.test.ts",
         "requests-g659.test.ts",
+        "requests-g661-poller.test.ts",
+        "requests-g661-authority.test.ts",
+        "requests-g661-plugin.test.ts",
         "archive.test.ts",
         "attempt-prompt.test.ts",
         "bind-collect-card.test.ts",
@@ -294,7 +297,8 @@
         "prompt-newline-escape-g331.test.ts",
         "root.test.ts",
         "g650-care-capabilities.test.ts",
-        "g651-care-panel-config.test.ts"
+        "g651-care-panel-config.test.ts",
+        "requests-g661-real-host.test.ts"
       ]
     },
     "full": {
@@ -474,6 +478,16 @@
             "g628-real-cold-child.test.ts": "冷启动子代理真实宿主版；慢，归 focused/reuse-baseline 与按需运行。"
           }
         }
+      },
+      "requests-notes": {
+        "description": "看板纸条（request notes）通道：核心层契约 + DSH 插件侧轮询/投递/门禁。为 g-659/g-661 而建；防「纸条被静默丢弃、未验证来源被当成主管指令、running 期间被打断、重启后旧纸条复活」的复发。",
+        "files": [
+          "requests-g659.test.ts",
+          "requests-g661-poller.test.ts",
+          "requests-g661-authority.test.ts",
+          "requests-g661-plugin.test.ts",
+          "requests-g661-real-host.test.ts"
+        ]
       }
     }
   },

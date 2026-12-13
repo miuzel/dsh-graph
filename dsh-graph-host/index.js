@@ -306,6 +306,12 @@ import {
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
 import { readEvents, appendEvent } from "./core/events.js";
+// g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
+//   · `RequestAuthority` 来自 `core/requests.ts` 编译产物 —— 与独立服务（g-660）**同一模块**，
+//     本插件绝不另写存储/状态机（判据 1/5：禁止第二套真源）。
+//   · `createRequestPoller` 是纯策略层（timers + 时钟 + 上限），可在假时钟下逐毫秒断言（判据 3/4）。
+import { RequestAuthority, RequestError } from "./core/requests.js";
+import { createRequestPoller } from "./core/request-poller.js";
 import { sT, TOOL_CATEGORIES, TOOL_TAXONOMY, helpToolTaxonomyProblems } from "./lib/server-i18n.js";
 // g-133：接入 DSH profile 级用户设置（dsh-settings）。为避免在 @deepseek-ai/* 不可解析的上下文
 // （工作树 link、仅 headless、无 settings 供应商的组合）导致整个插件加载失败、拖垮 GUI，
@@ -411,6 +417,10 @@ export const buildRouteTable = (defs) => {
  */
 export const getRegisteredRoutes = () => (routeStateForReport.described ?? null);
 const routeStateForReport = { described: null };
+// g-661：纸条轮询运行时的只读观测面（测试/诊断读取 `inspect()/audit()`；不装 timer、不触发扫描）。
+// 未启用（宿主缺能力）或已卸载 ⇒ null。
+let requestRuntimeForReport = null;
+export const getRequestRuntime = () => requestRuntimeForReport;
 
 export const describeRoutes = (defs) =>
   defs.map((def) => Object.freeze({ path: def.path, kind: def.kind === "prefix" ? "prefix" : "exact" }));
@@ -13394,6 +13404,156 @@ export function apply(ctx, config) {
       } catch { /* 事件名/能力不被宿主支持 ⇒ 静默降级（特性探测，51 个工具不受影响） */ }
     }
 
+    // ==== g-661：看板纸条（request notes）插件侧接入 ====
+    //
+    // 职责边界（判据 1/2/5）：
+    //   · 本插件**只消费**：存储/格式/HMAC/状态机全部在 `core/requests.ts`（与独立服务 g-660 同一模块）；
+    //     这里绝不拼 frontmatter、不算哈希、不读写 `.dsh-graph/requests/` 文件。
+    //   · **prompt-only 外零干扰**（判据 2）：纸条只能经 `agent.send(message,"next-turn",true)`
+    //     注入一份紧凑摘要；不写宿主会话状态、不改消息流、不伪造 user/human 事件、**不新增任何工具**
+    //     （注册面恒为 55，`core/tests/plugin.test.ts` 的计数断言不受影响）。
+    //   · 回合结束后轮询（判据 1）：只有 `agent/status` 的 **running → idle** 才安排扫描；`running`
+    //     期间零扫描（`noteStatus("running")` 取消一切 timer），因此**绝不打断进行中的回合**。
+    //
+    // 能力缺失 fail-closed（判据 7）：`onEvent("agent/status")`（本版本经 `ctx.on`）或
+    // `tools.restrict`（子代理裁剪依赖）任一缺失 ⇒ **整块不启用**、写一行可读诊断、其余功能
+    // （55 个工具/看板/关照/保活）一律照常。绝不抛错、绝不半启动。
+    let requestRuntime = null;
+    {
+      const hasStatusEvent = typeof ctx?.on === "function";
+      const hasRestrict = typeof ctx?.tools?.restrict === "function";
+      if (!hasStatusEvent || !hasRestrict) {
+        const missing = [];
+        if (!hasStatusEvent) missing.push('onEvent("agent/status")');
+        if (!hasRestrict) missing.push("tools.restrict({deny})");
+        try {
+          process.stderr.write(
+            `[dsh-graph-host] 看板纸条通道未启用（宿主缺少 ${missing.join(" 与 ")}）：`
+            + "纸条轮询需要回合结束事件与子代理工具面裁剪能力；看板、55 个工具、关照与保活不受影响。\n",
+          );
+        } catch { /* 忽略 */ }
+      } else {
+        try {
+          // 每个 canonical root 一套：权威（插件级 RequestAuthority）+ 轮询策略。
+          // 权威实例随**首次需要**创建（懒创建：无纸条活动的工作区零额外 IO）。
+          const authorities = new Map(); // root -> { auth, fp, error }
+          const polled = new Set(); // 已布防轮询的 root
+          const requestRootOf = (workspace) => {
+            try { return workspace ? resolveCanonicalRoot(config, workspace).root : null; } catch { return null; }
+          };
+          const authorityFor = (root) => {
+            const hit = authorities.get(root);
+            if (hit) return hit.auth;
+            let auth = null;
+            let error = null;
+            try {
+              // 与独立服务同一核心类；kind=dsh-plugin ⇒ 消费侧强制 sessionId === 主管 且双锁序。
+              auth = new RequestAuthority(root, "dsh-plugin");
+            } catch (e) {
+              // 未初始化（无 events.jsonl）/ 存储不可用 ⇒ 该 root 无纸条通道（不 init、不建目录）。
+              error = e instanceof RequestError ? `${e.code}:${e.reason}` : String(e?.message ?? e).slice(0, 120);
+            }
+            authorities.set(root, { auth, fp: auth ? auth.rootFingerprint : null, error });
+            return auth;
+          };
+          const supervisorAgentOf = (root, sid) => {
+            const agents = (() => { try { return typeof ctx?.get === "function" ? ctx.get("agents") : null; } catch { return null; } })();
+            let agent = null;
+            try { agent = typeof agents?.get === "function" ? agents.get(sid) : null; } catch { agent = null; }
+            if (!agent) return null;
+            // 身份与工作区双重校验：绝不把消息投给「不是本 root 主管」的 Agent。
+            const id = agent?.session?.id ?? agent?.id ?? null;
+            if (id !== sid) return null;
+            let agentRoot = null;
+            try { agentRoot = requestRootOf(agent?.session?.header?.cwd); } catch { agentRoot = null; }
+            return agentRoot === root ? agent : null;
+          };
+          const langNow = () => {
+            try { return readGraphSettings().promptLanguage === "en" ? "en" : "zh"; } catch { return "zh"; }
+          };
+          requestRuntime = createRequestPoller({
+            authorityOf: (root) => {
+              const auth = authorityFor(root);
+              return auth ? auth : null;
+            },
+            readSupervisorSession: (root) => { try { return readSupervisorSession(root); } catch { return null; } },
+            supervisorOf: (root, sid) => supervisorAgentOf(root, sid),
+            // 复用与关照投递**同一**形状构造器：source.kind 用插件独有 `dsh-graph-request`，
+            // 绝不冒充 user/model/tool（判据 2：不伪造事件）。
+            makeMessage: (input) => createCareUserMessage(input),
+            lang: langNow,
+          });
+          // 实时回合状态：供「running 期间零扫描」与「running→idle 才排一次」判定。
+          const liveStatus = new Map(); // sessionId -> "running" | "idle"
+          const armRootFor = (root) => {
+            if (!requestRuntime || !root || polled.has(root)) return;
+            const sid = (() => { try { return readSupervisorSession(root); } catch { return null; } })();
+            if (!sid) return; // 无已登记主管 ⇒ 不布防（等 claim 事件）
+            polled.add(root);
+            requestRuntime.arm(root, liveStatus.get(sid) === "running" ? "running" : "idle");
+          };
+          const onStatus = (info) => {
+            try {
+              const agent = info?.agent;
+              const status = info?.status;
+              if (!agent || (status !== "running" && status !== "idle")) return;
+              const sid = agent?.session?.id ?? agent?.id ?? null;
+              if (!sid) return;
+              liveStatus.set(sid, status);
+              const root = requestRootOf(agent?.session?.header?.cwd);
+              if (!root) return;
+              // 只关心**本 root 的已登记主管**的回合；其他会话的状态不驱动纸条轮询。
+              let registered = null;
+              try { registered = readSupervisorSession(root); } catch { registered = null; }
+              if (!registered || registered !== sid) return;
+              if (!polled.has(root)) armRootFor(root);
+              requestRuntime.noteStatus(root, status);
+            } catch { /* 单次事件失败绝不影响会话 */ }
+          };
+          const offStatus = ctx.on("agent/status", onStatus);
+          if (typeof offStatus === "function") disposers.push(offStatus);
+          // 新会话创建：若它正是某 root 的已登记主管（晚 claim / HMR 重建），补布防。
+          const onCreated = (info) => {
+            try {
+              const agent = info?.agent ?? info;
+              const root = requestRootOf(agent?.session?.header?.cwd);
+              if (root) armRootFor(root);
+            } catch { /* 忽略 */ }
+          };
+          const offCreated = ctx.on("agent/created", onCreated);
+          if (typeof offCreated === "function") disposers.push(offCreated);
+          // 启动期已有的主管（热重载 / 插件晚于会话加载）：对当前 workspace 布防一次。
+          //   workspace 口径**唯一**取 `agent.session.header.cwd`（与工具侧/提示面同源）；不在此处
+          //   兜底其他 workspace 来源（口径分歧会把纸条轮询装到错误的 root 上）。启动期无会话时
+          //   **不布防**，交给 agent/created 事件（零猜测）。
+          try {
+            const agentsService = typeof ctx?.get === "function" ? ctx.get("agents") : null;
+            const list = (() => {
+              try { return typeof agentsService?.list === "function" ? agentsService.list() : null; } catch { return null; }
+            })();
+            for (const agent of Array.isArray(list) ? list : []) armRootFor(requestRootOf(agent?.session?.header?.cwd));
+          } catch { /* 无 agents 服务 / 无会话 ⇒ 等 agent 事件 */ }
+          // 卸载/HMR：先停轮询（清 timer），再关权威（写 stopped_at + `#secret.fill(0)`，判据 4）。
+          disposers.push(() => {
+            try { requestRuntime?.dispose(); } catch { /* 卸载路径绝不抛 */ }
+            requestRuntime = null;
+            for (const { auth } of authorities.values()) {
+              try { auth?.close(); } catch { /* 关闭失败不回滚卸载 */ }
+            }
+            authorities.clear();
+            polled.clear();
+          });
+          // 观测面（测试/诊断）：只读，不装 timer、不触发扫描。
+          requestRuntimeForReport = requestRuntime;
+        } catch (e) {
+          requestRuntime = null;
+          try {
+            process.stderr.write(`[dsh-graph-host] 看板纸条通道启动失败（已降级，不影响看板与工具）：${String(e?.message ?? e).slice(0, 160)}\n`);
+          } catch { /* 忽略 */ }
+        }
+      }
+    }
+
     // g-118：supervisor 守则自动注入（不依赖显式 skill 调用）——
     // g-118（负责人 2026-08-22 设计转向）：在所有会话注入**简短引导提示词**（非完整守则）。
     // systemPrompt.section 注册一个恒定渲染 GUIDE_HINT 的提示词段落：所有会话（主管/普通/
@@ -13677,6 +13837,8 @@ export function apply(ctx, config) {
       try { careRuntime?.dispose(); } catch { /* 卸载路径绝不抛 */ }
       keepAliveRuntime = null;
       disposers.forEach((d) => d());
+      // g-661：disposers 里已 dispose 轮询并 close() 权威（`#secret.fill(0)`）；这里清掉观测句柄。
+      requestRuntimeForReport = null;
     };
   });
 }
