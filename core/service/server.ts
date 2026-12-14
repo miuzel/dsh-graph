@@ -146,8 +146,26 @@ function jsonResponse(res: ServerResponse, status: number, body: unknown, extraH
   res.end(text);
 }
 
-function errorResponse(res: ServerResponse, err: unknown): void {
-  if (err instanceof ServiceError) {
+/**
+ * 解码路径段里的纸条 id（g-667 返工非阻塞项 2）。
+ *
+ * 非法百分号序列（如 `%E0%A4%A`）会让 `decodeURIComponent` 抛 `URIError`；未捕获时会被
+ * 外层兜底成 **500**，把「调用方输入非法」误报成「服务端故障」。此处一律收敛为
+ * `E_INPUT`（HTTP 400），并要求解码结果非空（空 id 交给各调用点的既有校验处理）。
+ * @returns 解码后的 id；非法编码返回 `{ error }`（调用方据此直接回 400，零业务触达）。
+ */
+function decodeIdSegment(raw: string): { id: string } | { error: string } {
+  let id: string;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    return { error: "invalid_percent_encoding" };
+  }
+  if (!id) return { error: "empty_id" };
+  return { id };
+}
+
+function errorResponse(res: ServerResponse, err: unknown): void {  if (err instanceof ServiceError) {
     // g-660：`reason` 是稳定机器码（客户端据此分流）；缺省时**不输出该键**，
     // 既有错误响应体逐字节不变。
     jsonResponse(res, err.status, {
@@ -879,9 +897,14 @@ async function handleWebRequestRoute(
       // 否则无主管在线时无法清理 done/ 历史纸条 —— 而那正是最该清理的时机。
       const pageFp = body?.expected_root_fingerprint ?? headerValue(req.headers as any, "x-goal-graph-root-fp");
       assertArchiveAdmissible(channel, pageFp);
-      const single = url.pathname.startsWith("/api/dsh-graph/requests/archive/")
-        ? decodeURIComponent(url.pathname.slice("/api/dsh-graph/requests/archive/".length))
-        : "";
+      const archivedSeg = url.pathname.startsWith("/api/dsh-graph/requests/archive/")
+        ? decodeIdSegment(url.pathname.slice("/api/dsh-graph/requests/archive/".length))
+        : { id: "" };
+      if ("error" in archivedSeg) {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", reason: archivedSeg.error, message: "归档路径中的纸条 id 不是合法的百分号编码" });
+        return;
+      }
+      const single = archivedSeg.id;
       const ids = single ? [single] : (Array.isArray(body?.ids) ? body.ids.map((x: unknown) => String(x)) : []);
       if (!ids.length) {
         jsonResponse(res, 400, { ok: false, code: "E_INPUT", reason: "ids_required", message: "归档需要 ids 数组（或 /api/dsh-graph/requests/archive/<id>）" });
@@ -937,7 +960,12 @@ async function handleWebRequestRoute(
       return;
     }
     if (method === "DELETE") {
-      const id = decodeURIComponent(url.pathname.slice("/api/dsh-graph/requests/".length));
+      const decoded = decodeIdSegment(url.pathname.slice("/api/dsh-graph/requests/".length));
+      if ("error" in decoded) {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", reason: decoded.error, message: "纸条路径中的 id 不是合法的百分号编码" });
+        return;
+      }
+      const id = decoded.id;
       if (isCollection || id === "") {
         jsonResponse(res, 400, { ok: false, code: "E_INPUT", message: "DELETE 需要纸条 id：/api/dsh-graph/requests/<id>" });
         return;

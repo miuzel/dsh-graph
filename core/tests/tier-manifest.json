@@ -300,7 +300,8 @@
         "root.test.ts",
         "g650-care-capabilities.test.ts",
         "g651-care-panel-config.test.ts",
-        "requests-g661-real-host.test.ts"
+        "requests-g661-real-host.test.ts",
+        "g667-plugin-archive-http.test.ts"
       ]
     },
     "full": {
@@ -551,7 +552,8 @@
         "g637-stdio-mcp-autostart.test.ts",
         "g650-care-capabilities.test.ts",
         "g660-board-request-service.test.ts",
-        "g667-note-archive.test.ts"
+        "g667-note-archive.test.ts",
+        "g667-plugin-archive-http.test.ts"
       ]
     },
     "isolation": {

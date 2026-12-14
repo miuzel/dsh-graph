@@ -312,3 +312,79 @@ test("g667-archive ⑦ 旧权威遗留纸条：不得被判死/删除，也不�
   closeBoardNotes(root);
   viewer.close();
 });
+
+test("g667-archive ⑧ 纵深对称：权威路径投影不得把已归档纸条归回三态（与 foldOnly 同判据）", () => {
+  const root = makeRoot("symmetry");
+  const goal = createGoal(root, { title: "归档对称", version: "v1", actor: ROOT_TAG });
+  // 三张已完成纸条：两张归档、一张留在 done/ 作对照。
+  const [a, b, keep] = seedCompleted(root, 3, goal);
+  assert.ok(a && b && keep);
+
+  // 权威路径（有登记权威 ⇒ 走 inspectVerifiedRequests，diagnostics 非空）。
+  const beforeView = readBoardNotes(root, { fresh: true });
+  assert.deepEqual(Object.keys(beforeView.diagnostics).length > 0, true, "本用例必须跑在权威路径上（diagnostics 非空）");
+  assert.deepEqual(beforeView.done.map((n) => n.id).sort(), [a, b, keep].sort(), "归档前三张都在 done");
+
+  const out = archiveBoardNotes(root, [a, b], "human:web");
+  assert.deepEqual(out.archived.sort(), [a, b].sort(), `归档应成功：${JSON.stringify(out.skipped)}`);
+
+  // ⚠️ 缺陷形态：缺 `if (f.archived) continue;` 时，`request.archived` 之后不匹配任何终态分支，
+  // 而 present 里已无该 id ⇒ 落到末尾 todo.push(...) 把**已归档**的纸条重新归回 todo。
+  const afterView = readBoardNotes(root, { fresh: true });
+  for (const lane of ["todo", "doing", "done", "rejected"] as const) {
+    const ids = afterView[lane].map((n) => n.id);
+    assert.equal(ids.includes(a), false, `已归档 ${a} 不得出现在 ${lane}`);
+    assert.equal(ids.includes(b), false, `已归档 ${b} 不得出现在 ${lane}`);
+  }
+  assert.deepEqual(afterView.done.map((n) => n.id), [keep], "对照纸条必须仍在 done（加严不得误伤）");
+  assert.deepEqual(afterView.counts, { todo: 0, doing: 0, done: 1, rejected: 0, archived: 2 }, `计数必须只体现未归档者（实得 ${JSON.stringify(afterView.counts)}）`);
+  assert.deepEqual(afterView.archived_ids.sort(), [a, b].sort(), "已归档仍须在 archived_ids 里可追溯");
+
+  // 与 foldOnly（无权威）逐字段一致 ⇒ 两条路径不存在第二套判定。
+  closeBoardNotes(root);
+  const foldView = readBoardNotes(root, { fresh: true });
+  assert.deepEqual(foldView.counts, afterView.counts, "foldOnly 与权威路径的三态计数必须一致");
+  for (const lane of ["todo", "doing", "done", "rejected"] as const) {
+    assert.deepEqual(foldView[lane].map((n) => n.id), afterView[lane].map((n) => n.id), `${lane} 归类必须与权威路径逐条一致`);
+  }
+  closeBoardNotes(root);
+});
+
+test("g667-archive ⑨ 纵深对称（残留文件）：done/ 里遗留已归档纸条时，权威路径也不得把它归回三态", () => {
+  // 真实形态：归档过程先追加 `request.archived`，再 `renameSync` 移走文件。若进程在两步之间中断
+  // （崩溃/断电/rename 失败），`done/<id>.md` 会**残留在 done/**，而事件流末条是 `request.archived`。
+  // 此时 `present` 里仍有该 id ⇒ 缺 `if (f.archived) continue;` 会落到末尾 `todo.push(...)`，
+  // 把**已归档**的纸条重新展示成待办（计数虚高，用户以为它回来了）。foldOnly 有该判据，权威路径必须同源。
+  const root = makeRoot("symmetry-stale");
+  const goal = createGoal(root, { title: "归档对称-残留", version: "v1", actor: ROOT_TAG });
+  const [a, keep] = seedCompleted(root, 2, goal);
+  assert.ok(a && keep);
+
+  const out = archiveBoardNotes(root, [a], "human:web");
+  assert.deepEqual(out.archived, [a], `归档应成功：${JSON.stringify(out.skipped)}`);
+  assert.ok(!existsSync(join(root, "requests", "done", `${a}.md`)), "正常归档后 done/ 里已无该文件");
+
+  // 复刻中断残留：把归档原件复制回 done/（文件仍在 archive/，审计链已完整）。
+  const archDir = join(root, "requests", "archive");
+  const monthDir = readdirSync(archDir)[0]!;
+  const original = readFileSync(join(archDir, monthDir, `${a}.md`));
+  writeFileSync(join(root, "requests", "done", `${a}.md`), original);
+  assert.ok(existsSync(join(root, "requests", "done", `${a}.md`)), "已复刻残留文件");
+
+  const view = readBoardNotes(root, { fresh: true });
+  assert.ok(Object.keys(view.diagnostics).length > 0, "本用例必须跑在权威路径上（diagnostics 非空）");
+  for (const lane of ["todo", "doing", "done", "rejected"] as const) {
+    assert.equal(view[lane].map((n) => n.id).includes(a), false, `已归档 ${a}（残留文件）不得出现在 ${lane}`);
+  }
+  assert.deepEqual(view.done.map((n) => n.id), [keep], "对照纸条必须仍在 done");
+  assert.deepEqual(view.counts, { todo: 0, doing: 0, done: 1, rejected: 0, archived: 1 }, `计数必须只体现未归档者（实得 ${JSON.stringify(view.counts)}）`);
+
+  // 与 foldOnly 同口径。
+  closeBoardNotes(root);
+  const foldView = readBoardNotes(root, { fresh: true });
+  assert.deepEqual(foldView.counts, view.counts, "foldOnly 与权威路径计数必须一致");
+  for (const lane of ["todo", "doing", "done", "rejected"] as const) {
+    assert.deepEqual(foldView[lane].map((n) => n.id), view[lane].map((n) => n.id), `${lane} 归类必须与权威路径逐条一致`);
+  }
+  closeBoardNotes(root);
+});

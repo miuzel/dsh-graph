@@ -1039,3 +1039,27 @@ test("g-660 ⑩ MCP 消费身份诚实标注：HTTP 通道恒为 unknown / verif
   assert.ok(!(HTTP_MCP_CONSUMER.session_id !== "unknown" && HTTP_MCP_CONSUMER.verified === false === false));
   assert.equal(HTTP_MCP_CONSUMER.session_id === "unknown" && HTTP_MCP_CONSUMER.verified === true, false);
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// g-667 返工非阻塞项 2：非法百分号编码必须 400 E_INPUT，不得变 500
+// ─────────────────────────────────────────────────────────────────────────────
+
+test("g-667 非阻塞项 2 独立服务侧：archive/<id> 与 DELETE 的非法百分号编码 ⇒ 400 E_INPUT（不是 500）", async () => {
+  await service({}, async (m) => {
+    const cookie = await m.login();
+    const auth = { cookie, "sec-fetch-site": "same-origin" };
+    // `%E0%A4%A` 是残缺的 UTF-8 序列：`decodeURIComponent` 抛 URIError，未捕获会被兜底成 500。
+    for (const bad of ["%E0%A4%A", "%ZZ", "%"]) {
+      const archive = await m.api(`/api/dsh-graph/requests/archive/${bad}`, "POST", { expected_root_fingerprint: m.fp }, auth);
+      assert.equal(archive.status, 400, `archive/${bad} 必须 400（实得 ${archive.status}：${JSON.stringify(archive.body)}）`);
+      assert.equal(archive.json?.code, "E_INPUT", "归档非法编码必须报 E_INPUT");
+
+      const del = await m.api(`/api/dsh-graph/requests/${bad}`, "DELETE", undefined, auth);
+      assert.equal(del.status, 400, `DELETE ${bad} 必须 400（实得 ${del.status}：${JSON.stringify(del.body)}）`);
+      assert.equal(del.json?.code, "E_INPUT", "DELETE 非法编码必须报 E_INPUT");
+    }
+    // 合法编码仍走原路径（不因加严而误伤）：不存在的 id ⇒ 业务层如实回报而非 400 编码错。
+    const okShape = await m.api("/api/dsh-graph/requests/archive/202612140400.0000000000000001", "POST", { expected_root_fingerprint: m.fp }, auth);
+    assert.equal(okShape.status, 200, `合法 id 必须保持 200（实得 ${okShape.status}：${JSON.stringify(okShape.body)}）`);
+  });
+});

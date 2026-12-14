@@ -385,6 +385,14 @@ export const API_NAMESPACE = "/api/dsh-graph";
 // 领用/结单**不经 HTTP**：身份必须来自宿主注入的真实会话，只能走工具 `graph_claim_request` /
 // `graph_ack_request`（见下方 TOOL 常量）。HTTP 面收到此类请求一律 403 `tool_only_consumption`。
 export const REQUESTS_ROUTE = `${API_NAMESPACE}/requests`;
+// g-667（返工 BLOCKER）：`REQUESTS_ROUTE` 是 **exact** 端点（集合写/读），**绝不能**改成 prefix——
+// 那会让 `/requests/<任意子路径>` 落进 `gateway.write` / `gateway.snapshot`。归档因此单独注册为
+// **prefix 路由**，由 handler 自己逐段裁决：
+//   · POST /api/dsh-graph/requests/archive            批量（body.ids）
+//   · POST /api/dsh-graph/requests/archive/<id>       单条
+//   · 更深子路径 ⇒ 404；非法百分号编码 ⇒ 400；非 POST ⇒ 405
+// 这是本插件第 3 条 prefix 路由（另两条是 diagram / help/asset），鉴权矩阵需同步登记。
+export const REQUESTS_ARCHIVE_ROUTE = `${REQUESTS_ROUTE}/archive`;
 /** 消费侧工具名（唯一真源；工具注册与帮助文档都引用这两个常量）。 */
 export const CLAIM_REQUEST_TOOL = "graph_claim_request";
 export const ACK_REQUEST_TOOL = "graph_ack_request";
@@ -653,6 +661,43 @@ export function resolveHelpAssetRequest(rawUrl) {
  *  zh/en 成对），资产清单取自上方白名单常量 ⇒ 引擎增删工具或资产改名时客户端清单自动跟随，
  *  客户端**不硬编码任何工具名/资产名**。只读投影，无参数、无写路径。 */
 export const HELP_CATALOG_ROUTE = "/api/dsh-graph/help/catalog";
+
+/**
+ * g-667：裁决归档路由（prefix）的**路径形态**，返回批量 / 单条 / 拒绝结论。
+ *
+ * 纯函数（不读文件系统、不调用业务），故可被单测直接驱动，也让 handler 的裁决面一眼可审：
+ *   · `pathOnly === REQUESTS_ARCHIVE_ROUTE`            ⇒ 批量（ids 取自 body）
+ *   · `pathOnly === REQUESTS_ARCHIVE_ROUTE/<一段 id>`  ⇒ 单条
+ *   · `<一段 id>` 为空 / 再多一段（`a/b`、尾斜杠）      ⇒ **404**（不让未知子路径穿透到别处）
+ *   · id 的百分号编码非法或解码为空                     ⇒ **400**（`E_INPUT`，绝不放行成 500）
+ *
+ * 关键点：裁剪**先截掉 query 再取尾段**。用固定长度切片会把 `?workspace=...` 当成 id
+ * （批量时）或把 id 与 query 粘在一起（单条时）——这正是上一轮的缺陷形态。
+ * @param {string} rawUrl 完整请求 URL（含 query）
+ * @returns {{status: 200, mode: "batch"|"single", id?: string} | {status: 400|404, reason: string}}
+ */
+export function resolveArchiveRequestPath(rawUrl) {
+  let pathname;
+  try {
+    // 只取 pathname：id **只**来自路径段，query（`?workspace=...`）绝不参与 id 解析。
+    pathname = new URL(String(rawUrl ?? ""), "http://localhost").pathname;
+  } catch {
+    return { status: 400, reason: "malformed-url" };
+  }
+  // 尾斜杠不视为等价：`/archive/` 是「有分隔符但没有 id」的畸形形态，按未知子路径 404。
+  if (pathname === REQUESTS_ARCHIVE_ROUTE) return { status: 200, mode: "batch" };
+  if (!pathname.startsWith(`${REQUESTS_ARCHIVE_ROUTE}/`)) return { status: 404, reason: "not-an-archive-route" };
+  const tail = pathname.slice(REQUESTS_ARCHIVE_ROUTE.length + 1);
+  if (!tail || tail.includes("/")) return { status: 404, reason: "unknown-endpoint" };
+  let id;
+  try {
+    id = decodeURIComponent(tail);
+  } catch {
+    return { status: 400, reason: "invalid_percent_encoding" };
+  }
+  if (!id.trim()) return { status: 400, reason: "empty_id" };
+  return { status: 200, mode: "single", id };
+}
 
 /** g-498：提示词资产的**语义分类键**（顺序即分组展示顺序；标签 zh/en 成对取自 server-i18n）。
  *  分类本身是**注册元数据**（`HELP_ASSET_REGISTRY` 每条目的 `category`）⇒ 客户端不新增文件清单，
@@ -12438,36 +12483,9 @@ export function apply(ctx, config) {
         try {
           const gateway = requestGateway;
           if (!gateway) return json(res, 503, { ok: false, code: "E_FORBIDDEN", reason: "request_channel_disabled", message: "纸条通道未启用或已卸载（宿主缺少回合结束事件/工具面裁剪能力，或插件已停用）" });
-          // g-667：归档已完成的纸条（done/ → requests/archive/<YYYY-MM>/，保留原件 + request.archived 审计事件）。
-          // 只作用于 done/、绝不自动、绝无定时器；与写纸条同一套「先拦后写」门禁（指纹必须与权威一致）。
-          if (req.method === "POST" && String(req.url ?? "").startsWith(`${REQUESTS_ROUTE}/archive`)) {
-            const body = await readBody(req);
-            const ws = body?.workspace ?? workspaceOf(req, body);
-            const fp = typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint.trim() : "";
-            // 写门禁复用同一条「先拦后写」：页面根指纹必须显式提供且与权威一致（缺/错都拒绝）。
-            if (!fp) return json(res, 400, { ok: false, status: 400, code: "E_INPUT", reason: "missing_root_fingerprint", message: "归档必须显式提供 expected_root_fingerprint（由调用方本地独立计算）" });
-            const snap = gateway.fingerprint(ws);
-            if (!snap?.ok) return json(res, snap?.status ?? 409, snap ?? { ok: false });
-            if (snap.rootFingerprint !== fp) {
-              return json(res, 409, { ok: false, status: 409, code: "E_FORBIDDEN", reason: "root_fingerprint_mismatch",
-                message: `归档被拒：调用方指纹 ${fp} 与权威 ${snap.rootFingerprint} 不一致` });
-            }
-            const r = requireRoot(ws);
-            if (r.error) return json(res, r.status ?? 400, r);
-            // ⚠️ BLOCKER#1（g-667 返工）：单条 id 必须**按路径段**取，不能用 `${ROUTE}/archive/` 的
-            // 固定长度切片。请求形如 `/api/dsh-graph/requests/archive?workspace=...` 时，固定长度切片
-            // 会切出 `?workspace=...`（把 query 当成纸条 id）；`.../archive/<id>?workspace=...` 时则切出
-            // `<id>?workspace=...`（id 被 query 污染）。正确做法：先截掉 query，再取最后一个路径段。
-            const rawUrl = String(req.url ?? "");
-            const qIdx = rawUrl.indexOf("?");
-            const pathOnly = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
-            const archivePrefix = `${REQUESTS_ROUTE}/archive`;
-            const single = pathOnly.startsWith(`${archivePrefix}/`) ? pathOnly.slice(archivePrefix.length + 1) : "";
-            const ids = single ? [decodeURIComponent(single)] : (Array.isArray(body?.ids) ? body.ids.map(String) : []);
-            if (!ids.length) return json(res, 400, { ok: false, code: "E_INPUT", reason: "ids_required", message: "归档需要 ids 数组（或 /api/dsh-graph/requests/archive/<id>）" });
-            const out = archiveBoardNotes(r.root, ids, "human:web", typeof body?.reason === "string" ? body.reason : "manual_archive");
-            return json(res, out.unavailable ? 409 : 200, { ok: !out.unavailable, code: out.unavailable ?? undefined, ...out });
-          }
+          // g-667（返工 BLOCKER#1）：归档**不**在本 exact 端点里分支判断——`REQUESTS_ROUTE` 是 exact
+          // 路由，`/requests/archive...` 根本不会分发到这里（上一版把归档切片写在此处 ⇒ 整体是死代码）。
+          // 归档现在由独立的 `REQUESTS_ARCHIVE_ROUTE`（prefix）承载，执行入口是 `gateway.archive()`。
           // 非阻塞注记 1：先判方法再读 body（GET/HEAD 不读体，避免对无体的只读请求做无谓读取）。
           if (req.method === "POST") {
             const body = await readBody(req);
@@ -12491,6 +12509,43 @@ export function apply(ctx, config) {
             });
           }
           return json(res, 405, { ok: false, error: "method not allowed" });
+        } catch (e) {
+          return json(res, 500, { ok: false, error: String(e?.message ?? e).slice(0, 200) });
+        }
+      },
+    },
+    // ── g-667（返工 BLOCKER#1）：归档已完成的纸条 —— **独立 prefix 路由** ──────────────────────
+    // 为什么必须单独注册：`REQUESTS_ROUTE` 是 exact，`/requests/archive...` 不会命中它（上一版因此
+    // 恒 404 `unknown endpoint`，里面的切片代码整体是死代码）。而**不能**把 `REQUESTS_ROUTE` 改成
+    // prefix——那会让 `/requests/<任意子路径>` 落进 `gateway.write` / `gateway.snapshot`。
+    //
+    // 本 handler 只做**协议层**裁决（路径形态 / 方法 / body），业务门禁与执行全部委托
+    // `gateway.archive()`（与 write/snapshot 同一闭包作用域，复用 ensureOpen/requireRoot/authorityFor）：
+    //   · 更深子路径（`a/b`、尾斜杠）⇒ 404；非法百分号编码 ⇒ 400 `E_INPUT`；非 POST ⇒ 405；
+    //   · 无凭证 ⇒ 由 `dispatchRequest` 的 `admitRequest` 在认证层直接 401（路径不存在也先认证）；
+    //   · 错指纹 ⇒ 409 `root_fingerprint_mismatch`；正确 ⇒ 200 且文件落入 `requests/archive/<YYYY-MM>/`。
+    {
+      kind: "prefix",
+      path: REQUESTS_ARCHIVE_ROUTE,
+      handler: async (req, res) => {
+        try {
+          const gateway = requestGateway;
+          if (!gateway) return json(res, 503, { ok: false, code: "E_FORBIDDEN", reason: "request_channel_disabled", message: "纸条通道未启用或已卸载（宿主缺少回合结束事件/工具面裁剪能力，或插件已停用）" });
+          const decision = resolveArchiveRequestPath(req.url);
+          if (decision.status !== 200) {
+            return json(res, decision.status, { ok: false, status: decision.status, code: decision.status === 400 ? "E_INPUT" : "E_NOT_FOUND", reason: decision.reason, error: decision.status === 400 ? decision.reason : "unknown endpoint" });
+          }
+          // 方法错配在路径裁决之后判定（绝不因此跳过认证——认证已在 dispatchRequest 完成）。
+          if (req.method !== "POST") {
+            return json(res, 405, { ok: false, status: 405, code: "E_INPUT", reason: "method_not_allowed", error: "method not allowed" }, { allow: "POST" });
+          }
+          // GET/HEAD 无体；只有 POST 才读 body（与集合端点同一纪律）。
+          const body = req.method === "POST" ? await readBody(req) : null;
+          const ws = workspaceOf(req, body);
+          // 单条的 id **只**来自路径段；批量的 ids 来自体。两者互斥，绝不合并（路径 id 优先且唯一）。
+          const payload = decision.mode === "single" ? { ...(body ?? {}), ids: [decision.id] } : (body ?? {});
+          const out = gateway.archive(ws, payload);
+          return json(res, out.status ?? 200, out);
         } catch (e) {
           return json(res, 500, { ok: false, error: String(e?.message ?? e).slice(0, 200) });
         }
@@ -13857,6 +13912,62 @@ export function apply(ctx, config) {
               const auth = authorityFor(r.root);
               if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
               return { ok: true, status: 200, rootFingerprint: auth.rootFingerprint, authorityId: auth.id };
+            },
+            /**
+             * g-667（返工 BLOCKER#2）：**归档已完成纸条**的唯一执行入口（`done/` → `requests/archive/<YYYY-MM>/`）。
+             *
+             * 为什么必须收敛到本对象：上一版把归档逻辑内联写在 HTTP handler 里，直接调用
+             * `requireRoot(ws)`——而 `requireRoot` 只定义在**本闭包**的 else 块内，handler 的词法作用域
+             * 根本够不到它 ⇒ 即使路由可达也恒抛 `ReferenceError` 变 500。现在 handler 只做「协议层
+             * 裁决（路径/方法/body）」，一切业务门禁与执行都在这里，与 `write`/`snapshot` 同源同序：
+             * `ensureOpen()`（卸载闩锁）→ `requireRoot()`（workspace→canonical root）→ `authorityFor()`
+             * （懒创建并登记共享权威，`archiveBoardNotes` 才有 `mgr.authority`）。
+             *
+             * 门禁（fail-closed，缺一不可）：
+             *   · 通道已卸载 ⇒ 503；workspace 解析不到 ⇒ 400；未初始化 ⇒ 409；
+             *   · `expected_root_fingerprint` **必须显式提供**且与权威一致（缺 ⇒ 400、错 ⇒ 409）——
+             *     与写纸条同一条「先拦后写」，绝不回退成恒等式；
+             *   · **不**要求在线接收方：归档是本地维护操作，无主管在线时恰恰最该清理（与独立服务侧
+             *     `assertArchiveAdmissible` 口径一致）。
+             *
+             * 归档自身的三条性质由 `core/requests.ts#archiveDoneRequest` 保证（唯一实现）：
+             * 只作用 `done/`、事件先行（`request.archived`）、幂等（`already_archived`）。本方法不
+             * 另立判定、**绝不**自动/定时触发、绝无隐式批量。
+             */
+            archive(workspace, body) {
+              const closedGate = ensureOpen();
+              if (closedGate) return closedGate;
+              const r = requireRoot(workspace);
+              if (r.error) return r.error;
+              const fp = typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint.trim() : "";
+              if (!fp) {
+                return { ok: false, status: 400, code: "E_INPUT", reason: "missing_root_fingerprint",
+                  message: "归档必须显式提供 expected_root_fingerprint（由调用方本地独立计算）" };
+              }
+              const auth = authorityFor(r.root);
+              if (!auth) {
+                return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable",
+                  message: "纸条通道不可用：该工作区看板尚未初始化" };
+              }
+              if (auth.rootFingerprint !== fp) {
+                return { ok: false, status: 409, code: "E_FORBIDDEN", reason: "root_fingerprint_mismatch",
+                  message: `归档被拒：调用方指纹 ${fp} 与权威 ${auth.rootFingerprint} 不一致` };
+              }
+              const raw = Array.isArray(body?.ids) ? body.ids : [];
+              const ids = [...new Set(raw.filter((x) => typeof x === "string").map((x) => x.trim()).filter(Boolean))];
+              if (!ids.length) {
+                return { ok: false, status: 400, code: "E_INPUT", reason: "ids_required",
+                  message: "归档需要 ids 数组（或 /api/dsh-graph/requests/archive/<id>）" };
+              }
+              const reason = typeof body?.reason === "string" ? body.reason : "manual_archive";
+              const out = archiveBoardNotes(r.root, ids, "human:web", reason);
+              if (out.unavailable) {
+                return { ok: false, status: 409, code: out.unavailable, reason: out.unavailable,
+                  message: "纸条通道不可用：该工作区看板尚未初始化", archived: [], skipped: [] };
+              }
+              // 全部 skipped（无一条真正归档）⇒ 不是 5xx，而是带原因的 200：调用方据 skipped[].reason
+              // 自行分流（如 `not_completed` / `already_archived`），与独立服务侧响应形状一致。
+              return { ok: true, status: 200, archived: out.archived, skipped: out.skipped };
             },
             /**
              * BLOCK#2（方案 1）：**撤销**用 `body.session_id` 标 `verified: true` 的伪验路径。

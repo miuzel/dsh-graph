@@ -436,6 +436,11 @@ export function readBoardNotes(root: string, opts: { fresh?: boolean } = {}): Bo
     for (const [id, f] of folds) {
       const last = f.last?.event;
       if (!last) continue;
+      // g-667 纵深对称：已归档的纸条**不**出现在三态里（它已移出 done/，也不再参与验签）——
+      // 与 `foldOnly` 的同一判据逐字一致。缺这一行时，`request.archived` 之后 `f.last.event`
+      // 是 `archived`（不匹配任何终态分支），而 `present` 里已无该 id ⇒ 会落到末尾
+      // `todo.push(...)` 把**已归档**的纸条重新归回 todo（旧缺陷）。
+      if (f.archived) continue;
       // g-667 返工 BLOCKER#3：`request.cleaned` 与 `gc_reclaimed` 同为终态，必须走同一分支，
       // 否则被清理的纸条会按磁盘目录「归回 todo」（旧缺陷）。
       if (last === "request.rejected" || last === "request.gc_reclaimed" || last === "request.cleaned") {
@@ -450,8 +455,6 @@ export function readBoardNotes(root: string, opts: { fresh?: boolean } = {}): Bo
       if (!pending.has(id) && present.get(id) !== "todo") continue;
       todo.push(project(id, "todo", f));
     }
-    // 已归档纸条：只从事件流取摘要（**不扫磁盘**）—— 归档后不再验签、不再计入三态列表，
-    // 这正是「归档后扫描开销下降」的直接来源；面板只显示计数与本轮归档的条数。
     // 已归档纸条：只从事件流取摘要（**不扫磁盘**）—— 归档后不再验签、不再计入三态列表，
     // 这正是「归档后扫描开销下降」的直接来源；面板只显示计数与本轮归档的条数。
     const archivedIds = [...folds.values()].filter((f) => f.archived).map((f) => f.id).sort();

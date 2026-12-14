@@ -101,6 +101,25 @@ const clamp = (text: unknown, max: number) => {
   return s.length <= max ? s : `${s.slice(0, Math.max(0, max - 1))}…`;
 };
 
+/** `payload.intent` 的字符集与长度上限（`polish` / `dispatch` / `review` / `nudge` 等标识符）。 */
+const INTENT_MAX_CHARS = 32;
+const INTENT_CHARSET = /[^A-Za-z0-9_.:-]+/g;
+
+/**
+ * 收敛结构化意图为一个**单行安全标识符**（g-667 返工非阻塞项 1）。
+ *
+ * `intent` 会被插值进唤醒摘要的单行条目，因此必须满足：① 无任何空白/换行（杜绝注入伪造条目）；
+ * ② 只保留标识符字符（`[A-Za-z0-9_.:-]`，其余一律替换为 `_`）；③ 长度 ≤ 32。
+ * 收敛后仍可能为空（原值全是非法字符）⇒ 返回 null，按「普通纸条」呈现而不是留一个空占位。
+ * 本函数**只做显示收敛**，绝不改变纸条自身状态、也绝不触发任何动作（纸条永不自动执行）。
+ */
+export function sanitizeIntent(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const collapsed = raw.replace(/\s+/g, " ").trim().replace(INTENT_CHARSET, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+  if (!collapsed) return null;
+  return collapsed.length <= INTENT_MAX_CHARS ? collapsed : collapsed.slice(0, INTENT_MAX_CHARS);
+}
+
 /** 纸条的**内容指纹**：任一关键字段变了 ⇒ 视为新纸条（允许立刻再提醒）。 */
 export function requestFingerprint(summary: RequestSummary): string {
   return [summary.id, summary.created_at, summary.source?.session_id ?? "", summary.source?.verified === true ? "v" : "u",
@@ -123,8 +142,10 @@ export function renderRequestItem(summary: RequestSummary, lang: "zh" | "en" = "
   const origin = verified ? `${actor}（session=${session}）` : `${actor}（${lang === "en" ? "unverified" : "未验证"} session=${session}）`;
   const goal = summary.target?.goal ?? (lang === "en" ? "(no goal)" : "（无目标）");
   const action = summary.target?.action ?? "note";
-  const rawIntent = (summary.target?.payload as Record<string, unknown> | undefined)?.intent;
-  const intent = typeof rawIntent === "string" && rawIntent.trim() ? rawIntent.trim().slice(0, 32) : null;
+  // 注入边界（g-667 返工非阻塞项 1）：`payload.intent` 由**看板前端**写入，是不可信输入，
+  // 与 `reason` 一样必须先折叠空白并收敛字符集，否则 `intent: "polish\n- INJECTED_LINE"` 会在
+  // 唤醒摘要里注入一条**真实换行**，伪装成摘要自身的条目（提示注入面）。
+  const intent = sanitizeIntent((summary.target?.payload as Record<string, unknown> | undefined)?.intent);
   const head = `- \`${summary.id}\` [${action}]${intent ? ` ${lang === "en" ? "intent" : "意图"}=${intent}` : ""} goal=${goal} ${lang === "en" ? "from" : "来自"} ${origin}`;
   const tail = `${lang === "en" ? "reason" : "理由"}：${clamp(summary.reason, REQUEST_REASON_MAX_CHARS)}`;
   const line = `${head} — ${tail}`;
