@@ -624,6 +624,9 @@
                 goalId: g.id,
                 workspace: g._workspace ?? null,
                 fingerprint: g._rootFingerprint ?? null,
+                // g-668：接收方可用性只影响提示文案（无接收方 ⇒ 「已存下、需到 TUI 提醒主管提取」），
+                // **不**影响按钮可用性与写入放行。
+                receiverBound: g._receiverBound ?? null,
                 onChanged: g._onNotesChanged,
               }))
           : null,

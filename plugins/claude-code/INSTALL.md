@@ -95,7 +95,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 >
 > | 工具面 | 入口 | 工具数 | 纸条工具 |
 > |---|---|---|---|
-> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——纯 stdio 下纸条通道不可用，刻意真裁剪 |
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——刻意真裁剪：stdio 进程与独立 `serve` 无共享内存权威，这 3 个工具（消费/签发）无法在该形态下安全成立 |
 > | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
 > | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
 >
@@ -107,8 +107,15 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 > - `graph_pending_requests` / `graph_create_request` / `graph_request_action` **属于 ②（外部 HTTP serve），
 >   不属于 ③（宿主独有）**——它们在宿主 57 里实测 absent，在纯 stdio 42 里也 absent。
 > - 本插件面向的是 ①（`goal-graph mcp`），因此**外部宿主默认拿不到任何纸条工具**；
->   需要纸条能力须切到 ② 的显式 HTTP `serve` 形态。**不要把「57 个工具」写进本插件文档**——
+>   需要宿主侧**领用/结单**纸条能力须切到 ② 的显式 HTTP `serve` 形态。**不要把「57 个工具」写进本插件文档**——
 >   那是 DSH 内部面，写进来会让用户以为外部宿主能调纸条领用工具。
+>
+> **g-668 重要更正（写纸条 ≠ 纸条工具）**：① 形态**没有纸条 MCP 工具**，但 `goal-graph mcp` 自启的内嵌 Web
+> 看板（`started pid=<self>`）**可以正常写纸条**——纸条照常落盘 `requests/todo/` 并补 `request.created`。
+> 早期版本会对此返回 `409 receiver_not_bound`（负责人 2026-12-15 实际踩到的缺陷），现已按「照写 + 提示」修正：
+> 没有在线接收方时看板如实提示「纸条会存下来，但当前没有在线接收方——请到 TUI 里提醒主管提取」，
+> **不再拒写**。因此「① 形态不能写纸条」是错误结论；准确说法是「① 形态没有**纸条工具**，写纸条走内嵌 Web 看板」。
+> `--no-web` 时（无内嵌 Web、无共享权威）看板不存在，也就没有写入口。
 
 ## 4b. 验证状态（g-662 实测，`claude 2.1.332`）
 

@@ -48,13 +48,31 @@
      * `dgPinRootFingerprint(url)` 只读、无副作用；失败返回 null（调用方禁用写入口并显示原因）。
      */
     async function dgPinRootFingerprint(collectionUrl) {
+      const st = await dgPinRequestStatus(collectionUrl);
+      return st?.fingerprint ?? null;
+    }
+
+    /**
+     * g-668：只读接口的**一次性 pin**，同时取「根指纹」与「接收方可用性」。
+     *
+     * 负责人裁定：纸条是持久化投递载体，**没有在线接收方 ≠ 丢失**，只是延迟送达（可到 TUI
+     * 提醒主管从 `.dsh-graph` 提取）。因此 `receiverBound` 只用于选提示文案，**绝不**用来
+     * 禁用写入口 —— 无接收方时按钮照样可点、纸条照样落盘。
+     *
+     * 两侧字段名不同但同义：独立服务侧 `receiverBound`（hook / http-mcp 租约），
+     * 插件侧 `supervisorBound`（已登记主管会话是否 live）。缺字段一律按 `false`（保守提示），
+     * **不**推断成「已实时送达」。
+     */
+    async function dgPinRequestStatus(collectionUrl) {
       if (typeof collectionUrl !== "string" || !collectionUrl) return null;
       try {
         const res = await fetch(collectionUrl, { method: "GET", credentials: "same-origin" });
         const data = await res.json().catch(() => null);
-        // 插件侧 GET 诊断给 `rootFingerprint`；服务侧 GET 集合给 `rootFingerprint`（同名同义）。
         const fp = data?.rootFingerprint;
-        return res.ok && data?.ok === true && typeof fp === "string" && /^[a-f0-9]{16}$/.test(fp) ? fp : null;
+        const okFp = res.ok && data?.ok === true && typeof fp === "string" && /^[a-f0-9]{16}$/.test(fp);
+        if (!okFp) return null;
+        const bound = data?.receiverBound === true || data?.supervisorBound === true;
+        return { fingerprint: fp, receiverBound: bound };
       } catch { return null; }
     }
 
@@ -79,6 +97,28 @@
         return () => { alive = false; };
       }, [collectionUrl]);
       return fp;
+    }
+
+    /**
+     * g-668：接收方可用性（页面级一次性 pin，与 `usePinnedRootFingerprint` 同源同请求）。
+     * 返回 `null`＝尚未取到（不显示任何接收方提示，避免闪出一个错的结论）。
+     */
+    function usePinnedReceiverBound(collectionUrl) {
+      const [bound, setBound] = React.useState(null);
+      React.useEffect(() => {
+        setBound(null);
+        if (!collectionUrl) return undefined;
+        let alive = true;
+        dgPinRequestStatus(collectionUrl).then((st) => {
+          if (!alive) return;
+          const value = st ? st.receiverBound === true : null;
+          // 诊断出口（UI 渲染证据脚本读；不参与业务）。
+          try { if (typeof window !== "undefined") window.__dgReceiverBound = value; } catch { /* 忽略 */ }
+          setBound(value);
+        }).catch(() => { if (alive) setBound(null); });
+        return () => { alive = false; };
+      }, [collectionUrl]);
+      return bound;
     }
 
     /**
@@ -131,6 +171,7 @@
       "notes.chip", "notes.chipTooltip", "notes.title", "notes.open", "notes.close",
       "notes.lane.todo", "notes.lane.doing", "notes.lane.done", "notes.lane.rejected",
       "notes.empty", "notes.unavailable", "notes.neverAuto",
+      "notes.receiver.bound", "notes.receiver.unbound", "notes.receiver.chipUnbound", "notes.createdOffline",
       "notes.col.id", "notes.col.goal", "notes.col.action", "notes.col.intent", "notes.col.reason",
       "notes.col.created", "notes.col.step", "notes.col.claimedBy", "notes.col.receipt", "notes.col.rejectedReason",
       "notes.step.created", "notes.step.claimed", "notes.step.acked", "notes.step.rejected", "notes.step.gc_reclaimed",
@@ -176,7 +217,10 @@
         const err = data?.reason || data?.code || data?.message || `HTTP ${res.status}`;
         return { ok: false, error: String(err) };
       }
-      return { ok: true, request: data.request ?? null };
+      // g-668：回带接收方可用性（插件侧 `supervisorBound` / 服务侧 `receiverBound`），
+      // 让「已写入」这句提示能如实区分「主管会收到」与「已存下、需人工提醒」。
+      const bound = data.receiverBound === true || data.supervisorBound === true;
+      return { ok: true, request: data.request ?? null, receiverBound: bound };
     }
 
     /**
@@ -299,7 +343,10 @@
           const r = await postBoardNote({ url, fingerprint, goal: goal || null, action, intent, reason: text });
           if (r.ok) {
             setReason("");
-            setNote({ kind: "ok", text: dgT("notes.created", { id: r.request?.id ?? "" }) });
+            // g-668：无接收方时**不**说「已送达」，如实说「已存下 + 需到 TUI 提醒主管提取」。
+            setNote({ kind: "ok", text: r.receiverBound
+              ? dgT("notes.created", { id: r.request?.id ?? "" })
+              : dgT("notes.createdOffline", { id: r.request?.id ?? "" }) });
             onSubmit?.(r);
           } else {
             setNote({ kind: "err", text: dgT("notes.failed", { err: r.error }) });
@@ -352,7 +399,7 @@
      * 数据全部来自 `board.notes`（服务端投影）；本组件**不写任何状态**，只发用户显式提交的纸条。
      */
     function NotePanelBody(props) {
-      const { notes, goals, fingerprint, url, busy, onSubmit, disabledReason, onArchive } = props;
+      const { notes, goals, fingerprint, url, busy, onSubmit, disabledReason, onArchive, receiverBound } = props;
       const nowMs = Date.now();
       if (!notes || notes.unavailable) {
         return h("div", { className: "dg-notes-unavailable", style: { fontSize: 12, opacity: .85 } },
@@ -360,6 +407,15 @@
       }
       return h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
         h("div", { className: "dg-notes-never-auto", style: { fontSize: 11, opacity: .85 } }, dgT("notes.neverAuto")),
+        // g-668：接收方可用性**如实**两态 —— 绝不让用户误以为「没有接收方＝已实时送达」。
+        // `null`（尚未取到）不渲染，避免闪出一个错的结论。
+        receiverBound === true
+          ? h("div", { className: "dg-notes-receiver dg-notes-receiver-bound", "data-receiver-bound": "true",
+              style: { fontSize: 11, color: "var(--dsw-alias-label-primary, #6ee7a0)" } }, dgT("notes.receiver.bound"))
+          : receiverBound === false
+            ? h("div", { className: "dg-notes-receiver dg-notes-receiver-unbound", "data-receiver-bound": "false",
+                style: { fontSize: 11, color: "var(--dsw-alias-state-warning-primary, #e8c06a)" } }, dgT("notes.receiver.unbound"))
+            : null,
         // 已归档计数（来自事件流，不扫磁盘）：说明「归档只移出列表与验签范围，原件保留在 requests/archive/」。
         h("div", { className: "dg-notes-archived-count", style: { fontSize: 11, opacity: .8 } },
           `${dgT("notes.archive.count")}: ${Number(notes?.counts?.archived ?? 0)}`),
@@ -392,7 +448,7 @@
      * 点击弹出面板（`dgOverlay`，与关照面板同一套 portal，脱离宿主 header 的 overflow:clip）。
      */
     function NoteStatusChip(props) {
-      const { notes, workspace, fingerprint, goals: goalsRaw, board, onChanged, onQuery, disabledReason } = props;
+      const { notes, workspace, fingerprint, goals: goalsRaw, board, onChanged, onQuery, disabledReason, receiverBound } = props;
       const [open, setOpen] = React.useState(false);
       const [busy, setBusy] = React.useState(false);
       const [formErr, setFormErr] = React.useState(null);
@@ -438,7 +494,8 @@
           title: dgT("notes.chipTooltip", { todo: counts.todo ?? 0, doing: counts.doing ?? 0, done: counts.done ?? 0, rejected: counts.rejected ?? 0 }),
           style: chipStyle,
           onClick: () => { setOpen((v) => !v); onQuery?.(); },
-        }, dgT("notes.chip", { n: total })),
+          // g-668：接收方离线时在 chip 上加醒目后缀，让「写了但没人收」在**不打开面板**时也看得见。
+        }, dgT("notes.chip", { n: total }) + (receiverBound === false ? dgT("notes.receiver.chipUnbound") : "")),
         open
           ? dgOverlay({
               role: "dialog", "aria-label": dgT("notes.title"), className: "dg-notes-panel",
@@ -458,7 +515,7 @@
               }, dgT("notes.close"))),
             formErr ? h("div", { style: { fontSize: 11, color: "var(--dsw-alias-state-error-primary, #f08080)" } }, formErr) : null,
             archiveErr ? h("div", { className: "dg-notes-archive-err", style: { fontSize: 11, color: "var(--dsw-alias-state-error-primary, #f08080)", marginBottom: 4 } }, archiveErr) : null,
-            h(NotePanelBody, { notes, goals, fingerprint, url, busy, onSubmit: submit, disabledReason, onArchive: archive }))
+            h(NotePanelBody, { notes, goals, fingerprint, url, busy, onSubmit: submit, disabledReason, onArchive: archive, receiverBound }))
           : null);
     }
 
@@ -469,7 +526,7 @@
      * 需要页面指纹（服务端写门禁要求）；缺指纹时按钮禁用并如实说明原因，绝不静默失败。
      */
     function QuickNoteActions(props) {
-      const { goalId, workspace, fingerprint, onChanged } = props;
+      const { goalId, workspace, fingerprint, onChanged, receiverBound } = props;
       const [busy, setBusy] = React.useState(null);
       const [note, setNote] = React.useState(null);
       const url = workspace ? `/api/dsh-graph/requests?workspace=${encodeURIComponent(workspace)}` : null;
@@ -489,7 +546,10 @@
           url, fingerprint, goal: goalId, action: spec.action, intent: spec.intent, reason: dgT(spec.reasonKey),
         });
         if (r.ok) {
-          setNote({ kind: "ok", text: dgT("notes.created", { id: r.request?.id ?? "" }) });
+          // g-668：无接收方时**不**给「已送达」的错觉，如实提示需人工到 TUI 提醒主管提取。
+          setNote({ kind: "ok", text: r.receiverBound
+            ? dgT("notes.created", { id: r.request?.id ?? "" })
+            : dgT("notes.createdOffline", { id: r.request?.id ?? "" }) });
           onChanged?.();
         } else {
           setNote({ kind: "err", text: dgT("quick.failed", { err: r.error }) });

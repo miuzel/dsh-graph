@@ -134,7 +134,7 @@ opencode debug config
 >
 > | 工具面 | 入口 | 工具数 | 纸条工具 |
 > |---|---|---|---|
-> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——纯 stdio 下纸条通道不可用 |
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——刻意真裁剪：stdio 进程与独立 `serve` 无共享内存权威，这 3 个工具无法在该形态下安全成立（但内嵌 Web 看板仍可**写**纸条，g-668） |
 > | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
 > | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
 >

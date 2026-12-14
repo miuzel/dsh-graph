@@ -116,7 +116,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 >
 > | 工具面 | 入口 | 工具数 | 纸条工具 |
 > |---|---|---|---|
-> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——纯 stdio 下纸条通道不可用 |
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——刻意真裁剪：stdio 进程与独立 `serve` 无共享内存权威，这 3 个工具无法在该形态下安全成立（但内嵌 Web 看板仍可**写**纸条，见 §「g-668 更正」） |
 > | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
 > | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
 >
@@ -206,7 +206,7 @@ codex plugin marketplace remove goal-graph
 
 | 阶段 | 状态 | 证据 / 阻塞点 |
 |---|---|---|
-| 阶段一：**写入前 409 门禁**（无同源接收方时绝不落盘） | ✅ **已实测** | 真实 web-login token 换 `human:web` Cookie 后 `POST /api/dsh-graph/requests`（**无任何 HTTP MCP 接收方绑定**）→ **HTTP 409**，响应体 `{"ok":false,"code":"E_FORBIDDEN","reason":"receiver_not_bound","message":"写入被拒：未检测到接入当前 serve 权威且同 graphRoot（指纹 2756cad8d9650b61）的 HTTP MCP / hook 接收方；纯 stdio 形态下纸条不可达，请将外部宿主切换至 --transport http 连接本服务后重试"}`；`todo/` 前后均 0 个文件 ⇒ **零落盘** |
+| 阶段一：~~写入前 409 门禁（无同源接收方时绝不落盘）~~ | **g-668 起已作废** | g-662 当时实测为 `HTTP 409 / reason=receiver_not_bound`、`todo/` 零落盘。**该行为已被负责人 2026-12-15 裁定移除**：纸条是持久化投递载体，没有接收方只是延迟送达（可到 TUI 提醒主管提取），故改为 **200 + 照写 + `receiverBound:false` 提示**。当前口径见 `docs/g657-board-request-notes-design.md` §5.2/§9.2 |
 | 阶段二：落盘后 **60s 人工唤起提示** | ❌ **未验证** | **缺 UI，不是缺实测环境**：`dsh-graph-host/lib/client/` 下**没有任何纸条/requests 面板模块**（`grep 纸条\|pending_request` 零命中）；g-660 只交付 `POST/DELETE /api/dsh-graph/requests` **API**，g-661 明确「不改 `dsh-graph-host/**`」，设计 §13 四步拆分中也没有任何一步负责看板纸条面板。⇒ 该提示条尚未被任何目标交付，**无界面可验**；本插件文档不对其作「已支持」声明 |
 
 > **对无 hooks 宿主的实际建议**：阶段一保证「不会落无人查收的孤儿纸条」；在阶段二 UI 落地前，

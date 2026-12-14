@@ -6,12 +6,15 @@
  *   本模块只做「进程级权威接入 + 接收方心跳表 + 传输层门禁」三件事。
  * - 权威（`RequestAuthority`）是**进程级单例**：同一 `serve` 进程内 Web 看板（Cookie）与
  *   `/mcp`（Bearer）共用同一份内存 secret ⇒ 设计 §5.2 形态 ① 成立。
- * - 纯 `stdio` 形态（`goal-graph mcp`）**没有**共享权威：本模块用 `unavailableChannel()`
- *   显式表达「纸条通道不可用」，读写入口一律 fail-closed 并给出可读引导（§5.2 形态 ③）。
+ * - 纯 `stdio` 形态（`goal-graph mcp`）在**未**自启内嵌 Web 时没有共享权威：本模块用
+ *   `unavailableChannel()` 显式表达「纸条通道不可用」，读写入口一律 fail-closed 并给出可读引导。
+ * - **g-668 口径变更**（负责人 2026-12-15 裁定）：纸条是**持久化投递载体**，不是需要实时握手的
+ *   消息队列。没有接收方 ≠ 丢失，只是延迟送达（用户可到 TUI 提醒主管从 `.dsh-graph` 提取）。
+ *   因此「无在线接收方」**不再**是写入拒绝条件，只作为 UI 提示口径（`receiverAvailability()`）。
  *
  * 关键不变式：
- * ① **先拦后写**：写入前依次完成「权威形态 → 页面标签指纹 → 同源活跃接收方」三项校验，
- *    任一不满足即拒绝，**绝不**落盘无人消费的纸条（`events.jsonl` 与 `todo/` 都不动）。
+ * ① **真错误先拦后写**：写入前依次完成「权威形态 → 页面标签指纹」两项校验，任一不满足即拒绝
+ *    （`events.jsonl` 与 `todo/` 都不动）。**「无在线接收方」不在其列** —— 照写并提示（g-668）。
  * ② **分类租约**：`channel: "hook"` 短 TTL 120s（高频心跳）；`channel: "http-mcp"` 长空闲 TTL
  *    30 分钟（可配置，§9.2 第 2 点）。租约**只存在内存**，会话断开/服务重启立即失效。
  * ③ **诚实标注**：HTTP MCP 侧无法识别宿主内部会话 ID ⇒ 响应、事件与回执一律
@@ -286,27 +289,45 @@ function assertChannelAndFingerprint(channel: RequestChannel, pageRootFp: unknow
 }
 
 /**
- * 写入前门禁（设计 §9.2 第 3 点）—— **三项按序校验，全部在任何写盘之前**。
+ * 写入前门禁（设计 §9.2；**g-668 起口径变更**）—— **两项按序校验，全部在任何写盘之前**。
  *
  * ① 权威形态：`unavailable` ⇒ `E_FORBIDDEN` / `request_authority_unavailable`（409）；
- * ② 页面标签指纹：`pageRootFp !== authority.rootFingerprint`（含缺失/非法）⇒
- *    `E_INPUT` / `root_fingerprint_mismatch`（防后台重启切项目后旧标签页误投）；
- * ③ 同源活跃接收方：`receivers` 中无 `client_root_fp === rootFingerprint` 的未过期条目 ⇒
- *    `E_FORBIDDEN` / `receiver_not_bound`（409，**绝不落盘无人消费的纸条**）。
+ * ② 页面标签指纹：缺失/非法 ⇒ `E_INPUT` / `missing_root_fingerprint`（400）；
+ *    与 `authority.rootFingerprint` 不符 ⇒ `E_INPUT` / `root_fingerprint_mismatch`（409）
+ *    （防后台重启切项目后旧标签页误投）。
+ *
+ * **g-668 移除的第三项**：原先「同源活跃接收方不存在 ⇒ 409 `receiver_not_bound`」。
+ * 负责人裁定（2026-12-15）：**纸条是持久化投递载体，不是需要实时握手的消息队列**。
+ * 没有接收方 ≠ 丢失，只是延迟送达 —— 而延迟送达是用户可感知、可补救的（去 TUI 提醒主管
+ * 从 `.dsh-graph` 目录提取纸条）。因此「无接收方」不再是**拒绝**条件，改为**如实提示**：
+ * 写入照常落盘 `todo/` 并补 `request.created`，接收方可用性经 `receiverAvailability()`
+ * 传给 UI 决定显示哪种提示。
+ *
+ * 安全底线未松动：纸条永不被自动执行，`graph_resolve_accept` / `transition → delivered`
+ * 不可由纸条意图触达（`core/requests.ts` 的消费侧门禁，与本函数无关）。
  *
  * 抛 `ServiceError`（带 HTTP 状态码）；正常返回即放行。**本函数零副作用。**
  */
 export function assertWriteAdmissible(channel: RequestChannel, pageRootFp: unknown): void {
-  const shared = assertChannelAndFingerprint(channel, pageRootFp, "写入纸条");
-  if (!shared.receivers.hasSameRootActive(shared.rootFingerprint)) {
-    throw new ServiceError(
-      "E_FORBIDDEN",
-      `写入被拒：未检测到接入当前 serve 权威且同 graphRoot（指纹 ${shared.rootFingerprint}）的 HTTP MCP / hook 接收方；` +
-        "纯 stdio 形态下纸条不可达，请将外部宿主切换至 --transport http 连接本服务后重试",
-      409,
-      "receiver_not_bound",
-    );
-  }
+  assertChannelAndFingerprint(channel, pageRootFp, "写入纸条");
+}
+
+/**
+ * g-668：接收方可用性（**只读**，供 UI 区分「已实时送达」与「已存下、需人工提醒主管提取」）。
+ *
+ * `bound` 只表示「租约内对同一 root 说过话的 hook / http-mcp 接收方存在」；
+ * 它是**提示口径**，不再是写入门禁（见 `assertWriteAdmissible`）。`channels` 去重后升序，
+ * 供 UI 显示「谁在收」。`shared: false` ⇒ 无共享权威（未初始化等），UI 显示不可用。
+ */
+export function receiverAvailability(channel: RequestChannel): {
+  shared: boolean;
+  bound: boolean;
+  channels: ReceiverChannel[];
+} {
+  if (channel.shape !== "shared") return { shared: false, bound: false, channels: [] };
+  const active = channel.receivers.active(channel.rootFingerprint);
+  const channels = [...new Set(active.map((b) => b.channel))].sort();
+  return { shared: true, bound: active.length > 0, channels };
 }
 
 /**

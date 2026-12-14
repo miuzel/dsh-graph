@@ -1155,6 +1155,11 @@
       'notes.archive.partial': '{n} 条未能归档：{why}',
       'notes.unavailable': '纸条通道不可用（看板未初始化或纸条存储不可读）',
       'notes.neverAuto': '纸条永不自动执行：这里只是「请求主管做某件事」，是否处理、如何处理由主管自主决定。',
+      // g-668：接收方可用性**如实两态** —— 绝不让用户误以为「没有接收方＝已实时送达」。
+      'notes.receiver.bound': '有在线接收方：主管会实时取走这些纸条。',
+      'notes.receiver.unbound': '纸条会存下来，但当前没有在线接收方 —— 请到 TUI 里提醒主管从 .dsh-graph 目录提取纸条。',
+      'notes.receiver.chipUnbound': ' · 无在线接收方，需提醒主管提取',
+      'notes.createdOffline': '纸条已写入 {id}（无在线接收方：已存下，请到 TUI 提醒主管从 .dsh-graph 提取）',
       'notes.col.id': '纸条',
       'notes.col.goal': '目标',
       'notes.col.action': '动作',
@@ -2831,6 +2836,11 @@
       'notes.archive.partial': '{n} note(s) not archived: {why}',
       'notes.unavailable': 'The note channel is unavailable (board not initialised, or the note store is unreadable)',
       'notes.neverAuto': 'Notes never execute automatically: they only ask the supervisor to do something; whether and how to act is the supervisor\'s own decision.',
+      // g-668: two honest receiver states — never imply "delivered in real time" when nobody is bound.
+      'notes.receiver.bound': 'A receiver is online: the supervisor will pick these notes up promptly.',
+      'notes.receiver.unbound': 'Notes are still saved, but no receiver is online right now — remind the supervisor in the TUI to extract them from the .dsh-graph directory.',
+      'notes.receiver.chipUnbound': ' · no online receiver, remind supervisor',
+      'notes.createdOffline': 'Note saved as {id} (no online receiver: it is stored, remind the supervisor in the TUI to extract it from .dsh-graph)',
       'notes.col.id': 'Note',
       'notes.col.goal': 'Goal',
       'notes.col.action': 'Action',

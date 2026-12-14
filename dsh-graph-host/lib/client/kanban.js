@@ -644,6 +644,8 @@
       // 结果（唯一投影）。写入/新建后只重拉 board（服务端唯一真源，前端不做乐观插入）。
       const notesCollectionUrl = activeWs ? graphUrlForActive("/api/dsh-graph/requests", {}, activeWs) : null;
       const rootFp = usePinnedRootFingerprint(notesCollectionUrl);
+      // g-668：接收方可用性（与上面同一 GET 同源 pin）。只决定**提示文案**，绝不禁用写入口。
+      const receiverBound = usePinnedReceiverBound(notesCollectionUrl);
       // 诊断出口（测试/渲染脚本读；不参与业务）：暴露 pin 函数，供脚本核对「页面 pin 的 = 权威给的」。
       if (typeof window !== "undefined" && typeof dgPinRootFingerprint === "function") window.__dgPinRootFingerprint = dgPinRootFingerprint;
       const reloadBoard = () => { forceFreshRef.current = true; load(); };
@@ -1637,7 +1639,7 @@
                 _isSearchCurrent: currentMatchedGoalId === g.id,
                 _snippet: mInfo?.snippet ?? "",
                 // g-667：快捷交互（📝/🚀）经纸条通道发出 —— 需要当前 workspace 与页面根指纹。
-                _workspace: activeWs, _rootFingerprint: rootFp, _onNotesChanged: reloadNotes,
+                _workspace: activeWs, _rootFingerprint: rootFp, _receiverBound: receiverBound, _onNotesChanged: reloadNotes,
               }, setModalGoal, (goalId, cardId) => setDrawerCard({ goalId, cardId }),
                 modalGoal === g.id, drawerCard?.cardId, goalStatus,
                 expanded,
@@ -1902,7 +1904,7 @@
                 _isSearchCurrent: currentMatchedGoalId === g.id,
                 _snippet: mInfo?.snippet ?? "",
                 // g-667：快捷交互（📝/🚀）经纸条通道发出 —— 需要当前 workspace 与页面根指纹。
-                _workspace: activeWs, _rootFingerprint: rootFp, _onNotesChanged: reloadNotes,
+                _workspace: activeWs, _rootFingerprint: rootFp, _receiverBound: receiverBound, _onNotesChanged: reloadNotes,
               }, setModalGoal, (goalId, cardId) => setDrawerCard({ goalId, cardId }),
                 modalGoal === g.id, drawerCard?.cardId, goalStatus,
                 expanded,
@@ -2038,7 +2040,7 @@
             _isSearchCurrent: currentMatchedGoalId === g.id,
             _snippet: mInfo?.snippet ?? "",
             // g-667：快捷交互（📝/🚀）经纸条通道发出 —— 需要当前 workspace 与页面根指纹。
-            _workspace: activeWs, _rootFingerprint: rootFp, _onNotesChanged: reloadNotes,
+            _workspace: activeWs, _rootFingerprint: rootFp, _receiverBound: receiverBound, _onNotesChanged: reloadNotes,
           }, setModalGoal, (goalId, cardId) => setDrawerCard({ goalId, cardId }),
             modalGoal === g.id, drawerCard?.cardId, goalStatus,
             expanded,
@@ -2758,7 +2760,7 @@
           ? h(SupervisorBar, {
               id: b.supervisorSession, workspace: activeWs, statusLine: b.supervisorStatus ?? null, statusAt: b.supervisorStatusAt ?? null, narrow: narrowActive,
               // g-667：纸条 chip 与主管 statusline **同一行、同一条 DOM**（随 statusline 显隐）。
-              notes: b.notes ?? null, rootFingerprint: rootFp, board: b,
+              notes: b.notes ?? null, rootFingerprint: rootFp, receiverBound, board: b,
               onNotesChanged: reloadNotes, onNotesQuery: reloadNotes,
             })
           : null,

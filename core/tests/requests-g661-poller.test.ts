@@ -315,16 +315,26 @@ test("criterion 5: 有活跃已登记主管且指纹一致 ⇒ 允许写入", ()
   assert.equal(verdict.ok, true);
 });
 
-test("criterion 5: 无已登记主管 ⇒ 拒绝写入并提示先认领主管", () => {
+// g-668（负责人裁定）：纸条是持久化投递载体，没有主管在线 ≠ 丢失，只是延迟送达 ⇒ **照写**，
+// 只把 `supervisorBound: false` 作为提示口径（UI 据此提示「需到 TUI 提醒主管提取」）。
+test("g-668 criterion 5: 无已登记主管 ⇒ **放行照写**，但如实回报 supervisorBound=false", () => {
   const verdict = checkRequestWriteGate({
     authorityFingerprint: "0123456789abcdef",
     expectedRootFingerprint: "0123456789abcdef",
     supervisorSession: null,
   });
-  assert.equal(verdict.ok, false);
-  assert.equal((verdict as { reason: string }).reason, "supervisor_not_bound");
-  assert.equal((verdict as { code: string }).code, "E_FORBIDDEN");
-  assert.match((verdict as { message: string }).message, /认领主管/, "必须给出「先认领主管」的可读指引");
+  assert.equal(verdict.ok, true, "无主管在线不得再构成写入拒绝");
+  assert.equal((verdict as { supervisorBound: boolean }).supervisorBound, false);
+});
+
+test("g-668 criterion 5: 有活跃已登记主管 ⇒ 放行且 supervisorBound=true", () => {
+  const verdict = checkRequestWriteGate({
+    authorityFingerprint: "0123456789abcdef",
+    expectedRootFingerprint: "0123456789abcdef",
+    supervisorSession: "sess-supervisor",
+  });
+  assert.equal(verdict.ok, true);
+  assert.equal((verdict as { supervisorBound: boolean }).supervisorBound, true);
 });
 
 test("criterion 5: 未初始化（无权威）⇒ fail-closed，不是静默落盘", () => {
@@ -348,15 +358,16 @@ test("criterion 5/6: 根指纹不一致 ⇒ 拒绝（防纸条落进无人轮询
   assert.match((verdict as { message: string }).message, /0123456789abcdef/);
 });
 
-test("criterion 5: 英文语言下提示同样可读", () => {
+test("criterion 5: 英文语言下**仍拦的真错误**提示同样可读（指纹不符）", () => {
   const verdict = checkRequestWriteGate({
     authorityFingerprint: "0123456789abcdef",
-    expectedRootFingerprint: "0123456789abcdef",
+    expectedRootFingerprint: "ffffffffffffffff",
     supervisorSession: null,
     lang: "en",
   });
   assert.equal(verdict.ok, false);
-  assert.match((verdict as { message: string }).message, /Claim the supervisor/);
+  assert.equal((verdict as { reason: string }).reason, "root_fingerprint_mismatch");
+  assert.match((verdict as { message: string }).message, /does not match/);
 });
 
 // ── BLOCK 1 回归：留置纸条不得退化为 15s 高频扫盘 ──────────────────────────────

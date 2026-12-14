@@ -552,6 +552,8 @@
         ? h(NoteStatusChip, {
             notes: props.notes ?? null, workspace: props.workspace ?? null,
             fingerprint: props.rootFingerprint ?? null,
+            // g-668：接收方可用性（null=未知/未取到，true=有在线接收方，false=需人工提醒主管）。
+            receiverBound: props.receiverBound ?? null,
             goals: Array.isArray(props.goals) ? props.goals : (typeof allGoalsForNotes === "function" ? allGoalsForNotes(props.board) : []),
             disabledReason: null, onChanged: props.onNotesChanged, onQuery: props.onNotesQuery,
           })

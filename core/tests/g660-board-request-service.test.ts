@@ -54,6 +54,7 @@ import {
   assertWriteAdmissible,
   noteConsumeDenied,
   openServiceRequestChannel,
+  receiverAvailability,
   resetConsumeDeniedWindows,
   sessionKeyFor,
   unavailableChannel,
@@ -305,19 +306,25 @@ test("g-660 ② 空闲超 120s 但 HTTP MCP 会话仍绑定 ⇒ 写入前门禁*
 });
 
 test("g-660 ② 租约过期即失效；显式解绑/服务重启立即失效", async () => {
+  // g-668：租约语义不变，但「无活跃接收方」不再是写入拒绝条件 ⇒ 改为观察
+  // `receiverAvailability().bound`（UI 提示口径），并**同时**断言写入照常放行。
   await service({ httpMcpLeaseMs: 30 }, async (m) => {
     const channel: any = m.svc.requestChannel;
     const now = Date.now();
     channel.receivers.touch("http-mcp", m.fp, "sess-expire", now - 40);
     assert.equal(channel.receivers.hasSameRootActive(m.fp, now), false, "过期即不再算活跃");
-    // 过期后门禁必须拒（证明租约真的有效，不是摆设）。
-    assert.throws(() => assertWriteAdmissible(channel, m.fp), /未检测到接入当前 serve 权威/);
-    // 新登记 ⇒ 重新可达。
-    channel.receivers.touch("http-mcp", m.fp, "sess-fresh", now);
+    // 过期后可用性提示必须变「无接收方」（证明租约真的有效，不是摆设）。
+    assert.equal(receiverAvailability(channel).bound, false);
+    // g-668：无接收方**不拒写**（真错误才拦）。
     assert.doesNotThrow(() => assertWriteAdmissible(channel, m.fp));
-    // 显式解绑（会话关闭）。
+    // 新登记 ⇒ 重新提示「有接收方」。
+    channel.receivers.touch("http-mcp", m.fp, "sess-fresh", now);
+    assert.equal(receiverAvailability(channel).bound, true);
+    assert.deepEqual(receiverAvailability(channel).channels, ["http-mcp"]);
+    // 显式解绑（会话关闭）⇒ 可用性回落。
     channel.receivers.release("http-mcp", m.fp, "sess-fresh");
-    assert.throws(() => assertWriteAdmissible(channel, m.fp), /未检测到接入当前 serve 权威/);
+    assert.equal(receiverAvailability(channel).bound, false);
+    assert.doesNotThrow(() => assertWriteAdmissible(channel, m.fp));
   });
   // 服务重启：新进程的内存表为空 ⇒ 旧绑定不延续（凭据同文件，但租约不落盘）。
   await service({}, async (m) => {
@@ -348,7 +355,7 @@ test("g-660 ② DELETE /mcp 经 Bearer 释放会话绑定（会话显式关闭�
     // 建立 http-mcp 绑定
     channel.receivers.touch("http-mcp", m.fp, sessionKeyFor(sessionKey, "127.0.0.1"));
     assert.equal(channel.receivers.size(), 1);
-    assert.doesNotThrow(() => assertWriteAdmissible(channel, m.fp));
+    assert.equal(receiverAvailability(channel).bound, true);
     // 未认证的 DELETE 不得释放（先认证再动状态）
     const bad = await rawRequest({ port: m.svc.port, path: "/mcp", method: "DELETE", headers: { host: m.host, authorization: "Bearer nope", "mcp-session-id": sessionKey } });
     assert.equal(bad.status, 401);
@@ -366,8 +373,9 @@ test("g-660 ② DELETE /mcp 经 Bearer 释放会话绑定（会话显式关闭�
     assert.equal(ok.status, 200, ok.body);
     assert.equal(ok.json.released, 1, ok.body);
     assert.equal(channel.receivers.size(), 0, "会话关闭后绑定必须立即失效");
-    // 绑定没了 ⇒ 写入前门禁按 §9.2 拒绝（证明 release 真的生效，不是摆设）
-    assert.throws(() => assertWriteAdmissible(channel, m.fp), /未检测到接入当前 serve 权威/);
+    // g-668：绑定没了 ⇒ 可用性提示变「无接收方」（证明 release 真的生效），但**不拒写**。
+    assert.equal(receiverAvailability(channel).bound, false);
+    assert.doesNotThrow(() => assertWriteAdmissible(channel, m.fp));
   });
 });
 
@@ -439,22 +447,33 @@ test("g-660 ③ pending 返回体不含未签名正文（篡改 Markdown 展示�
 // 判据 4：写入前同源门禁（先拦后写，绝不落盘无人消费的纸条）
 // ─────────────────────────────────────────────────────────────────────────────
 
-test("g-660 ④ 无同源接收方 ⇒ 409 receiver_not_bound，且**零落盘、零事件**", async () => {
+// g-668（负责人 2026-12-15 裁定）：纸条是**持久化投递载体**，没有接收方 ≠ 丢失，只是延迟送达。
+// 「无在线接收方」不再是写入拒绝条件 ⇒ 照写落盘并如实下发 `receiverBound: false` 供 UI 提示。
+test("g-668 ④ 无同源接收方 ⇒ **照写不拒**（200 + 真落盘 todo/ + request.created），receiverBound=false", async () => {
   await service({}, async (m) => {
     const cookie = await m.login();
     const requestsDir = join(m.ws.graphRoot, "requests");
     const beforeTodo = existsSync(join(requestsDir, "todo")) ? readdirSync(join(requestsDir, "todo")) : [];
-    const beforeEvents = readEvents(m.ws.graphRoot).length;
-    const r = await m.api("/api/dsh-graph/requests", "POST", { action: "note", reason: "无人消费", expected_root_fingerprint: m.fp }, { cookie });
-    assert.equal(r.status, 409);
-    // 设计 §6.3 / §9.2 要求稳定机器码进响应体（不是只能从 message 里正则抠）。
-    assert.equal(r.json.code, "E_FORBIDDEN", r.body);
-    assert.equal(r.json.reason, "receiver_not_bound", `响应体必须带 reason=receiver_not_bound，实际 ${r.body}`);
-    // 关键：纸条绝不落盘成孤儿文件。
-    const afterTodo = existsSync(join(requestsDir, "todo")) ? readdirSync(join(requestsDir, "todo")) : [];
-    assert.deepEqual(afterTodo, beforeTodo, "门禁拒绝后 todo/ 不得新增任何纸条");
-    assert.equal(readEvents(m.ws.graphRoot).length, beforeEvents, "门禁拒绝不得写任何事件（含 request.created）");
-    assert.equal(readEvents(m.ws.graphRoot).filter((e) => e.event === "request.created").length, 0);
+    assert.deepEqual(beforeTodo, [], "前置：todo/ 初始为空");
+    // 只读诊断必须如实报「无接收方」，且**必须**仍然给出根指纹（页面靠它写纸条）。
+    const diag = await m.api("/api/dsh-graph/requests", "GET", undefined, { cookie });
+    assert.equal(diag.status, 200, diag.body);
+    assert.equal(diag.json.receiverBound, false, `无接收方时 receiverBound 必须为 false，实际 ${diag.body}`);
+    assert.deepEqual(diag.json.receiverChannels, []);
+    assert.equal(diag.json.rootFingerprint, m.fp);
+    // 关键：完全无接收方时**照写**。
+    const r = await m.api("/api/dsh-graph/requests", "POST", { action: "note", reason: "无接收方照写", expected_root_fingerprint: m.fp }, { cookie });
+    assert.notEqual(r.status, 409, `不得再返回 409（尤其不得是 receiver_not_bound）：${r.body}`);
+    assert.equal(r.status, 200, r.body);
+    assert.equal(r.json.ok, true, r.body);
+    assert.notEqual(r.json.reason, "receiver_not_bound");
+    // 真实落盘 + 审计事件。
+    const afterTodo = readdirSync(join(requestsDir, "todo"));
+    assert.equal(afterTodo.length, 1, `纸条必须真实落盘 todo/：${JSON.stringify(afterTodo)}`);
+    assert.ok(existsSync(join(requestsDir, "todo", `${r.json.request.id}.md`)));
+    assert.equal(readEvents(m.ws.graphRoot).filter((e) => e.event === "request.created").length, 1);
+    // 响应必须如实标注「无在线接收方」，绝不是「已送达」。
+    assert.equal(r.json.receiverBound, false, `写入响应必须如实带 receiverBound=false：${r.body}`);
   });
 });
 
@@ -485,7 +504,7 @@ test("g-660 ④ 三项门禁按序：页面指纹缺失/非法 ⇒ 400；不符 
   });
 });
 
-test("g-660 ④ assertWriteAdmissible 是零副作用的纯判定（可被单独断言）", async () => {
+test("g-660 ④ / g-668 assertWriteAdmissible 是零副作用的纯判定：只拦指纹与权威形态，无接收方不拦", async () => {
   // 同一个工作区同时提供 graphRoot 与 executionWorkspace（两者天然分离），
   // 并且**无论断言是否失败都在 finally 里清理**，避免 tmp/ 残留（复核指出的目录泄漏）。
   const ws = workspace("g660-gate");
@@ -495,7 +514,10 @@ test("g-660 ④ assertWriteAdmissible 是零副作用的纯判定（可被单独
       const before = readEvents(channel.canonicalGraphRoot).length;
       assert.throws(() => assertWriteAdmissible(channel, "0".repeat(16)), ServiceError);
       assert.throws(() => assertWriteAdmissible(channel, undefined), ServiceError);
-      assert.throws(() => assertWriteAdmissible(channel, channel.rootFingerprint), ServiceError);
+      // g-668：正确指纹 + 零在线接收方 ⇒ **放行**（不再是第三道拒绝）。
+      assert.deepEqual(receiverAvailability(channel), { shared: true, bound: false, channels: [] });
+      assert.doesNotThrow(() => assertWriteAdmissible(channel, channel.rootFingerprint),
+        "无在线接收方不得再构成写入拒绝（纸条照写，由 UI 提示需人工提醒）");
       assert.equal(readEvents(channel.canonicalGraphRoot).length, before, "门禁判定不得写事件");
     } finally {
       channel.authority.close();
@@ -515,12 +537,10 @@ test("g-667 返工 BLOCKER#5 assertArchiveAdmissible：无主管在线时仍放�
     const channel = openServiceRequestChannel({ graphRoot: ws.graphRoot, executionWorkspace: ws.executionWorkspace });
     try {
       const before = readEvents(channel.canonicalGraphRoot).length;
-      // 负向对照：**同一通道**下 `assertWriteAdmissible` 因「无在线接收方」被拒 —— 这正是归档不该复用的原因。
-      assert.throws(() => assertWriteAdmissible(channel, channel.rootFingerprint), (e: any) => {
-        assert.equal(e?.reason, "receiver_not_bound", "写纸条仍必须要求在线接收方（不得顺手放宽）");
-        return true;
-      });
-      // 正向：归档只验通道可用 + 指纹 ⇒ 无接收方也必须放行（否则无主管在线时无法清理 done/）。
+      // g-668：写入与归档现在同口径 —— 都只验通道可用 + 指纹，无接收方都放行。
+      assert.deepEqual(receiverAvailability(channel).bound, false, "前置：零在线接收方");
+      assert.doesNotThrow(() => assertWriteAdmissible(channel, channel.rootFingerprint),
+        "无在线接收方时写纸条必须放行（g-668 口径）");
       assert.doesNotThrow(() => assertArchiveAdmissible(channel, channel.rootFingerprint),
         "无主管在线时归档必须放行");
       // 指纹边界仍然保留（防错根误清别人的 done/）。

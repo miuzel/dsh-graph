@@ -99,22 +99,28 @@ test("criterion 9/1（真实接线）：主管 running 期间零投递，回合�
   await until(() => transcriptOf(h).includes(requestId), "回合结束后投递");
 });
 
-test("criterion 5/6（真实接线）：写入前门禁——无已登记主管时拒绝写入并提示先认领", async (t) => {
+// g-668（负责人裁定）：纸条是持久化投递载体，无主管在线 ≠ 丢失，只是延迟送达 ⇒ **照写**，
+// 并以 `supervisorBound: false` 让 UI 提示「已存下、需到 TUI 提醒主管提取」。
+test("g-668 criterion 5/6（真实接线·插件侧）：无已登记主管 ⇒ **照写落盘** 并回报 supervisorBound=false", async (t) => {
   const h = await makeRealHost();
   t.after(() => h.shutdown());
   const gateway = getRequestGateway()!;
 
-  // 抹掉主管登记 ⇒ 写入前门禁必须 fail-closed（不落无人查收的孤儿纸条）。
+  // 抹掉主管登记 ⇒ 不再是拒绝条件，而是「无接收方」提示口径。
   fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: null\n");
-  const denied = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "无主管时不应落盘", expected_root_fingerprint: gateway.snapshot(h.ws).rootFingerprint });
-  assert.equal(denied.ok, false, "无主管 ⇒ 拒绝写入");
-  assert.equal(denied.status, 409);
-  assert.equal(denied.reason, "supervisor_not_bound");
-  assert.match(String(denied.message), /认领主管/, "必须给「先认领主管」的可读指引");
-  // 绝不落盘：todo/ 里没有新文件。
+  const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "无主管时也要存下", expected_root_fingerprint: gateway.snapshot(h.ws).rootFingerprint });
+  assert.equal(written.ok, true, `无主管不得再拒绝写入：${JSON.stringify(written)}`);
+  assert.equal(written.status, 201);
+  assert.equal(written.supervisorBound, false, "必须如实回报无在线主管（供 UI 提示人工提醒）");
+  // 真实落盘 todo/ 且补 request.created。
   const todo = join(h.root, "requests", "todo");
   const files = fs.existsSync(todo) ? fs.readdirSync(todo) : [];
-  assert.equal(files.length, 0, "门禁拒绝时绝不留孤儿纸条");
+  assert.equal(files.length, 1, `纸条必须真实落盘 todo/：${JSON.stringify(files)}`);
+  assert.ok(files[0].startsWith(String(written.request.id)));
+  // 只读诊断同样如实报 supervisorBound=false，且仍给根指纹（页面靠它写纸条）。
+  const diag = gateway.fingerprint(h.ws);
+  assert.equal(diag.ok, true);
+  assert.equal(diag.supervisorBound, false);
 });
 
 test("criterion 2/6（真实接线）：非主管会话领用/结单被拒；主管可行", async (t) => {
@@ -190,18 +196,20 @@ test("BLOCK#3：缺 expected_root_fingerprint ⇒ 拒绝写入（不回退成恒
   assert.equal(denied.reason, "expected_root_fingerprint_required");
 });
 
-test("BLOCK#3：陈旧主管（登记在册但 Agent 不活跃）⇒ 拒绝写入", async (t) => {
+// g-668：陈旧主管不再是拒绝条件，但**仍不得**被当成「在线接收方」—— 否则 UI 会误报已送达。
+test("BLOCK#3 / g-668：陈旧主管（登记在册但 Agent 不活跃）⇒ 照写但 supervisorBound=false", async (t) => {
   const h = await makeRealHost();
   t.after(() => h.shutdown());
   const gateway = getRequestGateway()!;
   const fp = gateway.snapshot(h.ws).rootFingerprint;
   // 主管会话改成 registry 里不存在的 id ⇒ 静态 project.yaml 有值但无 live Agent。
   fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-stale-supervisor\n");
-  const denied = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "陈旧主管不应放行", expected_root_fingerprint: fp });
-  assert.equal(denied.ok, false, "陈旧主管必须被拒（不能只读 project.yaml 静态字符串）");
-  assert.equal(denied.reason, "supervisor_not_bound");
+  const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "陈旧主管下也要存下", expected_root_fingerprint: fp });
+  assert.equal(written.ok, true, `陈旧主管不得再拒绝写入：${JSON.stringify(written)}`);
+  assert.equal(written.supervisorBound, false, "陈旧主管绝不能被当成在线接收方（不能只读 project.yaml 静态字符串）");
+  assert.equal(gateway.fingerprint(h.ws).supervisorBound, false, "诊断口径同样必须如实为 false");
   const todo = join(h.root, "requests", "todo");
-  assert.equal(fs.existsSync(todo) ? fs.readdirSync(todo).length : 0, 0, "门禁拒绝时零落盘");
+  assert.equal(fs.existsSync(todo) ? fs.readdirSync(todo).length : 0, 1, "纸条照常落盘");
 });
 
 test("BLOCK#1：卸载后 gateway 为 null，残留引用一律 503 且不懒建权威", async (t) => {

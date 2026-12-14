@@ -12506,6 +12506,8 @@ export function apply(ctx, config) {
               ok: true, rootFingerprint: snap.rootFingerprint,
               pendingCount: state?.lastScanPending ?? 0, lastScanAt: state?.lastScanAt ?? null,
               lastOutcome: state?.lastOutcome ?? null,
+              // g-668：接收方可用性（**提示口径**，非写入门禁），供 UI 区分两种提示。
+              supervisorBound: snap.supervisorBound === true,
             });
           }
           return json(res, 405, { ok: false, error: "method not allowed" });
@@ -13847,13 +13849,17 @@ export function apply(ctx, config) {
             /** 只读：通道是否已卸载（测试/诊断用）。 */
             get closed() { return closed; },
             /**
-             * 写纸条：§9.2 写入前门禁（fail-closed）→ createRequest → markDirty。
+             * 写纸条：写入前门禁 → createRequest → markDirty。
              *
-             * BLOCK#3 两处缺陷的修正：
-             *   ① 门禁不再只读 `project.yaml` 静态字符串——必须经 `supervisorAgentOf` 核验该主管
-             *      **确实活跃**且其 workspace 归一化到本 `r.root`，否则按「无主管」拒绝（409）；
-             *   ② `expected_root_fingerprint` **必须显式提供**（缺失即 400 fail-closed），绝不回退成
-             *      `auth.rootFingerprint` 把校验退化成恒等式。
+             * 门禁只拦**真错误**：
+             *   ① `expected_root_fingerprint` **必须显式提供**（缺失即 400 fail-closed），
+             *      绝不回退成 `auth.rootFingerprint` 把校验退化成恒等式；
+             *   ② 权威可用（未初始化看板 ⇒ 409）。
+             *
+             * **g-668 口径变更**（负责人 2026-12-15 裁定）：纸条是持久化投递载体，没有主管在线
+             * ≠ 丢失，只是延迟送达（可到 TUI 提醒主管提取）⇒ **不再** 409 `supervisor_not_bound`，
+             * 而是照写并回 `supervisorBound: false` 让 UI 提示「已存下、需人工提醒」。登记主管的
+             * 活跃性核验仍保留，但只用于这个提示口径。
              */
             write(workspace, body) {
               const closedGate = ensureOpen();
@@ -13867,14 +13873,14 @@ export function apply(ctx, config) {
               }
               const auth = authorityFor(r.root);
               if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
-              // ① 活跃性核验：登记的 session 必须真能解析到「本 root 的 live Agent」。
+              // 活跃性核验（**仅用于提示口径**，不再决定放行）：登记 session 须真能解析到本 root 的 live Agent。
               let registered = null;
               try { registered = readSupervisorSession(r.root); } catch { registered = null; }
               const live = registered ? supervisorAgentOf(r.root, registered) : null;
               const gate = checkRequestWriteGate({
                 authorityFingerprint: auth.rootFingerprint,
                 expectedRootFingerprint: expectedFp,
-                // 主管不活跃 ⇒ 传 null ⇒ 门禁按 supervisor_not_bound 拒绝（陈旧主管绝不放行）。
+                // 主管不活跃（陈旧/未认领）⇒ 传 null ⇒ 只影响 supervisorBound 提示，不影响放行。
                 supervisorSession: live ? registered : null,
                 lang: langNow(),
               });
@@ -13892,7 +13898,8 @@ export function apply(ctx, config) {
                 // 同进程零延迟唤醒（仍受防抖与冷却约束）。liveStatus 已由真实 agent/status 事件
                 // 维护（未布防的 root 会先经 armRootFor 在事件里补布防），此处无须再同步。
                 try { requestRuntime?.markDirty(r.root); } catch { /* 唤醒失败不影响已落盘 */ }
-                return { ok: true, status: 201, request: created };
+                // g-668：如实回报接收方可用性，供 UI 区分「已送达主管」与「已存下、需人工提醒」。
+                return { ok: true, status: 201, request: created, supervisorBound: gate.supervisorBound };
               } catch (e) { return asResult(e); }
             },
             /**
@@ -13911,7 +13918,12 @@ export function apply(ctx, config) {
               if (r.error) return r.error;
               const auth = authorityFor(r.root);
               if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
-              return { ok: true, status: 200, rootFingerprint: auth.rootFingerprint, authorityId: auth.id };
+              // g-668：`supervisorBound` 供 UI 区分「主管在线收得到」与「已存下、需人工提醒主管提取」。
+              // 只读判定（登记的 session 须解析到本 root 的 live Agent），**不**影响写入放行。
+              let registered = null;
+              try { registered = readSupervisorSession(r.root); } catch { registered = null; }
+              const bound = registered ? Boolean(supervisorAgentOf(r.root, registered)) : false;
+              return { ok: true, status: 200, rootFingerprint: auth.rootFingerprint, authorityId: auth.id, supervisorBound: bound };
             },
             /**
              * g-667（返工 BLOCKER#2）：**归档已完成纸条**的唯一执行入口（`done/` → `requests/archive/<YYYY-MM>/`）。

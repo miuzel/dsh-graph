@@ -225,23 +225,26 @@ export function renderRequestDigest(items: RequestSummary[], lang: "zh" | "en" =
 }
 
 /**
- * 写入前门禁（设计 §9.2 第 3 条 · DSH 插件形态）—— **纯判定，不落盘**。
+ * 写入前门禁（DSH 插件形态；**g-668 起口径变更**）—— **纯判定，不落盘**。
  *
- * 铁律：只有「本 `root_fingerprint` 上存在**活跃**已登记主管会话」才允许写纸条；否则
- * fail-closed 拒绝并给出可读提示（先认领主管）。理由：纸条只对主管有意义，写进没有主管的
- * 工作区等于落一个**永远无人消费的孤儿文件**（并会占用 todo/ 与 GC 预算）。
- *
- * 三者缺一即拒：
+ * 只拦**真错误**（缺一即拒）：
  *   ① 权威可用（插件进程内有该 root 的 `RequestAuthority`）；
- *   ② 权威的 `root_fingerprint` 与调用方本地独立计算的指纹**一致**（防止错根落盘）；
- *   ③ `readSupervisorSession(root)` 非空（存在已登记主管）。
+ *   ② 权威的 `root_fingerprint` 与调用方本地独立计算的指纹**一致**（防止错根落盘）。
+ *
+ * **g-668 移除**：原先「无活跃已登记主管 ⇒ 409 `supervisor_not_bound`」。负责人 2026-12-15 裁定
+ * 纸条是**持久化投递载体**，不是需要实时握手的消息队列：没有主管在线 ≠ 丢失，只是延迟送达
+ * （用户可到 TUI 提醒主管提取），因此改为**照写 + 提示**。`supervisorSession` 仅用于把
+ * `supervisorBound` 提示口径回报给 UI（见返回值 `supervisorBound`），**不再**决定放行与否。
+ *
+ * 安全底线未松动：纸条永不被自动执行；`graph_resolve_accept` / `transition → delivered` 仍由
+ * 消费侧 Human Gate 拦截，与本门禁无关。
  */
 export function checkRequestWriteGate(input: {
   authorityFingerprint: string | null;
   expectedRootFingerprint: string;
   supervisorSession: string | null;
   lang?: "zh" | "en";
-}): { ok: true } | { ok: false; code: "E_FORBIDDEN" | "E_NOT_INITIALIZED"; reason: string; message: string } {
+}): { ok: true; supervisorBound: boolean } | { ok: false; code: "E_FORBIDDEN" | "E_NOT_INITIALIZED"; reason: string; message: string } {
   const lang = input.lang ?? "zh";
   const zh = lang !== "en";
   if (!input.authorityFingerprint) {
@@ -256,19 +259,12 @@ export function checkRequestWriteGate(input: {
     return {
       ok: false, code: "E_FORBIDDEN", reason: "root_fingerprint_mismatch",
       message: zh
-        ? `纸条写入被拒：调用方本地计算的根指纹 ${input.expectedRootFingerprint} 与插件权威 ${input.authorityFingerprint} 不一致。已拒绝写入以防纸条落入无人轮询的目录。`
+        ? `纸条写入被拒：调用方本地计算的根指纹 ${input.expectedRootFingerprint} 与插件权威 ${input.authorityFingerprint} 不一致（错根误投）。`
         : `Request rejected: caller root fingerprint ${input.expectedRootFingerprint} does not match plugin authority ${input.authorityFingerprint}.`,
     };
   }
-  if (!input.supervisorSession) {
-    return {
-      ok: false, code: "E_FORBIDDEN", reason: "supervisor_not_bound",
-      message: zh
-        ? "纸条写入被拒：当前工作区没有活跃的已登记主管会话，纸条会无人查收。请先在该工作区认领主管（graph_claim_supervisor）后重试。"
-        : "Request rejected: no active registered supervisor session in this workspace, so nobody would read the note. Claim the supervisor in this workspace first, then retry.",
-    };
-  }
-  return { ok: true };
+  // g-668：无主管在线不再是拒绝条件 —— 纸条照写，由 UI 如实提示「需人工提醒主管提取」。
+  return { ok: true, supervisorBound: Boolean(input.supervisorSession) };
 }
 
 /**
