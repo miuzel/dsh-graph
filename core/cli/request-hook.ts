@@ -173,8 +173,11 @@ export function resolveHookConfig(
   cwd: string = process.cwd(),
 ): { options: HookPollOptions } | { error: string; usage: boolean } {
   const parsed = parseOptions(argv, {
-    value: ["--cwd", "--url", "--timeout-ms", "--limit"],
-    flag: ["--json", "--no-log"],
+    // `--graph-dir-name` 必须在此登记：下方读取了它，漏登记会让自定义目录名的调用直接 exit 2。
+    value: ["--cwd", "--url", "--timeout-ms", "--limit", "--graph-dir-name"],
+    // 只有 `--no-log` 是真开关；输出形态固定为「stdout 摘要 / stderr 诊断」，没有 --json 模式
+    // （不登记未使用的 flag，避免出现「接受但无效果」的静默选项）。
+    flag: ["--no-log"],
   });
   if ("error" in parsed) return { error: parsed.error, usage: true };
   const timeoutRaw = parsed.values.get("--timeout-ms") ?? "1500";

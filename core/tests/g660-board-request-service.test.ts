@@ -41,7 +41,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
-import { readEvents } from "../events.ts";
+import { appendEvent, readEvents } from "../events.ts";
 import { RequestAuthority, requestRootFingerprint } from "../requests.ts";
 import { init } from "../ops.ts";
 import {
@@ -53,6 +53,8 @@ import {
   assertWriteAdmissible,
   noteConsumeDenied,
   openServiceRequestChannel,
+  resetConsumeDeniedWindows,
+  sessionKeyFor,
   unavailableChannel,
 } from "../service/requests.ts";
 import {
@@ -66,6 +68,7 @@ import {
 } from "../service/request-tools.ts";
 import { handleMcpJsonRpcText, listToolDescriptors, registeredToolNames } from "../service/mcp.ts";
 import { READ_ONLY_COMMAND_NAMES, ServiceError } from "../service/queries.ts";
+import { WRITE_MODE_COMMAND_NAMES } from "../service/write-commands.ts";
 import { startService } from "../service/server.ts";
 import { makePrivateWorkspace, rawRequest, snapshotTree, diffTrees } from "./fixtures/g623-service.ts";
 import { runCli } from "../cli/main.ts";
@@ -178,36 +181,80 @@ test("g-660 ① 启动期接线：指纹与 core 同算法、固化不变、init
   });
 });
 
-test("g-660 ① 未初始化看板：服务仍能启动，但纸条入口一律 E_NOT_INITIALIZED（绝不自动 init）", async () => {
+test("g-660 ① 未初始化看板：服务仍能启动，但纸条入口一律返回 E_NOT_INITIALIZED（绝不自动 init）", async () => {
   const ws = makePrivateWorkspace("g660-uninit");
   const before = snapshotTree(ws.graphRoot);
   const svc = await startService({ graphRoot: ws.graphRoot, executionWorkspace: ws.executionWorkspace, stateDir: ws.stateDir, port: 0 });
   try {
     assert.equal(svc.requestChannel.shape, "unavailable");
-    assert.match((svc.requestChannel as any).reason, /E_NOT_INITIALIZED/);
+    assert.equal((svc.requestChannel as any).reason, "E_NOT_INITIALIZED");
     const host = `127.0.0.1:${svc.port}`;
-    const token = svc.credentials.read();
+    const mcpToken = svc.credentials.read();
+    // 用**真实人工凭据**登录：MCP token 只能换只读会话，写路由会被 `web_human_session_required`
+    // 提前 403 拦下 —— 那样测到的就不是纸条通道的未初始化路径（BLOCK-2① 的原始缺陷）。
+    const humanToken = readFileSync(join(ws.stateDir, "web-login", "token"), "utf8").trim();
     const login = await rawRequest({
       port: svc.port, path: "/api/session", method: "POST",
       headers: { host, origin: `http://${host}`, "content-type": "application/json" },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ token: humanToken }),
     });
+    assert.equal(login.status, 200, `人工登录必须成功：${login.body}`);
     const cookie = String(login.headers["set-cookie"]).split(";")[0];
+
+    // A. 写入口（POST 纸条）⇒ 409 + code=E_NOT_INITIALIZED（**不是** E_FORBIDDEN）
     const post = await rawRequest({
       port: svc.port, path: "/api/dsh-graph/requests", method: "POST",
       headers: { host, origin: `http://${host}`, cookie, "content-type": "application/json" },
       body: JSON.stringify({ action: "note", reason: "x", expected_root_fingerprint: "a".repeat(16) }),
     });
-    assert.ok(post.status >= 400, "未初始化时写纸条必须被拒");
+    assert.equal(post.status, 409, post.body);
+    assert.equal(post.json.code, "E_NOT_INITIALIZED", `写入口必须报 E_NOT_INITIALIZED，实际 ${post.body}`);
+    assert.equal(post.json.reason, "E_NOT_INITIALIZED");
+
+    // B. DELETE 纸条 ⇒ 同样 E_NOT_INITIALIZED
+    const del = await rawRequest({
+      port: svc.port, path: "/api/dsh-graph/requests/202601010000.0123456789abcdef", method: "DELETE",
+      headers: { host, origin: `http://${host}`, cookie },
+    });
+    assert.equal(del.status, 409, del.body);
+    assert.equal(del.json.code, "E_NOT_INITIALIZED");
+
+    // C. 读入口（pending）⇒ 同样 E_NOT_INITIALIZED
     const fp = requestRootFingerprint(ws.graphRoot);
-    const pend = await rawRequest({ port: svc.port, path: `/mcp/requests/pending?expected_root_fp=${fp}`, headers: { host, authorization: `Bearer ${token}` } });
-    assert.ok(pend.status >= 400, "未初始化时读纸条必须被拒");
+    const pend = await rawRequest({
+      port: svc.port, path: `/mcp/requests/pending?expected_root_fp=${fp}`,
+      headers: { host, authorization: `Bearer ${mcpToken}` },
+    });
+    assert.equal(pend.status, 409, pend.body);
+    assert.equal(pend.json.code, "E_NOT_INITIALIZED", `读入口必须报 E_NOT_INITIALIZED，实际 ${pend.body}`);
+
+    // D. MCP 纸条工具相对（写模式开启时可见，但调用必须报 E_NOT_INITIALIZED）
+    const call = await rawRequest({
+      port: svc.port, path: "/mcp", method: "POST",
+      headers: { host, authorization: `Bearer ${mcpToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "graph_pending_requests", arguments: { expected_root_fp: fp } } }),
+    });
+    assert.equal(call.status, 200);
+    assert.equal(call.json.result.isError, true, "未初始化时纸条工具必须报错");
+    assert.match(JSON.stringify(call.json.result.content), /E_NOT_INITIALIZED/);
   } finally {
     await svc.close();
   }
   // 未初始化看板：纸条拒绝不得创建任何 requests/ 目录或事件。
   assert.deepEqual(diffTrees(before, snapshotTree(ws.graphRoot)), [], "未初始化时纸条入口必须零副作用");
   ws.cleanup();
+});
+
+test("g-660 ① 启动期无竞态：listen 回调内同步建权威，任何到达的请求都看得到最终形态", async () => {
+  await service({}, async (m) => {
+    // 服务一旦可连接（startService 返回即已 listen 且回调已跑完），形态必须已就绪。
+    // `startup_pending` 是不可服务态：出现即说明存在异步空档。
+    assert.notEqual((m.svc.requestChannel as any).reason, "startup_pending");
+    assert.equal(m.svc.requestChannel.shape, "shared");
+    // 立刻（同一 tick 内）打一个读请求，不得回 500/未就绪。
+    const r = await m.pending(`expected_root_fp=${m.fp}`);
+    assert.equal(r.status, 200, r.body);
+  });
 });
 
 test("g-660 ① graphRoot 与 workspace 未分离 ⇒ 服务拒绝启动（不半启动、不留纸条目录）", async () => {
@@ -293,6 +340,28 @@ test("g-660 ② 不同源指纹绝不登记（错根不能让门禁误判为可�
   });
 });
 
+test("g-660 ② DELETE /mcp 经 Bearer 释放会话绑定（会话显式关闭立即失效）", async () => {
+  await service({}, async (m) => {
+    const channel: any = m.svc.requestChannel;
+    const sessionKey = "sess-close";
+    // 建立 http-mcp 绑定
+    channel.receivers.touch("http-mcp", m.fp, sessionKeyFor(sessionKey, "127.0.0.1"));
+    assert.equal(channel.receivers.size(), 1);
+    assert.doesNotThrow(() => assertWriteAdmissible(channel, m.fp));
+    // 未认证的 DELETE 不得释放（先认证再动状态）
+    const bad = await rawRequest({ port: m.svc.port, path: "/mcp", method: "DELETE", headers: { host: m.host, authorization: "Bearer nope", "mcp-session-id": sessionKey } });
+    assert.equal(bad.status, 401);
+    assert.equal(channel.receivers.size(), 1, "未认证的 DELETE 不得释放绑定");
+    // 认证 DELETE ⇒ 释放
+    const ok = await rawRequest({ port: m.svc.port, path: "/mcp", method: "DELETE", headers: { host: m.host, authorization: `Bearer ${m.token}`, "mcp-session-id": sessionKey } });
+    assert.equal(ok.status, 200, ok.body);
+    assert.equal(ok.json.released, 1, ok.body);
+    assert.equal(channel.receivers.size(), 0, "会话关闭后绑定必须立即失效");
+    // 绑定没了 ⇒ 写入前门禁按 §9.2 拒绝（证明 release 真的生效，不是摆设）
+    assert.throws(() => assertWriteAdmissible(channel, m.fp), /未检测到接入当前 serve 权威/);
+  });
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 判据 3：GET /mcp/requests/pending 完整行为
 // ─────────────────────────────────────────────────────────────────────────────
@@ -369,7 +438,9 @@ test("g-660 ④ 无同源接收方 ⇒ 409 receiver_not_bound，且**零落盘�
     const beforeEvents = readEvents(m.ws.graphRoot).length;
     const r = await m.api("/api/dsh-graph/requests", "POST", { action: "note", reason: "无人消费", expected_root_fingerprint: m.fp }, { cookie });
     assert.equal(r.status, 409);
-    assert.match(r.json.message, /未检测到接入当前 serve 权威/);
+    // 设计 §6.3 / §9.2 要求稳定机器码进响应体（不是只能从 message 里正则抠）。
+    assert.equal(r.json.code, "E_FORBIDDEN", r.body);
+    assert.equal(r.json.reason, "receiver_not_bound", `响应体必须带 reason=receiver_not_bound，实际 ${r.body}`);
     // 关键：纸条绝不落盘成孤儿文件。
     const afterTodo = existsSync(join(requestsDir, "todo")) ? readdirSync(join(requestsDir, "todo")) : [];
     assert.deepEqual(afterTodo, beforeTodo, "门禁拒绝后 todo/ 不得新增任何纸条");
@@ -385,10 +456,14 @@ test("g-660 ④ 三项门禁按序：页面指纹缺失/非法 ⇒ 400；不符 
     const wrong = m.fp === "0".repeat(16) ? "1".repeat(16) : "0".repeat(16);
     const missing = await m.api("/api/dsh-graph/requests", "POST", { action: "note", reason: "x" }, { cookie });
     assert.equal(missing.status, 400, "缺页面指纹必须 400");
+    assert.equal(missing.json.reason, "missing_root_fingerprint", missing.body);
     const illegal = await m.api("/api/dsh-graph/requests", "POST", { action: "note", reason: "x", expected_root_fingerprint: "XYZ" }, { cookie });
     assert.equal(illegal.status, 400, "非法指纹形态必须 400");
+    assert.equal(illegal.json.reason, "missing_root_fingerprint");
     const mismatch = await m.api("/api/dsh-graph/requests", "POST", { action: "note", reason: "x", expected_root_fingerprint: wrong }, { cookie });
     assert.equal(mismatch.status, 409, "指纹不符必须 409");
+    assert.equal(mismatch.json.code, "E_INPUT");
+    assert.equal(mismatch.json.reason, "root_fingerprint_mismatch", mismatch.body);
     assert.equal(readEvents(m.ws.graphRoot).filter((e) => e.event === "request.created").length, 0, "三次拒绝都不得创建纸条");
     // 正向对照：门禁全过 ⇒ 落盘 todo/ 并有 request.created
     const ok = await m.api("/api/dsh-graph/requests", "POST", { action: "dispatch", goal: "g-660", reason: "请评估", expected_root_fingerprint: m.fp }, { cookie });
@@ -402,17 +477,22 @@ test("g-660 ④ 三项门禁按序：页面指纹缺失/非法 ⇒ 400；不符 
 });
 
 test("g-660 ④ assertWriteAdmissible 是零副作用的纯判定（可被单独断言）", async () => {
-  const channel = openServiceRequestChannel({
-    graphRoot: (() => { const w = workspace("g660-gate"); return w.graphRoot; })(),
-    executionWorkspace: (() => { const w = workspace("g660-gate2"); return w.executionWorkspace; })(),
-  } as any);
+  // 同一个工作区同时提供 graphRoot 与 executionWorkspace（两者天然分离），
+  // 并且**无论断言是否失败都在 finally 里清理**，避免 tmp/ 残留（复核指出的目录泄漏）。
+  const ws = workspace("g660-gate");
   try {
-    const before = readEvents(channel.canonicalGraphRoot).length;
-    assert.throws(() => assertWriteAdmissible(channel, "0".repeat(16)), ServiceError);
-    assert.throws(() => assertWriteAdmissible(channel, undefined), ServiceError);
-    assert.equal(readEvents(channel.canonicalGraphRoot).length, before, "门禁判定不得写事件");
+    const channel = openServiceRequestChannel({ graphRoot: ws.graphRoot, executionWorkspace: ws.executionWorkspace });
+    try {
+      const before = readEvents(channel.canonicalGraphRoot).length;
+      assert.throws(() => assertWriteAdmissible(channel, "0".repeat(16)), ServiceError);
+      assert.throws(() => assertWriteAdmissible(channel, undefined), ServiceError);
+      assert.throws(() => assertWriteAdmissible(channel, channel.rootFingerprint), ServiceError);
+      assert.equal(readEvents(channel.canonicalGraphRoot).length, before, "门禁判定不得写事件");
+    } finally {
+      channel.authority.close();
+    }
   } finally {
-    channel.authority.close();
+    ws.cleanup();
   }
 });
 
@@ -559,12 +639,34 @@ test("g-660 ⑦ 纯 stdio 形态：纸条工具不注册；直接调用返回 E_
   for (const t of REQUEST_TOOL_NAMES) {
     assert.throws(
       () => executeRequestTool(t, channel, { expected_root_fp: "a".repeat(16), op: "claim", id: "x", action: "note", reason: "y" }),
-      (e: any) => e instanceof ServiceError && e.code === "E_FORBIDDEN" && /request_authority_unavailable|纯 stdio|goal-graph serve --allow-write/.test(e.message),
-      `${t} 在 stdio 形态必须显式报错`,
+      (e: any) => e instanceof ServiceError && e.code === "E_FORBIDDEN"
+        && e.reason === "request_authority_unavailable"
+        && /goal-graph serve --allow-write/.test(e.message),
+      `${t} 在 stdio 形态必须显式报错且带引导`,
     );
   }
   // ③ stdio 的工具表仍是 11 只读 / 42 写（不因纸条接入而膨胀）。
   assert.deepEqual(registeredToolNames({ writeMode: { enabled: false }, requestChannel: channel } as any), [...READ_ONLY_COMMAND_NAMES]);
+
+  // ④ **经真实 dispatchRpc 路径**验证（BLOCK-4 的核心）：直调 executeRequestTool 会绕开
+  //    `!isRegisteredTool` 前置拦截，测不出真实入口的行为。
+  const ctx = {
+    graphRoot: "/tmp/x", executionWorkspace: "/tmp/y", authenticate: () => true,
+    writeMode: { enabled: true }, requestChannel: channel,
+  } as any;
+  for (const name of REQUEST_TOOL_NAMES) {
+    const out = handleMcpJsonRpcText(
+      ctx,
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { expected_root_fp: "a".repeat(16), op: "claim", id: "x", action: "note", reason: "y" } } }),
+    );
+    const res: any = out.response;
+    assert.ok(res.result && res.result.isError === true, `${name}：stdio 下经 dispatchRpc 必须 isError（不是 -32601 泛化拒绝）`);
+    assert.equal(res.error, undefined, `${name}：不得退化成 JSON-RPC -32601`);
+    const payload = JSON.parse(res.result.content[0].text);
+    assert.equal(payload.code, "E_FORBIDDEN", `${name}：必须给 E_FORBIDDEN，实际 ${JSON.stringify(payload)}`);
+    assert.equal(payload.reason, "request_authority_unavailable", `${name}：必须给稳定 reason`);
+    assert.match(payload.message, /goal-graph serve --allow-write/, `${name}：必须带可读引导`);
+  }
 });
 
 test("g-660 ⑦ 真实 stdio 子进程：纸条工具不在 tools/list 中（端到端）", async () => {
@@ -572,21 +674,36 @@ test("g-660 ⑦ 真实 stdio 子进程：纸条工具不在 tools/list 中（端
   try {
     const root = resolve(".");
     const entry = join(root, "bin", "goal-graph.mjs");
+    const fp = requestRootFingerprint(ws.graphRoot);
     const input = [
       JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
       JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
-      JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "graph_pending_requests", arguments: { expected_root_fp: "a".repeat(16) } } }),
+      // 读入口
+      JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "graph_pending_requests", arguments: { expected_root_fp: fp } } }),
+      // 写入口（stdio 写模式下也不得静默丢弃）
+      JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "graph_create_request", arguments: { expected_root_fp: fp, action: "note", reason: "stdio 写" } } }),
+      JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "graph_request_action", arguments: { expected_root_fp: fp, op: "claim", id: "202601010000.0123456789abcdef" } } }),
     ].join("\n") + "\n";
     const env = { ...process.env, HOME: ws.home, XDG_STATE_HOME: join(ws.base, "xdg"), NODE_PATH: process.env.NODE_PATH ?? "" };
-    const out = execFileSync(process.execPath, [entry, "mcp", "--root", ws.graphRoot, "--no-web", "--read-only"], { input, env, encoding: "utf8", timeout: 30_000 });
+    // 写模式（不加 --read-only）才能同时覆盖读入口与写入口；工具表仍不得含纸条工具。
+    const out = execFileSync(process.execPath, [entry, "mcp", "--root", ws.graphRoot, "--no-web"], { input, env, encoding: "utf8", timeout: 30_000 });
     const responses = out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
     const list = responses.find((r) => r.id === 2);
     const names = (list.result.tools as any[]).map((t) => t.name);
     for (const t of REQUEST_TOOL_NAMES) assert.equal(names.includes(t), false, `stdio tools/list 不得含纸条工具：${t}`);
-    assert.equal(names.length, READ_ONLY_COMMAND_NAMES.length, "--read-only 仍恰为 11 只读工具");
-    // 直接调用 ⇒ 明确的 E_UNKNOWN_COMMAND（未注册即不可发现/不可调用），不是静默成功。
-    const call = responses.find((r) => r.id === 3);
-    assert.ok(call.error || call.result?.isError, "stdio 下调用纸条工具必须显式失败");
+    assert.equal(names.length, READ_ONLY_COMMAND_NAMES.length + WRITE_MODE_COMMAND_NAMES.length, "stdio 写模式仍恰为既有计数（不因纸条接入而膨胀）");
+    // 读入口 + 写入口都必须给 E_FORBIDDEN / request_authority_unavailable + 引导，
+    // **不得**退化成 -32601 的泛化「未注册工具」文案（BLOCK-4）。
+    for (const id of [3, 4, 5]) {
+      const call = responses.find((r) => r.id === id);
+      assert.ok(call, `响应缺失：id=${id}`);
+      assert.equal(call.error, undefined, `id=${id} 不得返回 JSON-RPC 错误（-32601 泛化拒绝）`);
+      assert.equal(call.result?.isError, true, `id=${id} 必须 isError`);
+      const payload = JSON.parse(call.result.content[0].text);
+      assert.equal(payload.code, "E_FORBIDDEN", `id=${id} 必须给 E_FORBIDDEN，实际 ${JSON.stringify(payload)}`);
+      assert.equal(payload.reason, "request_authority_unavailable", `id=${id} 必须给稳定 reason`);
+      assert.match(payload.message, /goal-graph serve --allow-write/, `id=${id} 必须带可读引导`);
+    }
   } finally {
     ws.cleanup();
   }
@@ -712,6 +829,8 @@ test("g-660 ⑧ root 不匹配 ⇒ hook 退出 12（本地独立计算的指纹�
 // ─────────────────────────────────────────────────────────────────────────────
 
 test("g-660 ⑨ 无效 Bearer / query token 写 consume_denied：脱敏零 token + 10s 窗口限频", async () => {
+  // 窗口表是进程内存态：跨用例必须显式重置，否则上一个用例的窗口会吞掉本用例的首条事件。
+  resetConsumeDeniedWindows();
   await service({}, async (m) => {
     const secretLike = "S3CR3T-TOKEN-VALUE-SHOULD-NEVER-APPEAR";
     // 20 次无效 Bearer（含一个形似 token 的值）：只应落 1 条事件，其余计入 suppressed_count。
@@ -719,10 +838,12 @@ test("g-660 ⑨ 无效 Bearer / query token 写 consume_denied：脱敏零 token
       const r = await rawRequest({ port: m.svc.port, path: `/mcp/requests/pending?expected_root_fp=${m.fp}`, headers: { host: m.host, authorization: `Bearer ${secretLike}-${i}` } });
       assert.equal(r.status, 401);
     }
+    // 新语义（BLOCK-1 返工后）：**磁盘只追加**，同一窗口内只有首条落盘，
+    // 其余 19 次纯内存计数 ⇒ 事件流恒为 1 条且**从未被改写**。
     const denied = readEvents(m.ws.graphRoot).filter((e) => e.event === "request.consume_denied");
     assert.equal(denied.length, 1, "10s 窗口内同类拒绝只落 1 条事件（高频攻击不得刷爆事件流）");
     assert.equal(denied[0].details.reason, "mcp_unauthorized");
-    assert.equal(denied[0].details.suppressed_count, 19, "其余 19 次计入 suppressed_count");
+    assert.equal(denied[0].details.suppressed_count, 0, "窗口首条事件记 0，累计值留到窗口滚动后携带");
     // 脱敏铁律：事件流全文不得出现 token 片段
     const raw = readFileSync(join(m.ws.graphRoot, "events.jsonl"), "utf8");
     assert.ok(!raw.includes(secretLike), "事件流绝不得记录任何 token 原文或前缀");
@@ -730,29 +851,64 @@ test("g-660 ⑨ 无效 Bearer / query token 写 consume_denied：脱敏零 token
   });
 });
 
-test("g-660 ⑨ window 过期后重新落事件；不同 reason/endpoint 互不抑制", async () => {
+test("g-660 ⑨ 窗口内纯内存计数、窗口滚动后才落新事件并携带累计值（绝不原地改写历史行）", async () => {
   const ws = workspace("g660-denied");
+  resetConsumeDeniedWindows();
   const channel = openServiceRequestChannel({ graphRoot: ws.graphRoot, executionWorkspace: ws.executionWorkspace });
   try {
     const t0 = Date.now();
-    const a = noteConsumeDenied(channel, { reason: "mcp_unauthorized", endpoint: "GET /mcp/requests/pending", tokenPresent: false }, t0);
-    assert.equal(a.written, true);
-    // 窗口内 ⇒ 抑制并累计
-    const b = noteConsumeDenied(channel, { reason: "mcp_unauthorized", endpoint: "GET /mcp/requests/pending", tokenPresent: false }, t0 + 1_000);
-    assert.deepEqual(b, { written: false, suppressed: 1 });
-    // 不同 reason ⇒ 不抑制（另起一条）
-    const c = noteConsumeDenied(channel, { reason: "mcp_query_token_forbidden", endpoint: "GET /mcp/requests/pending", tokenPresent: true }, t0 + 1_000);
-    assert.equal(c.written, true);
-    // 窗口外 ⇒ 重新落一条（滑动窗口，不是永久抑制）
-    const d = noteConsumeDenied(channel, { reason: "mcp_unauthorized", endpoint: "GET /mcp/requests/pending", tokenPresent: false }, t0 + CONSUME_DENIED_WINDOW_MS + 1);
-    assert.equal(d.written, true, "窗口外必须重新落盘（不得永久吞掉）");
-    const events = readEvents(ws.graphRoot).filter((e) => e.event === "request.consume_denied");
-    assert.equal(events.length, 3);
+    const endpoint = "GET /mcp/requests/pending";
+    const hit = (t: number) => noteConsumeDenied(channel, { reason: "mcp_unauthorized", endpoint, tokenPresent: false }, t);
+    // 窗口首条 ⇒ 落盘 1 条（suppressed_count=0）
+    assert.deepEqual(hit(t0), { written: true, suppressed: 0 });
+    // 窗口内 3 次 ⇒ 纯内存计数，不碰磁盘
+    assert.deepEqual(hit(t0 + 1_000), { written: false, suppressed: 1 });
+    assert.deepEqual(hit(t0 + 2_000), { written: false, suppressed: 2 });
+    assert.deepEqual(hit(t0 + 3_000), { written: false, suppressed: 3 });
+    let events = readEvents(ws.graphRoot).filter((e) => e.event === "request.consume_denied");
+    assert.equal(events.length, 1, "窗口内只有首条落盘（不因攻击次数增长）");
+    // 关键：**历史行从未被改写** —— 首条事件的 suppressed_count 仍是 0。
+    assert.equal(events[0].details.suppressed_count, 0, "历史行绝不被原地改写");
+    // 不同 reason ⇒ 独立窗口，另起一条
+    const other = noteConsumeDenied(channel, { reason: "mcp_query_token_forbidden", endpoint, tokenPresent: true }, t0 + 3_000);
+    assert.equal(other.written, true);
+    // 窗口滚过后 ⇒ 落**新**事件，并把上一窗口的累计值 3 带出（不丢账）
+    const rolled = hit(t0 + CONSUME_DENIED_WINDOW_MS + 1);
+    assert.deepEqual(rolled, { written: true, suppressed: 3 }, "新窗口首条携带上一窗口累计值");
+    events = readEvents(ws.graphRoot).filter((e) => e.event === "request.consume_denied");
+    assert.equal(events.length, 3, "两个 reason 各 1 条 + 滚动后 1 条");
+    assert.deepEqual(events.map((e) => e.details.suppressed_count), [0, 0, 3]);
     // 事件只含白名单字段（脱敏）
     for (const ev of events) {
-      const keys = Object.keys(ev.details).sort();
-      assert.deepEqual(keys, ["endpoint", "reason", "suppressed_count", "token_present"]);
+      assert.deepEqual(Object.keys(ev.details).sort(), ["endpoint", "reason", "suppressed_count", "token_present"]);
     }
+  } finally {
+    channel.authority.close();
+    ws.cleanup();
+  }
+});
+
+test("g-660 ⑨ 事件流只追加：consume_denied 记录期间并发追加的他人事件不被抹掉", async () => {
+  const ws = workspace("g660-append-only");
+  resetConsumeDeniedWindows();
+  const channel = openServiceRequestChannel({ graphRoot: ws.graphRoot, executionWorkspace: ws.executionWorkspace });
+  try {
+    const t0 = Date.now();
+    const endpoint = "POST /mcp";
+    const before = readEvents(ws.graphRoot).length;
+    // 先落一条他人事件，再打一串被抑制的拒绝，最后再落一条他人事件。
+    appendEvent(ws.graphRoot, { event: "goal.transition", actor: "test", details: { sentinel: "A" } });
+    for (let i = 0; i < 10; i++) {
+      noteConsumeDenied(channel, { reason: "mcp_unauthorized", endpoint, tokenPresent: false }, t0 + i);
+    }
+    appendEvent(ws.graphRoot, { event: "goal.transition", actor: "test", details: { sentinel: "B" } });
+    const events = readEvents(ws.graphRoot);
+    // 关键不变式：并发追加的两条 sentinel 事件**都还在**（整档替换会抹掉 B 或 A）。
+    assert.equal(events.filter((e) => e.details?.sentinel === "A").length, 1, "并发追加事件 A 不得被抹掉");
+    assert.equal(events.filter((e) => e.details?.sentinel === "B").length, 1, "并发追加事件 B 不得被抹掉");
+    // 10 次攻击只产生 1 条 consume_denied，且总条数 = before + 1(consume_denied) + 2(sentinel)
+    assert.equal(events.length, before + 3, "事件流只追加：总条数可精确预测");
+    assert.equal(events.filter((e) => e.event === "request.consume_denied").length, 1);
   } finally {
     channel.authority.close();
     ws.cleanup();

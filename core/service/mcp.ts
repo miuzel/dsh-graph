@@ -276,6 +276,21 @@ export function dispatchRpc(ctx: McpContext, msg: any): JsonRpcResponse | null {
         if (typeof name !== "string" || name === "") {
           return rpcErr(id, RPC_ERROR.INVALID_PARAMS, "tools/call 需要非空 name");
         }
+        // g-660：**纯 stdio 等「无共享权威」形态必须先于注册判定拦截**。
+        // 否则 `!isRegisteredTool` 会抢先返回 -32601 / E_UNKNOWN_COMMAND 的泛化文案，
+        // 调用方永远看不到「纸条通道不可用 + 怎么修」的引导（判据 7 要求的显式报错）。
+        if (REQUEST_TOOL_NAMES.includes(name as any) && ctx.requestChannel?.shape === "unavailable") {
+          // 未初始化看板沿用 g-623 的 `E_NOT_INITIALIZED`（「没初始化」≠「形态不支持」）。
+          const unavailable = ctx.requestChannel.reason === "E_NOT_INITIALIZED";
+          const code = unavailable ? "E_NOT_INITIALIZED" : "E_FORBIDDEN";
+          const reason = unavailable ? "E_NOT_INITIALIZED" : "request_authority_unavailable";
+          const payload = { ok: false, code, reason, tool: name, message: ctx.requestChannel.message };
+          return rpcOk(id, {
+            content: [{ type: "text", text: JSON.stringify(payload) }],
+            structuredContent: payload,
+            isError: true,
+          });
+        }
         if (!isRegisteredTool(name, ctx)) {
           // 未注册 ⇒ 明确拒绝；**未触碰 store**。三种情形给出可读原因（都仍是 E_UNKNOWN_COMMAND）：
           // ① 写模式关闭 ② 写模式下仍保留给人工/主管的工具 ③ 完全未实现的名字（与 g-623 逐字一致）。

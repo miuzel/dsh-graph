@@ -44,6 +44,7 @@ import {
 import { handleMcpRequest, hasTokenLikeParam, listToolDescriptors, parseBearer } from "./mcp.ts";
 import { MCP_WRITE_ACTOR } from "./write-commands.ts";
 import { STATIC_ROUTES, standaloneAsset, standaloneCsp } from "./web-app.ts";
+import { assertSeparatedRoots } from "./config.ts";
 import {
   ReceiverRegistry,
   assertWriteAdmissible,
@@ -145,7 +146,14 @@ function jsonResponse(res: ServerResponse, status: number, body: unknown, extraH
 
 function errorResponse(res: ServerResponse, err: unknown): void {
   if (err instanceof ServiceError) {
-    jsonResponse(res, err.status, { ok: false, code: err.code, message: err.message });
+    // g-660：`reason` 是稳定机器码（客户端据此分流）；缺省时**不输出该键**，
+    // 既有错误响应体逐字节不变。
+    jsonResponse(res, err.status, {
+      ok: false,
+      code: err.code,
+      ...(err.reason === undefined ? {} : { reason: err.reason }),
+      message: err.message,
+    });
     return;
   }
   jsonResponse(res, 500, { ok: false, code: "E_STORAGE", message: "内部错误" });
@@ -263,9 +271,9 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
   //    `unavailable`（reason=`E_NOT_INITIALIZED`），所有纸条入口一律返回该码，**绝不**因此 init 看板。
   const requestReceivers = new ReceiverRegistry({ hookTtlMs: opts.hookLeaseMs, httpMcpTtlMs: opts.httpMcpLeaseMs });
   const requestChannelRef: { current: RequestChannel } = { current: { shape: "unavailable", reason: "startup_pending", message: "纸条通道尚未就绪。" } };
-  // 注意：此处**只做零副作用的前置校验**（root 分离 + events.jsonl 存在性），
-  // `RequestAuthority` 的构造（建目录 + 写存活租约）推迟到 listen **成功之后**：
-  // 否则端口被占用等启动失败会在 graphRoot 留下「一个没起来的服务」的疤痕（见 abandonStartup）。
+  // **listen 之前的同步零副作用校验**：root 未分离属于启动配置错误，必须在开监听前就拒绝
+  // （否则会「先占用端口再报错」，且给异步窗口留出可被请求命中的空档）。
+  if (opts.requestAuthority !== false) assertSeparatedRoots(opts.graphRoot, opts.executionWorkspace);
 
   /** 每次请求都取**实际**端口（listen(0) 时端口只有 listen 后才知道）。 */
   let boundPort = Number(opts.port) || 0;
@@ -359,7 +367,13 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
           return;
         }
         if (requestChannel.shape !== "shared") {
-          jsonResponse(res, 409, { ok: false, code: "E_FORBIDDEN", reason: "request_authority_unavailable", message: requestChannel.message });
+          const uninit = requestChannel.reason === "E_NOT_INITIALIZED";
+          jsonResponse(res, 409, {
+            ok: false,
+            code: uninit ? "E_NOT_INITIALIZED" : "E_FORBIDDEN",
+            reason: uninit ? "E_NOT_INITIALIZED" : "request_authority_unavailable",
+            message: requestChannel.message,
+          });
           return;
         }
         if (expected !== requestChannel.rootFingerprint) {
@@ -397,8 +411,33 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
 
       // ── ② MCP endpoint（认证先行，见 mcp.handleMcpRequest）─────────────────
       if (url.pathname === "/mcp") {
+        // g-660：`DELETE /mcp` 是 MCP 会话显式关闭的标准形态 —— 经 Bearer 校验后
+        // **释放该会话的 http-mcp 接收方绑定**（设计 §9.2「会话显式关闭/连接断开立即失效」）。
+        // 不依赖它兜底过期：TTL 仍然负责失联场景；这里只是让主动关闭即时生效。
+        if (req.method === "DELETE") {
+          const bearer = parseBearer(headerValue(req.headers as any, "authorization"));
+          if (!credentials.verify(bearer)) {
+            // 同 POST /mcp：无差别认证失败不留纸条事件（保持 g-623「MCP 认证失败零副作用」契约）。
+            noteReject("mcp_unauthorized");
+            jsonResponse(res, 401, { ok: false, code: "E_FORBIDDEN", reason: "mcp_unauthorized", message: "未认证：请提供合法的 Authorization: Bearer <GOAL_GRAPH_MCP_TOKEN>" }, { "www-authenticate": "Bearer" });
+            return;
+          }
+          let released = 0;
+          if (requestChannel.shape === "shared") {
+            const sessionKey = sessionKeyFor(headerValue(req.headers as any, "mcp-session-id"), req.socket.remoteAddress ?? null);
+            // 客户端指纹可能未带头：此时按该会话在该 root 下的两个通道分别尝试释放。
+            const fpHeader = headerValue(req.headers as any, "x-goal-graph-root-fp");
+            const fps = fpHeader !== null && /^[a-f0-9]{16}$/.test(fpHeader) ? [fpHeader] : [requestChannel.rootFingerprint];
+            for (const fp of fps) {
+              if (requestChannel.receivers.release("http-mcp", fp, sessionKey)) released += 1;
+              if (requestChannel.receivers.release("hook", fp, sessionKey)) released += 1;
+            }
+          }
+          jsonResponse(res, 200, { ok: true, released });
+          return;
+        }
         if (req.method !== "POST") {
-          jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "MCP endpoint 只接受 POST" }, { allow: "POST" });
+          jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "MCP endpoint 只接受 POST / DELETE" }, { allow: "POST, DELETE" });
           return;
         }
         const bodyText = await readBodyCapped(req);
@@ -417,7 +456,18 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
             sessionId: headerValue(req.headers as any, "mcp-session-id"),
           },
         );
-        if (!out.authenticated) noteReject("mcp_unauthorized");
+        if (!out.authenticated) {
+          noteReject("mcp_unauthorized");
+          // 关于 `/mcp` 上的纸条留痕：**故意不在无差别认证失败时写 consume_denied**。
+          // 理由（与 g-623 C token 矩阵的既有契约冲突，取既有契约）：
+          // · 通用 `/mcp` 在认证**之前**无法区分「纸条工具消费」与普通工具调用；
+          // · 若把每个 401 都记成纸条消费被拒，会破坏 g-623「MCP 认证失败零 graph 副作用」的
+          //   安全负向矩阵（该断言逐字节比对 graph 树，含 events.jsonl）；限频只是延迟暴露、不是消除。
+          // · 设计 §6.3 的留痕要求由**纸条专用端点** `GET /mcp/requests/pending` 精确满足
+          //   （它只服务于纸条读取，那里 401/query-token 一律留痕且脱敏限频）；
+          //   纸条工具在纯 stdio 形态下根本不注册，HTTP 形态下其消费路径同样先过 pending 或
+          //   经认证后的 `executeRequestTool`，未认证请求在认证层即被拒、不会进入纸条状态机。
+        }
         // g-660：已认证 + 携带**合法且同源**的本地指纹 ⇒ 登记/续租 `channel: "http-mcp"` 长空闲坐席。
         // 这是「无 hooks 宿主仍被视为可达接收方」的唯一来源（§9.2 第 2 点路径①）；
         // 指纹缺失/非法/不同源一律**不**登记（错根不得让写入前门禁误判为可达）。
@@ -503,6 +553,27 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     server.once("error", onError);
     server.listen({ host, port: Number(opts.port) || 0 }, () => {
       server.removeListener("error", onError);
+      // ── g-660：纸条权威在 listen 回调里**同步**建立，先于下面任何 `await` ──────────
+      // 这样「监听已建立」与「纸条通道已就绪」之间不存在可用请求的异步空档：
+      // 一旦端口开始接受连接，任何到达的请求看到的都是最终形态（shared / unavailable），
+      // 绝不会看到 `startup_pending`。同时构造仍在 listen 成功之后 ⇒ 端口占用不留疤。
+      if (opts.requestAuthority !== false) {
+        try {
+          requestChannelRef.current = openChannelOrUnavailable({
+            graphRoot: opts.graphRoot,
+            executionWorkspace: opts.executionWorkspace,
+            kind: "serve",
+            receivers: requestReceivers,
+            doneTtlMs: opts.doneTtlMs,
+          });
+        } catch (error) {
+          // 同步失败：关掉刚建立的监听并 reject（不留半启动）。
+          server.close();
+          (server as any).closeAllConnections?.();
+          reject(error);
+          return;
+        }
+      }
       resolve();
     });
   });
@@ -521,26 +592,6 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     browserInstance = registerBrowserEndpoint(opts.stateDir, origin, graphRoot);
   }
   catch (error) { await new Promise<void>((resolve) => server.close(() => resolve())); throw error; }
-
-  // ── g-660：监听成功后才接入纸条权威（此时失败才需要真正回滚已建目录/租约）─────
-  if (opts.requestAuthority !== false) {
-    try {
-      requestChannelRef.current = openChannelOrUnavailable({
-        graphRoot: opts.graphRoot,
-        executionWorkspace: opts.executionWorkspace,
-        kind: "serve",
-        receivers: requestReceivers,
-        doneTtlMs: opts.doneTtlMs,
-      });
-    } catch (error) {
-      // 已监听但纸条权威不可用（如 root 未分离）：关掉监听再上抛，绝不「半启动」。
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        (server as any).closeAllConnections?.();
-      });
-      throw error;
-    }
-  }
 
   return {
     server,
@@ -809,7 +860,13 @@ async function handleWebRequestRoute(
         return;
       }
       if (channel.shape !== "shared") {
-        jsonResponse(res, 409, { ok: false, code: "E_FORBIDDEN", reason: "request_authority_unavailable", message: channel.message });
+        const uninit = channel.reason === "E_NOT_INITIALIZED";
+        jsonResponse(res, 409, {
+          ok: false,
+          code: uninit ? "E_NOT_INITIALIZED" : "E_FORBIDDEN",
+          reason: uninit ? "E_NOT_INITIALIZED" : "request_authority_unavailable",
+          message: channel.message,
+        });
         return;
       }
       const result = channel.authority.cleanDoneRequest(
@@ -824,7 +881,12 @@ async function handleWebRequestRoute(
   } catch (e) {
     const mapped = toServiceError(e);
     if (mapped instanceof ServiceError) {
-      jsonResponse(res, mapped.status, { ok: false, code: mapped.code, message: mapped.message });
+      jsonResponse(res, mapped.status, {
+        ok: false,
+        code: mapped.code,
+        ...(mapped.reason === undefined ? {} : { reason: mapped.reason }),
+        message: mapped.message,
+      });
       return;
     }
     throw mapped;

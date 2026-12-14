@@ -22,9 +22,9 @@
  */
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
-import { appendEvent, nowIsoMs, readEvents } from "../events.ts";
+import { appendEvent, nowIsoMs } from "../events.ts";
 import { RequestAuthority, RequestError, requestRootFingerprint } from "../requests.ts";
 import { assertSeparatedRoots } from "./config.ts";
 import { ServiceError } from "./queries.ts";
@@ -205,7 +205,9 @@ export function openServiceRequestChannel(opts: {
 }): Extract<RequestChannel, { shape: "shared" }> {
   const graphRoot = String(opts.graphRoot ?? "").trim();
   if (graphRoot === "") throw new RequestError("E_INPUT", "root_missing");
-  if (!resolve(graphRoot).startsWith("/")) throw new RequestError("E_INPUT", "root_relative");
+  // 跨平台绝对路径判定：绝不能用 `startsWith("/")` —— 它在 POSIX 下拦不住相对路径、
+  // 在 Windows 下又会把 `C:\\` 开头的路径判成相对而恒抛错（口径与 `config.ts` 的 assertSeparatedRoots 一致）。
+  if (!isAbsolute(graphRoot)) throw new RequestError("E_INPUT", "root_relative");
   assertSeparatedRoots(graphRoot, opts.executionWorkspace);
   if (!existsFile(join(graphRoot, "events.jsonl"))) {
     throw new RequestError("E_NOT_INITIALIZED", "graph_not_initialized");
@@ -258,13 +260,21 @@ function existsFile(path: string): boolean {
  */
 export function assertWriteAdmissible(channel: RequestChannel, pageRootFp: unknown): void {
   if (channel.shape !== "shared") {
-    throw new ServiceError("E_FORBIDDEN", channel.message, 409);
+    // 未初始化看板给 `E_NOT_INITIALIZED`（g-623 既有语义），其余不可用形态给纸条专属原因码。
+    const unavailable = channel.reason === "E_NOT_INITIALIZED";
+    throw new ServiceError(
+      unavailable ? "E_NOT_INITIALIZED" : "E_FORBIDDEN",
+      channel.message,
+      409,
+      unavailable ? "E_NOT_INITIALIZED" : "request_authority_unavailable",
+    );
   }
   if (typeof pageRootFp !== "string" || !ROOT_FP_PATTERN.test(pageRootFp)) {
     throw new ServiceError(
       "E_INPUT",
       "缺少必填参数 expected_root_fingerprint：页面必须携带基于当前工作区独立计算的 16 位 graphRoot 指纹",
       400,
+      "missing_root_fingerprint",
     );
   }
   if (pageRootFp !== channel.rootFingerprint) {
@@ -272,6 +282,7 @@ export function assertWriteAdmissible(channel: RequestChannel, pageRootFp: unkno
       "E_INPUT",
       `graphRoot 不一致：调用方指纹 ${pageRootFp}，当前权威指纹 ${channel.rootFingerprint}（${channel.canonicalGraphRoot}），拒绝写入纸条`,
       409,
+      "root_fingerprint_mismatch",
     );
   }
   if (!channel.receivers.hasSameRootActive(channel.rootFingerprint)) {
@@ -280,6 +291,7 @@ export function assertWriteAdmissible(channel: RequestChannel, pageRootFp: unkno
       `写入被拒：未检测到接入当前 serve 权威且同 graphRoot（指纹 ${channel.rootFingerprint}）的 HTTP MCP / hook 接收方；` +
         "纯 stdio 形态下纸条不可达，请将外部宿主切换至 --transport http 连接本服务后重试",
       409,
+      "receiver_not_bound",
     );
   }
 }
@@ -288,24 +300,46 @@ export function assertWriteAdmissible(channel: RequestChannel, pageRootFp: unkno
 export function toServiceError(error: unknown): unknown {
   if (error instanceof ServiceError) return error;
   if (!(error instanceof RequestError)) return error;
-  if (error.reason === "root_fingerprint_mismatch") return new ServiceError("E_INPUT", error.reason, 409);
+  // `reason` 是稳定机器码：原样带出，供客户端按类别分流（设计 §6.3 / §9.2）。
+  if (error.reason === "root_fingerprint_mismatch") return new ServiceError("E_INPUT", error.reason, 409, error.reason);
   const status = error.code === "E_NOT_INITIALIZED" ? 409
     : error.code === "E_FORBIDDEN" ? 403
       : error.code === "E_STORAGE" ? 500
         : 400;
-  return new ServiceError(error.code, error.reason, status);
+  return new ServiceError(error.code, error.reason, status, error.reason);
 }
 
 /** `consume_denied` 的稳定原因码（**不含任何 token**）。 */
 export type ConsumeDeniedReason = "mcp_unauthorized" | "mcp_query_token_forbidden";
 
 /**
+ * 进程内存的 `consume_denied` 滑动窗口（**磁盘只追加，绝不原地改写历史行**）。
+ *
+ * 键 = `reason` + `endpoint`；值 = 当前窗口起点与该窗口内被抑制的次数。
+ * 只在首次落事件与窗口滚动时碰磁盘，其余全部是内存计数。
+ */
+interface DeniedWindow {
+  windowStart: number;
+  suppressed: number;
+}
+const deniedWindows = new Map<string, DeniedWindow>();
+const DENIED_KEY = (reason: string, endpoint: string) => `${reason}\u0000${endpoint}`;
+
+/**
  * 记录一次纸条消费/查询被拒（设计 §6.3 / §10.1）。
  *
+ * 设计要点（BLOCK-1 返工后的口径）：
  * - **零 token 脱敏**：只记 `reason` / `endpoint` / `token_present`，绝不记录 token 原文、前缀或长度；
- * - **10s 滑动窗口限频**：同一 `reason` + `endpoint` 组合在窗口内只落 1 条事件，
- *   后续计数累加进该条的 `suppressed_count`（就地更新事件流对应行，不追加新行）；
- * - 事件流缺失/损坏时静默返回：未初始化看板的拒绝不该制造半初始化文件，也不该掩盖原拒绝响应。
+ * - **只追加**：所有落盘都经 `appendEvent`（与事件流其它写者共用同一路径与锁序），
+ *   **绝不**读整档 / 按下标改写 / 裸 `renameSync` 整档替换 —— 那会抹掉并发追加的他人事件，
+ *   且让限频器自己变成刷爆事件流的最快路径；
+ * - **10s 滑动窗口在进程内存里**：
+ *   · 窗口起点首次事件落盘（`suppressed_count: 0`）；
+ *   · 窗口内后续命中**纯内存计数**，不碰磁盘；
+ *   · 窗口滚过后的下一次命中落一条**新**事件，其 `suppressed_count` 携带上一窗口内的累计值
+ *     （把「被抑制了多少」如实带出，且不丢账）。
+ *
+ * 因此高频攻击的事件流增长是「每窗口最多 1 条」，与攻击频次无关。
  */
 export function noteConsumeDenied(
   channel: RequestChannel,
@@ -315,34 +349,16 @@ export function noteConsumeDenied(
   // 纯 stdio 形态没有权威进程，也就没有纸条事件流：拒绝仍由响应表达（不静默）。
   if (channel.shape !== "shared") return { written: false, suppressed: 0 };
   const root = channel.canonicalGraphRoot;
-  const file = join(root, "events.jsonl");
-  if (!existsFile(file)) return { written: false, suppressed: 0 };
-  let events;
-  try {
-    events = readEvents(root);
-  } catch {
-    return { written: false, suppressed: 0 };
+  if (!existsFile(join(root, "events.jsonl"))) return { written: false, suppressed: 0 };
+  const key = DENIED_KEY(input.reason, input.endpoint);
+  const window = deniedWindows.get(key);
+  if (window && now - window.windowStart < CONSUME_DENIED_WINDOW_MS) {
+    // 窗口内：纯内存累加，**不读盘、不写盘**。
+    window.suppressed += 1;
+    return { written: false, suppressed: window.suppressed };
   }
-  for (let i = events.length - 1; i >= 0; i--) {
-    const ev = events[i];
-    if (ev.event !== "request.consume_denied") continue;
-    if (ev.details?.reason !== input.reason || ev.details?.endpoint !== input.endpoint) continue;
-    const age = now - Date.parse(ev.ts);
-    // 只有「最近一条同类事件仍在窗口内」才抑制；否则按新事件落盘（窗口是滑动的，不是永久的）。
-    if (!Number.isFinite(age) || age < 0 || age >= CONSUME_DENIED_WINDOW_MS) break;
-    const suppressed = (Number(ev.details?.suppressed_count) || 0) + 1;
-    try {
-      rewriteEventLine(file, i, (line) => {
-        const record = JSON.parse(line) as Record<string, unknown>;
-        const details = (record.details ?? {}) as Record<string, unknown>;
-        return JSON.stringify({ ...record, details: { ...details, suppressed_count: suppressed } });
-      });
-    } catch {
-      // 事件流被并发追加/截断：本次计数放弃更新，但**不**退化为追加新事件（那才是刷屏）。
-      return { written: false, suppressed };
-    }
-    return { written: false, suppressed };
-  }
+  // 新窗口的第一条：落一条事件（仅追加）。上一窗口的累计值如实带出。
+  const carried = window ? window.suppressed : 0;
   appendEvent(root, {
     event: "request.consume_denied",
     actor: "system:requests",
@@ -351,30 +367,16 @@ export function noteConsumeDenied(
       reason: input.reason,
       endpoint: input.endpoint,
       token_present: input.tokenPresent === true,
-      suppressed_count: 0,
+      suppressed_count: carried,
     },
   });
-  return { written: true, suppressed: 0 };
+  deniedWindows.set(key, { windowStart: now, suppressed: 0 });
+  return { written: true, suppressed: carried };
 }
 
-/**
- * 就地改写事件流的某一行（只在 `noteConsumeDenied` 内部使用）。
- *
- * 为什么需要「就地更新」而非追加：`suppressed_count` 是**同一条事件的累积计数**，
- * 追加会变成 N 条事件 ⇒ 高频攻击仍能把事件流刷爆。写盘走临时文件 + rename 原子替换；
- * 改写前后都复核目标行仍是 `request.consume_denied`（防并发追加导致的行号错位）。
- */
-function rewriteEventLine(file: string, index: number, transform: (line: string) => string): void {
-  const raw = fs.readFileSync(file, "utf8");
-  const lines = raw.split("\n");
-  const current = lines[index];
-  if (!current || !current.trim()) throw new Error("event_line_missing");
-  const parsed = JSON.parse(current) as { event?: string };
-  if (parsed.event !== "request.consume_denied") throw new Error("event_line_mismatch");
-  lines[index] = transform(current);
-  const temp = `${file}.requests.tmp`;
-  fs.writeFileSync(temp, lines.join("\n"), "utf8");
-  fs.renameSync(temp, file);
+/** 重置内存窗口表（**仅测试**用：避免跨用例串味）。 */
+export function resetConsumeDeniedWindows(): void {
+  deniedWindows.clear();
 }
 
 /** 纸条生命周期事件名（供测试断言「无 token 泄漏」与诊断清单）。 */

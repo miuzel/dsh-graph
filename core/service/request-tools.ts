@@ -44,9 +44,17 @@ export const REQUEST_WRITE_TOOL_NAMES = Object.freeze(["graph_create_request", "
 export const REQUEST_ACTIONS = Object.freeze(["claim", "ack", "clean"] as const);
 export type RequestAction = typeof REQUEST_ACTIONS[number];
 
-/** 「纯 stdio 形态纸条不可用」的稳定错误（读入口给可读引导，写入口给可读拒绝）。 */
-export function requestChannelUnavailable(reason: string): ServiceError {
-  return new ServiceError("E_FORBIDDEN", `${reason}: ${REQUEST_AUTHORITY_UNAVAILABLE_MESSAGE}`, 403);
+/**
+ * 「纸条通道不可用」的稳定错误（读入口给可读引导，写入口给可读拒绝）。
+ *
+ * 未初始化看板走 g-623 既有语义 `E_NOT_INITIALIZED`（不是 `E_FORBIDDEN`）：
+ * 「没初始化」与「形态不支持」是两类不同的事，混成一个码会让客户端无法给出正确引导。
+ */
+export function requestChannelUnavailable(reason: string, message?: string): ServiceError {
+  if (reason === "E_NOT_INITIALIZED") {
+    return new ServiceError("E_NOT_INITIALIZED", message ?? reason, 409, "E_NOT_INITIALIZED");
+  }
+  return new ServiceError("E_FORBIDDEN", `${reason}: ${message ?? REQUEST_AUTHORITY_UNAVAILABLE_MESSAGE}`, 403, "request_authority_unavailable");
 }
 
 /**
@@ -81,7 +89,7 @@ export function resolveCallerRootFp(input: {
 /** 一致地要求「共享权威」形态；纯 stdio 等形态直接 fail-closed。 */
 export function requireSharedChannel(channel: RequestChannel): Extract<RequestChannel, { shape: "shared" }> {
   if (channel.shape === "shared") return channel;
-  throw requestChannelUnavailable(channel.reason);
+  throw requestChannelUnavailable(channel.reason, channel.message);
 }
 
 /**
