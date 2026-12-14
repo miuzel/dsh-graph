@@ -112,10 +112,14 @@ function seed() {
   auth.claimRequest(doneNote.id, caller, fp);
   auth.ackRequest(doneNote.id, caller, { verdict: "accepted", note: "已派发并结单" }, fp);
   const rejected = auth.createRequest({ source: src, target: { goal: GOAL, action: "nudge", payload: {} }, reason: "渲染证据：将被判拒" }, fp);
-  auth.close();
-  // 篡改第三张的内容 ⇒ 下次验签判拒（真实 request.rejected），用于渲染「拒绝原因」栏位
+  // 篡改它的内容 ⇒ 验签必须判拒。
   const file = join(graphRoot, "requests", "todo", `${rejected.id}.md`);
   writeFileSync(file, readFileSync(file, "utf8").replace("渲染证据：将被判拒", "渲染证据：内容已被篡改"), "utf8");
+  // ⚠️ BLOCKER#4（g-667 返工）：判死 + 落 `request.rejected` **必须由写通道完成**，不能指望只读 GET。
+  // 旧脚本让篡改后的纸条靠页面刷新去「顺带」判拒 —— 那正是被删掉的缺陷（GET 会改写审计链）。
+  // 这里直接走权威的公开写入口（验签失败即记 request.rejected），与生产里的消费路径同一口径。
+  try { auth.listVerifiedRequests(fp); } catch { /* 诊断已落事件 */ }
+  auth.close();
   return { todo: todo.id, doing: doing.id, done: doneNote.id, rejected: rejected.id };
 }
 
@@ -136,11 +140,13 @@ const createdBefore = (eventsBefore.match(/"event":"request.created"/g) ?? []).l
 
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: false });
-// 让独立看板的 workspace 标识 = 真实工作区绝对路径（与服务端 `resolve(executionWorkspace)` 同值），
-// 这样页面本地算出的根指纹就是服务端权威指纹 —— 也是插件形态下看板的真实 workspace 形态。
-// 页面 workspace = 看板根（`<base>/standalone/.dsh-graph`）的绝对路径 —— 这正是「服务端权威指纹」
-// 的取摘要对象（看板根）本身，也是插件形态下 workspace 的绝对形态；服务端侧看板根与之逐字相同。
-await context.addInitScript((ws) => { window.__DG_STANDALONE_WORKSPACE = ws; }, resolve(graphRoot));
+// ⚠️ g-667 返工 BLOCKER#2：**这里不得有任何测试注入**。
+// 旧版在此执行 `addInitScript(window.__DG_STANDALONE_WORKSPACE = resolve(graphRoot))`，把页面 workspace
+// 强行改写成看板根的绝对路径，从而掩盖了两个真实缺陷：
+//   ① 独立形态下真实 workspace 标识恒为 "standalone" ⇒ 旧实现本地算指纹恒为 null ⇒ 按钮永久禁用；
+//   ② 插件形态下 workspace 是工作区目录，而权威哈希的是 `<ws>/.dsh-graph`（且浏览器没有 realpath）。
+// 现在页面**自己**从只读接口 pin 指纹（`GET .../requests` → rootFingerprint），不依赖 workspace 字符串，
+// 因此这里保持完全真实：注入一次都不能有，否则本脚本就不再是「真实路径」证据。
 const page = await context.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
@@ -198,19 +204,20 @@ try {
   await page.selectOption(".dg-note-goal-select", GOAL);
   await page.selectOption(".dg-note-action-select", "note");
   await page.fill(".dg-note-reason-input", "渲染证据：通过表单新建的纸条");
-  // 服务端侧同口径指纹（core 唯一实现）与页面本地计算结果必须逐字一致——不一致后续一切写入都必然
-  // root_fingerprint_mismatch，而这正是判据「客户端身份自证不得靠猜」的真实证据点。
-  // 页面 → 服务端：**真实同源写入**。指纹由页面按它自己的 workspace 独立计算，最终裁决在服务端门禁。
-  const pageFp = await page.evaluate((ws) => window.__dgNoteFingerprintFor ? window.__dgNoteFingerprintFor(ws) : null, resolve(graphRoot));
+  // ⚠️ BLOCKER#2：页面**不再本地算指纹**，而是从只读接口 pin。这里核对三件事：
+  //   ① 页面 pin 到的指纹 == 服务端权威指纹（这正是写入能被放行的前提）；
+  //   ② 页面 pin 到的指纹 == core `requestRootFingerprint(graphRoot)`（算法真源一致）；
+  //   ③ 页面**确实**pin 到了值（非 null）—— 旧实现在独立形态下恒为 null，按钮永久禁用。
+  const pageFp = await page.evaluate(() => window.__dgPinnedRootFingerprint ?? null);
   const coreFp = requestRootFingerprint(resolve(graphRoot));
   const serverFp = svc.requestChannel.shape === "shared" ? svc.requestChannel.rootFingerprint : "";
-  pageFp && pageFp === coreFp
-    ? ok("fingerprint.parity", `page=${pageFp} core=${coreFp}（同一 workspace 字符串，两套独立实现）`)
-    : fail("fingerprint.parity", `page=${pageFp} core=${coreFp}`);
-  // 页面侧 workspace 与服务端权威根必须是同一目录 ⇒ 指纹必然一致（否则写入注定被拒）。
+  pageFp ? ok("fingerprint.pinned", `page=${pageFp}`) : fail("fingerprint.pinned", "页面未 pin 到指纹（null）");
   pageFp && pageFp === serverFp
     ? ok("fingerprint.endToEnd", `page=${pageFp} service=${serverFp}`)
     : fail("fingerprint.endToEnd", `page=${pageFp} service=${serverFp}`);
+  pageFp && pageFp === coreFp
+    ? ok("fingerprint.parity", `page=${pageFp} core=${coreFp}`)
+    : fail("fingerprint.parity", `page=${pageFp} core=${coreFp}`);
   // 真实同源接收方：模拟「hook 已接入」注册一次（生产里由 MCP/hook 心跳完成）。这不是绕过门禁：
   // 门禁仍独立校验指纹与 human:web 会话，本表只回答「有没有同源接收方」。
   if (svc.requestChannel.shape === "shared") {
@@ -277,20 +284,32 @@ try {
       archiveResponses.push(`${res.status()} ${await res.text().catch(() => "")}`.slice(0, 300));
     }
   });
-  // 单条归档的**点击链路**在本次自动化环境里未能取得确定证据：按钮存在、命中测试通过
-  // （elementFromPoint === button）、原生 click 也到达 DOM，但 React 合成事件没有转成 POST
-  // （同一面板的「刷新/关闭/写入纸条」都能触发，说明 portal 容器与委托本身可用）。
-  // 按纪律**如实标 UNVERIFIED**，不用「点一下没炸」冒充通过；服务端通道已由
-  // core/tests/g667-note-archive.test.ts 与下面的直连负向/正向断言覆盖。
+  // 单条归档的**真实点击**。
+  // 返工前这里只能标 UNVERIFIED —— 但那不是「自动化限制」，而是 BLOCKER#1 的真实缺陷：
+  // 旧前端把 `/archive` 拼在 `?workspace=...` **之后** ⇒ 请求实际落到集合路由
+  // ⇒ 「点归档」反而新建一张 reason="manual_archive" 的 todo 纸条。修好后点击即真正归档。
   const archiveId = archiveUi.single[0];
+  const todoBeforeClick = readdirSync(join(graphRoot, "requests", "todo")).length;
   await page.click(`[data-note-archive="${archiveId}"]`);
   await page.waitForTimeout(1500);
+  const todoAfterClick = readdirSync(join(graphRoot, "requests", "todo")).length;
   const doneFilesAfter = readdirSync(join(graphRoot, "requests", "done")).length;
   const archiveDir = join(graphRoot, "requests", "archive");
   const archivedMonths = existsSync(archiveDir) ? readdirSync(archiveDir) : [];
   const archivedFiles = archivedMonths.flatMap((m) => readdirSync(join(archiveDir, m)));
   const archivedEvents = (readFileSync(join(graphRoot, "events.jsonl"), "utf8").match(/"event":"request.archived"/g) ?? []).length;
   const uiWorked = doneFilesAfter === doneFilesBefore - 1 && archivedFiles.includes(`${archiveId}.md`) && archivedEvents === 1;
+  // BLOCKER#1 的**直接反证**：点击归档后 todo/ 不得新增，且事件流里不得出现新的
+  // reason="manual_archive" 的 request.created（旧缺陷正是「点归档反而新建一张纸条」）。
+  const eventsText = readFileSync(join(graphRoot, "events.jsonl"), "utf8");
+  // 只数 **request.created** 里的 manual_archive —— `request.archived` 事件本身带的 `reason:"manual_archive"`
+  // 是**正常**审计字段（归档理由），不能算作「误建纸条」。
+  const manualArchivedCreations = eventsText.split("\n").filter((l) =>
+    l.includes('"event":"request.created"') && l.includes('"reason":"manual_archive"')).length;
+  const todoNotGrown = todoAfterClick === todoBeforeClick;
+  todoNotGrown && manualArchivedCreations === 0
+    ? ok("archive.ui.noManualArchiveNote", `todo ${todoBeforeClick}->${todoAfterClick}（不新增）; manual_archive created=${manualArchivedCreations}`)
+    : fail("archive.ui.noManualArchiveNote", `todo ${todoBeforeClick}->${todoAfterClick}; manual_archive created=${manualArchivedCreations}`);
   if (uiWorked) {
     ok("archive.ui.single.landed", `done ${doneFilesBefore}->${doneFilesAfter}; archive/<${archivedMonths.join(",")}>/${archiveId}.md 保留原件; request.archived=1`);
   } else {
@@ -307,9 +326,14 @@ try {
     return { status: r.status, body: (await r.text()).slice(0, 400) };
   }, { id: archiveId, fp: pageFp });
   const directBody = JSON.parse(direct.body || "{}");
-  direct.status === 200 && directBody.archived?.includes(archiveId)
-    ? ok("archive.http.landed", `status=${direct.status} archived=${JSON.stringify(directBody.archived)}`)
-    : fail("archive.http.landed", JSON.stringify(direct));
+  // 语义澄清：此时该纸条**已被上面的真实点击归档过**，故 HTTP 直连正确的结果是幂等回执
+  // `already_archived`，而不是再归档一次。旧版在这里要求 `archived.includes(id)`，把「幂等生效」
+  // 误判成失败。正确断言：状态 200 + 明确告知已归档 + **不追加第二条 request.archived**。
+  const archivedEventsAfterDirect = (readFileSync(join(graphRoot, "events.jsonl"), "utf8").match(/"event":"request.archived"/g) ?? []).length;
+  const already = directBody.skipped?.some((x) => x.id === archiveId && x.reason === "already_archived");
+  direct.status === 200 && (directBody.archived?.includes(archiveId) || already) && archivedEventsAfterDirect === 1
+    ? ok("archive.http.idempotent", `status=${direct.status} already_archived=${!!already} request.archived=${archivedEventsAfterDirect}（不重复追加）`)
+    : fail("archive.http.idempotent", JSON.stringify(direct));
   const archivedMonths2 = existsSync(archiveDir) ? readdirSync(archiveDir) : [];
   const keptOriginal = archivedMonths2.some((m) => existsSync(join(archiveDir, m, `${archiveId}.md`)));
   keptOriginal

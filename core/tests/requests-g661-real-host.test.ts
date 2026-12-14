@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { makeRealHost } from "./_g610-real-host.ts";
 import { getRequestRuntime, getRequestGateway } from "../../dist/index.js";
 import { readEvents } from "../events.ts";
+import { requestRootFingerprint } from "../requests.ts";
+import * as distBoardNotes from "../../dist/core/board-notes.js";
 
 /** 按事件名读事件流（诊断用）。 */
 const eventsOf = (root: string, name: string) => readEvents(root).filter((e) => e.event === name);
@@ -277,4 +279,49 @@ test("BLOCK#1：未初始化工作区调用消费工具 ⇒ 零目录副作用�
   assert.equal(fs.existsSync(graphDir), false, "读路径不得创建 .dsh-graph（零 init 副作用）");
   assert.equal(fs.existsSync(join(graphDir, "requests", "todo")), false, "不得创建 todo/");
   assert.equal(fs.existsSync(join(graphDir, "requests", ".authorities")), false, "不得创建 .authorities/");
+});
+
+test("g-667 返工 BLOCKER#3：插件必须登记共享权威 ⇒ 归档不再恒 409 request_authority_unavailable", async (t) => {
+  const h = await makeRealHost({ relativeRoot: true });
+  t.after(() => h.shutdown());
+
+  // 造一张**已完成**的纸条（经公开入口：看板写入 → 主管领用 → 结单）。
+  const gateway = getRequestGateway();
+  assert.ok(gateway, "真实 apply 后必须有网关");
+  const ws = gateway!.snapshot(h.ws);
+  const fp = ws.rootFingerprint;
+  const written = gateway!.write(h.ws, { goal: "g-667", action: "note", reason: "待归档的已完成纸条", expected_root_fingerprint: fp });
+  assert.equal(written.ok, true, `写入必须成功（实得 ${JSON.stringify(written).slice(0, 160)}）`);
+  const id: string = written.request.id;
+  const exec = { agent: h.parent, signal: new AbortController().signal };
+  assert.equal((await h.tools.get("graph_claim_request").execute({ id }, exec)).ok, true, "领用必须成功");
+  assert.equal((await h.tools.get("graph_ack_request").execute({ id, verdict: "accepted", note: "完成" }, exec)).ok, true, "结单必须成功");
+  assert.ok(fs.existsSync(join(h.root, "requests", "done", `${id}.md`)), "前置：done/ 里应有这张纸条");
+
+  // ⚠️ 返工前：插件从不调用 adoptChannelAuthority ⇒ archiveBoardNotes 的 mgr.authority 恒为 null
+  //    ⇒ 归档**恒**返回 request_authority_unavailable（409），看板永远清不掉 done/。
+  const out = distBoardNotes.archiveBoardNotes(h.root, [id], "human:web");
+  assert.equal(out.unavailable, null,
+    `归档不得再报权威不可用（旧缺陷：request_authority_unavailable；实得 ${JSON.stringify(out)}）`);
+  assert.deepEqual(out.archived, [id], `应成功归档（实得 ${JSON.stringify(out)}）`);
+  assert.equal(fs.existsSync(join(h.root, "requests", "done", `${id}.md`)), false, "done/ 必须移出");
+  assert.ok(eventsOf(h.root, "request.archived").some((e) => e.details?.request_id === id), "必须补写 request.archived 审计事件");
+});
+
+test("g-667 返工 BLOCKER#2：插件侧根指纹对 canonicalGraphRoot 取值，与 core 算法逐字一致（页面 pin 得到它）", async (t) => {
+  const h = await makeRealHost({ relativeRoot: true });
+  t.after(() => h.shutdown());
+  const gateway = getRequestGateway();
+  assert.ok(gateway, "真实 apply 后必须有网关");
+
+  // 插件形态下 workspace 是**工作区目录**，而权威哈希对象是 `<ws>/.dsh-graph`（h.root）。
+  // 旧客户端拿 workspace 字符串本地算哈希 ⇒ 与此值恒不匹配（409 root_fingerprint_mismatch）。
+  const snap = gateway!.snapshot(h.ws);
+  const coreFp = requestRootFingerprint(h.root);
+  assert.match(String(snap.rootFingerprint), /^[a-f0-9]{16}$/, "插件必须给出 16 位十六进制指纹");
+  assert.equal(snap.rootFingerprint, coreFp,
+    `插件指纹必须等于 core 对 graphRoot 的指纹（ws=${h.ws} root=${h.root}）`);
+  // 反证：对 workspace 本身取哈希**不等于**权威值 —— 这正是被删除的本地算法错在哪。
+  assert.notEqual(requestRootFingerprint(h.ws), coreFp,
+    "对 workspace 取哈希与权威指纹不同（旧实现本地复算必然 409）");
 });

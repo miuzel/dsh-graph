@@ -317,7 +317,7 @@ import {
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
 import { readEvents, readEventsCorrupted, appendEvent } from "./core/events.js";
-import { archiveBoardNotes } from "./core/board-notes.js";
+import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority } from "./core/board-notes.js";
 // g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
 //   · `RequestAuthority` 来自 `core/requests.ts` 编译产物 —— 与独立服务（g-660）**同一模块**，
 //     本插件绝不另写存储/状态机（判据 1/5：禁止第二套真源）。
@@ -12454,8 +12454,16 @@ export function apply(ctx, config) {
             }
             const r = requireRoot(ws);
             if (r.error) return json(res, r.status ?? 400, r);
-            const single = String(req.url ?? "").slice(`${REQUESTS_ROUTE}/archive/`.length);
-            const ids = single && !single.includes("?") ? [decodeURIComponent(single)] : (Array.isArray(body?.ids) ? body.ids.map(String) : []);
+            // ⚠️ BLOCKER#1（g-667 返工）：单条 id 必须**按路径段**取，不能用 `${ROUTE}/archive/` 的
+            // 固定长度切片。请求形如 `/api/dsh-graph/requests/archive?workspace=...` 时，固定长度切片
+            // 会切出 `?workspace=...`（把 query 当成纸条 id）；`.../archive/<id>?workspace=...` 时则切出
+            // `<id>?workspace=...`（id 被 query 污染）。正确做法：先截掉 query，再取最后一个路径段。
+            const rawUrl = String(req.url ?? "");
+            const qIdx = rawUrl.indexOf("?");
+            const pathOnly = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+            const archivePrefix = `${REQUESTS_ROUTE}/archive`;
+            const single = pathOnly.startsWith(`${archivePrefix}/`) ? pathOnly.slice(archivePrefix.length + 1) : "";
+            const ids = single ? [decodeURIComponent(single)] : (Array.isArray(body?.ids) ? body.ids.map(String) : []);
             if (!ids.length) return json(res, 400, { ok: false, code: "E_INPUT", reason: "ids_required", message: "归档需要 ids 数组（或 /api/dsh-graph/requests/archive/<id>）" });
             const out = archiveBoardNotes(r.root, ids, "human:web", typeof body?.reason === "string" ? body.reason : "manual_archive");
             return json(res, out.unavailable ? 409 : 200, { ok: !out.unavailable, code: out.unavailable ?? undefined, ...out });
@@ -13652,6 +13660,11 @@ export function apply(ctx, config) {
               error = e instanceof RequestError ? `${e.code}:${e.reason}` : String(e?.message ?? e).slice(0, 120);
             }
             authorities.set(root, { auth, fp: auth ? auth.rootFingerprint : null, error });
+            // ⚠️ BLOCKER#3（g-667 返工）：插件必须把这个权威**登记为共享权威**，否则
+            // `core/board-notes.ts#archiveBoardNotes` 里的 `mgr.authority` 恒为 null
+            // ⇒ 插件侧 POST /api/dsh-graph/requests/archive 恒 409 request_authority_unavailable
+            // ⇒ 投影恒走 foldOnly（那条路有状态归类缺陷）。登记后投影与归档都走权威路径。
+            if (auth) { try { adoptChannelAuthority(root, auth); } catch { /* 登记失败不阻断建权威 */ } }
             return auth;
           };
           const supervisorAgentOf = (root, sid) => {
@@ -13912,7 +13925,9 @@ export function apply(ctx, config) {
             try { runtimeRef?.dispose(); } catch { /* 卸载路径绝不抛 */ }
             if (requestRuntime === runtimeRef) requestRuntime = null;
             if (requestGateway === nextGateway) requestGateway = null;
-            for (const { auth } of authorityMap.values()) {
+            for (const [root, { auth }] of authorityMap.entries()) {
+              // 先解登记（幂等），再关闭权威：避免卸载后投影仍持有已 fill(0) 的死权威。
+              try { releaseChannelAuthority(root); } catch { /* 解登记失败不回滚卸载 */ }
               try { auth?.close(); } catch { /* 关闭失败不回滚卸载 */ }
             }
             authorityMap.clear();

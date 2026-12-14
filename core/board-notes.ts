@@ -7,14 +7,14 @@
  * 验签口径、`request.claimed`→`request.acked` 的先后判定、被拒原因映射都可能与核心漂移。
  * 故这里只做两件事：
  *
- *   1. **验签**：调用 `RequestAuthority` 的公开只读方法（`listVerifiedRequests` / `recoverRequests`），
- *      它们会校验 token / content_hash / root 指纹，并对篡改与非法文件**记 `request.rejected`**
- *      （与插件侧消费同一套判定，不做第二套）；
+ *   1. **验签**：调用 `RequestAuthority` 的**零副作用**只读方法 `inspectVerifiedRequests`
+ *      （校验 token / content_hash / root 指纹，口径与写通道逐字相同，但**绝不**追加事件或移动文件）；
  *   2. **折叠事件**：把 `request.*` 事件按 id 折叠成「当前步骤 + 领用人 + 裁决 + 拒绝原因」，
  *      状态归类只认事件流（文件在哪个目录只当诊断，不当状态）。
  *
- * 安全边界（g-667 判据 11）：本模块**只读**，从来不领用/结单/执行；纸条仍是「待办意图」，
- * 是否处理、如何处理完全由主管决定。`intent` 只是请求不是命令。
+ * 安全边界（g-667 判据 11 + 返工 BLOCKER#4）：本模块**只读**，从来不领用/结单/执行/判死；
+ * 「对篡改文件记 `request.rejected`」只发生在写通道（消费/认领/GC），**绝不**在只读 GET 里发生 ——
+ * 否则一次页面刷新就能改写审计链。`intent` 只是请求不是命令。
  */
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -182,7 +182,7 @@ export interface BoardNotes {
 }
 
 const LANES: readonly NoteLane[] = ["todo", "doing", "done"];
-const EVENT_KINDS = ["request.created", "request.claimed", "request.acked", "request.rejected", "request.gc_reclaimed", "request.archived"] as const;
+const EVENT_KINDS = ["request.created", "request.claimed", "request.acked", "request.rejected", "request.gc_reclaimed", "request.archived", "request.cleaned"] as const;
 
 type Fold = {
   id: string;
@@ -191,6 +191,8 @@ type Fold = {
   acked?: GraphEvent;
   rejected?: GraphEvent;
   gc?: GraphEvent;
+  /** g-667 返工 BLOCKER#3：显式清理（`request.cleaned`）。终态，同 `gc_reclaimed` 归类。 */
+  cleaned?: GraphEvent;
   /** g-667：已归档（`request.archived`）。归档后不再进三态列表、不再验签。 */
   archived?: GraphEvent;
   /** 记事件顺序里的最后一条（终态判定用它，而不是按时间猜测）。 */
@@ -211,24 +213,16 @@ function foldEvents(events: GraphEvent[]): Map<string, Fold> {
       case "request.acked": if (!f.rejected) { f.acked = event; delete f.rejected; } break;
       case "request.rejected": if (!f.acked && !f.gc) f.rejected = event; break;
       case "request.gc_reclaimed": if (!f.acked) f.gc = event; break;
+      // g-667 返工 BLOCKER#3：`cleaned` 与 `gc_reclaimed` 同为终态（核心 `terminal()` 已如此认定）。
+      // 旧实现漏登记 kinds ⇒ 被清理的纸条保留「最后一条已知状态」⇒ 在 foldOnly 里**误归回 todo**
+      // （或按其旧目录留在 done）。与 `gc` 共用同一终态字段，保证两条投影路径同源同序。
+      case "request.cleaned": if (!f.acked) f.gc = event; break;
       // g-667：归档是终态之后的显式清理（原件已移入 requests/archive/）⇒ 只标记不改变终态语义。
       case "request.archived": f.archived = event; break;
     }
     f.last = event;
   }
   return byId;
-}
-
-/** 最近一条 `request.created` 的签署权威 id（owner 的唯一可靠来源；`project.yaml` 登记的是会话 id）。 */
-function latestCreatedAuthority(root: string): string | null {
-  try {
-    for (const ev of [...readEvents(root)].reverse()) {
-      if (ev.event !== "request.created") continue;
-      const id = ev.details?.authority?.id;
-      return typeof id === "string" ? id : null;
-    }
-  } catch { /* 事件流不可读 ⇒ 无 owner */ }
-  return null;
 }
 
 function laneFiles(root: string, lane: NoteLane): string[] {
@@ -356,10 +350,24 @@ function foldOnly(root: string, key: string, eventsSig: string, laneIds: string)
       const note = project(id, present.get(id) ?? "todo", f);
       // 已归档的纸条**不**出现在三态里（它已移出 done/，也不再参与验签）。
       if (f.archived) continue;
-      if (note.lane === "todo") todo.push(note);
-      else if (note.lane === "doing") doing.push(note);
-      else done.push(note);
-      if (note.rejection) rejected.push(note);
+      // ⚠️ BLOCKER#3（g-667 返工）：三态归类必须与带权威路径**逐字同序**。
+      // 旧实现直接用 `note.lane`（= 磁盘目录或 todo 兜底）+ 无条件 `rejected.push(note)`：
+      //   · `cleaned`/`gc_reclaimed` 落在磁盘目录上 ⇒ 被误归回 todo；
+      //   · 已拒绝的纸条同时进 `todo` 与 `rejected` ⇒ 两个桶互相污染、计数虚高。
+      // 现在：终态（rejected/gc）优先；仍在三态目录里的归 todo（用户最需要看见），
+      // 已离开目录的归 rejected —— 与 `readBoardNotes` 权威分支完全一致。
+      const last = f.last?.event;
+      // g-667 返工 BLOCKER#3：`request.cleaned` 与 `gc_reclaimed` 同为终态，必须走同一分支，
+      // 否则被清理的纸条会按磁盘目录「归回 todo」（旧缺陷）。
+      if (last === "request.rejected" || last === "request.gc_reclaimed" || last === "request.cleaned") {
+        const lane = present.get(id);
+        if (lane) todo.push(project(id, lane, f));
+        else rejected.push(project(id, "todo", f));
+        continue;
+      }
+      if (last === "request.acked" || present.get(id) === "done") { done.push(project(id, "done", f)); continue; }
+      if (last === "request.claimed" || present.get(id) === "doing") { doing.push(project(id, "doing", f)); continue; }
+      todo.push(project(id, "todo", f));
     }
     const archivedIds = [...folds.values()].filter((f) => f.archived).map((f) => f.id).sort();
     const byCreated = (a: BoardNote, b: BoardNote) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""));
@@ -395,14 +403,16 @@ export function readBoardNotes(root: string, opts: { fresh?: boolean } = {}): Bo
   if (!mgr.authority) return foldOnly(root, key, eventsSig, laneIds);
   const authority = mgr.authority;
   try {
-    // 崩溃恢复：把已提交的 claimed/acked 状态与磁盘三态目录对齐（与 `listVerifiedRequests` 同源，
-    // 这样「登记表 vs 目录」不会互相矛盾）。失败不阻断投影。
-    try { authority.recoverRequests(); } catch { /* 诊断由 listVerifiedRequests 的 diagnostics 覆盖 */ }
-    // 继承本工作区主管声明：`supervisor.session` 登记的是某个**已停止**的权威 id（进程重启/插件重载后的
-    // 常态）且它留下的未结单纸条还在 ⇒ 由本投影实例接管其签署权（`RequestAuthority.claimLegacyAuthority`，
-    // 只允许「该权威确实已停止」时接管）。否则那些纸条会被反复判死，用户会看到自己刚写的纸条莫名消失。
-    try { authority.claimLegacyAuthority(latestCreatedAuthority(root)); } catch { /* 不存在/仍在世 ⇒ 不接管 */ }
-    const verified = authority.listVerifiedRequests(requestRootFingerprint(root));
+    // ⚠️ BLOCKER#4（g-667 返工）：本函数是**只读 GET** 的投影入口，**绝不写盘、绝不追加事件**。
+    //
+    // 旧实现做了三件有副作用的事，全部已删除：
+    //   ① `recoverRequests()` —— 会 rename/删除三态目录里的文件；
+    //   ② `claimLegacyAuthority(...)` —— 接管旧权威（见下），随后 `gcRequests()` 会把被接管的纸条
+    //      全部判死为 `malformed_or_tampered` 并硬删（数据丢失级缺陷，该方法已整体删除）；
+    //   ③ `listVerifiedRequests(...)` —— 验签失败时会 `#reject` 追加 `request.rejected` 事件：
+    //      **一次页面刷新就能改写审计链**。
+    // 现在改用同判定口径、零副作用的 `inspectVerifiedRequests`。真正的判死/落事件只发生在写通道。
+    const verified = authority.inspectVerifiedRequests(requestRootFingerprint(root));
     const folds = foldEvents(readEvents(root));
     const present = new Map<string, NoteLane>();
     for (const lane of LANES) for (const id of laneFiles(root, lane)) if (!present.has(id)) present.set(id, lane);
@@ -426,7 +436,9 @@ export function readBoardNotes(root: string, opts: { fresh?: boolean } = {}): Bo
     for (const [id, f] of folds) {
       const last = f.last?.event;
       if (!last) continue;
-      if (last === "request.rejected" || last === "request.gc_reclaimed") {
+      // g-667 返工 BLOCKER#3：`request.cleaned` 与 `gc_reclaimed` 同为终态，必须走同一分支，
+      // 否则被清理的纸条会按磁盘目录「归回 todo」（旧缺陷）。
+      if (last === "request.rejected" || last === "request.gc_reclaimed" || last === "request.cleaned") {
         // 仍在三态目录里的拒绝归入 todo（用户最需要看见它）；已离开目录的归入 rejected。
         const lane = present.get(id);
         if (lane) todo.push(project(id, lane, f));

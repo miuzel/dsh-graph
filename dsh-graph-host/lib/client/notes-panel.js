@@ -18,92 +18,78 @@
     // 随 statusline 展示而展示、隐藏而隐藏，绝不是常驻浮层。
 
     /**
-     * 页面根指纹（**与 core `requestRootFingerprint` 逐字同算法**）：先 `resolve(workspace)` 规范化，
-     * 再取 `sha256` 前 16 位 hex（core 对规范化后的 graphRoot 做同一件事；两侧输入字符串相同，
-     * 规范化结果相同 ⇒ 指纹相同）。
+     * 纸条集合 url（带 `?workspace=`）⇒ 归档 url（**路径段** `/archive` + 原 query）。
      *
-     * 为什么要 `resolve` 这一步：浏览器拿到的 workspace 可能是相对形态（独立看板的 adapter 标识是
-     * `"standalone"`），而服务端权威一律对**绝对路径**取摘要。少了这一步，非绝对路径必然
-     * `root_fingerprint_mismatch`（服务端拒绝，不静默放行，但用户会看到一个永远失败的表单）。
-     * 规范化规则与 node `path.resolve` 对齐：POSIX 绝对路径去 `.`/`..`；非绝对路径无法在浏览器里
-     * 得知进程 cwd ⇒ 不猜，直接返回 null（调用方按钮禁用并说明，而不是发一个注定被拒的请求）。
+     * 集合 url 形如 `/api/dsh-graph/requests?workspace=<enc>`；归档路由是
+     * `/api/dsh-graph/requests/archive?workspace=<enc>`。两者唯一差别是路径尾段，query 原样保留。
+     * 用字符串切分（不依赖 `URL` 构造器的 base 解析），并对非预期形状**返回 null**（调用方禁用入口），
+     * 绝不回落到「拼在 query 后面」那种会产生错误路由的形态。
      */
-    function dgNormalizeRootPath(path) {
-      const text = String(path ?? "");
-      if (!text.startsWith("/")) return null; // 非绝对路径：进程 cwd 只在服务端已知，客户端不猜
-      const parts = [];
-      for (const seg of text.split("/")) {
-        if (seg === "" || seg === ".") continue;
-        if (seg === "..") { parts.pop(); continue; }
-        parts.push(seg);
-      }
-      return "/" + parts.join("/");
-    }
-
-    function dgRootFingerprintSync(path) {
-      const normalized = dgNormalizeRootPath(path);
-      if (!normalized) return null;
-      const text = normalized;
-      // 纯 JS SHA-256（FIPS 180-4）：输入是 UTF-8 字节，输出 hex 前 16 位。
-      const K = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-      ];
-      const bytes = (() => {
-        if (typeof TextEncoder === "function") return Array.from(new TextEncoder().encode(text));
-        const out = [];
-        for (const ch of unescape(encodeURIComponent(text))) out.push(ch.charCodeAt(0));
-        return out;
-      })();
-      const bitLen = bytes.length * 8;
-      bytes.push(0x80);
-      while (bytes.length % 64 !== 56) bytes.push(0);
-      // 64 位大端长度（高位恒 0：本场景路径远小于 2^32 字节）
-      for (let i = 7; i >= 0; i--) bytes.push(i >= 4 ? 0 : (i === 3 ? (bitLen >>> 24) & 255 : i === 2 ? (bitLen >>> 16) & 255 : i === 1 ? (bitLen >>> 8) & 255 : bitLen & 255));
-      const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-      const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0;
-      for (let off = 0; off < bytes.length; off += 64) {
-        const w = new Array(64).fill(0);
-        for (let i = 0; i < 16; i++) w[i] = ((bytes[off + i * 4] << 24) | (bytes[off + i * 4 + 1] << 16) | (bytes[off + i * 4 + 2] << 8) | bytes[off + i * 4 + 3]) >>> 0;
-        for (let i = 16; i < 64; i++) {
-          const s0 = (rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3)) >>> 0;
-          const s1 = (rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10)) >>> 0;
-          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
-        }
-        let [a, b, c, d, e, f, g, hh] = H;
-        for (let i = 0; i < 64; i++) {
-          const S1 = (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) >>> 0;
-          const ch = ((e & f) ^ (~e & g)) >>> 0;
-          const t1 = (hh + S1 + ch + K[i] + w[i]) >>> 0;
-          const S0 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) >>> 0;
-          const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
-          const t2 = (S0 + maj) >>> 0;
-          hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
-        }
-        H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
-        H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + hh) >>> 0;
-      }
-      return H.map((x) => x.toString(16).padStart(8, "0")).join("").slice(0, 16);
+    function dgArchiveNotesUrl(collectionUrl) {
+      if (typeof collectionUrl !== "string") return null;
+      const q = collectionUrl.indexOf("?");
+      const pathname = q === -1 ? collectionUrl : collectionUrl.slice(0, q);
+      const search = q === -1 ? "" : collectionUrl.slice(q);
+      if (!pathname.endsWith("/requests")) return null;
+      return `${pathname}/archive${search}`;
     }
 
     /**
-     * 看板 workspace ⇒ 页面根指纹（与 core `requestRootFingerprint` 同算法、同输入）。
+     * ⚠️ BLOCKER#2（g-667 返工）：**不再**在页面本地算根指纹。
      *
-     * 输入**就是 workspace 本身**：服务端权威的 `root_fingerprint` 是对 `resolve(graphRoot)` 取摘要，
-     * 而看板拿到的 workspace 在独立形态下是 `"standalone"`、其解析结果正是服务的执行工作区根，
-     * 二者的规范化文本一致 ⇒ 同输入同输出。插件形态下 workspace 是工作区绝对路径，服务端权威
-     * 对 `resolve(与 workspace 同根)` 取摘要，结果同样一致。
-     * 软链路径下二者可能不符 ⇒ 服务端拒绝（root_fingerprint_mismatch），绝不静默放行。
+     * 旧实现把 `sha256(workspace 字符串)` 当作页面根指纹，但服务端权威哈希的是
+     * `requestRootFingerprint(canonicalGraphRoot)` = `sha256(realpath(<ws>/.dsh-graph))`：
+     *   · 插件形态：workspace 是工作区目录，权威哈希的是 `<ws>/.dsh-graph` ⇒ **恒不匹配**（409）；
+     *   · 独立形态：workspace 标识是 `"standalone"`，不是绝对路径 ⇒ 旧函数恒返回 null ⇒
+     *     卡片按钮永久禁用、表单与归档恒 400 `missing_root_fingerprint`。
+     * 而且浏览器里没有 `realpath`，Windows 路径也不适用 —— 本地算哈希这条路**在任何形态下都不可行**。
+     *
+     * 正确做法（g-657 §9.2）：页签加载时**从只读接口一次性 pin** 权威指纹，之后原样回传。
+     * `dgPinRootFingerprint(url)` 只读、无副作用；失败返回 null（调用方禁用写入口并显示原因）。
      */
-    function dgNoteFingerprintFor(workspace) {
-      if (typeof workspace !== "string" || !workspace.trim()) return null;
-      return dgRootFingerprintSync(workspace);
+    async function dgPinRootFingerprint(collectionUrl) {
+      if (typeof collectionUrl !== "string" || !collectionUrl) return null;
+      try {
+        const res = await fetch(collectionUrl, { method: "GET", credentials: "same-origin" });
+        const data = await res.json().catch(() => null);
+        // 插件侧 GET 诊断给 `rootFingerprint`；服务侧 GET 集合给 `rootFingerprint`（同名同义）。
+        const fp = data?.rootFingerprint;
+        return res.ok && data?.ok === true && typeof fp === "string" && /^[a-f0-9]{16}$/.test(fp) ? fp : null;
+      } catch { return null; }
+    }
+
+    /**
+     * 页签级「一次 pin」：`collectionUrl` 变化（换工作区）才重新取；同一页签生命周期内只请求一次。
+     * 返回值 `null` 表示权威不可用（插件未启用纸条通道 / 服务无共享权威 / 未登录）——
+     * 调用方据此**禁用**写入口并展示原因，绝不发一个注定被拒的请求。
+     */
+    function usePinnedRootFingerprint(collectionUrl) {
+      const [fp, setFp] = React.useState(null);
+      React.useEffect(() => {
+        setFp(null);
+        if (!collectionUrl) return undefined;
+        let alive = true;
+        dgPinRootFingerprint(collectionUrl).then((value) => {
+          if (!alive) return;
+          // 诊断出口（渲染证据脚本读；不参与业务）：暴露「页面实际 pin 到的值」，
+          // 供脚本核对它与服务端权威/核心算法一致 —— 而不是让脚本自己算一个来比对。
+          try { if (typeof window !== "undefined") window.__dgPinnedRootFingerprint = value; } catch { /* 忽略 */ }
+          setFp(value);
+        }).catch(() => { if (alive) setFp(null); });
+        return () => { alive = false; };
+      }, [collectionUrl]);
+      return fp;
+    }
+
+    /**
+     * 单行化：把任意换行/制表/连续空白折成一个空格。
+     *
+     * 中等#3（g-667 返工）：`intent` 是**来自纸条 payload 的外部数据**，可能带换行（历史纸条、手写文件、
+     * 非本 UI 的写入方）。它渲染在状态行里，若原样输出会把整行撑成多行、挤乱同一行的其它徽标。
+     * 只对「单行徽标」用；`reason` 仍走 `whiteSpace: pre-wrap`（多行理由是有意保留的）。
+     */
+    function dgOneLine(text) {
+      return String(text ?? "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
     }
 
     /** 三态分组顺序（与 core `readBoardNotes` 的字段名一致）。 */
@@ -197,9 +183,16 @@
      * 归档已完成的纸条（g-667）：`POST /api/dsh-graph/requests/archive`（只作用 done/，服务端二次核验）。
      * 与写纸条同一套门禁：必须带 `expected_root_fingerprint`（缺即 400，绝不由服务端回填）。
      * 返回 `{ ok, archived[], skipped[] }` —— 部分失败**如实上报**，不做「看起来全成功」的乐观提示。
+     *
+     * ⚠️ BLOCKER#1（g-667 返工）：`/archive` 必须拼成**路径段**，不能拼在带 query 的 url 之后。
+     * 旧实现 `${url}/archive` 在 `url = ".../requests?workspace=..."` 时产出
+     * `.../requests?workspace=.../archive` —— query 值被 `/archive` 污染，服务端路由看到的仍是
+     * `/api/dsh-graph/requests`，于是**点击归档反而新建一张 reason=manual_archive 的 todo 纸条**。
      */
     async function postArchiveNotes(input) {
-      const res = await fetch(`${input.url}/archive`, {
+      const archiveUrl = dgArchiveNotesUrl(input.url);
+      if (!archiveUrl) return { ok: false, error: "archive_url_unavailable", archived: [], skipped: [] };
+      const res = await fetch(archiveUrl, {
         method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
@@ -262,7 +255,7 @@
         h("div", { style: { display: "flex", gap: 6, alignItems: "baseline", flexWrap: "wrap" } },
           h("code", { className: "dg-note-id", style: { fontSize: 11 } }, note.id),
           h("span", { className: "dg-note-action", style: meta }, `[${note.action ?? "note"}]`),
-          note.intent ? h("span", { className: "dg-note-intent", style: { ...meta, fontWeight: 600, color: "var(--dsw-alias-brand-primary, #4c8dff)" } }, dgT(note.intent === "polish" ? "notes.intent.polish" : note.intent === "dispatch" ? "notes.intent.dispatch" : "notes.create.intentNone")) : null,
+          note.intent ? h("span", { className: "dg-note-intent", title: dgOneLine(note.intent), style: { ...meta, fontWeight: 600, color: "var(--dsw-alias-brand-primary, #4c8dff)" } }, dgOneLine(dgT(note.intent === "polish" ? "notes.intent.polish" : note.intent === "dispatch" ? "notes.intent.dispatch" : "notes.create.intentNone"))) : null,
           h("span", { className: "dg-note-goal", style: meta }, note.goal ?? dgT("notes.none")),
           h("span", { className: "dg-note-created", style: meta }, noteCreatedText(note.created_at, nowMs))),
         h("div", { className: "dg-note-reason", style: { fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-word", color: "var(--dsw-alias-label-primary, #e7e8ee)" } }, note.reason || dgT("notes.none")),
@@ -284,25 +277,35 @@
      * 提交后由调用方刷新 board（服务端是唯一真源，不乐观插入本地条目）。
      */
     function NoteCreateForm(props) {
-      const { goals, fingerprint, url, onSubmit, busy, disabledReason } = props;
+      const { goals, fingerprint, url, onSubmit, busy: busyProp, disabledReason } = props;
       const [goal, setGoal] = React.useState("");
       const [action, setAction] = React.useState("note");
       const [intent, setIntent] = React.useState("");
       const [reason, setReason] = React.useState("");
       const [note, setNote] = React.useState(null);
+      // ⚠️ 中等#2（g-667 返工）：表单自己维护「提交中」状态。
+      // 旧实现直接读入参 `busy`，但这个 prop 从未被置 true ⇒ 提交期间按钮仍可点、输入仍可改，
+      // 快速双击会发出两张纸条。本地 `submitting` 在 await 期间置 true，finally 复位。
+      const [submitting, setSubmitting] = React.useState(false);
+      const busy = !!submitting || !!busyProp;
       const input = { ...S.promptInput, fontSize: 11, padding: "3px 6px" };
       const submit = async () => {
         if (busy) return;
         const text = reason.trim();
         if (!text) { setNote({ kind: "err", text: dgT("notes.reasonRequired") }); return; }
         setNote(null);
-        const r = await postBoardNote({ url, fingerprint, goal: goal || null, action, intent, reason: text });
-        if (r.ok) {
-          setReason("");
-          setNote({ kind: "ok", text: dgT("notes.created", { id: r.request?.id ?? "" }) });
-          onSubmit?.(r);
-        } else {
-          setNote({ kind: "err", text: dgT("notes.failed", { err: r.error }) });
+        setSubmitting(true);
+        try {
+          const r = await postBoardNote({ url, fingerprint, goal: goal || null, action, intent, reason: text });
+          if (r.ok) {
+            setReason("");
+            setNote({ kind: "ok", text: dgT("notes.created", { id: r.request?.id ?? "" }) });
+            onSubmit?.(r);
+          } else {
+            setNote({ kind: "err", text: dgT("notes.failed", { err: r.error }) });
+          }
+        } finally {
+          setSubmitting(false);
         }
       };
       return h("div", { className: "dg-note-create", "data-note-form": "1", style: { display: "flex", flexDirection: "column", gap: 4, padding: "8px 0", borderTop: "1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.25))" } },
@@ -471,9 +474,12 @@
       const [note, setNote] = React.useState(null);
       const url = workspace ? `/api/dsh-graph/requests?workspace=${encodeURIComponent(workspace)}` : null;
       if (!url) return null;
-      // 卡片挂载时就现取一次页面根指纹（kanban 只在 workspace/session 变化时取；这里补一次，
-      // 保证「打开看板后立刻点快捷键」也有指纹可带）；取不到 ⇒ 按钮禁用并说明原因。
-      React.useEffect(() => { onChanged?.(); }, []);
+      // ⚠️ 中等#1（g-667 返工）：**不要**在挂载时调 `onChanged()`。
+      // 旧实现 `useEffect(() => onChanged?.(), [])` 让每张卡片各触发一次强制全量刷盘 —— 看板有 N 张
+      // 卡片就是 N 次并发 `load()`（每次都带 forceFresh）。而它当初存在的理由是「卡片自己取指纹」，
+      // 现在指纹已由看板层 `usePinnedRootFingerprint` **一次性 pin** 并下发（`props.fingerprint`），
+      // 卡片挂载无需任何刷新动作。写纸条成功后的刷新由 `send()` 里的显式 `onChanged()` 收口，
+      // 且同一 tick 内的多次调用由看板层的 `reloadNotes` 合并为一次。
       const send = async (kind) => {
         const spec = noteIntentSpec(kind);
         if (!spec || busy) return;

@@ -442,6 +442,25 @@ and `supervisor:<sessionId>` matching `project.yaml` `supervisor.session` are al
 - **The dsh web service must be restarted for host plugin code changes to take effect**: the running service process holds an in-memory snapshot of plugins loaded at startup;
   before verifying tool visibility, first confirm that the service has been restarted.
 
+## Board notes and `intent` (polish / dispatch)
+
+The board UI buttons "📝 Define/Polish" and "🚀 Execute/Dispatch" **only write one note**; they do nothing
+directly. The note carries its intent in `target.payload.intent`; you poll it at turn end and **decide**.
+
+- `intent="polish"`: asks you to **start a definition polish** for that goal (definition/polish semantics of
+  `graph_start_attempt`, or rewrite the goal description). Design first, then implement, per the criteria.
+- `intent="dispatch"`: asks you to **dispatch an execution subagent** (like `graph_start_attempt`; worktree,
+  baseline, criteria). **No `intent`**: an ordinary note; judge it from `reason`; it implies no action.
+- **`intent` is a request, not a command**: you still decide whether and how to act; a decline must say why.
+
+Hard boundaries (never loosened by `intent`):
+
+- Notes are **never auto-executed** — you must handle them explicitly after keeping the turn; no background
+  auto-dispatch;
+- `intent` **cannot reach** `graph_resolve_accept` / `graph_transition(to="delivered")` — those stay a Human
+  Gate for the owner or your normal adjudication flow;
+- When done, still send `graph_ack_request` (accept / defer / reject + reason); reasons show on the board.
+
 ## Tool Quick Reference
 
 Tool signatures, parameters, and behavior are governed by the **injected tool definitions** (this skill keeps no copy); for topic-oriented usage notes, call the `dsh-graph` skill.

@@ -635,18 +635,28 @@
       const boardDataRef = React.useRef(new Map());
       // ===== g-667：纸条通道的**只读前端状态**（三态投影 + 页面根指纹）=====
       //
-      // 页面根指纹 = `sha256(规范化 workspace)` 前 16 位 hex，与 core `requestRootFingerprint` **同算法**
-      // （`notes-panel.js` 的 `dgRootFingerprintSync`，纯 JS 实现且有对照测试）。插件侧写纸条的门禁要求
-      // `expected_root_fingerprint`（缺失即 400 fail-closed，服务端也不代为回填）；客户端能独立算出来，
-      // 才不依赖任何「服务端告诉你指纹」的额外端点。软链路径下二者可能不符 ⇒ 服务端拒绝，绝不静默放行。
+      // 页面根指纹（g-667 返工 BLOCKER#2）：**从只读接口一次性 pin**，绝不在页面本地算哈希。
+      // 旧实现 `sha256(workspace)` 与权威 `sha256(realpath(<ws>/.dsh-graph))` 恒不一致（插件形态 409；
+      // 独立形态 workspace 标识是 "standalone"，恒 null ⇒ 写入口全禁用）。正确来源是服务端 GET 诊断
+      // （g-657 §9.2）：它在页签加载时回一次权威指纹，写纸条/归档原样回传，不再有本地复算这条错路。
       //
       // 纸条三态数据**不在这里取**：`boardPayload` 的 `notes` 就是 core `readBoardNotes` 的验签+事件折叠
       // 结果（唯一投影）。写入/新建后只重拉 board（服务端唯一真源，前端不做乐观插入）。
-      const rootFp = activeWs && typeof dgNoteFingerprintFor === "function" ? dgNoteFingerprintFor(activeWs) : null;
-      // 诊断出口（测试/渲染脚本读；不参与业务）：暴露同一函数，供脚本核对「页面算的 = core 算的」。
-      if (typeof window !== "undefined" && typeof dgNoteFingerprintFor === "function") window.__dgNoteFingerprintFor = dgNoteFingerprintFor;
+      const notesCollectionUrl = activeWs ? graphUrlForActive("/api/dsh-graph/requests", {}, activeWs) : null;
+      const rootFp = usePinnedRootFingerprint(notesCollectionUrl);
+      // 诊断出口（测试/渲染脚本读；不参与业务）：暴露 pin 函数，供脚本核对「页面 pin 的 = 权威给的」。
+      if (typeof window !== "undefined" && typeof dgPinRootFingerprint === "function") window.__dgPinRootFingerprint = dgPinRootFingerprint;
       const reloadBoard = () => { forceFreshRef.current = true; load(); };
-      const reloadNotes = () => reloadBoard();
+      // 中等#1（g-667 返工）：纸条相关的刷新收口为**一次**。
+      // 多张卡片的快捷交互/面板动作可能在同一 tick 内连续调 `onChanged()`；逐个直调 `reloadBoard()`
+      // 会发起 N 次并发强制全量刷新。这里用「同一 tick 合并」：首次调度一次微任务，本 tick 内后续调用
+      // 只置脏位，微任务里**只刷一次**。
+      let notesReloadPending = false;
+      const reloadNotes = () => {
+        if (notesReloadPending) return;
+        notesReloadPending = true;
+        Promise.resolve().then(() => { notesReloadPending = false; reloadBoard(); });
+      };
       const load = () => {
         if (!activeWs) return;
         const requestIdentity = boardIdentity;

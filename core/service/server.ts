@@ -47,6 +47,7 @@ import { STATIC_ROUTES, standaloneAsset, standaloneCsp } from "./web-app.ts";
 import { assertSeparatedRoots } from "./config.ts";
 import {
   ReceiverRegistry,
+  assertArchiveAdmissible,
   assertWriteAdmissible,
   noteConsumeDenied,
   openServiceRequestChannel,
@@ -873,9 +874,11 @@ async function handleWebRequestRoute(
         jsonResponse(res, 400, { ok: false, code: "E_INPUT", message: "请求体不是合法 JSON" });
         return;
       }
-      // 写门禁复用同一条「先拦后写」：页面根指纹必须与权威一致（缺/错都拒绝，绝不错根归档）。
+      // g-667 返工 BLOCKER#5：归档是**本地维护操作**，只验通道可用 + 页面指纹，
+      // **不**要求在线 MCP/hook 接收方（`assertWriteAdmissible` 的第三项）。
+      // 否则无主管在线时无法清理 done/ 历史纸条 —— 而那正是最该清理的时机。
       const pageFp = body?.expected_root_fingerprint ?? headerValue(req.headers as any, "x-goal-graph-root-fp");
-      assertWriteAdmissible(channel, pageFp);
+      assertArchiveAdmissible(channel, pageFp);
       const single = url.pathname.startsWith("/api/dsh-graph/requests/archive/")
         ? decodeURIComponent(url.pathname.slice("/api/dsh-graph/requests/archive/".length))
         : "";
