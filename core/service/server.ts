@@ -44,6 +44,18 @@ import {
 import { handleMcpRequest, hasTokenLikeParam, listToolDescriptors, parseBearer } from "./mcp.ts";
 import { MCP_WRITE_ACTOR } from "./write-commands.ts";
 import { STATIC_ROUTES, standaloneAsset, standaloneCsp } from "./web-app.ts";
+import { assertSeparatedRoots } from "./config.ts";
+import {
+  ReceiverRegistry,
+  assertWriteAdmissible,
+  noteConsumeDenied,
+  openServiceRequestChannel,
+  sessionKeyFor,
+  toServiceError,
+  type RequestChannel,
+} from "./requests.ts";
+import { HTTP_MCP_CONSUMER, REQUEST_TOOL_NAMES, isRequestToolRegistered } from "./request-tools.ts";
+import { RequestError } from "../requests.ts";
 
 /** Web 会话 Cookie 名（HttpOnly + SameSite=Strict；本地 HTTP 下不设 Secure，避免 http:// 被拒收）。 */
 export const WEB_SESSION_COOKIE = "dsh_graph_web";
@@ -69,6 +81,19 @@ export interface ServiceOptions {
   secretFactory?: (bytes: number) => string;
   /** 审计日志接收器（**只**允许脱敏后的事件文本；默认丢弃）。 */
   audit?: (line: string) => void;
+  /**
+   * g-660：是否接入**进程级纸条权威**（`RequestAuthority` + `ReceiverRegistry`）。
+   *
+   * 默认 `true`：`serve` 进程是共享权威形态（设计 §5.2 形态 ①）。置 `false` 仅用于
+   * 「无共享权威」的负向对照（例如模拟纯 stdio 形态），此时读写入口一律 fail-closed。
+   */
+  requestAuthority?: boolean;
+  /** g-660：`channel: "hook"` 租约（默认 120s；仅测试/运维需要时可覆盖）。 */
+  hookLeaseMs?: number;
+  /** g-660：`channel: "http-mcp"` 长空闲租约（默认 30 分钟，可配置）。 */
+  httpMcpLeaseMs?: number;
+  /** g-660：`done/` 凭证保留期（透传 `RequestAuthority`，下限 1 小时）。 */
+  doneTtlMs?: number;
 }
 
 export interface RunningService {
@@ -90,6 +115,8 @@ export interface RunningService {
   sessions: WebSessionStore;
   /** g-632 A：本次进程实际生效的写模式（只读自省，与启动配置一致）。 */
   writeMode: { enabled: boolean; actor: string };
+  /** g-660：进程级纸条通道（只读自省；`shared` 才具备纸条能力）。 */
+  requestChannel: RequestChannel;
   /** 只读自省（测试/诊断）：请求计数与拒绝原因分布。 */
   stats(): { total: number; rejected: Record<string, number> };
 }
@@ -119,7 +146,14 @@ function jsonResponse(res: ServerResponse, status: number, body: unknown, extraH
 
 function errorResponse(res: ServerResponse, err: unknown): void {
   if (err instanceof ServiceError) {
-    jsonResponse(res, err.status, { ok: false, code: err.code, message: err.message });
+    // g-660：`reason` 是稳定机器码（客户端据此分流）；缺省时**不输出该键**，
+    // 既有错误响应体逐字节不变。
+    jsonResponse(res, err.status, {
+      ok: false,
+      code: err.code,
+      ...(err.reason === undefined ? {} : { reason: err.reason }),
+      message: err.message,
+    });
     return;
   }
   jsonResponse(res, 500, { ok: false, code: "E_STORAGE", message: "内部错误" });
@@ -174,6 +208,29 @@ export function readSessionCookie(cookieHeader: string | null | undefined): stri
 }
 
 /**
+ * g-660：构造纸条通道，**只有「看板未初始化」降级**，其余错误继续 fail-closed 上抛。
+ *
+ * 为什么这样分流：`E_NOT_INITIALIZED` 是 g-623 既有的**可恢复**状态（服务照常监听、查询逐次报错），
+ * 而「root 未分离 / 未初始化以外的 I/O 失败」属于启动配置错误，必须拒绝启动（不带着坏状态上线）。
+ */
+function openChannelOrUnavailable(opts: {
+  graphRoot: string;
+  executionWorkspace: string;
+  kind: "serve" | "dsh-plugin";
+  receivers: ReceiverRegistry;
+  doneTtlMs?: number;
+}): RequestChannel {
+  try {
+    return openServiceRequestChannel(opts);
+  } catch (error) {
+    if (error instanceof RequestError && error.code === "E_NOT_INITIALIZED") {
+      return { shape: "unavailable", reason: "E_NOT_INITIALIZED", message: "看板未初始化（缺少 events.jsonl）：纸条通道不可用，请先 `goal-graph init` 后重启 serve。" };
+    }
+    throw error;
+  }
+}
+
+/**
  * 启动独立本地服务。
  *
  * 启动序列（全部 fail-closed，任一失败 ⇒ 不监听）：
@@ -204,11 +261,27 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     audit(`reject code=${code} token=${credentials.fingerprint()}`);
   };
 
+  // ── g-660：进程级纸条权威（**启动期**接入，任一校验失败 ⇒ 不监听端口）───────────
+  // ① `openServiceRequestChannel` 内部按序校验：绝对 graphRoot → assertSeparatedRoots →
+  //    events.jsonl 存在性（未初始化 ⇒ E_NOT_INITIALIZED）→ 构造 RequestAuthority（写存活租约）；
+  // ② `ReceiverRegistry` 是**内存**表：进程重启即空，「serve 重启立即失效」由此天然成立；
+  // ③ 指纹一旦固化，本进程生命周期内不再变化（不做动态求值）。
+  // ④ 未初始化看板（缺 events.jsonl）**不阻断服务启动**：g-623 既有契约要求服务照常监听、
+  //    由各查询路由逐次返回 `E_NOT_INITIALIZED`（零目录/事件副作用）。纸条通道因此退化为
+  //    `unavailable`（reason=`E_NOT_INITIALIZED`），所有纸条入口一律返回该码，**绝不**因此 init 看板。
+  const requestReceivers = new ReceiverRegistry({ hookTtlMs: opts.hookLeaseMs, httpMcpTtlMs: opts.httpMcpLeaseMs });
+  const requestChannelRef: { current: RequestChannel } = { current: { shape: "unavailable", reason: "startup_pending", message: "纸条通道尚未就绪。" } };
+  // **listen 之前的同步零副作用校验**：root 未分离属于启动配置错误，必须在开监听前就拒绝
+  // （否则会「先占用端口再报错」，且给异步窗口留出可被请求命中的空档）。
+  if (opts.requestAuthority !== false) assertSeparatedRoots(opts.graphRoot, opts.executionWorkspace);
+
   /** 每次请求都取**实际**端口（listen(0) 时端口只有 listen 后才知道）。 */
   let boundPort = Number(opts.port) || 0;
 
   const server = createServer(async (req, res) => {
     stats.total += 1;
+    // 迟到绑定：纸条权威在 listen 成功后才会就绪，因此每个请求现取当前形态。
+    const requestChannel = requestChannelRef.current;
     const url = new URL(req.url ?? "/", `http://${ALLOWED_BIND_HOST}:${boundPort}`);
 
     // ── ① 传输边界（peer / Host / Origin）：任何业务解析之前 ─────────────────
@@ -255,15 +328,134 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
         return;
       }
 
+      // ── ②a g-660：hook 索取已验待办（Bearer 鉴权 + 必填 expected_root_fp）─────────
+      // **必须挂在 `/mcp/` 命名空间下**（绝不在 `/api/*`）：复用 `/mcp` 同一 Bearer 认证边界，
+      // MCP token 因而永远不会被升格为 `human:web` 审批权（设计 §6.2）。
+      if (url.pathname === "/mcp/requests/pending") {
+        if (req.method !== "GET") {
+          jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "纸条端点只接受 GET" }, { allow: "GET" });
+          return;
+        }
+        // ① token 伪参数（URL query 里出现 token/authorization/api_key …）⇒ 认证拒绝 + 留痕。
+        if (hasTokenLikeParam(url.searchParams, null)) {
+          noteReject("mcp_query_token_forbidden");
+          noteConsumeDenied(requestChannel, { reason: "mcp_query_token_forbidden", endpoint: "GET /mcp/requests/pending", tokenPresent: true });
+          jsonResponse(res, 401, { ok: false, code: "E_FORBIDDEN", reason: "mcp_query_token_forbidden", message: "MCP 端点不接受 URL query 凭据参数" }, { "www-authenticate": "Bearer" });
+          return;
+        }
+        // ② Bearer 校验（每请求独立校验；不经 session 延续权限）。
+        const bearer = parseBearer(headerValue(req.headers as any, "authorization"));
+        if (!credentials.verify(bearer)) {
+          noteReject("mcp_unauthorized");
+          noteConsumeDenied(requestChannel, { reason: "mcp_unauthorized", endpoint: "GET /mcp/requests/pending", tokenPresent: bearer !== null });
+          jsonResponse(res, 401, { ok: false, code: "E_FORBIDDEN", reason: "mcp_unauthorized", message: "未认证：请提供合法的 Authorization: Bearer <GOAL_GRAPH_MCP_TOKEN>" }, { "www-authenticate": "Bearer" });
+          return;
+        }
+        // ③ 必填 expected_root_fp（缺失/非法 ⇒ 400；不符 ⇒ 409；绝不返回空待办列表掩盖错根）。
+        const expected = url.searchParams.get("expected_root_fp") ?? "";
+        const limitRaw = url.searchParams.get("limit");
+        const limit = limitRaw === null ? 20 : Number(limitRaw);
+        if (!/^[a-f0-9]{16}$/.test(expected)) {
+          jsonResponse(res, 400, {
+            ok: false, code: "E_INPUT", reason: "missing_root_fingerprint",
+            message: "缺少必填参数 expected_root_fp：调用方必须基于当前工作区独立计算 16 位规范化 graphRoot 指纹",
+          });
+          return;
+        }
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) {
+          jsonResponse(res, 400, { ok: false, code: "E_INPUT", reason: "invalid_limit", message: "limit 必须是 1..20 的整数" });
+          return;
+        }
+        if (requestChannel.shape !== "shared") {
+          const uninit = requestChannel.reason === "E_NOT_INITIALIZED";
+          jsonResponse(res, 409, {
+            ok: false,
+            code: uninit ? "E_NOT_INITIALIZED" : "E_FORBIDDEN",
+            reason: uninit ? "E_NOT_INITIALIZED" : "request_authority_unavailable",
+            message: requestChannel.message,
+          });
+          return;
+        }
+        if (expected !== requestChannel.rootFingerprint) {
+          jsonResponse(res, 409, {
+            ok: false, code: "E_INPUT", reason: "root_fingerprint_mismatch",
+            message: `graphRoot 不一致：调用方指纹 ${expected}，当前权威指纹 ${requestChannel.rootFingerprint}（${requestChannel.canonicalGraphRoot}），拒绝读/写纸条`,
+          });
+          return;
+        }
+        // ④ 登记/续租 `channel: "hook"` 短 TTL 坐席（同源校验**之后**才登记，错根绝不入表）。
+        try {
+          requestChannel.receivers.touch(
+            "hook", expected,
+            sessionKeyFor(headerValue(req.headers as any, "mcp-session-id"), req.socket.remoteAddress ?? null),
+          );
+          const listed = requestChannel.authority.listVerifiedRequests(expected);
+          jsonResponse(res, 200, {
+            ok: true,
+            root_fingerprint: requestChannel.rootFingerprint,
+            authority_id: requestChannel.authorityId,
+            // 诚实标注：本通道无法确认宿主会话 ID（§7.1 轨道 B / §6.3）。
+            consumer_auth_basis: HTTP_MCP_CONSUMER.auth_basis,
+            consumer_session_verified: false,
+            session_id: "unknown",
+            verified: false,
+            pending: listed.pending.slice(0, limit),
+            total: listed.pending.length,
+            diagnostics: listed.diagnostics,
+          });
+        } catch (e) {
+          throw toServiceError(e);
+        }
+        return;
+      }
+
       // ── ② MCP endpoint（认证先行，见 mcp.handleMcpRequest）─────────────────
       if (url.pathname === "/mcp") {
+        // g-660：`DELETE /mcp` 是 MCP 会话显式关闭的标准形态 —— 经 Bearer 校验后
+        // **释放该会话的 http-mcp 接收方绑定**（设计 §9.2「会话显式关闭/连接断开立即失效」）。
+        // 不依赖它兜底过期：TTL 仍然负责失联场景；这里只是让主动关闭即时生效。
+        if (req.method === "DELETE") {
+          // URL query 凭据一律拒绝 —— 与 `POST /mcp`、`GET /mcp/requests/pending` 同一边界。
+          // 缺这一道的旧实现会在带合法 Bearer 时放行 `?token=`，等于给凭据旁路开了个口子。
+          if (hasTokenLikeParam(url.searchParams, null)) {
+            noteReject("mcp_query_token_forbidden");
+            jsonResponse(res, 401, { ok: false, code: "E_FORBIDDEN", reason: "mcp_query_token_forbidden", message: "MCP 端点不接受 URL query 凭据参数" }, { "www-authenticate": "Bearer" });
+            return;
+          }
+          const bearer = parseBearer(headerValue(req.headers as any, "authorization"));
+          if (!credentials.verify(bearer)) {
+            // 同 POST /mcp：无差别认证失败不留纸条事件（保持 g-623「MCP 认证失败零副作用」契约）。
+            noteReject("mcp_unauthorized");
+            jsonResponse(res, 401, { ok: false, code: "E_FORBIDDEN", reason: "mcp_unauthorized", message: "未认证：请提供合法的 Authorization: Bearer <GOAL_GRAPH_MCP_TOKEN>" }, { "www-authenticate": "Bearer" });
+            return;
+          }
+          let released = 0;
+          if (requestChannel.shape === "shared") {
+            const sessionKey = sessionKeyFor(headerValue(req.headers as any, "mcp-session-id"), req.socket.remoteAddress ?? null);
+            // 客户端指纹可能未带头：此时按该会话在该 root 下的两个通道分别尝试释放。
+            const fpHeader = headerValue(req.headers as any, "x-goal-graph-root-fp");
+            const fps = fpHeader !== null && /^[a-f0-9]{16}$/.test(fpHeader) ? [fpHeader] : [requestChannel.rootFingerprint];
+            for (const fp of fps) {
+              if (requestChannel.receivers.release("http-mcp", fp, sessionKey)) released += 1;
+              if (requestChannel.receivers.release("hook", fp, sessionKey)) released += 1;
+            }
+          }
+          jsonResponse(res, 200, { ok: true, released });
+          return;
+        }
         if (req.method !== "POST") {
-          jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "MCP endpoint 只接受 POST" }, { allow: "POST" });
+          jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "MCP endpoint 只接受 POST / DELETE" }, { allow: "POST, DELETE" });
           return;
         }
         const bodyText = await readBodyCapped(req);
         const out = handleMcpRequest(
-          { ...ctx, authenticate: (t) => credentials.verify(t), writeMode },
+          {
+            ...ctx,
+            authenticate: (t) => credentials.verify(t),
+            writeMode,
+            requestChannel,
+            callerRootFp: headerValue(req.headers as any, "x-goal-graph-root-fp"),
+          },
           {
             authorization: headerValue(req.headers as any, "authorization"),
             query: url.searchParams,
@@ -271,7 +463,30 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
             sessionId: headerValue(req.headers as any, "mcp-session-id"),
           },
         );
-        if (!out.authenticated) noteReject("mcp_unauthorized");
+        if (!out.authenticated) {
+          noteReject("mcp_unauthorized");
+          // 关于 `/mcp` 上的纸条留痕：**故意不在无差别认证失败时写 consume_denied**。
+          // 理由（与 g-623 C token 矩阵的既有契约冲突，取既有契约）：
+          // · 通用 `/mcp` 在认证**之前**无法区分「纸条工具消费」与普通工具调用；
+          // · 若把每个 401 都记成纸条消费被拒，会破坏 g-623「MCP 认证失败零 graph 副作用」的
+          //   安全负向矩阵（该断言逐字节比对 graph 树，含 events.jsonl）；限频只是延迟暴露、不是消除。
+          // · 设计 §6.3 的留痕要求由**纸条专用端点** `GET /mcp/requests/pending` 精确满足
+          //   （它只服务于纸条读取，那里 401/query-token 一律留痕且脱敏限频）；
+          //   纸条工具在纯 stdio 形态下根本不注册，HTTP 形态下其消费路径同样先过 pending 或
+          //   经认证后的 `executeRequestTool`，未认证请求在认证层即被拒、不会进入纸条状态机。
+        }
+        // g-660：已认证 + 携带**合法且同源**的本地指纹 ⇒ 登记/续租 `channel: "http-mcp"` 长空闲坐席。
+        // 这是「无 hooks 宿主仍被视为可达接收方」的唯一来源（§9.2 第 2 点路径①）；
+        // 指纹缺失/非法/不同源一律**不**登记（错根不得让写入前门禁误判为可达）。
+        if (out.authenticated && requestChannel.shape === "shared") {
+          const clientFp = headerValue(req.headers as any, "x-goal-graph-root-fp");
+          if (clientFp !== null && /^[a-f0-9]{16}$/.test(clientFp) && clientFp === requestChannel.rootFingerprint) {
+            requestChannel.receivers.touch(
+              "http-mcp", clientFp,
+              sessionKeyFor(headerValue(req.headers as any, "mcp-session-id"), req.socket.remoteAddress ?? null),
+            );
+          }
+        }
         res.writeHead(out.status, out.headers);
         res.end(out.body);
         return;
@@ -317,7 +532,7 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
           jsonResponse(res, 403, { ok: false, code: "E_FORBIDDEN", error: "Web 写操作必须携带与 Host 完全同源的 Origin" });
           return;
         }
-        await handleApi(req, res, url, ctx, credentials, sessions, noteReject, webCredentials, humanSessions);
+        await handleApi(req, res, url, ctx, credentials, sessions, noteReject, webCredentials, humanSessions, requestChannel);
         return;
       }
 
@@ -328,6 +543,9 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     }
   });
 
+  // g-660：纸条权威在 listen **成功之后**才构造（见下方），因此端口占用/绑定失败等
+  // 「服务根本没起来」的路径天然不会在 graphRoot 留下 requests/ 目录或存活租约 ——
+  // 无需也不应在这里做回滚（回滚只能删目录，反而可能误删既有权威的合法状态）。
   await new Promise<void>((resolve, reject) => {
     const onError = (err: any) => {
       server.removeListener("error", onError);
@@ -342,6 +560,27 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     server.once("error", onError);
     server.listen({ host, port: Number(opts.port) || 0 }, () => {
       server.removeListener("error", onError);
+      // ── g-660：纸条权威在 listen 回调里**同步**建立，先于下面任何 `await` ──────────
+      // 这样「监听已建立」与「纸条通道已就绪」之间不存在可用请求的异步空档：
+      // 一旦端口开始接受连接，任何到达的请求看到的都是最终形态（shared / unavailable），
+      // 绝不会看到 `startup_pending`。同时构造仍在 listen 成功之后 ⇒ 端口占用不留疤。
+      if (opts.requestAuthority !== false) {
+        try {
+          requestChannelRef.current = openChannelOrUnavailable({
+            graphRoot: opts.graphRoot,
+            executionWorkspace: opts.executionWorkspace,
+            kind: "serve",
+            receivers: requestReceivers,
+            doneTtlMs: opts.doneTtlMs,
+          });
+        } catch (error) {
+          // 同步失败：关掉刚建立的监听并 reject（不留半启动）。
+          server.close();
+          (server as any).closeAllConnections?.();
+          reject(error);
+          return;
+        }
+      }
       resolve();
     });
   });
@@ -359,7 +598,18 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     browserWorkspace = browserWorkspaceId(graphRoot);
     browserInstance = registerBrowserEndpoint(opts.stateDir, origin, graphRoot);
   }
-  catch (error) { await new Promise<void>((resolve) => server.close(() => resolve())); throw error; }
+  catch (error) {
+    // g-660：权威已在 listen 回调里同步建立（会写 .authorities/ 存活租约与 requests/ 目录）。
+    // 此后的启动步骤失败同样必须**归还权威**，否则服务根本没起来、磁盘上却留着一条
+    // 「活的权威」租约，会污染其它权威的 GC 隔离判断（误判为仍存活的 foreign authority）。
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const channel = requestChannelRef.current;
+    if (channel.shape === "shared") {
+      channel.receivers.clear();
+      try { channel.authority.close(); } catch { /* 清理失败不得掩盖原始启动错误 */ }
+    }
+    throw error;
+  }
 
   return {
     server,
@@ -370,6 +620,7 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     credentials,
     sessions,
     writeMode: { enabled: writeMode.enabled, actor: writeMode.enabled ? MCP_WRITE_ACTOR : "" },
+    requestChannel: requestChannelRef.current,
     rotateToken() {
       const r = credentials.rotate();
       sessions.revokeAll(); // 轮换 ⇒ 旧 Web 会话立即撤销
@@ -382,6 +633,12 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     stats: () => ({ total: stats.total, rejected: { ...stats.rejected } }),
     async close() {
       sessions.revokeAll();
+      // g-660：接收方租约随进程结束立即失效；权威写 stopped_at 租约并擦除内存 secret。
+      const channel = requestChannelRef.current;
+      if (channel.shape === "shared") {
+        channel.receivers.clear();
+        try { channel.authority.close(); } catch { /* 关闭失败不得阻断服务停机 */ }
+      }
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         // 关闭 keep-alive 连接，确保 close 真正完成（否则测试/卸载会挂住）。
@@ -402,6 +659,7 @@ async function handleApi(
   noteReject: (code: string) => void,
   webCredentials: CredentialStore,
   humanSessions: Set<string>,
+  requestChannel: RequestChannel,
 ): Promise<void> {
   const method = req.method ?? "GET";
 
@@ -473,6 +731,11 @@ async function handleApi(
       jsonResponse(res, 403, { ok: false, error: "写操作需要独立 Web 人工凭据；MCP token 只提供只读会话" });
       return;
     }
+    // ── g-660：Web 看板发起/清理纸条（仅 `human:web` Cookie；Bearer 已在更早处拒绝）───
+    if (url.pathname === "/api/dsh-graph/requests" || url.pathname.startsWith("/api/dsh-graph/requests/")) {
+      await handleWebRequestRoute(req, res, url, method, requestChannel);
+      return;
+    }
     try {
       const body = method === "GET" ? undefined : JSON.parse(await readBodyCapped(req) || "{}");
       if (method === "GET" && url.pathname === "/api/dsh-graph/attachment") {
@@ -539,6 +802,112 @@ async function handleApi(
       jsonResponse(res, 404, { ok: false, code: "E_UNKNOWN_COMMAND", message: `未注册的 API 路由：${url.pathname}` });
       return;
     }
+  }
+}
+
+/**
+ * g-660：Web 看板的纸条路由（`POST /api/dsh-graph/requests`、`DELETE /api/dsh-graph/requests/<id>`）。
+ *
+ * 鉴权边界（判据 5）：调用方（`handleApi`）已保证
+ *   ① 命中有效 `human:web` Cookie 会话；
+ *   ② `/api/*` 更早处**拒绝任何 Bearer**（MCP token 不会被升格为人类审批权）；
+ *   ③ 非 GET 已过 peer/Origin 同源校验。
+ *
+ * 门禁顺序（判据 4，**先拦后写**，全部在写 `events.jsonl` 与落盘 `todo/` 之前）：
+ *   ① 权威形态（不可用 ⇒ 409 `request_authority_unavailable`）；
+ *   ② 页面标签指纹（缺失/非法 ⇒ 400；不符 ⇒ 409 `root_fingerprint_mismatch`）；
+ *   ③ 同源活跃接收方存在性（缺失 ⇒ 409 `receiver_not_bound`）；
+ *   ④ 只有前三步全部通过，才调用 `core/requests.ts` 签发（其内部事件先行 + 原子落盘）。
+ *
+ * `DELETE` 只允许发起方清理自己的 `done/` 凭证（`core/requests.ts` 内校验
+ * `caller === request.source`），不接受任意删除。
+ */
+async function handleWebRequestRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  method: string,
+  channel: RequestChannel,
+): Promise<void> {
+  const isCollection = url.pathname === "/api/dsh-graph/requests";
+  try {
+    if (method === "POST") {
+      if (!isCollection) {
+        jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "纸条集合只接受 POST /api/dsh-graph/requests" }, { allow: "POST" });
+        return;
+      }
+      const bodyText = await readBodyCapped(req);
+      let body: any;
+      try {
+        body = JSON.parse(bodyText || "{}");
+      } catch {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", message: "请求体不是合法 JSON" });
+        return;
+      }
+      const action = String(body?.action ?? "note");
+      if (!["dispatch", "review", "nudge", "note"].includes(action)) {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", message: `action 必须是 dispatch|review|nudge|note：${action}` });
+        return;
+      }
+      const reason = typeof body?.reason === "string" ? body.reason : "";
+      const goal = body?.goal === undefined || body?.goal === null ? null : String(body.goal);
+      const payload = body?.payload && typeof body.payload === "object" && !Array.isArray(body.payload) ? body.payload : {};
+      // ── 写入前门禁（零副作用；任一不满足即拒绝，绝不落盘）──
+      // 页面标签指纹：优先 body 显式值，其次 `X-Goal-Graph-Root-Fp` 头（看板可任选其一）。
+      const pageFp = body?.expected_root_fingerprint ?? headerValue(req.headers as any, "x-goal-graph-root-fp");
+      assertWriteAdmissible(channel, pageFp);
+      if (channel.shape !== "shared") return; // 不可达：assertWriteAdmissible 已抛错
+      const summary = channel.authority.createRequest(
+        { source: { harness: "web-board", session_id: "unknown", actor: "human:web", verified: false, auth_basis: "web-session-cookie" }, target: { goal, action: action as any, payload }, reason },
+        channel.rootFingerprint,
+      );
+      jsonResponse(res, 200, {
+        ok: true,
+        request: summary,
+        // 诚实标注：Web 看板无法确认宿主会话 ID（Cookie 是通道认证，不是会话绑定）。
+        session_id: "unknown",
+        verified: false,
+        auth_basis: "web-session-cookie",
+      });
+      return;
+    }
+    if (method === "DELETE") {
+      const id = decodeURIComponent(url.pathname.slice("/api/dsh-graph/requests/".length));
+      if (isCollection || id === "") {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", message: "DELETE 需要纸条 id：/api/dsh-graph/requests/<id>" });
+        return;
+      }
+      if (channel.shape !== "shared") {
+        const uninit = channel.reason === "E_NOT_INITIALIZED";
+        jsonResponse(res, 409, {
+          ok: false,
+          code: uninit ? "E_NOT_INITIALIZED" : "E_FORBIDDEN",
+          reason: uninit ? "E_NOT_INITIALIZED" : "request_authority_unavailable",
+          message: channel.message,
+        });
+        return;
+      }
+      const result = channel.authority.cleanDoneRequest(
+        id,
+        { session_id: "unknown", actor: "human:web", verified: false, auth_basis: "web-session-cookie" },
+        channel.rootFingerprint,
+      );
+      jsonResponse(res, 200, { ok: true, ...result });
+      return;
+    }
+    jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "纸条路由只接受 POST（集合）与 DELETE（单条）" }, { allow: "POST, DELETE" });
+  } catch (e) {
+    const mapped = toServiceError(e);
+    if (mapped instanceof ServiceError) {
+      jsonResponse(res, mapped.status, {
+        ok: false,
+        code: mapped.code,
+        ...(mapped.reason === undefined ? {} : { reason: mapped.reason }),
+        message: mapped.message,
+      });
+      return;
+    }
+    throw mapped;
   }
 }
 

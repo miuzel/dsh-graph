@@ -34,11 +34,21 @@ export class ServiceError extends Error {
   readonly code: ServiceErrorCode;
   /** HTTP 状态码映射（MCP 层不用，但统一在这里给出以免两处漂移）。 */
   readonly status: number;
-  constructor(code: ServiceErrorCode, message: string, status?: number) {
+  /**
+   * g-660：**稳定的机器可读原因码**（如 `receiver_not_bound` / `root_fingerprint_mismatch` /
+   * `missing_root_fingerprint` / `request_authority_unavailable`）。
+   *
+   * 为什么要单独字段：设计 §6.3 / §9.2 要求客户端按 `reason` 分流（看板据此展示「一键复制绑定短句」、
+   * hook 据此区分 401/409 类别），从 `message` 正则里抠字符串既脆弱又易随文案漂移。
+   * 缺省 `undefined` ⇒ 响应体不输出该键（既有错误响应逐字节不变）。
+   */
+  readonly reason?: string;
+  constructor(code: ServiceErrorCode, message: string, status?: number, reason?: string) {
     super(message);
     this.name = "ServiceError";
     this.code = code;
     this.status = status ?? STATUS_BY_CODE[code];
+    this.reason = reason;
   }
 }
 

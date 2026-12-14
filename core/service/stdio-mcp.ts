@@ -29,6 +29,7 @@ import { locateGraphRoot, LocateError } from "../cli/locate.ts";
 import { assertSeparatedRoots, ServiceConfigError } from "./config.ts";
 import { CredentialError, ensurePrivateDir, TOKEN_FILE_NAME, writePrivateFile } from "./credentials.ts";
 import { handleMcpJsonRpcText, type McpContext } from "./mcp.ts";
+import { unavailableChannel } from "./requests.ts";
 import { ALLOWED_BIND_HOST } from "./policy.ts";
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE, resolveStateDir } from "./serve.ts";
 import { startService, type RunningService } from "./server.ts";
@@ -436,6 +437,12 @@ export async function runMcpCommand(argv: readonly string[], io: RunMcpIo = {}):
     // 默认开启执行类写工具（42 工具）；仅显式 --read-only 切回只读（11 工具）。
     writeMode: Object.freeze({ enabled: !args.readOnly }),
     webOrigin: webHandle?.runtime.origin,
+    // g-660：纯 stdio 形态**没有**与独立看板共享的内存权威（设计 §5.2 形态 ③）⇒ 纸条通道不可用。
+    // 这里显式表达「不可用」而不是省略：三个纸条工具都**不注册**（能力真裁剪），
+    // 直接调用经 `executeRequestTool` 也会返回 E_FORBIDDEN / request_authority_unavailable。
+    // 注意：自启的临时 Web（`ensureWorkspaceWebService`）可能是**另一个进程**（`reused pid=`），
+    // 因此**不能**据「webHandle 存在」推断共享权威成立。
+    requestChannel: unavailableChannel("stdio_no_shared_authority"),
   };
 
   const handleLine = (rawLine: string): void => {
