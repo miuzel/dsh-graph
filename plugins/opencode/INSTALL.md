@@ -125,16 +125,27 @@ opencode debug config
 
 ## 5. 能做什么 / 做不到什么
 
-与 Claude Code / Codex 版一致：零配置 stdio 默认 42 个读写工具（`--read-only` 或显式 `serve` 默认只读为 11 个）；
+与 Claude Code / Codex 版一致：零配置 stdio 默认 42 个读写工具（`--read-only` 为 11 个）；**显式 HTTP `goal-graph serve`
+默认只读为 12 个**（11 + `graph_pending_requests`），`--allow-write` 为 45 个（详见下文三面表）；
 `graph_resolve_accept` / `transition → delivered` / `graph_start_attempt`
 **不可达**，须回 DSH 看板或本地 GUI 裁决。详见 `skills/goal-graph/SKILL.md`。
 
-> **⚠️ 两个工具面不要混淆（g-662 实测）**：本插件经 MCP 连到外部宿主，工具面是 **42**（`--read-only` 为 11）。
-> DSH **宿主插件**（`dsh-graph-host/index.js`）另有 **57** 个 `graph_*` 工具，其中 **31 个是宿主独有**、
-> **外部 MCP 面拿不到**，包括 `graph_claim_request` / `graph_ack_request`（纸条领用/结单）、
-> `graph_start_review`、`graph_set_relation`、`graph_start_attempt`、`graph_resolve_accept`、
-> `graph_pending_requests` / `graph_create_request` / `graph_request_action`。
-> 证据：真实 `tools/list` → 42 且上述名字均 absent。**不要把「57 个工具」写进本插件文档**——那是 DSH 内部工具面。
+> **⚠️ 三个工具面不要混淆（g-662 实测）**：外部宿主经 MCP 接入有**两种**形态，另有 DSH 宿主内部面。
+>
+> | 工具面 | 入口 | 工具数 | 纸条工具 |
+> |---|---|---|---|
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——纯 stdio 下纸条通道不可用 |
+> | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
+> | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
+>
+> 证据：真实 `tools/list` 逐项比对。宿主 57 与 stdio 42 的差集为 **31 个**（`graph_claim_request`/
+> `graph_ack_request`/`graph_start_review`/`graph_set_relation`/`graph_start_attempt`/`graph_resolve_accept` 等）。
+>
+> **两条容易搞错的地方**：
+> - `graph_pending_requests` / `graph_create_request` / `graph_request_action` **属于 ②（外部 HTTP serve），
+>   不属于 ③（宿主独有）**——它们在宿主 57 里实测 absent，在纯 stdio 42 里也 absent。
+> - 本插件面向的是 ①（`goal-graph mcp`），**默认拿不到任何纸条工具**；需要纸条能力须切到 ② 的显式
+>   HTTP `serve` 形态。**不要把「57 个工具」写进本插件文档**——那是 DSH 内部面。
 
 ## 6. 卸载
 

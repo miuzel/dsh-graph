@@ -107,16 +107,27 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 
 ## 6. 能做什么 / 做不到什么
 
-与 Claude Code 版一致：零配置 stdio 默认 42 个读写工具（`--read-only` 或显式 `serve` 默认只读为 11 个）；
+与 Claude Code 版一致：零配置 stdio 默认 42 个读写工具（`--read-only` 为 11 个）；**显式 HTTP `goal-graph serve`
+默认只读为 12 个**（11 + `graph_pending_requests`），`--allow-write` 为 45 个（详见下文三面表）；
 `graph_resolve_accept` / `transition → delivered` / `graph_start_attempt`
 **在任何模式下都不可达**，必须回 DSH 看板或本地 GUI 裁决。详见 `skills/goal-graph/SKILL.md`。
 
-> **⚠️ 两个工具面不要混淆（g-662 实测）**：本插件经 MCP 连到外部宿主，工具面是 **42**（`--read-only` 为 11）。
-> DSH **宿主插件**（`dsh-graph-host/index.js`）另有 **57** 个 `graph_*` 工具，其中 **31 个是宿主独有**、
-> **外部 MCP 面拿不到**，包括 `graph_claim_request` / `graph_ack_request`（纸条领用/结单）、
-> `graph_start_review`、`graph_set_relation`、`graph_start_attempt`、`graph_resolve_accept`、
-> `graph_pending_requests` / `graph_create_request` / `graph_request_action`。
-> 证据：真实 `tools/list` → 42 且上述名字均 absent。**不要把「57 个工具」写进本插件文档**——那是 DSH 内部工具面。
+> **⚠️ 三个工具面不要混淆（g-662 实测）**：外部宿主经 MCP 接入有**两种**形态，另有 DSH 宿主内部面。
+>
+> | 工具面 | 入口 | 工具数 | 纸条工具 |
+> |---|---|---|---|
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——纯 stdio 下纸条通道不可用 |
+> | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
+> | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
+>
+> 证据：真实 `tools/list` 逐项比对。宿主 57 与 stdio 42 的差集为 **31 个**（`graph_claim_request`/
+> `graph_ack_request`/`graph_start_review`/`graph_set_relation`/`graph_start_attempt`/`graph_resolve_accept` 等）。
+>
+> **两条容易搞错的地方**：
+> - `graph_pending_requests` / `graph_create_request` / `graph_request_action` **属于 ②（外部 HTTP serve），
+>   不属于 ③（宿主独有）**——它们在宿主 57 里实测 absent，在纯 stdio 42 里也 absent。
+> - 本插件面向的是 ①（`goal-graph mcp`），**默认拿不到任何纸条工具**；需要纸条能力须切到 ② 的显式
+>   HTTP `serve` 形态（见 §9d）。**不要把「57 个工具」写进本插件文档**——那是 DSH 内部面。
 
 ## 7. 卸载
 
@@ -199,8 +210,11 @@ codex plugin marketplace remove goal-graph
 | 阶段二：落盘后 **60s 人工唤起提示** | ❌ **未验证** | **缺 UI，不是缺实测环境**：`dsh-graph-host/lib/client/` 下**没有任何纸条/requests 面板模块**（`grep 纸条\|pending_request` 零命中）；g-660 只交付 `POST/DELETE /api/dsh-graph/requests` **API**，g-661 明确「不改 `dsh-graph-host/**`」，设计 §13 四步拆分中也没有任何一步负责看板纸条面板。⇒ 该提示条尚未被任何目标交付，**无界面可验**；本插件文档不对其作「已支持」声明 |
 
 > **对无 hooks 宿主的实际建议**：阶段一保证「不会落无人查收的孤儿纸条」；在阶段二 UI 落地前，
-> 无 hooks 宿主请**主动**在回合结束后调用一次 `graph_pending_requests`（或配 hooks 跑 `request-hook-poll`），
-> **不要期待**看板会自动提醒你有待办。
+> 无 hooks 宿主请**主动**在回合结束后调用一次 `graph_pending_requests`，**不要期待**看板会自动提醒你有待办。
+>
+> ⚠️ **前提：必须先切到显式 HTTP `serve` 形态**（`goal-graph serve` 默认即含 `graph_pending_requests`，共 12 个工具；
+> `--allow-write` 为 45 个）。**纯 stdio（`goal-graph mcp`，42 个工具）下该工具不存在**——见 §6 的三面表。
+> 另一条路是配 hooks 跑 `request-hook-poll`，那条不依赖纸条工具。
 
 ## 5b. 子代理 MCP 工具裁剪：风险与缓解（g-662）
 

@@ -82,21 +82,33 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 
 - **默认零配置 stdio（`goal-graph mcp`）**：42 个工具（11 只读 + 31 写工具），可建目标、登记判据、迁移到
   `draft/planning/collecting/ready/in_progress/review/blocked`、写卡片/评论/记忆/设置（actor=`mcp:local-service`）。
-- **只读模式（`goal-graph mcp --read-only` 或显式 HTTP 默认 `goal-graph serve`）**：仅 11 个查询工具。
+- **只读模式**：`goal-graph mcp --read-only` 为 **11** 个查询工具；**显式 HTTP `goal-graph serve` 默认只读为 12 个**
+  （11 + `graph_pending_requests`，g-660 共享权威），`--allow-write` 为 45 个（42 + 3 个纸条工具）。详见下文三面表。
 - **做不到（人工裁决保留项）**：`graph_resolve_accept`、`graph_transition → delivered`、
   `graph_start_attempt` 在任何模式下都不可达。
   Claude 最多把目标推进到 `review`，**必须由人在 DSH 看板或本地 GUI 裁决**。
 
 详见插件内技能正文 `skills/goal-graph/SKILL.md`。
 
-> **⚠️ 两个工具面不要混淆（g-662 实测）**：本插件经 MCP 连到外部宿主，工具面是 **42**（`--read-only` 为 11）。
-> DSH **宿主插件**（`dsh-graph-host/index.js`）另有 **57** 个 `graph_*` 工具，其中 **31 个是宿主独有**、
-> **外部 MCP 面拿不到**，包括 `graph_claim_request` / `graph_ack_request`（纸条领用/结单）、
-> `graph_start_review`、`graph_set_relation`、`graph_start_attempt`、`graph_resolve_accept`、
-> `graph_pending_requests` / `graph_create_request` / `graph_request_action`。
-> 证据：真实 `tools/list` → 42，且上述名字均 absent；`READ_ONLY_COMMAND_NAMES(11) + WRITE_MODE_COMMAND_NAMES(31) = 42`，
-> 与 live `tools/list` 集合逐项相等。**不要把「57 个工具」写进本插件文档**——那是 DSH 内部工具面，
-> 写进来会让用户以为外部宿主能调用纸条领用等工具。
+> **⚠️ 三个工具面不要混淆（g-662 实测）**：外部宿主经 MCP 接入有**两种**形态，另有 DSH 宿主内部面，
+> 三者的工具集不同，纸条工具归属尤其容易搞错。
+>
+> | 工具面 | 入口 | 工具数 | 纸条工具 |
+> |---|---|---|---|
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——纯 stdio 下纸条通道不可用，刻意真裁剪 |
+> | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
+> | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
+>
+> 证据：真实 `tools/list` 逐项比对 —— ① `42` / `11`；② HTTP `serve` 只读 `12`、`--allow-write` `45`；
+> ③ 宿主 `57`。宿主 57 与 stdio 42 的差集为 **31 个**（`graph_claim_request`/`graph_ack_request`/
+> `graph_start_review`/`graph_set_relation`/`graph_start_attempt`/`graph_resolve_accept` 等）。
+>
+> **两条容易搞错的地方**：
+> - `graph_pending_requests` / `graph_create_request` / `graph_request_action` **属于 ②（外部 HTTP serve），
+>   不属于 ③（宿主独有）**——它们在宿主 57 里实测 absent，在纯 stdio 42 里也 absent。
+> - 本插件面向的是 ①（`goal-graph mcp`），因此**外部宿主默认拿不到任何纸条工具**；
+>   需要纸条能力须切到 ② 的显式 HTTP `serve` 形态。**不要把「57 个工具」写进本插件文档**——
+>   那是 DSH 内部面，写进来会让用户以为外部宿主能调纸条领用工具。
 
 ## 4b. 验证状态（g-662 实测，`claude 2.1.332`）
 
