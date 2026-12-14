@@ -89,6 +89,41 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 
 详见插件内技能正文 `skills/goal-graph/SKILL.md`。
 
+> **⚠️ 两个工具面不要混淆（g-662 实测）**：本插件经 MCP 连到外部宿主，工具面是 **42**（`--read-only` 为 11）。
+> DSH **宿主插件**（`dsh-graph-host/index.js`）另有 **57** 个 `graph_*` 工具，其中 **31 个是宿主独有**、
+> **外部 MCP 面拿不到**，包括 `graph_claim_request` / `graph_ack_request`（纸条领用/结单）、
+> `graph_start_review`、`graph_set_relation`、`graph_start_attempt`、`graph_resolve_accept`、
+> `graph_pending_requests` / `graph_create_request` / `graph_request_action`。
+> 证据：真实 `tools/list` → 42，且上述名字均 absent；`READ_ONLY_COMMAND_NAMES(11) + WRITE_MODE_COMMAND_NAMES(31) = 42`，
+> 与 live `tools/list` 集合逐项相等。**不要把「57 个工具」写进本插件文档**——那是 DSH 内部工具面，
+> 写进来会让用户以为外部宿主能调用纸条领用等工具。
+
+## 4b. 验证状态（g-662 实测，`claude 2.1.332`）
+
+> **口径**：只有**实际跑过并留下输出**的条目才算「✅ 已实测」；其余一律标「❌ 未验证」并写明卡在哪一步，
+> **不声称已通过**。本节与 OpenCode / Codex 版同一口径。
+
+### 4b-1. 已实测
+
+| 项 | 状态 | 证据（当时实跑的输出） |
+|---|---|---|
+| Claude Code CLI 可执行 | ✅ 已实测 | `~/.local/share/fnm/node-versions/v26.7.0/installation/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe --version` → `2.1.332 (Claude Code)`，exit 0。**注意该文件名为 `.exe` 但实为 ELF x86-64 Linux 可执行文件**，可直接运行；`~/.local/bin/claude` 软链指向的 `cli-wrapper.cjs` 在当前沙箱下 `Permission denied`，不能据此判断宿主不支持 hooks |
+| 原生支持 hooks 事件 | ✅ 已实测（仅证事件串存在） | 在对上述真实二进制 grep 得 `UserPromptSubmit`=69 / `PreToolUse`=195 / `SessionStart`=128 / `SubagentStop`=41 / `SessionEnd`=62 处。**这是事件名字符串证据，不等于协议/退出码语义已证** |
+| MCP 工具面数量 | ✅ 已实测 | 向 `goal-graph mcp` 发真实 JSON-RPC `tools/list` → **42** 工具；`goal-graph mcp --read-only` → **11**。与本文件 §4 表述一致 |
+
+### 4b-2. 未验证（如实标注，不要按「已通过」理解）
+
+| 项 | 状态 | 卡在哪一步 / 原因 |
+|---|---|---|
+| **子代理是否被真正剥离 `goal-graph` MCP 工具** | ❌ **未验证** | 卡在**无在线 LLM 上游**：`claude -p "Reply exactly: PONG"`（`CLAUDE_CONFIG_DIR` 已隔离）返回 `Not logged in · Please run /login`（exit 1），`claude auth status` 为 `{"loggedIn":false,"authMethod":"none"}`。子代理裁剪是**模型驱动行为**，没有上游就拿不到「子代理工具清单」或「拒绝调用原话」。**不得以读文档推断代替** |
+| hooks 回合注入协议的退出码语义（`request-hook-poll` 挂进 Claude hooks 后是否按约定注入） | ❌ **未验证** | 同上，需真实会话触发 `UserPromptSubmit`/`Stop` 才能观测。**脚本侧**的 stdout/stderr 分离与非零退出码已单独实测（见 `plugins/codex/INSTALL.md` §9c，宿主无关） |
+| `skills/` 被 Claude Code 自动发现 | ❌ **未验证** | 本机无登录会话，未实跑；请在你的会话里确认 |
+
+> **风险与缓解（若后续证明确实无法剥离子代理的 MCP 工具）**：纸条/待办**永不自动执行**——摘要只提示
+> 「请主管自主判断是否领用处理」；领用/结单需显式工具调用；`graph_resolve_accept`、`transition → delivered`、
+> `graph_start_attempt` 始终 fail-closed，**Human Gate 保留**。即子代理即使持有工具也无法越过人工裁决。
+> **不假设支持**：在该项实测通过前，不要按「已剥离」设计工作流。
+
 ## 5. 进阶：显式 HTTP `goal-graph serve` 模式
 
 若你需要手工管理固定端口与 bearer token（例如跨终端共享单个长期前台服务或默认只读策略），仍可使用显式 HTTP 服务模式：
@@ -147,6 +182,22 @@ goal-graph serve uninstall
 ```bash
 claude mcp add --transport stdio goal-graph -- goal-graph mcp
 ```
+
+## 5b. 子代理 MCP 工具裁剪：风险与缓解（g-662）
+
+**风险**：外部宿主（Claude Code / Codex / OpenCode）的原生子代理是否被**真正剥离** `goal-graph` MCP 工具，
+三座宿主在本轮**均未验证**（阻塞点统一为「本机无在线 LLM 上游」，见各宿主验证状态表）。若某个宿主实际不裁剪，
+子代理会继承 MCP 工具面。**本文件不假设支持**，在该项实测通过前不得按「已剥离」设计工作流。
+
+**缓解（与裁剪无关，纵深防御）**：
+- **纸条永不自动执行**：hook / 轮询摘要只提示「请主管自主判断是否领用处理」，不自动调用任何工具；
+- **主管自主决策**：领用与结单是显式工具调用，且摘要本身只是提示，不构成授权；
+- **Human Gate 保留**：`graph_resolve_accept`、`graph_transition → delivered`、`graph_start_attempt`
+  在**外部 MCP 面不可达**（不在 42 工具面内），即使子代理拿到工具也无法越过人工裁决；
+- **写入前门禁**：无同源接收方时 409 `receiver_not_bound`，绝不落无人查收的孤儿纸条。
+
+> 结论：**裁剪未验证不影响「纸条不会被自动执行、人工裁决不可被绕过」这两条**；它影响的是
+> 「子代理能否读到/写纸条」这一体验与最小权限面。待任一台机器有在线凭据时按各宿主验证状态表复测。
 
 ## 显式主管模式
 
