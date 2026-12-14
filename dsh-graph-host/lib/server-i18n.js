@@ -64,6 +64,8 @@ const zh = Object.freeze({
   "tool.graph_get_settings": "读取当前 workspace 的项目配置（基于 readProjectConfig）：返回解析后的配置对象、配置文件路径与合法枚举/字段元信息。只读，不修改任何文件。",
   // att-005 返工：只列三个取值不解释边界，已导致一次真实误分类（running+sleep300+预期静默被回传 progress）。
   // 三值定义与 core/care.ts 的 CARE_OUTCOME_CONTRACT_ZH 逐条一致（由 g506-care-outcome-contract 测试守卫）。
+  "tool.graph_claim_request": "领用一张看板纸条（todo → doing）。身份取宿主注入的当前会话（ex.agent.session.id），核心层强制校验它等于本工作区已登记的主管会话；非主管调用一律拒绝并在事件流记 request.consume_denied。纸条只是「待办意图」，领取**不会**自动执行任何事：是否处理、如何处理完全由主管自主决定。",
+  "tool.graph_ack_request": "给已领用的纸条结单（doing → done）。身份口径与 graph_claim_request 相同（宿主注入的会话，必须是本工作区已登记主管）。verdict 为 accepted|deferred|rejected，note 为处理说明；结单后会在 done/ 留下人读回执。纸条永不自动执行，也不绕过任何人工 gate。",
   "tool.graph_care_outcome": "提交一次长任务关照巡检结论（唯一窄回传入口）：必须带服务端下发的 inspection id + 本次巡检内的 goal/attempt/child 绑定 + outcome=progress|no-progress|unknown + 有界证据。分类契约（严格按定义判断，不得凭 elapsed/预期静默推断）：\n  · progress = 自上次关照（或任务开始）以来**新增且可核实**的实质进展：具体完成的步骤、工具结果或产物/状态变化；证据必须指出这个新事实，重复或已报告过的旧进展不算新。\n  · no-progress = 有**新鲜证据**表明反复无实质推进或问题仍未解决；仅仅长时间没有新输出、或处于正常等待，不构成 no-progress，也不得据此宣称卡死。\n  · unknown = 证据不足/无法判断，或长时操作仍在正常等待（如 sleep、长构建/测试/网络）；按「未确认进展」处理，继续观察或询问子代理；只看根元数据无法知道进度时选 unknown。\n  · 仅「仍在 running」、仅时间经过、符合预期的静默都**不是** progress；progress 归零计数但不解除人类锁，unknown 不递增也不归零，只有达到上限份数（默认 3）的新鲜 no-progress 才升级人工。\n服务端会核验精确 live 主管、新鲜度、一次性与当前绑定；evidence 仅校验非空与长度，服务端不做语义真实性验证（判断责任在提交者），不得据此声称模型必然遵循或已机器验证证据真实。不得伪造证据或冒充人类。",
   "tool.graph_update_settings": "更新当前 workspace 的项目配置（基于 writeProjectConfig）。传入部分 patch；保留 schema 校验、非法枚举拒绝、未知键与 YAML 注释保留、原子写，并记 project.config_set 事件。未传字段保持不变。",
   // === g-489：「使用说明 → 工具清单」的分类标签与工具简称（zh/en 必须对称）===
@@ -135,6 +137,8 @@ const zh = Object.freeze({
   "toolShort.graph_report_supervisor_status": "报主管状态",
   "toolShort.graph_get_settings": "读设置",
   "toolShort.graph_care_outcome": "报巡检结论",
+  "toolShort.graph_claim_request": "领用纸条",
+  "toolShort.graph_ack_request": "纸条结单",
   "toolShort.graph_update_settings": "改设置",
   "toolShort.graph_validate": "校验不变量",
   "toolShort.graph_rebuild": "重建状态",
@@ -203,6 +207,8 @@ const en = Object.freeze({
   // att-005: listing the three values without defining them let one real misclassification through
   // (running + sleep 300 + expected silence reported as progress). The clauses below must match
   // CARE_OUTCOME_CONTRACT_EN in core/care.ts line for line (guarded by g506-care-outcome-contract).
+  "tool.graph_claim_request": "Claim a board request note (todo → doing). Identity comes from the host-injected current session (ex.agent.session.id); the core layer enforces that it equals the registered supervisor session of this workspace, and non-supervisor callers are rejected with a request.consume_denied event. A note is an intent notice only: claiming it never executes anything — whether and how to act is entirely the supervisor's decision.",
+  "tool.graph_ack_request": "Close out a claimed request note (doing → done). Identity rules match graph_claim_request (host-injected session; must be this workspace's registered supervisor). verdict is accepted|deferred|rejected and note explains the disposition; a human-readable receipt is left in done/. Notes never auto-execute and never bypass any human gate.",
   "tool.graph_care_outcome": "Report one long-task care inspection result (the only narrow result channel): include the server-issued inspection id, this inspection's goal/attempt/child binding, outcome=progress|no-progress|unknown, and bounded evidence. Outcome contract (judge strictly by these definitions; never infer from elapsed time or expected silence):\n  · progress = NEW and verifiable substantive progress since the last care round (or task start): a concrete completed step, tool result, or artifact/state change; the evidence must point at that new fact, and repeated or already-reported progress is not new.\n  · no-progress = FRESH evidence of repeated lack of substantive advance or an unresolved problem; a long silence with no new output, or a normal wait, is not no-progress and is never grounds for claiming a stall.\n  · unknown = evidence is insufficient/unverifiable, or a long operation is still normally waiting (sleep, long build/test/network); treat it as unconfirmed progress, keep observing or ask the child; if only root-level metadata is available, choose unknown.\n  · Merely \"still running\", merely elapsed time, and expected silence are NOT progress; progress resets the counter but never clears an existing human lock, unknown neither increases nor resets it, and only the configured limit (default 3) of fresh no-progress results escalates to the human.\nThe server verifies the exact live supervisor, freshness, one-shot resolution, and current binding; evidence is only checked for non-emptiness and length, never for semantic truth (that judgement stays with the reporter), so never claim that models must comply or that evidence truth is machine-verified. Never fabricate evidence or impersonate a human.",
   "tool.graph_update_settings": "Update the current workspace project configuration (based on writeProjectConfig). Pass a partial patch; schema validation, illegal-enum rejection, preservation of unknown keys and YAML comments, atomic writes, and a project.config_set event are retained. Omitted fields remain unchanged.",
   // === g-489: category labels and tool short names for "Help -> Tools" (zh/en stay symmetric) ===
@@ -273,6 +279,8 @@ const en = Object.freeze({
   "toolShort.graph_report_supervisor_status": "Report supervisor",
   "toolShort.graph_get_settings": "Get settings",
   "toolShort.graph_care_outcome": "Report care result",
+  "toolShort.graph_claim_request": "Claim note",
+  "toolShort.graph_ack_request": "Close note",
   "toolShort.graph_update_settings": "Update settings",
   "toolShort.graph_validate": "Validate",
   "toolShort.graph_rebuild": "Rebuild",
@@ -353,6 +361,8 @@ export const TOOL_TAXONOMY = Object.freeze({
   graph_report_supervisor_status: "ops",
   graph_get_settings: "settings",
   graph_care_outcome: "exec",
+  graph_claim_request: "handoff",
+  graph_ack_request: "handoff",
   graph_update_settings: "settings",
   graph_validate: "diag",
   graph_rebuild: "diag",
