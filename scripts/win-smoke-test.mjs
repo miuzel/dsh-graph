@@ -635,6 +635,11 @@ const OS_SITE_ROWS = [
    "ws:T3.attachments_store_delete"],
   // ---- g-630：`core/cli/` 纳入台账扫描面后补齐的**既有**调用点（此前因「只扫 core/*.ts 顶层」而漏账）。
   // 这些不是新代码引入的问题，是扫描面缺口暴露出来的真实盲区；逐项如实登记，不留「未登记即判红」豁免。
+  // g-667：纸条只读投影的缓存键归一（root → realpath）。失败即回退字面 resolve，
+  // 不因 symlink / 不可达抛错；无写路径，仅用于内存 Map 的键。
+  ["core/board-notes.ts", "realpathSync", 1, ["canonicalKey"],
+   "纸条投影缓存键的 root 归一（try/catch 兜底回退 resolve，无写路径）",
+   "ws:T3.validate"],
   ["core/cli/claim.ts", "lockFile", 1, ["readExistingLocks"],
    "claim 只读列出既有锁文件（向导：认领前提示并发在途）；只读探测、不获取/不释放",
    "ws:T3.tx_lock_reclaim"],
