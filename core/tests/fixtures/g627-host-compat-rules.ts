@@ -167,7 +167,13 @@ export function narrowingProblems(input: {
     // 放宽会重新把已删除嵌套 spec 分支的宿主纳入声明范围（rc.1 的 startActivation 读 spec.request.parent.id
     // ⇒ TypeError 静默误派）；抬高则会排除唯一真机验证过的宿主。
     if (compareSemver(lower, "0.2.2-rc.5") !== 0) problems.push(`下界必须恰为 0.2.2-rc.5（实得 ${lower}）⇒ 超出本轮声明的下限`);
-    if (upper !== "0.2.4-0") problems.push(`上界必须为 0.2.4-0（未实测的下一线必须排除），实得 ${upper}`);
+    // 上界 g-664 由 `0.2.4-0` 抬到 `0.3.1-0`（覆盖 `0.3.0` 全系，负责人裁决 2026-12-14）。仍是**硬钉**：
+    // 判定强度不降（不是跟随 manifest 推导，否则「自洽地改宽」就不会红）。
+    // 为何不是 `<0.3.0`：`semver.satisfies("0.3.0-rc.2", ">=0.2.2-rc.5 <0.3.0", {includePrerelease:true})`
+    // 返回 **true**（预发布先于同号正式版），会误放行未实测的 rc.2 —— 看似收紧、实则放宽。
+    // 为何不是 `<=0.3.0-rc.1`：仓库两处守卫解析器只认 `>=X <Y` 形态（本文件 `parseHostRange`、
+    // `g647` 的 `satisfiesDeclaredRange`），`<0.3.1-0` 可沿用既有解析而不改正则。
+    if (upper !== "0.3.1-0") problems.push(`上界必须为 0.3.1-0（未实测的 0.3.1 线必须排除），实得 ${upper}`);
     problems.push(...crossFileConsistency(enginesRange, lower, input.compatDoc, input.g624Doc));
     problems.push(...proseRangeConsistency(enginesRange, lower, [
       { name: "dsh-graph-host/README.md", text: input.hostReadme },

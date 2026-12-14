@@ -52,14 +52,33 @@ function compareVersions(a: string, b: string): number {
   if (preA === undefined && preB === undefined) return 0;
   if (preA === undefined) return 1;
   if (preB === undefined) return -1;
-  const rank = (pre: string) => ["alpha", "beta", "rc"].indexOf(pre.split(".")[0] as string);
-  const [labelA, numA] = preA.split(".") as [string, string];
-  const [labelB, numB] = preB.split(".") as [string, string];
-  const ra = rank(preA);
-  const rb = rank(preB);
-  if (ra !== rb) return ra - rb;
-  void labelA; void labelB;
-  return Number(numA) - Number(numB);
+  // 逐标识符比较预发布段（semver 2.0.0 §11）：
+  //   · **纯数字标识符按数值比较**，且**低于**任何含字母的标识符
+  //     （`-0` < `-1` < `-alpha.1`；对照 `semver.compare` 实测：`0.3.1-0` < `0.3.1-1` < `0.3.1-alpha.1`）；
+  //   · 数字之间、字母之间各自比较；数字段少者为小。
+  // g-664 修：原实现用 `["alpha","beta","rc"].indexOf(label)` 给**标签**排序，
+  // 对纯数字预发布（如 `0.3.1-0` / `0.3.1-1`）返回 -1，导致两串都被当作同名标签、
+  // 再 `Number("0")-Number("1")` 之外的分支走到 NaN ⇒ `NaN < 0 === false`，
+  // 上界 `0.3.1-0` 的**开区间端点判定被静默跳过**（边界永远"通过"）。本用例把它钉住。
+  const ids = (pre: string): string[] => pre.split(".");
+  const isNumeric = (id: string) => /^\d+$/.test(id);
+  const idsA = ids(preA);
+  const idsB = ids(preB);
+  for (let i = 0; i < Math.max(idsA.length, idsB.length); i += 1) {
+    const x = idsA[i];
+    const y = idsB[i];
+    if (x === undefined) return -1; // 前缀较短者为小
+    if (y === undefined) return 1;
+    if (isNumeric(x) && isNumeric(y)) {
+      const d = Number(x) - Number(y);
+      if (d !== 0) return d;
+      continue;
+    }
+    // 纯数字标识符**低于**含字母的标识符
+    if (isNumeric(x) !== isNumeric(y)) return isNumeric(x) ? -1 : 1;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
 }
 
 function satisfiesDeclaredRange(version: string): boolean {
@@ -115,11 +134,52 @@ test("g-647 ①：profile 表恰为声明区间内的三个宿主，且全部落
   assert.deepEqual([...HOST_PROFILES], ["0.2.2-rc.5", "0.2.3-alpha.2", "0.2.3-alpha.3"]);
   assert.equal(REFERENCE_HOST_PROFILE, "0.2.2-rc.5", "参考栈 = 声明区间下界（文档固定默认栈）");
   for (const profile of HOST_PROFILES) assert.ok(satisfiesDeclaredRange(profile), `${profile} 必须落在声明区间内`);
-  // 反向：声明区间外的版本不是 profile（表不扩大到 0.2.4 及以上）
-  for (const outside of ["0.2.2-rc.3", "0.2.4-0", "0.1.5-rc.2"]) {
+  // 反向：声明区间外的版本不是 profile（表不扩大到未实测的 0.3.1 线及以上）。
+  // g-664：上界由 `0.2.4-0` 抬到 `0.3.1-0` ⇒ 区间外的「上侧」代表版本随之换成 `0.3.1-0` / `0.3.1`
+  // （`0.2.4-0` 现已落在区间**内**，再拿它当反例就会恒假）。下侧反例（rc.3 / rc.4 线）保持不变。
+  for (const outside of ["0.2.2-rc.3", "0.3.1-0", "0.3.1", "0.1.5-rc.2"]) {
     assert.equal(isHostProfile(outside), false, `${outside} 不得被当成 profile`);
     assert.ok(!satisfiesDeclaredRange(outside), `${outside} 本就不在声明区间（负向对照须真为假）`);
   }
+});
+
+/**
+ * g-664 判据 3：`engines.dsh` 区间边界的**逐版本**断言（9 个）。
+ *
+ * 为什么单列一条：g-664 把上界由 `<0.2.4-0` 抬到 `<0.3.1-0`，覆盖整个 `0.3.0` 线。
+ * 这个边界的正确性**不能只靠一次人工 `node -e`**——那样下次改上界就没有任何防护。
+ * 本用例把「哪些版本必须放行、哪些必须拒绝」钉成可执行断言。
+ *
+ * 三处易错点，本用例各自钉住：
+ *   ① `<0.3.0` **看似收紧实则放宽**：`includePrerelease` 下 `0.3.0-rc.2 < 0.3.0` 成立，
+ *      会把**未实测**的 rc.2 放进来 ⇒ 必须用 `<0.3.1-0`；
+ *   ② `0.3.0+build.1` 的构建元数据**不参与** semver 优先级比较 ⇒ 与 `0.3.0` 同结论（放行）；
+ *   ③ `0.3.1-0` 本身必须**被拒绝**：它是「下一条线上的最小预发布」，即上界的开区间端点。
+ */
+test("g-664 ③：engines.dsh 边界逐版本断言（区间内 7 个 / 区间外 2 个）", () => {
+  /** 声明区间**内**（必须放行）。 */
+  const INSIDE = ["0.2.2-rc.5", "0.2.3-alpha.4", "0.3.0-alpha.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0", "0.3.0+build.1"];
+  /** 声明区间**外**（必须拒绝）。 */
+  const OUTSIDE = ["0.3.1-alpha.1", "0.3.1"];
+
+  for (const version of INSIDE) {
+    assert.ok(satisfiesDeclaredRange(version), `${version} 必须落在声明区间内（g-664：0.3.0 全系覆盖）`);
+  }
+  for (const version of OUTSIDE) {
+    assert.equal(satisfiesDeclaredRange(version), false, `${version} 必须落在声明区间外（未实测的 0.3.1 线）`);
+  }
+
+  // ③ 上界端点 `0.3.1-0` 自身必须被拒绝（`<` 是开区间）——防止把上界写成 `<=0.3.1-0` 而无人察觉。
+  assert.equal(satisfiesDeclaredRange("0.3.1-0"), false, "上界 0.3.1-0 自身必须被拒绝（区间为开区间）");
+
+  // ① 反例钉子：若把上界改成 `<0.3.0`，`0.3.0-rc.2` 会被**误放行**。
+  // 这里直接对区间判定函数复算该假设，把「<0.3.0 是陷阱」这一事实固化进日常层。
+  const WOULD_ADMIT_UNDER_WRONG_UPPER = compareVersions("0.3.0-rc.2", "0.3.0") < 0;
+  assert.equal(WOULD_ADMIT_UNDER_WRONG_UPPER, true,
+    "0.3.0-rc.2 < 0.3.0 ⇒ 用 <0.3.0 作上界必然误放行未实测的 rc.2（这正是 g-664 选 <0.3.1-0 的原因）");
+  // 而 `<0.3.1-0` 能把 rc.2 放进来、把 0.3.1-0 挡在外面，二者共同证明边界位置正确。
+  assert.equal(compareVersions("0.3.0-rc.2", "0.3.1-0") < 0, true, "0.3.0-rc.2 必须小于 0.3.1-0");
+  assert.equal(compareVersions("0.3.1-0", "0.3.1-0") < 0, false, "0.3.1-0 不小于自身 ⇒ 被开区间排除");
 });
 
 test("g-647 ②：栈解析只有显式栈与固定默认栈两个来源，默认栈根在仓库 tmp/ 内", () => {
@@ -147,9 +207,9 @@ test("g-647 ②：栈解析只有显式栈与固定默认栈两个来源，默�
   // 旧名兼容
   const legacy = resolveHostProfile(REFERENCE_HOST_PROFILE, { G507_HOST_STACK_DIR: explicit });
   assert.equal(legacy.envKey, "G507_HOST_STACK_DIR");
-  // 未知 profile ⇒ 判红并列出合法值
-  assert.throws(() => selectHostProfile("0.2.4-0", {}), HostProfileError);
-  assert.throws(() => selectHostProfile("0.2.4-0", {}), /0\.2\.2-rc\.5/);
+  // 未知 profile ⇒ 判红并列出合法值（g-664：用区间外的 `0.3.1` 作样本；错误信息仍须列出下界）
+  assert.throws(() => selectHostProfile("0.3.1", {}), HostProfileError);
+  assert.throws(() => selectHostProfile("0.3.1", {}), /0\.2\.2-rc\.5/);
 });
 
 test("g-647 ③：预检对缺包/混栈/版本不符/缺工具执行能力都判红，正向栈零问题", () => {

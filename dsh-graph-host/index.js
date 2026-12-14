@@ -19,12 +19,22 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 
 /**
- * 选出一个具备 `prepareContinuable` 能力的 subagent provider（g-627 收窄后为**单版本**探测）。
+ * 选出一个具备**可续轮派发能力**的 subagent provider（g-627 收窄后为**单版本**探测）。
  *
  * g-627 把宿主下限提到 `>=0.2.2-rc.5`：该线起 `subagents.list()`（provider 枚举）已被删除，
  * 官方只保留**具名查询** `getProvider(name)`，默认 provider 名固定为 `spawn` / `fork`。
  * 旧的 `list()` 枚举分支（`0.2.2-rc.2` 及更早）因此删除 —— 只在高于下限的宿主上才会用到，
  * 且走的是同一条 `getProvider` 能力判定，不改变任何仍受支持宿主的行为。
+ *
+ * 能力形状（g-664，单分支**二条件并集**，宿主差异只是成员改名）：
+ * - `0.2.x` 线（含 `0.2.2-rc.5` / `0.2.3-alpha.*`）：可续轮 provider 实现 `prepareContinuable()`；
+ * - `0.3.0` 线起（含 `0.3.0-rc.1`）：同一个能力改名为 `continuable === true`，全工程已无
+ *   `prepareContinuable` 字样。
+ * 两者取并集即可同时覆盖，故**不**按宿主版本分流。
+ *
+ * 刻意**不**把 `typeof p.start === "function"` 并入：宿主 `dsh-subagent` 对「仅实现 start」的
+ * provider 走 `manager.startExternal`（外部一次性），传 `spec.childId` 会直接抛
+ * `UNSUPPORTED_CAPABILITY` 且**不可续轮**。并入等于放宽语义，把不可续轮的 provider 误判为可用。
  *
  * 明确保留：`getProvider` 缺失 / 抛错 / 两个默认名都无能力 ⇒ 一律返回 `{provider:null, error}`
  * （**不可确认**），由调用方如实上报，绝不猜一个 provider 名去派发。
@@ -33,7 +43,8 @@ export function probeContinuableProvider(subagents) {
   if (typeof subagents?.getProvider !== "function") return { provider: null, error: "无法确认 subagent provider：getProvider API 不可用" };
   try {
     for (const name of ["spawn", "fork"]) {
-      if (typeof subagents.getProvider(name)?.prepareContinuable === "function") return { provider: name, error: null };
+      const provider = subagents.getProvider(name);
+      if (provider?.continuable === true || typeof provider?.prepareContinuable === "function") return { provider: name, error: null };
     }
   } catch (error) {
     return { provider: null, error: `无法确认 subagent provider：查询异常（${String(error?.message ?? error)}）` };
@@ -8897,7 +8908,8 @@ export function apply(ctx, config) {
     const effRoute = (effProvider || effModel) ? `${effProvider ?? "继承"}/${effModel ?? "继承"}` : null;
     const effModeRes = resolveSubagentMode(mode, projectExec.mode, globalSettings.subagentMode, promptLanguage, executorToolCap);
 
-    // 6. 统一校验 subagent prepareContinuable 能力（g-241 判据 4：禁止回退虚构 spawn）
+    // 6. 统一校验 subagent 可续轮能力（`continuable === true` 或 `prepareContinuable`，见 probeContinuableProvider）
+    //    （g-241 判据 4：禁止回退虚构 spawn）
     const subagents = ctx.get?.("subagents");
     let availableProvider = null;
     let providerError = null;
@@ -11185,7 +11197,9 @@ export function apply(ctx, config) {
     req.on("close", () => ac.abort());
     try {
       // subagent provider（spawn/fork）与 LLM provider（模型路由）是两回事：
-      // 这里自动挑选带 prepareContinuable 能力的 subagent provider，绝不把用户选的 LLM provider 当 subagent provider。
+      // 这里自动挑选具备**可续轮**能力的 subagent provider（`continuable === true` 或 `prepareContinuable`，
+      // 见 probeContinuableProvider；g-664 起为二条件并集，不认仅含 start 的一次性 provider），
+      // 绝不把用户选的 LLM provider 当 subagent provider。
       const { provider, error: providerError } = probeContinuableProvider(subagents);
       if (!provider) return { childId: null, parentSessionId: null, error: providerError };
       const effRole = overrides.role ? normalizeSubagentRole(overrides.role) ?? "executor" : "executor";
@@ -13416,7 +13430,7 @@ export function apply(ctx, config) {
     //   ① dsh-graph-guide-hint（order 10）—— 本地化资产 guide-hint.<lang>.md；
     //   ② dsh-graph-supervisor-discipline（order 11）—— 本地化资产 discipline.<lang>.md；
     //   ③ dsh-graph-standing-memory（order 92）—— **用户/Agent 动态文本**（记忆库正文）。
-    // 当前声明范围（`engines.dsh` = `>=0.2.2-rc.5 <0.2.4-0`，见 `package.json`）：范围内的宿主
+    // 当前声明范围（`engines.dsh` = `>=0.2.2-rc.5 <0.3.1-0`，见 `package.json`）：范围内的宿主
     // renderPrompt 均认 `interpolate: false` ⇒ 逐字保留（修复生效）；本插件据此无条件传该字段。
     // 历史描述（**已不在支持范围**，仅解释代码为何仍容忍该字段被忽略）：0.1.5-rc.2 / 0.1.5-rc.3
     // 旧 renderPrompt **忽略**该字段并仍无条件插值；0.2.0-rc.2 / 0.1.6-alpha.1 已认该字段。
