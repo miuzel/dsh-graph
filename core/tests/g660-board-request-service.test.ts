@@ -50,6 +50,7 @@ import {
   HOOK_LEASE_TTL_MS,
   ReceiverRegistry,
   ROOT_FP_PATTERN,
+  assertArchiveAdmissible,
   assertWriteAdmissible,
   noteConsumeDenied,
   openServiceRequestChannel,
@@ -495,6 +496,47 @@ test("g-660 ④ assertWriteAdmissible 是零副作用的纯判定（可被单独
       assert.throws(() => assertWriteAdmissible(channel, "0".repeat(16)), ServiceError);
       assert.throws(() => assertWriteAdmissible(channel, undefined), ServiceError);
       assert.throws(() => assertWriteAdmissible(channel, channel.rootFingerprint), ServiceError);
+      assert.equal(readEvents(channel.canonicalGraphRoot).length, before, "门禁判定不得写事件");
+    } finally {
+      channel.authority.close();
+    }
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// g-667 返工 BLOCKER#5：归档门禁不得要求在线接收方（归档是本地维护操作，不是「给主管写信」）
+// ─────────────────────────────────────────────────────────────────────────────
+
+test("g-667 返工 BLOCKER#5 assertArchiveAdmissible：无主管在线时仍放行归档；指纹缺失/不符仍拒绝", () => {
+  const ws = workspace("g667-archive-gate");
+  try {
+    const channel = openServiceRequestChannel({ graphRoot: ws.graphRoot, executionWorkspace: ws.executionWorkspace });
+    try {
+      const before = readEvents(channel.canonicalGraphRoot).length;
+      // 负向对照：**同一通道**下 `assertWriteAdmissible` 因「无在线接收方」被拒 —— 这正是归档不该复用的原因。
+      assert.throws(() => assertWriteAdmissible(channel, channel.rootFingerprint), (e: any) => {
+        assert.equal(e?.reason, "receiver_not_bound", "写纸条仍必须要求在线接收方（不得顺手放宽）");
+        return true;
+      });
+      // 正向：归档只验通道可用 + 指纹 ⇒ 无接收方也必须放行（否则无主管在线时无法清理 done/）。
+      assert.doesNotThrow(() => assertArchiveAdmissible(channel, channel.rootFingerprint),
+        "无主管在线时归档必须放行");
+      // 指纹边界仍然保留（防错根误清别人的 done/）。
+      assert.throws(() => assertArchiveAdmissible(channel, "0".repeat(16)), (e: any) => {
+        assert.equal(e?.reason, "root_fingerprint_mismatch");
+        return true;
+      });
+      assert.throws(() => assertArchiveAdmissible(channel, undefined), (e: any) => {
+        assert.equal(e?.reason, "missing_root_fingerprint");
+        return true;
+      });
+      // 通道不可用形态照样拒绝（没有权威就没人签发 request.archived，审计链会断）。
+      assert.throws(() => assertArchiveAdmissible(unavailableChannel("no_shared_authority"), "0".repeat(16)), (e: any) => {
+        assert.equal(e?.reason, "request_authority_unavailable");
+        return true;
+      });
       assert.equal(readEvents(channel.canonicalGraphRoot).length, before, "门禁判定不得写事件");
     } finally {
       channel.authority.close();
@@ -996,4 +1038,28 @@ test("g-660 ⑩ MCP 消费身份诚实标注：HTTP 通道恒为 unknown / verif
   // 不得把 unknown 标成 verified:true（core 契约在同一条不变式上双重把关）
   assert.ok(!(HTTP_MCP_CONSUMER.session_id !== "unknown" && HTTP_MCP_CONSUMER.verified === false === false));
   assert.equal(HTTP_MCP_CONSUMER.session_id === "unknown" && HTTP_MCP_CONSUMER.verified === true, false);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// g-667 返工非阻塞项 2：非法百分号编码必须 400 E_INPUT，不得变 500
+// ─────────────────────────────────────────────────────────────────────────────
+
+test("g-667 非阻塞项 2 独立服务侧：archive/<id> 与 DELETE 的非法百分号编码 ⇒ 400 E_INPUT（不是 500）", async () => {
+  await service({}, async (m) => {
+    const cookie = await m.login();
+    const auth = { cookie, "sec-fetch-site": "same-origin" };
+    // `%E0%A4%A` 是残缺的 UTF-8 序列：`decodeURIComponent` 抛 URIError，未捕获会被兜底成 500。
+    for (const bad of ["%E0%A4%A", "%ZZ", "%"]) {
+      const archive = await m.api(`/api/dsh-graph/requests/archive/${bad}`, "POST", { expected_root_fingerprint: m.fp }, auth);
+      assert.equal(archive.status, 400, `archive/${bad} 必须 400（实得 ${archive.status}：${JSON.stringify(archive.body)}）`);
+      assert.equal(archive.json?.code, "E_INPUT", "归档非法编码必须报 E_INPUT");
+
+      const del = await m.api(`/api/dsh-graph/requests/${bad}`, "DELETE", undefined, auth);
+      assert.equal(del.status, 400, `DELETE ${bad} 必须 400（实得 ${del.status}：${JSON.stringify(del.body)}）`);
+      assert.equal(del.json?.code, "E_INPUT", "DELETE 非法编码必须报 E_INPUT");
+    }
+    // 合法编码仍走原路径（不因加严而误伤）：不存在的 id ⇒ 业务层如实回报而非 400 编码错。
+    const okShape = await m.api("/api/dsh-graph/requests/archive/202612140400.0000000000000001", "POST", { expected_root_fingerprint: m.fp }, auth);
+    assert.equal(okShape.status, 200, `合法 id 必须保持 200（实得 ${okShape.status}：${JSON.stringify(okShape.body)}）`);
+  });
 });

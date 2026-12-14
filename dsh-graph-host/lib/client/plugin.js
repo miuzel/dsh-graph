@@ -9,7 +9,15 @@
       return appCtx != null && Object.getOwnPropertyDescriptor(appCtx, "standalone")?.value === true;
     }
     function resolveWorkspaceOfSession(sessionId) {
-      if (isStandalone()) return "standalone";
+      if (isStandalone()) {
+        // g-667：独立看板的 workspace 标识默认恒为 "standalone"（服务端把它解析到自身 cwd 之下）。
+        // 宿主/调试入口可在**页面加载前**注入 `window.__DG_STANDALONE_WORKSPACE` 指定绝对工作区
+        // （渲染证据脚本据此把页面与真实工作区对齐）；默认行为与历史完全一致。
+        const override = (() => {
+          try { return typeof window !== "undefined" && typeof window.__DG_STANDALONE_WORKSPACE === "string" ? window.__DG_STANDALONE_WORKSPACE.trim() : ""; } catch { return ""; }
+        })();
+        return override || "standalone";
+      }
       try {
         const rawWsItems = workspacesRt?.list?.getSnapshot?.()?.items
           ?? appCtx?.get?.("workspaces")?.list?.getSnapshot?.()?.items;

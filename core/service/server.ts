@@ -47,6 +47,7 @@ import { STATIC_ROUTES, standaloneAsset, standaloneCsp } from "./web-app.ts";
 import { assertSeparatedRoots } from "./config.ts";
 import {
   ReceiverRegistry,
+  assertArchiveAdmissible,
   assertWriteAdmissible,
   noteConsumeDenied,
   openServiceRequestChannel,
@@ -56,6 +57,7 @@ import {
 } from "./requests.ts";
 import { HTTP_MCP_CONSUMER, REQUEST_TOOL_NAMES, isRequestToolRegistered } from "./request-tools.ts";
 import { RequestError } from "../requests.ts";
+import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority } from "../board-notes.ts";
 
 /** Web 会话 Cookie 名（HttpOnly + SameSite=Strict；本地 HTTP 下不设 Secure，避免 http:// 被拒收）。 */
 export const WEB_SESSION_COOKIE = "dsh_graph_web";
@@ -144,8 +146,26 @@ function jsonResponse(res: ServerResponse, status: number, body: unknown, extraH
   res.end(text);
 }
 
-function errorResponse(res: ServerResponse, err: unknown): void {
-  if (err instanceof ServiceError) {
+/**
+ * 解码路径段里的纸条 id（g-667 返工非阻塞项 2）。
+ *
+ * 非法百分号序列（如 `%E0%A4%A`）会让 `decodeURIComponent` 抛 `URIError`；未捕获时会被
+ * 外层兜底成 **500**，把「调用方输入非法」误报成「服务端故障」。此处一律收敛为
+ * `E_INPUT`（HTTP 400），并要求解码结果非空（空 id 交给各调用点的既有校验处理）。
+ * @returns 解码后的 id；非法编码返回 `{ error }`（调用方据此直接回 400，零业务触达）。
+ */
+function decodeIdSegment(raw: string): { id: string } | { error: string } {
+  let id: string;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    return { error: "invalid_percent_encoding" };
+  }
+  if (!id) return { error: "empty_id" };
+  return { id };
+}
+
+function errorResponse(res: ServerResponse, err: unknown): void {  if (err instanceof ServiceError) {
     // g-660：`reason` 是稳定机器码（客户端据此分流）；缺省时**不输出该键**，
     // 既有错误响应体逐字节不变。
     jsonResponse(res, err.status, {
@@ -219,9 +239,13 @@ function openChannelOrUnavailable(opts: {
   kind: "serve" | "dsh-plugin";
   receivers: ReceiverRegistry;
   doneTtlMs?: number;
+  onAuthority?: (authority: import("../requests.ts").RequestAuthority) => void;
 }): RequestChannel {
   try {
-    return openServiceRequestChannel(opts);
+    const channel = openServiceRequestChannel(opts);
+    // g-667：把通道的**长生命周期**权威登记给看板投影（投影不自建权威，见 core/board-notes.ts）。
+    if (channel.shape === "shared") opts.onAuthority?.(channel.authority);
+    return channel;
   } catch (error) {
     if (error instanceof RequestError && error.code === "E_NOT_INITIALIZED") {
       return { shape: "unavailable", reason: "E_NOT_INITIALIZED", message: "看板未初始化（缺少 events.jsonl）：纸条通道不可用，请先 `goal-graph init` 后重启 serve。" };
@@ -567,6 +591,7 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
       if (opts.requestAuthority !== false) {
         try {
           requestChannelRef.current = openChannelOrUnavailable({
+            onAuthority: (auth) => { try { adoptChannelAuthority(opts.graphRoot, auth); } catch { /* 登记失败不阻断启动 */ } },
             graphRoot: opts.graphRoot,
             executionWorkspace: opts.executionWorkspace,
             kind: "serve",
@@ -637,6 +662,8 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
       const channel = requestChannelRef.current;
       if (channel.shape === "shared") {
         channel.receivers.clear();
+        // 先解登记（投影不再引用），再关权威 —— 顺序反了会让投影短暂持有已关闭的权威。
+        try { releaseChannelAuthority(opts.graphRoot); } catch { /* 解登记失败不阻断停机 */ }
         try { channel.authority.close(); } catch { /* 关闭失败不得阻断服务停机 */ }
       }
       await new Promise<void>((resolve) => {
@@ -831,6 +858,67 @@ async function handleWebRequestRoute(
 ): Promise<void> {
   const isCollection = url.pathname === "/api/dsh-graph/requests";
   try {
+    // ── g-667：只读诊断 —— 页面根指纹（看板快捷按钮/新建表单写入时必须带上）──
+    // 只回授权/指纹、不返回任何纸条内容、不写盘；通道不可用 ⇒ 409（与写入口同一套 code）。
+    // 副本口径与插件侧 `gateway.fingerprint` 一致：调用方（`handleApi`）已保证 human:web 会话。
+    if (method === "GET") {
+      if (!isCollection) {
+        jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "纸条集合 GET 只接受 /api/dsh-graph/requests" }, { allow: "GET" });
+        return;
+      }
+      if (channel.shape !== "shared") {
+        const uninit = channel.reason === "E_NOT_INITIALIZED";
+        jsonResponse(res, 409, {
+          ok: false,
+          code: uninit ? "E_NOT_INITIALIZED" : "E_FORBIDDEN",
+          reason: uninit ? "E_NOT_INITIALIZED" : "request_authority_unavailable",
+          message: channel.message,
+        });
+        return;
+      }
+      jsonResponse(res, 200, { ok: true, rootFingerprint: channel.rootFingerprint, authorityId: channel.authorityId });
+      return;
+    }
+    // ── g-667：归档已完成的纸条（done/ → requests/archive/<YYYY-MM>/，保留原件 + request.archived 审计事件）──
+    // 只认 human:web 会话（调用方 handleApi 已强制）；**只作用 done/**；绝不自动、绝无定时器。
+    if (method === "POST" && (url.pathname === "/api/dsh-graph/requests/archive" || url.pathname.startsWith("/api/dsh-graph/requests/archive/"))) {
+      if (channel.shape !== "shared") {
+        const uninit = channel.reason === "E_NOT_INITIALIZED";
+        jsonResponse(res, 409, { ok: false, code: uninit ? "E_NOT_INITIALIZED" : "E_FORBIDDEN", reason: uninit ? "E_NOT_INITIALIZED" : "request_authority_unavailable", message: channel.message });
+        return;
+      }
+      let body: any;
+      try { body = JSON.parse((await readBodyCapped(req)) || "{}"); } catch {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", message: "请求体不是合法 JSON" });
+        return;
+      }
+      // g-667 返工 BLOCKER#5：归档是**本地维护操作**，只验通道可用 + 页面指纹，
+      // **不**要求在线 MCP/hook 接收方（`assertWriteAdmissible` 的第三项）。
+      // 否则无主管在线时无法清理 done/ 历史纸条 —— 而那正是最该清理的时机。
+      const pageFp = body?.expected_root_fingerprint ?? headerValue(req.headers as any, "x-goal-graph-root-fp");
+      assertArchiveAdmissible(channel, pageFp);
+      const archivedSeg = url.pathname.startsWith("/api/dsh-graph/requests/archive/")
+        ? decodeIdSegment(url.pathname.slice("/api/dsh-graph/requests/archive/".length))
+        : { id: "" };
+      if ("error" in archivedSeg) {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", reason: archivedSeg.error, message: "归档路径中的纸条 id 不是合法的百分号编码" });
+        return;
+      }
+      const single = archivedSeg.id;
+      const ids = single ? [single] : (Array.isArray(body?.ids) ? body.ids.map((x: unknown) => String(x)) : []);
+      if (!ids.length) {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", reason: "ids_required", message: "归档需要 ids 数组（或 /api/dsh-graph/requests/archive/<id>）" });
+        return;
+      }
+      const out = archiveBoardNotes(
+        (channel as any).canonicalGraphRoot,
+        ids,
+        "human:web",
+        typeof body?.reason === "string" ? body.reason : "manual_archive",
+      );
+      jsonResponse(res, out.unavailable ? 409 : 200, { ok: !out.unavailable, code: out.unavailable ?? undefined, ...out });
+      return;
+    }
     if (method === "POST") {
       if (!isCollection) {
         jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "纸条集合只接受 POST /api/dsh-graph/requests" }, { allow: "POST" });
@@ -872,7 +960,12 @@ async function handleWebRequestRoute(
       return;
     }
     if (method === "DELETE") {
-      const id = decodeURIComponent(url.pathname.slice("/api/dsh-graph/requests/".length));
+      const decoded = decodeIdSegment(url.pathname.slice("/api/dsh-graph/requests/".length));
+      if ("error" in decoded) {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", reason: decoded.error, message: "纸条路径中的 id 不是合法的百分号编码" });
+        return;
+      }
+      const id = decoded.id;
       if (isCollection || id === "") {
         jsonResponse(res, 400, { ok: false, code: "E_INPUT", message: "DELETE 需要纸条 id：/api/dsh-graph/requests/<id>" });
         return;

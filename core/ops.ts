@@ -141,6 +141,7 @@ export function normalizeAttemptStatusState(value: unknown): AttemptStatusState 
 import {
   appendEvent,
   readEvents,
+  readEventsCorrupted,
   replayStatuses,
   replayVersionLanes,
   appendMemoryEvent,
@@ -156,6 +157,7 @@ import {
   type MemoryScope,
 } from "./events.ts";
 import { GraphError, GraphConflictError, STATUSES, assertTransition } from "./machine.ts";
+import { readBoardNotes } from "./board-notes.ts";
 import { withTx, withLocalLock, TxError, TxCasError, commitPrepared, type TxContext } from "./transaction.ts";
 import { validateSchema, assertSchema, schemaErrorResponse, settingsPostSchema, unbindPostSchema, abandonAttemptPostSchema, assertVersionSlug, isVersionSlug, type ObjectSchema } from "./schema.ts";
 
@@ -12096,7 +12098,9 @@ export function assertNoActiveExecutionChild(root: string, goalId: string, opts:
   const attDir = join(goalDirOf(goalFile), "attempts");
   if (!existsSync(attDir)) return;
   let events: ReturnType<typeof readEvents> | null = null;
-  let eventsError = false;
+  // g-667：`readEvents` 已改为坏行跳过（不抛错）⇒ 本处必须另判「事件流是否脏」。
+  // 门禁语义不变：事件流不可信时**绝不**因为「读不到结束事件」而放行/误阻，按不可信处理（fail-closed）。
+  let eventsError = readEventsCorrupted(root);
   const hasEndEvent = (attempt: string): boolean => {
     if (events === null && !eventsError) {
       try { events = readEvents(root); } catch { eventsError = true; }
@@ -13160,6 +13164,9 @@ export function boardPayload(root: string, opts?: { includeArchived?: boolean; l
     // 客户端据此隐藏已关闭模块的界面入口（隐藏 ≠ 置灰）。只下发「生效开关」这一最小面：
     // 未配置/畸形一律 fail-safe 为开启（与 `resolveModuleSwitches` 同口径），绝不让界面比能力更严。
     modules: moduleSwitchPayload(root),
+    // g-667：纸条三态投影（排队 / 已被领用 / 已结单 + 被拒），供看板 statusline 的纸条 chip
+    // 与面板渲染。只读：验签与事件折叠都在 core（`core/board-notes.ts`），客户端不另解析。
+    notes: readBoardNotes(root),
   };
 }
 

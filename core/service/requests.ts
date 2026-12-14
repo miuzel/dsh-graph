@@ -248,17 +248,13 @@ function existsFile(path: string): boolean {
 }
 
 /**
- * 写入前门禁（设计 §9.2 第 3 点）—— **三项按序校验，全部在任何写盘之前**。
+ * 前两项门禁（权威形态 + 页面指纹）—— 写入与归档**共用**。
  *
- * ① 权威形态：`unavailable` ⇒ `E_FORBIDDEN` / `request_authority_unavailable`（409）；
- * ② 页面标签指纹：`pageRootFp !== authority.rootFingerprint`（含缺失/非法）⇒
- *    `E_INPUT` / `root_fingerprint_mismatch`（防后台重启切项目后旧标签页误投）；
- * ③ 同源活跃接收方：`receivers` 中无 `client_root_fp === rootFingerprint` 的未过期条目 ⇒
- *    `E_FORBIDDEN` / `receiver_not_bound`（409，**绝不落盘无人消费的纸条**）。
- *
- * 抛 `ServiceError`（带 HTTP 状态码）；正常返回即放行。**本函数零副作用。**
+ * 归档也必须有权威（它要签发 `request.archived` 并移出 `done/`），也必须核对页面指纹
+ * （防旧标签页在切项目后误清别人的 `done/`），故这两项两边都要。**本函数零副作用。**
  */
-export function assertWriteAdmissible(channel: RequestChannel, pageRootFp: unknown): void {
+type SharedRequestChannel = Extract<RequestChannel, { shape: "shared" }>;
+function assertChannelAndFingerprint(channel: RequestChannel, pageRootFp: unknown, action: string): SharedRequestChannel {
   if (channel.shape !== "shared") {
     // 未初始化看板给 `E_NOT_INITIALIZED`（g-623 既有语义），其余不可用形态给纸条专属原因码。
     const unavailable = channel.reason === "E_NOT_INITIALIZED";
@@ -272,7 +268,7 @@ export function assertWriteAdmissible(channel: RequestChannel, pageRootFp: unkno
   if (typeof pageRootFp !== "string" || !ROOT_FP_PATTERN.test(pageRootFp)) {
     throw new ServiceError(
       "E_INPUT",
-      "缺少必填参数 expected_root_fingerprint：页面必须携带基于当前工作区独立计算的 16 位 graphRoot 指纹",
+      `缺少必填参数 expected_root_fingerprint：页面必须携带由只读接口 pin 到的 16 位 graphRoot 指纹（${action}）`,
       400,
       "missing_root_fingerprint",
     );
@@ -280,20 +276,52 @@ export function assertWriteAdmissible(channel: RequestChannel, pageRootFp: unkno
   if (pageRootFp !== channel.rootFingerprint) {
     throw new ServiceError(
       "E_INPUT",
-      `graphRoot 不一致：调用方指纹 ${pageRootFp}，当前权威指纹 ${channel.rootFingerprint}（${channel.canonicalGraphRoot}），拒绝写入纸条`,
+      `graphRoot 不一致：调用方指纹 ${pageRootFp}，当前权威指纹 ${channel.rootFingerprint}（${channel.canonicalGraphRoot}），拒绝${action}`,
       409,
       "root_fingerprint_mismatch",
     );
   }
-  if (!channel.receivers.hasSameRootActive(channel.rootFingerprint)) {
+  // 返回已收窄的 shared 形态，供调用方继续使用 `receivers` / `rootFingerprint` 等字段。
+  return channel;
+}
+
+/**
+ * 写入前门禁（设计 §9.2 第 3 点）—— **三项按序校验，全部在任何写盘之前**。
+ *
+ * ① 权威形态：`unavailable` ⇒ `E_FORBIDDEN` / `request_authority_unavailable`（409）；
+ * ② 页面标签指纹：`pageRootFp !== authority.rootFingerprint`（含缺失/非法）⇒
+ *    `E_INPUT` / `root_fingerprint_mismatch`（防后台重启切项目后旧标签页误投）；
+ * ③ 同源活跃接收方：`receivers` 中无 `client_root_fp === rootFingerprint` 的未过期条目 ⇒
+ *    `E_FORBIDDEN` / `receiver_not_bound`（409，**绝不落盘无人消费的纸条**）。
+ *
+ * 抛 `ServiceError`（带 HTTP 状态码）；正常返回即放行。**本函数零副作用。**
+ */
+export function assertWriteAdmissible(channel: RequestChannel, pageRootFp: unknown): void {
+  const shared = assertChannelAndFingerprint(channel, pageRootFp, "写入纸条");
+  if (!shared.receivers.hasSameRootActive(shared.rootFingerprint)) {
     throw new ServiceError(
       "E_FORBIDDEN",
-      `写入被拒：未检测到接入当前 serve 权威且同 graphRoot（指纹 ${channel.rootFingerprint}）的 HTTP MCP / hook 接收方；` +
+      `写入被拒：未检测到接入当前 serve 权威且同 graphRoot（指纹 ${shared.rootFingerprint}）的 HTTP MCP / hook 接收方；` +
         "纯 stdio 形态下纸条不可达，请将外部宿主切换至 --transport http 连接本服务后重试",
       409,
       "receiver_not_bound",
     );
   }
+}
+
+/**
+ * 归档前门禁（g-667 返工 BLOCKER#5）—— **只验通道可用与页面指纹**，不要求在线接收方。
+ *
+ * 为什么必须与 `assertWriteAdmissible` 分开：归档是**本地维护操作**（把已完成纸条移出 `done/`、
+ * 减轻看板扫描开销），不是「给主管写信」。复用在线的 `receiver_not_bound` 会导致
+ * **无主管在线时无法清理 `done/` 历史纸条** —— 而这恰恰是最需要清理的时机。
+ *
+ * 保留的安全边界不变：① 必须有登记过的共享权威（否则无人签发 `request.archived`，审计链断裂）；
+ * ② 页面指纹必须一致（防错根误清）。`core/requests.ts` 内仍强制「只作用 done/」。
+ * **本函数零副作用。**
+ */
+export function assertArchiveAdmissible(channel: RequestChannel, pageRootFp: unknown): void {
+  assertChannelAndFingerprint(channel, pageRootFp, "归档纸条");
 }
 
 /** `RequestError` ⇒ `ServiceError`（保持稳定 `ServiceErrorCode` 与 HTTP 语义）。 */

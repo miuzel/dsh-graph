@@ -10,6 +10,7 @@ import {
   createRequestPoller,
   renderRequestDigest,
   renderRequestItem,
+  sanitizeIntent,
   requestFingerprint,
   REQUEST_DELIVER_MAX_CHARS,
   REQUEST_DELIVER_MAX_ITEMS,
@@ -165,6 +166,33 @@ test("criterion 4: 单次最多 5 条、总长 ≤1400 字符，超限显式标�
   assert.equal(digest.omitted, 9 - digest.delivered);
   assert.match(digest.text, new RegExp(`另有 ${digest.omitted} 条`), "超限必须显式告知还有几条，不静默丢弃");
   assert.match(digest.text, /永不自动执行/, "投递必须明示纸条不自动执行");
+});
+
+test("g-667 非阻塞项 1：payload.intent 必须折叠换行，不得在唤醒摘要里注入伪造条目", () => {
+  // 实测缺陷形态：`intent: "polish\n- INJECTED_LINE"` 原样插值 ⇒ 摘要里多出一条真实换行，
+  // 看起来就像投递器自己发出的第二个条目（提示注入面）。
+  const injected = "polish\n- INJECTED_LINE";
+  const item = summary("202612140400.cccccccccccccccc", { target: { goal: "g-667", action: "note", payload: { intent: injected } } } as any);
+  const line = renderRequestItem(item, "zh");
+  assert.equal(line.includes("\n"), false, `单条渲染绝不含换行（实得 ${JSON.stringify(line)}）`);
+  // 关键判据是「不能让伪造内容自成一**行**」：注入串被折叠进同一行、且不再以 `- ` 起头。
+  assert.equal(/^- INJECTED_LINE/.test(line) || line.includes("\n- INJECTED"), false, "不得出现伪造的条目行");
+  assert.match(line, /polish/, "合法意图前缀必须仍可见（折叠而非丢弃）");
+
+  // 整份摘要同样不得出现注入条目。
+  const digest = renderRequestDigest([item], "zh");
+  const body = digest.text.split("\n").slice(1, -1).filter((l) => l.startsWith("- "));
+  assert.equal(body.length, 1, `必须恰好 1 条正文条目（实得 ${body.length}：${JSON.stringify(body)}）`);
+
+  // 收敛规则：只留标识符字符、折叠空白、≤32 字符；全非法 ⇒ null（按普通纸条呈现）。
+  assert.equal(sanitizeIntent("polish"), "polish");
+  assert.equal(sanitizeIntent("  dispatch  "), "dispatch");
+  assert.equal(sanitizeIntent("polish\n- INJECTED_LINE"), "polish_-_INJECTED_LINE");
+  assert.equal(sanitizeIntent("a\u0000b\u007f"), "a_b");
+  assert.equal(sanitizeIntent("x".repeat(64))?.length, 32, "长度收敛到 32");
+  assert.equal(sanitizeIntent("\n\n\t "), null, "全空白 ⇒ null");
+  assert.equal(sanitizeIntent(undefined), null);
+  assert.equal(sanitizeIntent(123), null, "非字符串一律不认");
 });
 
 test("criterion 4: 超长理由只截断正文，关键字段（id/action/goal/来源/可信度）不丢", () => {

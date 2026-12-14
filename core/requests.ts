@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import * as fs from "node:fs";
 import { join, resolve } from "node:path";
 import { appendEvent, nowIsoMs, readEvents, type GraphEvent } from "./events.ts";
-import { readSupervisorSession } from "./ops.ts";
+import { readSupervisorSession, writeSupervisorSession } from "./ops.ts";
 import { generateSecret } from "./service/credentials.ts";
 import { atomicWrite, withLocalLock } from "./transaction.ts";
 
@@ -238,6 +238,8 @@ export class RequestAuthority {
         case "request.acked": if (terminal(h) || h.acked || h.rejected) continue; h.acked = event; break;
         case "request.rejected": if (terminal(h) || h.acked || h.rejected) continue; h.rejected = event; break;
         case "request.cleaned": case "request.gc_reclaimed": if (terminal(h) && byId.has(id)) continue; break;
+        // g-667：归档是**终态之后**的显式清理，记进 last 以便幂等判定；不改变 created/acked 的语义。
+        case "request.archived": if (terminal(h) || !h.acked && !h.rejected) continue; break;
         default: continue;
       }
       h.last = event;
@@ -276,13 +278,19 @@ export class RequestAuthority {
   }
   #verify(dir: Dir, id: string, h?: History): { note: Note } | { reason: string } {
     // Event ownership takes precedence even if a foreign file has been damaged.
+    // g-667 返工 BLOCKER#4：不再有「接管」旁路 —— 非本实例签署的纸条一律按外部权威处理
+    // （仍在世 ⇒ skipped_live_foreign_authority；已停止 ⇒ invalidated_by_restart）。
     const owner = this.#owner(h);
     if (owner && owner !== this.id) return { reason: this.#stopped(owner) === undefined ? "skipped_live_foreign_authority" : "invalidated_by_restart" };
     const read = this.#read(dir, id);
     if ("reason" in read) return read;
     const p = read.note;
-    if (p.authority.id !== this.id) return { reason: this.#stopped(p.authority.id) === undefined ? "skipped_live_foreign_authority" : "invalidated_by_restart" };
-    if (p.authority.kind !== this.#lease.kind || !timingSafeEqual(Buffer.from(p.token), Buffer.from(this.#token(canonicalizeRequestPayload(p))))) return { reason: "token_mismatch" };
+    if (p.authority.id !== this.id) {
+      return { reason: this.#stopped(p.authority.id) === undefined ? "skipped_live_foreign_authority" : "invalidated_by_restart" };
+    }
+    // 走到这里必是本实例自己签署的纸条 ⇒ 形态与 HMAC 都必须复算通过。
+    if (p.authority.kind !== this.#lease.kind) return { reason: "token_mismatch" };
+    if (!timingSafeEqual(Buffer.from(p.token), Buffer.from(this.#token(canonicalizeRequestPayload(p))))) return { reason: "token_mismatch" };
     if (!h?.created) return { reason: "unlogged_file" };
     return read;
   }
@@ -330,6 +338,38 @@ export class RequestAuthority {
         const key = reason === "token_mismatch" ? "rejected_invalid_token" : reason === "hash_mismatch" ? "rejected_tampered_hash" : reason;
         diagnostics[key] = (diagnostics[key] ?? 0) + 1;
         if (reason !== "skipped_live_foreign_authority" && reason !== "file_missing") this.#reject(id, reason, h);
+      }
+      pending.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.slice(13).localeCompare(b.id.slice(13)));
+      return { pending, diagnostics };
+    });
+  }
+  /**
+   * g-667 返工 BLOCKER#4：**纯只读**验签扫描（看板 GET 投影专用）。
+   *
+   * 与 `listVerifiedRequests` 的判定口径逐字相同（同一 `#verify`、同一 `conflict`、同一 diagnostics 键），
+   * 唯一差别：**绝不写盘** —— 不 `#event`、不 `#reject`、不建目录、不移动文件。
+   *
+   * 为什么必须分开：旧实现让只读 GET（`readBoardNotes`）调用 `listVerifiedRequests`，而后者在验签失败时
+   * 会 `#reject` 写 `request.rejected` 到 `events.jsonl`，并先调 `recoverRequests()` 移动文件 ——
+   * **一次页面刷新就能改写审计链**。只读入口不得有任何副作用，故单列本方法；
+   * 真正的「判死 + 落事件」仍只发生在写通道（消费/认领/GC）里。
+   */
+  inspectVerifiedRequests(expectedRootFp: string) {
+    this.#sameRoot(expectedRootFp);
+    return this.#locked(() => {
+      // 与 `listVerifiedRequests` 同口径：目录不在 ⇒ 视为「无可消费纸条」的存储缺失，由调用方兜底。
+      this.#requireDirs("todo");
+      const history = this.#history();
+      const diagnostics: Record<string, number> = { rejected_invalid_token: 0, rejected_tampered_hash: 0, skipped_live_foreign_authority: 0 };
+      const pending: RequestSummary[] = [];
+      for (const id of this.#ids("todo")) {
+        const h = history.get(id);
+        if (conflict(h) && h?.last.event !== "request.rejected") continue;
+        const result = this.#verify("todo", id, h);
+        if ("note" in result) { if (!h?.rejected) pending.push(summary(result.note)); continue; }
+        const reason = result.reason;
+        const key = reason === "token_mismatch" ? "rejected_invalid_token" : reason === "hash_mismatch" ? "rejected_tampered_hash" : reason;
+        diagnostics[key] = (diagnostics[key] ?? 0) + 1;
       }
       pending.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.slice(13).localeCompare(b.id.slice(13)));
       return { pending, diagnostics };
@@ -421,6 +461,56 @@ export class RequestAuthority {
       });
     });
   }
+  // g-667 返工 BLOCKER#4：`claimLegacyAuthority` 与 `#adopted` 已**整体删除**（数据丢失级缺陷）。
+  //
+  // 旧实现把旧权威加进 `#adopted` ⇒ `#verify`/`gcRequests` 里 `foreign` 变 false；但 "本实例签署"的
+  // 判据 `validOwn` 用的是**本实例**的新密钥复算 HMAC，对旧权威签的 token 必败 ⇒ `malformed=true`
+  // ⇒ 纸条当场写 `request.rejected`，并在 1 小时后由 `gcRequests()` 判 `malformed_or_tampered` 硬删。
+  // 同时它在**共享消费权威**上跳过 HMAC 校验，违背 g-659「不接收无法验签旧权威纸条供机器消费」的契约，
+  // 且不检查旧权威是否已停止就接管，破坏多权威隔离。
+  //
+  // 现行语义：旧权威留下的纸条保持 `invalidated_by_restart`（**不判死、不改写、不删除**），
+  // 只读投影（`core/board-notes.ts#readBoardNotes`）按事件流如实展示它们；由人类决定如何处置。
+
+  /**
+   * g-667：**归档**已完成的纸条（`done/` → `requests/archive/<YYYY-MM>/<id>.md`）。
+   *
+   * 为什么是归档而不是删除：`events.jsonl` 是只追加的审计日志，纸条文件删了事件还在会形成孤儿事件。
+   * 归档**保留原件**（人读回执不丢），只把它移出三态目录 ⇒ 下一次列表/验签不再扫描它，UI 与上下文
+   * 带宽都随之下降；同时在事件流补一条 `request.archived`，审计链完整（谁、何时、为什么）。
+   *
+   * 硬边界（g-667 判据扩展）：
+   *  · **只作用于 done/**：未完成的纸条（无 `request.acked` 且无 `request.rejected`）一律拒绝；
+   *    `todo/`（含 doing）不由此通道清理 —— 那是既有 `doing_stale` / `dead_authority_*` 语义，不动；
+   *  · **绝不自动**：只有显式调用（人类在面板点、主管显式动作）才归档，没有定时器；
+   *  · 幂等：已归档过（历史末条是 `request.archived`）⇒ `archived: false, reason: "already_archived"`；
+   *  · `reason` 只做审计留痕，不让调用方借此影响状态机。
+   *
+   * 事件：`request.archived`（details：`reason` / `from` = "done" / `archived_to` = 相对路径）。
+   */
+  archiveDoneRequest(id: string, actor: string, expectedRootFp: string, reason = "manual_archive") {
+    this.#checkId(id); this.#sameRoot(expectedRootFp);
+    return this.#locked(() => {
+      this.#requireDirs("done");
+      const h = this.#history().get(id);
+      if (!h?.created) return { archived: false as const, reason: "not_found" };
+      if (h.last.event === "request.archived") return { archived: false as const, reason: "already_archived" };
+      if (h.last.event === "request.cleaned" || h.last.event === "request.gc_reclaimed") return { archived: false as const, reason: conflict(h) ?? "terminal" };
+      if (!h.acked && !h.rejected) return { archived: false as const, reason: "not_completed" };
+      const src = this.#path("done", id);
+      if (!stat(src)) return { archived: false as const, reason: "not_in_done" };
+      // 归档目录按年月分桶（`done` 事件的月份）；保留原件，绝不删。
+      const month = String(h.acked?.ts ?? h.rejected?.ts ?? h.created.ts ?? "").slice(0, 7).replace(/[^0-9-]/g, "") || "unknown";
+      const destDir = this.#path(`archive/${month}`);
+      if (!stat(destDir)) fs.mkdirSync(destDir, { recursive: true });
+      const dest = join(destDir, `${id}.md`);
+      const rel = `requests/archive/${month}/${id}.md`;
+      this.#event("archived", id, { reason: String(reason).slice(0, 200), from: "done", archived_to: rel }, actor);
+      fs.renameSync(src, dest);
+      return { archived: true as const, archived_to: rel };
+    });
+  }
+
   cleanDoneRequest(id: string, caller: RequestIdentity, expectedRootFp: string) {
     this.#checkId(id); this.#sameRoot(expectedRootFp);
     return this.#locked(() => {
