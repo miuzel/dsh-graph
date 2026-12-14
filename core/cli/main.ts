@@ -61,7 +61,7 @@ const HELP_TEXT = `goal-graph — 轻量目标看板命令行（默认只读；�
   submit [goal-id] 提交：跑全量自检门禁 + Git 变更统计，把目标推进到 review 并写 review.requested
   open [...]       打开当前项目已登录看板（90秒一次性链接，自动302清理URL；可 --state-dir <实例目录>）
   serve [...]      独立本地只读服务（Web App + Web API + localhost MCP）：init / status / uninstall / serve
-  mcp [...]        零配置 stdio MCP 服务（默认开启 38 个读写工具 + 按工作区自动起/复用本地 Web 看板）
+  mcp [...]        零配置 stdio MCP 服务（默认开启 42 个工具 = 11 只读 + 31 写；--read-only 切回 11 只读 + 按工作区自动起/复用本地 Web 看板）
   root-fingerprint 打印当前工作区规范化 graphRoot 的 16 位指纹（--cwd <dir> 指定目录）
   request-hook-poll 零密钥索取已验待办纸条摘要（hook 用；错误只写 stderr，非零退出）
   version          显示 goal-graph 版本
