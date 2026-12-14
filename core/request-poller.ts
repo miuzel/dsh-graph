@@ -135,8 +135,8 @@ export function renderRequestDigest(items: RequestSummary[], lang: "zh" | "en" =
     ? "Board request notes awaiting the supervisor (these are **intent notices only**: do not auto-execute; decide on your own)."
     : "看板纸条待主管查收（**仅为待办意图提示，永不自动执行**；是否处理、如何处理由主管自主决定）。";
   const foot = lang === "en"
-    ? "To act, use the board request APIs (`/api/dsh-graph/requests/claim` then `/ack`) as the supervisor; leaving it in `todo/` is a valid decision."
-    : "如需处理，用看板纸条接口（`/api/dsh-graph/requests/claim` 领用、`/ack` 结单）或以主管身份操作；不处理也可，留在 `todo/` 是合法决定。";
+    ? "To act, call `graph_claim_request` (todo→doing) then `graph_ack_request` (doing→done); leaving it in `todo/` is a valid decision."
+    : "如需处理，调用 `graph_claim_request` 领用（todo→doing）、再调 `graph_ack_request` 结单（doing→done）；不处理也可，留在 `todo/` 是合法决定。";
   const budget = REQUEST_DELIVER_MAX_CHARS - head.length - foot.length - 4;
   const lines: string[] = [];
   let used = 0;

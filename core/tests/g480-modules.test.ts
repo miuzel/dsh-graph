@@ -553,7 +553,7 @@ test("g-480 ②：监听器的 workspace 口径**与工具侧/提示面同源**�
   assert.match(catchWrite![1], /\[dsh-graph-host\] 模块裁剪跳过: \$\{e\?\.message \?\? e\}/, "留痕保留中性功能描述与错误摘要");
   assert.doesNotMatch(catchWrite![1], /\bg-\d+\b/, "留痕不得包含目标编号");
   // ⑤ 未配置/全开路径**一次 restrict 都不调**（行为逐字节不变的结构保证）
-  assert.ok(block.includes("if (!switches.disabledTools.length && !requestDeny.length) return;"), "全开且非子代理必须提前返回（零 restrict 调用）");
+  assert.ok(block.includes("if (!moduleDeny.length && !requestDeny.length) return;"), "全开且非子代理必须提前返回（零 restrict 调用）");
   assert.ok(block.includes("if (!cwd) return;"), "无 cwd ⇒ 提前返回（fail-safe：不裁剪）");
   // ⑥ 视图口径必须与工具侧同一表达式（防将来只改一边）
   assert.ok(src.includes("ex?.agent?.session?.header?.cwd ?? ctx.get?.(\"sandboxPolicy\")?.workspaceRoot ?? null"), "工具侧 sessionWorkspace() 的既有口径不得被改动（两边同源）");
@@ -1353,4 +1353,40 @@ test("g-480 ⑩：真裁剪不可用时，GUI「模块」页签**只**多渲染�
     .map((n) => n?.props?.id)
     .filter((id: any) => typeof id === "string" && id.startsWith("dg-module-"));
   assert.deepEqual([...boxes].sort(), switchKeys.map((k) => `dg-module-${k}`).sort(), "五个模块开关仍在（提示行只追加一行）");
+});
+
+test("g-480 ② / g-661 BLOCK#4：**无 cwd** 的子代理仍必须被纸条工具裁剪（无条件）", () => {
+  // 复核实证：旧实现先 `if (!cwd) return;` 再判 isChild ⇒ 无 cwd 的子代理一次 restrict 都不调，
+  // 仍持有 graph_claim_request/graph_ack_request（「有条件地无条件」）。
+  const { ws } = makeWorkspace("");
+  const h = makeHostMock(ws);
+  applyHost(h);
+  const child = makeAgent(h, { id: "child-1", cwd: null, parent: "parent-1" });
+  for (const fn of h.events.get("agent/created") ?? []) fn({ agent: child });
+  assert.equal(h.restrictCalls.length, 1, "无 cwd 的子代理必须触发一次 restrict");
+  assert.deepEqual(
+    h.restrictCalls[0].deny.sort(),
+    ["graph_ack_request", "graph_claim_request"],
+    "必须 deny 两个纸条消费工具",
+  );
+  assert.ok(!schemaNames(child).includes("graph_claim_request"), "子代理不得持有 graph_claim_request");
+  assert.ok(!schemaNames(child).includes("graph_ack_request"), "子代理不得持有 graph_ack_request");
+
+  // 保持既有语义：**非子代理**无 cwd ⇒ 零 restrict（不得为了子代理裁剪而影响所有会话）。
+  const h2 = makeHostMock(ws);
+  applyHost(h2);
+  const plain = makeAgent(h2, { id: "s-nocwd", cwd: null });
+  for (const fn of h2.events.get("agent/created") ?? []) fn({ agent: plain });
+  assert.deepEqual(h2.restrictCalls, [], "非子代理无 cwd 仍零 restrict");
+});
+
+test("g-480 ② / g-661 BLOCK#4：配置不可读时子代理裁剪仍生效（只跳过模块开关）", () => {
+  const { ws } = makeWorkspace("");
+  const h = makeHostMock(ws);
+  applyHost(h);
+  // 让 project.yaml 读取抛错（模拟损坏配置）
+  const child = makeAgent(h, { id: "child-badcfg", cwd: "/definitely/not/a/workspace/\u0000bad", parent: "parent-1" });
+  for (const fn of h.events.get("agent/created") ?? []) fn({ agent: child });
+  assert.equal(h.restrictCalls.length, 1, "配置不可读也必须裁子代理");
+  assert.deepEqual(h.restrictCalls[0].deny.sort(), ["graph_ack_request", "graph_claim_request"]);
 });

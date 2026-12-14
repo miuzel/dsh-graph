@@ -10984,13 +10984,17 @@ export function apply(ctx, config) {
         parameters: params({ id: { type: "string", minLength: 1, maxLength: 64 } }, ["id"]),
       },
       run: (a, ex) => {
-        const r = rootFor(ex);
+        // ⚠️ 消费路径**绝不能**用 `rootFor(ex)`：它返回的已经是 `<ws>/.dsh-graph`（graph root），
+        // 而 `consume()` 期望的是 **workspace**（内部再做一次 canonical 解析）。把 graph root 当
+        // workspace 传会在默认相对根配置下拼成 `<ws>/.dsh-graph/.dsh-graph` ⇒ 领用 100% 失败。
+        // 而且 `rootFor` 内含 `init()`（建目录副作用），消费是**读**操作不该建任何目录。
+        const ws = sessionWorkspace(ex);
         const sid = ex?.agent?.session?.id;
         if (!requestGateway) {
           return { ok: false, code: "request_channel_disabled", status: 503,
             message: "纸条通道未启用或已卸载（宿主缺少回合结束事件/工具面裁剪能力，或插件已停用）" };
         }
-        const out = requestGateway.consume("claim", r, sid, { id: a.id });
+        const out = requestGateway.consume("claim", ws, sid, { id: a.id });
         if (!out.ok && out.code === "E_FORBIDDEN") {
           return { ok: false, code: "unauthorized_consumer", status: out.status,
             message: "领用纸条被拒绝：只有本工作区已登记的主管会话可以领用", reason: out.reason };
@@ -11011,13 +11015,14 @@ export function apply(ctx, config) {
         }, ["id", "verdict", "note"]),
       },
       run: (a, ex) => {
-        const r = rootFor(ex);
+        // 同 graph_claim_request：传 workspace，不传已解析的 graph root；读路径零 init 副作用。
+        const ws = sessionWorkspace(ex);
         const sid = ex?.agent?.session?.id;
         if (!requestGateway) {
           return { ok: false, code: "request_channel_disabled", status: 503,
             message: "纸条通道未启用或已卸载（宿主缺少回合结束事件/工具面裁剪能力，或插件已停用）" };
         }
-        const out = requestGateway.consume("ack", r, sid, {
+        const out = requestGateway.consume("ack", ws, sid, {
           id: a.id, verdict: a.verdict, note: a.note, takeover_from: a.takeover_from,
         });
         if (!out.ok && out.code === "E_FORBIDDEN") {
@@ -13494,21 +13499,12 @@ export function apply(ctx, config) {
             const agent = info?.agent ?? (info?.ctx?.tools ? info : null);
             const at = agent?.ctx?.tools;
             if (!agent || !at || typeof at.restrict !== "function") return;
-            // 会话 workspace：优先 session.header.cwd（其它 section 同源口径）
-            const cwd = agent?.session?.header?.cwd;
-            if (!cwd) return;
-            let switches = null;
-            try {
-              switches = resolveModuleSwitches(readProjectConfig(resolveCanonicalRoot(config, cwd).root));
-            } catch {
-              return; // 配置不可读 ⇒ 不裁剪（fail-safe：与未配置全开一致）
-            }
-            // g-661 判据 6（子代理真裁剪）：纸条**消费**工具（领用/结单）对子代理**无条件** deny——
-            // 与模块开关无关、不因配置全开而放行。理由（设计 §7.2「不提供能力优于运行时拦截」）：
-            // 子代理只能向主代理回报，不得反向指挥主管；把它们从子代理可见面真正移除，比依赖模型
-            // 自律更可靠。候选名先各自作用域过滤，祖先层自有同名时不会误抛。
-            // 子代理判定（内联，避免依赖 ownershipProbeOf 内的局部辅助）：
-            // 任一「直接创建者」证据非空即视为子代理（与 g-626 同一组公开字段）。
+            // ── g-661 判据 6：子代理纸条裁剪是**无条件**的，必须先于一切可失败的判定 ──────────
+            // 教训（rev-att-002-03 BLOCK#4）：上一版先 `if (!cwd) return;` 与 readProjectConfig 的
+            // catch-return，再判 isChild ⇒ 无 cwd 的子代理**一次 restrict 都不调**，仍持有两个纸条
+            // 工具（「有条件地无条件」）。现：isChild + requestDeny 先算，且只依赖 agent 自身字段。
+            // 子代理判定（内联，避免依赖 ownershipProbeOf 内的局部辅助）：任一「直接创建者」证据
+            // 非空即视为子代理（与 g-626 同一组公开字段）。
             const isChild = (() => {
               try {
                 const head = agent?.session?.header?.parentSession;
@@ -13522,11 +13518,23 @@ export function apply(ctx, config) {
               catch { return false; }
             };
             const requestDeny = isChild ? [CLAIM_REQUEST_TOOL, ACK_REQUEST_TOOL].filter(scoped) : [];
-            // 模块全开且本会话不是子代理 ⇒ 一次 restrict 都不调（行为与改造前逐字节一致）。
+            // ── 以下只影响**模块开关**裁剪；任何失败都只跳过它，绝不影响上面的子代理裁剪 ──
+            // 会话 workspace：优先 session.header.cwd（其它 section 同源口径）
+            const cwd = agent?.session?.header?.cwd;
+            let switches = null;
+            if (cwd) {
+              try {
+                switches = resolveModuleSwitches(readProjectConfig(resolveCanonicalRoot(config, cwd).root));
+              } catch {
+                switches = null; // 配置不可读 ⇒ 不裁模块（fail-safe：与未配置全开一致），但子代理裁剪照做
+              }
+            }
+            const moduleDeny = switches ? switches.disabledTools : [];
+            // 模块全开（或无 cwd 无配置）且本会话不是子代理 ⇒ 一次 restrict 都不调（行为与改造前逐字节一致）。
             // ⚠️ 本行是 g-480 结构守卫的锚点（语义：全开提前返回），改动前先改守卫。
-            if (!switches.disabledTools.length && !requestDeny.length) return;
+            if (!moduleDeny.length && !requestDeny.length) return;
             // 作用域过滤（约束①）：只保留「全局存在 且 对该 agent 可见」的名字
-            const deny = [...new Set([...requestDeny, ...switches.disabledTools])].filter(scoped);
+            const deny = [...new Set([...requestDeny, ...moduleDeny])].filter(scoped);
             if (!deny.length) return;
             const dispose = at.restrict({ deny });
             if (typeof dispose === "function" && typeof agent.ctx?.effect === "function") {
@@ -13539,7 +13547,7 @@ export function apply(ctx, config) {
           }
         });
         if (typeof off === "function") disposers.push(off);
-      } catch { /* 事件名/能力不被宿主支持 ⇒ 静默降级（特性探测，51 个工具不受影响） */ }
+      } catch { /* 事件名/能力不被宿主支持 ⇒ 静默降级（特性探测，工具面不受影响） */ }
     }
 
     // ==== g-661：看板纸条（request notes）插件侧接入 ====
@@ -13555,7 +13563,7 @@ export function apply(ctx, config) {
     //
     // 能力缺失 fail-closed（判据 7）：`onEvent("agent/status")`（本版本经 `ctx.on`）或
     // `tools.restrict`（子代理裁剪依赖）任一缺失 ⇒ **整块不启用**、写一行可读诊断、其余功能
-    // （55 个工具/看板/关照/保活）一律照常。绝不抛错、绝不半启动。
+    // （其余工具/看板/关照/保活）一律照常。绝不抛错、绝不半启动。
     // 运行时句柄用模块级绑定（路由闭包需在 apply 尾部构建后惰性读取，见 `requestGateway` 注释）。
     // BLOCK#1 要求 1：apply 入口与 catch 分支都重置句柄，确保「首次 apply」与「失败重启」后
     // 模块级句柄不残留上一个实例的值（否则卸载判定会拿到陈旧引用）。
@@ -13572,7 +13580,7 @@ export function apply(ctx, config) {
         try {
           process.stderr.write(
             `[dsh-graph-host] 看板纸条通道未启用（宿主缺少 ${missing.join(" 与 ")}）：`
-            + "纸条轮询需要回合结束事件与子代理工具面裁剪能力；看板、55 个工具、关照与保活不受影响。\n",
+            + "纸条轮询需要回合结束事件与子代理工具面裁剪能力；看板、其余工具、关照与保活不受影响。\n",
           );
         } catch { /* 忽略 */ }
       } else {
@@ -13581,10 +13589,14 @@ export function apply(ctx, config) {
           // 权威实例随**首次需要**创建（懒创建：无纸条活动的工作区零额外 IO）。
           const authorities = new Map(); // root -> { auth, fp, error }
           const polled = new Set(); // 已布防轮询的 root
+          // BLOCK#1：卸载闩锁。**必须**先于 authorityFor 声明（后者要读它做纵深防御）。
+          let closed = false;
           const requestRootOf = (workspace) => {
             try { return workspace ? resolveCanonicalRoot(config, workspace).root : null; } catch { return null; }
           };
           const authorityFor = (root) => {
+            // 纵深防御：即使有残留引用绕过 ensureOpen()，卸载后也绝不再懒创建权威。
+            if (closed) return null;
             const hit = authorities.get(root);
             if (hit) return hit.auth;
             let auth = null;
@@ -13674,7 +13686,14 @@ export function apply(ctx, config) {
             const list = (() => {
               try { return typeof agentsService?.list === "function" ? agentsService.list() : null; } catch { return null; }
             })();
-            for (const agent of Array.isArray(list) ? list : []) armRootFor(requestRootOf(agent?.session?.header?.cwd));
+            // 启动瞬间主管可能已经在 running：把真实状态一并记入 liveStatus，避免按 "idle" 布防
+            // 而在回合中途扫描（判据 1：running 期间零扫描）。
+            for (const agent of Array.isArray(list) ? list : []) {
+              const sid = agent?.session?.id ?? agent?.id ?? null;
+              const st = agent?.status;
+              if (sid && (st === "running" || st === "idle")) liveStatus.set(String(sid), st);
+              armRootFor(requestRootOf(agent?.session?.header?.cwd));
+            }
           } catch { /* 无 agents 服务 / 无会话 ⇒ 等 agent 事件 */ }
           // ── g-661 BLOCK#1：卸载安全性 ────────────────────────────────────────────────
           // 教训：上一版在 `requestGateway = {...}` **赋值前**捕获 `gatewayRef`，首次 apply 时它恒为
@@ -13688,7 +13707,6 @@ export function apply(ctx, config) {
           const runtimeRef = requestRuntime;
           const authorityMap = authorities;
           const polledSet = polled;
-          let closed = false;
           const ensureOpen = () => {
             if (closed) {
               return { ok: false, status: 503, code: "E_FORBIDDEN", reason: "request_channel_closed", message: "纸条通道已卸载（插件已停用）" };
@@ -13760,8 +13778,8 @@ export function apply(ctx, config) {
                   },
                   reason: String(body?.reason ?? ""),
                 }, auth.rootFingerprint);
-                // 同进程零延迟唤醒（仍受防抖与冷却约束）。
-                // 非阻塞注记 2：先 armRootFor 同步 liveStatus，避免「running 回合中首次认领」的竞态。
+                // 同进程零延迟唤醒（仍受防抖与冷却约束）。liveStatus 已由真实 agent/status 事件
+                // 维护（未布防的 root 会先经 armRootFor 在事件里补布防），此处无须再同步。
                 try { requestRuntime?.markDirty(r.root); } catch { /* 唤醒失败不影响已落盘 */ }
                 return { ok: true, status: 201, request: created };
               } catch (e) { return asResult(e); }

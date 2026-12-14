@@ -10,7 +10,8 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import fs from "node:fs";
+import fs, { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRealHost } from "./_g610-real-host.ts";
 import { getRequestRuntime, getRequestGateway } from "../../dist/index.js";
@@ -140,10 +141,17 @@ test("criterion 2/6（真实接线）：非主管会话领用/结单被拒；主
   assert.ok(claimTool && ackTool, "两个消费工具必须注册");
   const exec = { agent: h.parent, signal: new AbortController().signal };
   // 非主管会话调用（另一个真实 Agent，但不是本 root 登记主管）⇒ 拒绝。
-  const strangerExec = { agent: { session: { id: "sess-not-supervisor" } }, signal: new AbortController().signal };
+  // 注意：它同时带着本 root 的 workspace，所以走到核心的授权判定（而不是更早的参数门禁）。
+  const strangerExec = {
+    agent: { session: { id: "sess-not-supervisor", header: { cwd: h.ws } } },
+    signal: new AbortController().signal,
+  };
   const foreign = await claimTool.execute({ id: requestId }, strangerExec);
   assert.equal(foreign.ok, false, "非主管调用必须被拒");
-  assert.equal(foreign.code, "unauthorized_consumer");
+  assert.equal(foreign.code, "unauthorized_consumer", "必须由核心授权拒绝，而不是参数门禁");
+  // 连 workspace 都没有的调用方更要拒绝（参数门禁，先于任何懒创建）。
+  const noWs = await claimTool.execute({ id: requestId }, { agent: { session: { id: "sess-no-ws" } }, signal: new AbortController().signal });
+  assert.equal(noWs.ok, false, "无 workspace 的调用方必须被拒");
 
   // 真主管 ⇒ 领用成功，事件带真实 session 且 verified:true。
   const claimed = await claimTool.execute({ id: requestId }, exec);
@@ -223,4 +231,50 @@ test("criterion 1/8（真实接线）：注册面 57，纸条只保留一条 HTT
     assert.ok(!all.includes("/api/dsh-graph/requests/claim"), "HTTP claim 路由必须不存在");
     assert.ok(!all.includes("/api/dsh-graph/requests/ack"), "HTTP ack 路由必须不存在");
   }
+});
+
+
+// ── BLOCK#1（第 4 轮）：默认**相对根**配置下写→领用→结单必须全通 ──────────────────
+// 复核实证：把 `rootFor(ex)`（已含 .dsh-graph）当 workspace 传给 consume()，二次拼根成
+// `<ws>/.dsh-graph/.dsh-graph` ⇒ 领用 100% 失败。此前的 real-host 全部用绝对根夹具，旁路了该路径。
+test("BLOCK#1：relativeRoot（生产默认配置）下 写入 → graph_claim_request → graph_ack_request 全通", async (t) => {
+  const h = await makeRealHost({ relativeRoot: true });
+  t.after(() => h.shutdown());
+  const gateway = getRequestGateway()!;
+  assert.ok(gateway, "相对根配置下纸条通道必须启用");
+
+  const fp = gateway.snapshot(h.ws).rootFingerprint;
+  const written = gateway.write(h.ws, {
+    goal: "g-661", action: "note", reason: "相对根端到端", expected_root_fingerprint: fp,
+  });
+  assert.equal(written.ok, true, `相对根下写入必须成功（实得 ${JSON.stringify(written).slice(0, 160)}）`);
+  const requestId: string = written.request.id;
+
+  const exec = { agent: h.parent, signal: new AbortController().signal };
+  const claimed = await h.tools.get("graph_claim_request").execute({ id: requestId }, exec);
+  assert.equal(claimed.ok, true, `相对根下领用必须成功（实得 ${JSON.stringify(claimed).slice(0, 200)}）`);
+  assert.notEqual(claimed.code, "E_NOT_INITIALIZED", "绝不得再出现双重拼根导致的 E_NOT_INITIALIZED");
+
+  const acked = await h.tools.get("graph_ack_request").execute(
+    { id: requestId, verdict: "accepted", note: "相对根结单" }, exec,
+  );
+  assert.equal(acked.ok, true, `相对根下结单必须成功（实得 ${JSON.stringify(acked).slice(0, 200)}）`);
+  assert.ok(fs.existsSync(join(h.root, "requests", "done", `${requestId}.md`)), "done/ 必须留下回执");
+});
+
+test("BLOCK#1：未初始化工作区调用消费工具 ⇒ 零目录副作用（todo/ 与 .authorities/ 都不创建）", async (t) => {
+  const h = await makeRealHost({ relativeRoot: true });
+  t.after(() => h.shutdown());
+  // 构造一个**未初始化**的相对根 workspace（没有任何 events.jsonl / .dsh-graph）
+  const fresh = mkdtempSync(join(tmpdir(), "g661-uninit-"));
+  t.after(() => { try { fs.rmSync(fresh, { recursive: true, force: true }); } catch { /* ignore */ } });
+  const graphDir = join(fresh, ".dsh-graph");
+  const fakeAgent = { session: { id: h.parent.id, header: { cwd: fresh } } };
+  const exec = { agent: fakeAgent, signal: new AbortController().signal };
+  const out = await h.tools.get("graph_claim_request").execute({ id: "202612140400.0000000000000000" }, exec);
+  assert.equal(out.ok, false, "未初始化必须如实拒绝");
+  assert.equal(out.reason, "request_authority_unavailable", "必须是 E_NOT_INITIALIZED 语义");
+  assert.equal(fs.existsSync(graphDir), false, "读路径不得创建 .dsh-graph（零 init 副作用）");
+  assert.equal(fs.existsSync(join(graphDir, "requests", "todo")), false, "不得创建 todo/");
+  assert.equal(fs.existsSync(join(graphDir, "requests", ".authorities")), false, "不得创建 .authorities/");
 });

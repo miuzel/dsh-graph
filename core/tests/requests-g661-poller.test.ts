@@ -432,3 +432,39 @@ test("BLOCK2：模糊扫描（语言 × session_id 长度 × reason 长度 × �
   }
   assert.ok(worst > 0);
 });
+
+// ── BLOCK#2（第 4 轮）：摘要尾注不得指向已删除的 HTTP 接口 ──────────────────────
+test("BLOCK#2：摘要尾注引导 graph_claim_request / graph_ack_request，绝不含已删除的 HTTP 路由", () => {
+  const items = [summary("202612140400.7777777777777777")];
+  for (const lang of ["zh", "en"] as const) {
+    const { text } = renderRequestDigest(items, lang);
+    assert.ok(text.includes("graph_claim_request"), `[${lang}] 必须引导 graph_claim_request`);
+    assert.ok(text.includes("graph_ack_request"), `[${lang}] 必须引导 graph_ack_request`);
+    assert.ok(!/requests\/claim/.test(text), `[${lang}] 不得再出现已删除的 /requests/claim`);
+    assert.ok(!/requests\/ack/.test(text), `[${lang}] 不得再出现已删除的 /requests/ack`);
+    assert.ok(!/`\/ack`/.test(text), `[${lang}] 不得出现裸 /ack 指引`);
+  }
+});
+
+test("BLOCK#2：改文案后 1,400 字符硬钳在 250 组合模糊扫描下仍成立", () => {
+  let worst = 0;
+  for (const lang of ["zh", "en"] as const) {
+    for (const sidLen of [1, 20, 80, 200, 900]) {
+      for (const rlen of [0, 50, 100, 300, 2000]) {
+        for (const n of [1, 2, 5, 6, 20]) {
+          const sid = "s".repeat(sidLen);
+          const items = Array.from({ length: n }, (_, i) => ({
+            id: `202612140400.${String(i).padStart(16, "0")}`, created_at: "2026-12-14T04:00:00.000+08:00",
+            source: { harness: "dsh", session_id: sid, actor: `agent:${sid}`, verified: true, auth_basis: "dsh-session-bound" },
+            target: { goal: `g-${i}`, action: "dispatch", payload: {} }, reason: "r".repeat(rlen),
+          })) as never[];
+          const d = renderRequestDigest(items, lang);
+          worst = Math.max(worst, d.text.length);
+          assert.ok(d.text.length <= REQUEST_DELIVER_MAX_CHARS, `超限：lang=${lang} sid=${sidLen} reason=${rlen} n=${n} -> ${d.text.length}`);
+          assert.ok(d.delivered >= 1, `空投递：lang=${lang} sid=${sidLen} reason=${rlen} n=${n}`);
+        }
+      }
+    }
+  }
+  assert.ok(worst > 0);
+});
