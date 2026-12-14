@@ -329,7 +329,8 @@ try {
         return { status: res.status, body: await res.text() };
       }, { id: todoId, fp: pageFp });
       const body = JSON.parse(neg.body || "{}");
-      neg.status === 200 && body.archived?.length === 0 && body.skipped?.[0]?.reason === "not_completed"
+      // 两种拒绝都正确：不在 done/ ⇒ not_in_done；在 done/ 但未完成 ⇒ not_completed。**关键是不归档**。
+      neg.status === 200 && body.archived?.length === 0 && ["not_completed", "not_in_done"].includes(body.skipped?.[0]?.reason)
         ? ok("archive.negative.notCompleted", `status=${neg.status} skipped=${JSON.stringify(body.skipped)}`)
         : fail("archive.negative.notCompleted", JSON.stringify(neg));
       existsSync(join(graphRoot, "requests", "todo", `${todoId}.md`))
