@@ -115,8 +115,10 @@ test("g-647 ①：profile 表恰为声明区间内的三个宿主，且全部落
   assert.deepEqual([...HOST_PROFILES], ["0.2.2-rc.5", "0.2.3-alpha.2", "0.2.3-alpha.3"]);
   assert.equal(REFERENCE_HOST_PROFILE, "0.2.2-rc.5", "参考栈 = 声明区间下界（文档固定默认栈）");
   for (const profile of HOST_PROFILES) assert.ok(satisfiesDeclaredRange(profile), `${profile} 必须落在声明区间内`);
-  // 反向：声明区间外的版本不是 profile（表不扩大到 0.2.4 及以上）
-  for (const outside of ["0.2.2-rc.3", "0.2.4-0", "0.1.5-rc.2"]) {
+  // 反向：声明区间外的版本不是 profile（表不扩大到未实测的 0.3.1 线及以上）。
+  // g-664：上界由 `0.2.4-0` 抬到 `0.3.1-0` ⇒ 区间外的「上侧」代表版本随之换成 `0.3.1-0` / `0.3.1`
+  // （`0.2.4-0` 现已落在区间**内**，再拿它当反例就会恒假）。下侧反例（rc.3 / rc.4 线）保持不变。
+  for (const outside of ["0.2.2-rc.3", "0.3.1-0", "0.3.1", "0.1.5-rc.2"]) {
     assert.equal(isHostProfile(outside), false, `${outside} 不得被当成 profile`);
     assert.ok(!satisfiesDeclaredRange(outside), `${outside} 本就不在声明区间（负向对照须真为假）`);
   }
@@ -147,9 +149,9 @@ test("g-647 ②：栈解析只有显式栈与固定默认栈两个来源，默�
   // 旧名兼容
   const legacy = resolveHostProfile(REFERENCE_HOST_PROFILE, { G507_HOST_STACK_DIR: explicit });
   assert.equal(legacy.envKey, "G507_HOST_STACK_DIR");
-  // 未知 profile ⇒ 判红并列出合法值
-  assert.throws(() => selectHostProfile("0.2.4-0", {}), HostProfileError);
-  assert.throws(() => selectHostProfile("0.2.4-0", {}), /0\.2\.2-rc\.5/);
+  // 未知 profile ⇒ 判红并列出合法值（g-664：用区间外的 `0.3.1` 作样本；错误信息仍须列出下界）
+  assert.throws(() => selectHostProfile("0.3.1", {}), HostProfileError);
+  assert.throws(() => selectHostProfile("0.3.1", {}), /0\.2\.2-rc\.5/);
 });
 
 test("g-647 ③：预检对缺包/混栈/版本不符/缺工具执行能力都判红，正向栈零问题", () => {

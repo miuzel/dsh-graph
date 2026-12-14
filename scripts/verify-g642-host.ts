@@ -34,7 +34,10 @@ try {
   const range = manifest.engines.dsh;
   assert.equal(range, manifest.peerDependencies['@deepseek-ai/dsh-settings']);
   for (const v of ['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3']) assert.ok(semver.satisfies(v, range, { includePrerelease: true }));
-  for (const v of ['0.2.2-rc.3', '0.2.2-rc.4', '0.2.4-0']) assert.equal(semver.satisfies(v, range, { includePrerelease: true }), false);
+  // g-664：上界抬到 `0.3.1-0` 后 `0.2.4-0` 已落在区间内，反例改为区间外的 `0.3.1-0` / `0.3.1`。
+  for (const v of ['0.2.2-rc.3', '0.2.2-rc.4', '0.3.1-0', '0.3.1']) assert.equal(semver.satisfies(v, range, { includePrerelease: true }), false);
+  // 正向：0.3.0 线必须被放行（F1 修复后实测的宿主），且 `0.2.4-0` 仍是区间内版本。
+  for (const v of ['0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '0.2.4-0']) assert.ok(semver.satisfies(v, range, { includePrerelease: true }), v);
   const exec = { agent: h.parent, signal: new AbortController().signal };
   const claim = await h.tools.get('graph_claim_supervisor').execute({}, exec);
   assert.equal(readSupervisorSession(h.root), h.parent.id, JSON.stringify(claim));

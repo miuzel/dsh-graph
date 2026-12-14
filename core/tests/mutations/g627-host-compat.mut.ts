@@ -23,34 +23,49 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
   const expectRed = (mutate: (input: ReturnType<typeof realInput>) => void, needle: string, why: string) => {
     const copy = structuredClone(base);
     mutate(copy);
-    const problems = narrowingProblems(copy);
+  const problems = narrowingProblems(copy);
     assert.ok(problems.some((p) => p.includes(needle)), `期望判红且点名「${needle}」（${why}），实得：${JSON.stringify(problems)}`);
   };
 
+  // g-664：上界由 `0.2.4-0` 抬到 `0.3.1-0`。下面的变异体**只**保留各自要考的那一处缺陷，
+  // 其余部分用真源当前上界填平，避免「上界写旧值」把用例变成另一种缺陷（那会让 ⑤ 之外的分支假红/假绿）。
+  const UPPER = (base.manifest.engines!.dsh as string).split(" ")[1].replace(/^</, "");
+  assert.equal(UPPER, "0.3.1-0", `变异基线的上界应为 0.3.1-0（实得 ${UPPER}）——若声明再次调整，需同步复核本套件`);
+
   // ① 只改 engines（peer 未同步）⇒ 真源不唯一
-  expectRed((i) => { i.manifest.engines!.dsh = ">=0.2.2-rc.2 <0.2.4-0"; }, "真源必须唯一", "只改 engines");
+  expectRed((i) => { i.manifest.engines!.dsh = `>=0.2.2-rc.2 <${UPPER}`; }, "真源必须唯一", "只改 engines");
   // ② 只改 peer ⇒ 同上
-  expectRed((i) => { i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.2 <0.2.4-0"; }, "真源必须唯一", "只改 peer");
+  expectRed((i) => { i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.2.2-rc.2 <${UPPER}`; }, "真源必须唯一", "只改 peer");
   // ③ 下界退回旧值（放宽）⇒ 超出本轮下限
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.1.5-rc.2 <0.2.4-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.1.5-rc.2 <0.2.4-0";
+    i.manifest.engines!.dsh = `>=0.1.5-rc.2 <${UPPER}`;
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.1.5-rc.2 <${UPPER}`;
   }, "超出本轮声明的下限", "下界退回 0.1.5-rc.2");
   // ④ 下界抬高到下一线（rc.3 之后）⇒ 不满足「恰为 0.2.2-rc.5」，且会排除当前已验证宿主
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.2.3-rc.1 <0.2.4-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.3-rc.1 <0.2.4-0";
+    i.manifest.engines!.dsh = `>=0.2.3-rc.1 <${UPPER}`;
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.2.3-rc.1 <${UPPER}`;
   }, "下界必须恰为 0.2.2-rc.5", "下界抬高到下一线");
   // ④' 下界回落到 rc.1（att-001 的原始缺陷）⇒ 重新把只剩嵌套 spec 的宿主纳入声明范围
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.2.2-rc.1 <0.2.4-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.1 <0.2.4-0";
+    i.manifest.engines!.dsh = `>=0.2.2-rc.1 <${UPPER}`;
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.2.2-rc.1 <${UPPER}`;
   }, "下界必须恰为 0.2.2-rc.5", "下界退回 rc.1");
   // ⑤ 上界放宽到未实测的下一线
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.2.2-rc.5 <0.2.5-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.5 <0.2.5-0";
-  }, "上界必须为 0.2.4-0", "上界放宽");
+    i.manifest.engines!.dsh = ">=0.2.2-rc.5 <0.3.2-0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.5 <0.3.2-0";
+  }, "上界必须为 0.3.1-0", "上界放宽到 0.3.2-0");
+  // ⑤' 上界**收紧回旧值**（`0.2.4-0`）⇒ 同样判红：旧上界会排除已实测的 0.3.0 线
+  expectRed((i) => {
+    i.manifest.engines!.dsh = ">=0.2.2-rc.5 <0.2.4-0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.5 <0.2.4-0";
+  }, "上界必须为 0.3.1-0", "上界收紧回 0.2.4-0");
+  // ⑤'' 上界误写成 `<0.3.0`（陷阱形态：includePrerelease 下会放行未实测的 rc.2）⇒ 必须判红
+  expectRed((i) => {
+    i.manifest.engines!.dsh = ">=0.2.2-rc.5 <0.3.0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.5 <0.3.0";
+  }, "上界必须为 0.3.1-0", "上界写成 <0.3.0（rc.2 陷阱）");
   // ⑥ 旧分支回潮（代码里重新调用已下线 API）
   expectRed((i) => { i.sources[0].text += "\nconst legacy = () => subagents.startContinuable({ provider: \"spawn\" });\n"; },
     "startContinuable", "旧派发名回潮");
@@ -75,7 +90,7 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
     "形态守卫声明的宿主下限 = 0.2.2-rc.1", "只改 g624 形态声明");
   // (c) 三处**一起**改回 rc.1 ⇒ 下界硬钉仍判红（自洽地错也必须红）
   expectRed((i) => {
-    i.manifest.engines!.dsh = `>=${"0.2.2-rc.1"} <0.2.4-0`;
+    i.manifest.engines!.dsh = `>=${"0.2.2-rc.1"} <${UPPER}`;
     i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = i.manifest.engines!.dsh;
     i.compatDoc = i.compatDoc!.replace("**`0.2.2-rc.5`**", "**`0.2.2-rc.1`**");
     i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.2.2-rc.5`", "宿主下限 = `>=0.2.2-rc.1`");

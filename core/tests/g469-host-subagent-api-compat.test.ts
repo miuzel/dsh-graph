@@ -407,9 +407,24 @@ test("g-469 E② 真实宿主契约：我方扁平 spec 字段与 receipt 读取
   const probed = [...new Set([...code.matchAll(/typeof\s+subagents\.(start\w+)\s*===\s*"/g)].map((m) => m[1]))].sort();
   assert.deepEqual(probed, ["startActivation"], "源码只允许探测 startActivation（旧名回退已删除）");
   assert.ok(fx.probe_contract.dispatch_methods.includes("startActivation"), "夹具必须覆盖 startActivation");
-  // 能力探测名不得跟着改名（仍是 prepareContinuable）
-  const caps = [...new Set([...code.matchAll(/getProvider\([^)]*\)\?\.(\w+)/g)].map((m) => m[1]))];
-  assert.deepEqual(caps, [fx.probe_contract.provider_capability], "provider 能力探测名必须仍是 prepareContinuable");
+  // g-664：能力探测是**二条件并集**，形状名集合必须恰为这两个，不得多也不得少。
+  //   · `prepareContinuable`：夹具记录的 0.2.x 线能力名（`provider_capability`）；
+  //   · `continuable`：0.3.0 线（`0.3.0-rc.1` 实测）把同一能力改成的布尔位。
+  // 判定仍是**精确等值**（不是「包含其一即可」）：新增第三个名字、或把 `start` 混进来，都会判红
+  // ⇒ 探测面的任何语义放宽都必须在这里显式留痕，不能「跟着改就绿」。
+  // 取「经 getProvider 取到 provider 后访问的能力成员」。g-664 起产品代码用
+  // `const provider = subagents.getProvider(name)` 再读成员（比链式 `?.` 更可读），
+  // 故两种形态都要接住：链式 `getProvider(…)?.x` 与局部变量 `<id>?.x`（仅限由 getProvider 赋值者）。
+  const providerVars = [...new Set([...code.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*[\w.]*getProvider\(/g)].map((m) => m[1]))];
+  const caps = [...new Set([
+    ...[...code.matchAll(/getProvider\([^)]*\)\?\.(\w+)/g)].map((m) => m[1]),
+    ...providerVars.flatMap((v) => [...code.matchAll(new RegExp(`\\b${v}\\?\\.(\\w+)`, "g"))].map((m) => m[1])),
+  ])].sort();
+  assert.deepEqual(caps, [fx.probe_contract.provider_capability, "continuable"].sort(),
+    "provider 能力探测名必须是 {prepareContinuable, continuable} 二条件并集（严禁并入 start）");
+  // 负向钉子：`start`（外部一次性派发，不可续轮）绝不能被当作可续轮能力并入。
+  assert.ok(!caps.includes("start"), "严禁把 provider.start 并入可续轮能力判定");
+  assert.equal(fx.probe_contract.provider_capability, "prepareContinuable", "夹具记录的 0.2.x 能力名不得改名");
 });
 
 test("g-469 E③ 真实宿主契约（声明层）：.d.ts 声明的 spec/receipt 字段表覆盖我方调用形态", () => {
