@@ -82,12 +82,59 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 
 - **默认零配置 stdio（`goal-graph mcp`）**：42 个工具（11 只读 + 31 写工具），可建目标、登记判据、迁移到
   `draft/planning/collecting/ready/in_progress/review/blocked`、写卡片/评论/记忆/设置（actor=`mcp:local-service`）。
-- **只读模式（`goal-graph mcp --read-only` 或显式 HTTP 默认 `goal-graph serve`）**：仅 11 个查询工具。
+- **只读模式**：`goal-graph mcp --read-only` 为 **11** 个查询工具；**显式 HTTP `goal-graph serve` 默认只读为 12 个**
+  （11 + `graph_pending_requests`，g-660 共享权威），`--allow-write` 为 45 个（42 + 3 个纸条工具）。详见下文三面表。
 - **做不到（人工裁决保留项）**：`graph_resolve_accept`、`graph_transition → delivered`、
   `graph_start_attempt` 在任何模式下都不可达。
   Claude 最多把目标推进到 `review`，**必须由人在 DSH 看板或本地 GUI 裁决**。
 
 详见插件内技能正文 `skills/goal-graph/SKILL.md`。
+
+> **⚠️ 三个工具面不要混淆（g-662 实测）**：外部宿主经 MCP 接入有**两种**形态，另有 DSH 宿主内部面，
+> 三者的工具集不同，纸条工具归属尤其容易搞错。
+>
+> | 工具面 | 入口 | 工具数 | 纸条工具 |
+> |---|---|---|---|
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——纯 stdio 下纸条通道不可用，刻意真裁剪 |
+> | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
+> | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
+>
+> 证据：真实 `tools/list` 逐项比对 —— ① `42` / `11`；② HTTP `serve` 只读 `12`、`--allow-write` `45`；
+> ③ 宿主 `57`。宿主 57 与 stdio 42 的差集为 **31 个**（`graph_claim_request`/`graph_ack_request`/
+> `graph_start_review`/`graph_set_relation`/`graph_start_attempt`/`graph_resolve_accept` 等）。
+>
+> **两条容易搞错的地方**：
+> - `graph_pending_requests` / `graph_create_request` / `graph_request_action` **属于 ②（外部 HTTP serve），
+>   不属于 ③（宿主独有）**——它们在宿主 57 里实测 absent，在纯 stdio 42 里也 absent。
+> - 本插件面向的是 ①（`goal-graph mcp`），因此**外部宿主默认拿不到任何纸条工具**；
+>   需要纸条能力须切到 ② 的显式 HTTP `serve` 形态。**不要把「57 个工具」写进本插件文档**——
+>   那是 DSH 内部面，写进来会让用户以为外部宿主能调纸条领用工具。
+
+## 4b. 验证状态（g-662 实测，`claude 2.1.332`）
+
+> **口径**：只有**实际跑过并留下输出**的条目才算「✅ 已实测」；其余一律标「❌ 未验证」并写明卡在哪一步，
+> **不声称已通过**。本节与 OpenCode / Codex 版同一口径。
+
+### 4b-1. 已实测
+
+| 项 | 状态 | 证据（当时实跑的输出） |
+|---|---|---|
+| Claude Code CLI 可执行 | ✅ 已实测 | `~/.local/share/fnm/node-versions/v26.7.0/installation/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe --version` → `2.1.332 (Claude Code)`，exit 0。**注意该文件名为 `.exe` 但实为 ELF x86-64 Linux 可执行文件**，可直接运行；`~/.local/bin/claude` 软链指向的 `cli-wrapper.cjs` 在当前沙箱下 `Permission denied`，不能据此判断宿主不支持 hooks |
+| 原生支持 hooks 事件 | ✅ 已实测（仅证事件串存在） | 在对上述真实二进制 grep 得 `UserPromptSubmit`=69 / `PreToolUse`=195 / `SessionStart`=128 / `SubagentStop`=41 / `SessionEnd`=62 处。**这是事件名字符串证据，不等于协议/退出码语义已证** |
+| MCP 工具面数量 | ✅ 已实测 | 向 `goal-graph mcp` 发真实 JSON-RPC `tools/list` → **42** 工具；`goal-graph mcp --read-only` → **11**。与本文件 §4 表述一致 |
+
+### 4b-2. 未验证（如实标注，不要按「已通过」理解）
+
+| 项 | 状态 | 卡在哪一步 / 原因 |
+|---|---|---|
+| **子代理是否被真正剥离 `goal-graph` MCP 工具** | ❌ **未验证** | 卡在**无在线 LLM 上游**：`claude -p "Reply exactly: PONG"`（`CLAUDE_CONFIG_DIR` 已隔离）返回 `Not logged in · Please run /login`（exit 1），`claude auth status` 为 `{"loggedIn":false,"authMethod":"none"}`。子代理裁剪是**模型驱动行为**，没有上游就拿不到「子代理工具清单」或「拒绝调用原话」。**不得以读文档推断代替** |
+| hooks 回合注入协议的退出码语义（`request-hook-poll` 挂进 Claude hooks 后是否按约定注入） | ❌ **未验证** | 同上，需真实会话触发 `UserPromptSubmit`/`Stop` 才能观测。**脚本侧**的 stdout/stderr 分离与非零退出码已单独实测（见 `plugins/codex/INSTALL.md` §9c，宿主无关） |
+| `skills/` 被 Claude Code 自动发现 | ❌ **未验证** | 本机无登录会话，未实跑；请在你的会话里确认 |
+
+> **风险与缓解（若后续证明确实无法剥离子代理的 MCP 工具）**：纸条/待办**永不自动执行**——摘要只提示
+> 「请主管自主判断是否领用处理」；领用/结单需显式工具调用；`graph_resolve_accept`、`transition → delivered`、
+> `graph_start_attempt` 始终 fail-closed，**Human Gate 保留**。即子代理即使持有工具也无法越过人工裁决。
+> **不假设支持**：在该项实测通过前，不要按「已剥离」设计工作流。
 
 ## 5. 进阶：显式 HTTP `goal-graph serve` 模式
 
@@ -147,6 +194,22 @@ goal-graph serve uninstall
 ```bash
 claude mcp add --transport stdio goal-graph -- goal-graph mcp
 ```
+
+## 5b. 子代理 MCP 工具裁剪：风险与缓解（g-662）
+
+**风险**：外部宿主（Claude Code / Codex / OpenCode）的原生子代理是否被**真正剥离** `goal-graph` MCP 工具，
+三座宿主在本轮**均未验证**（阻塞点统一为「本机无在线 LLM 上游」，见各宿主验证状态表）。若某个宿主实际不裁剪，
+子代理会继承 MCP 工具面。**本文件不假设支持**，在该项实测通过前不得按「已剥离」设计工作流。
+
+**缓解（与裁剪无关，纵深防御）**：
+- **纸条永不自动执行**：hook / 轮询摘要只提示「请主管自主判断是否领用处理」，不自动调用任何工具；
+- **主管自主决策**：领用与结单是显式工具调用，且摘要本身只是提示，不构成授权；
+- **Human Gate 保留**：`graph_resolve_accept`、`graph_transition → delivered`、`graph_start_attempt`
+  在**外部 MCP 面不可达**（不在 42 工具面内），即使子代理拿到工具也无法越过人工裁决；
+- **写入前门禁**：无同源接收方时 409 `receiver_not_bound`，绝不落无人查收的孤儿纸条。
+
+> 结论：**裁剪未验证不影响「纸条不会被自动执行、人工裁决不可被绕过」这两条**；它影响的是
+> 「子代理能否读到/写纸条」这一体验与最小权限面。待任一台机器有在线凭据时按各宿主验证状态表复测。
 
 ## 显式主管模式
 

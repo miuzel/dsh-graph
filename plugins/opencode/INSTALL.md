@@ -9,7 +9,8 @@
 >
 > **本目录的 OpenCode 接入已在真机实测通过关键链路**（OpenCode CLI v2.0.24）：零配置 stdio（`type: "local"` + `command: ["goal-graph", "mcp"]`）配置形状、OpenCode 真实拉起 `goal-graph mcp` 子进程、真实 stdio MCP 往返（当时 38 工具默认，当前 42 工具需重验 / `--read-only` 11 工具 + 随机端口 Web），以及进阶 HTTP 模式的 `{env:}` 插值、认证头实际发出与真实 `goal-graph serve` 协议往返均有实测证据（**可用 `scripts/g633-opencode-mcp-probe.mjs` 一条命令复跑**）。
 > **未验证项（与 §8 表格逐项相同）**：① `skills/` 是否被 OpenCode 自动发现；② OpenCode **会话内**经 LLM
-> 走到工具调用的链路（本机 LLM 上游不可用，仅证实 OpenCode 拉起了 stdio 进程并发起了 MCP 连接）。
+> 走到工具调用的链路（本机 LLM 上游不可用，仅证实 OpenCode 拉起了 stdio 进程并发起了 MCP 连接）；
+> ③ OpenCode **原生子代理**是否被真正剥离 `goal-graph` MCP 工具（同样 ❌ 未验证，阻塞点同上：无在线上游，拿不到子代理工具清单）。
 > 逐项对照见文末 §8。
 >
 > - **日志路径不是硬编码**：OpenCode 的数据目录与日志路径由 `XDG_DATA_HOME` 派生
@@ -124,9 +125,27 @@ opencode debug config
 
 ## 5. 能做什么 / 做不到什么
 
-与 Claude Code / Codex 版一致：零配置 stdio 默认 42 个读写工具（`--read-only` 或显式 `serve` 默认只读为 11 个）；
+与 Claude Code / Codex 版一致：零配置 stdio 默认 42 个读写工具（`--read-only` 为 11 个）；**显式 HTTP `goal-graph serve`
+默认只读为 12 个**（11 + `graph_pending_requests`），`--allow-write` 为 45 个（详见下文三面表）；
 `graph_resolve_accept` / `transition → delivered` / `graph_start_attempt`
 **不可达**，须回 DSH 看板或本地 GUI 裁决。详见 `skills/goal-graph/SKILL.md`。
+
+> **⚠️ 三个工具面不要混淆（g-662 实测）**：外部宿主经 MCP 接入有**两种**形态，另有 DSH 宿主内部面。
+>
+> | 工具面 | 入口 | 工具数 | 纸条工具 |
+> |---|---|---|---|
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——纯 stdio 下纸条通道不可用 |
+> | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
+> | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
+>
+> 证据：真实 `tools/list` 逐项比对。宿主 57 与 stdio 42 的差集为 **31 个**（`graph_claim_request`/
+> `graph_ack_request`/`graph_start_review`/`graph_set_relation`/`graph_start_attempt`/`graph_resolve_accept` 等）。
+>
+> **两条容易搞错的地方**：
+> - `graph_pending_requests` / `graph_create_request` / `graph_request_action` **属于 ②（外部 HTTP serve），
+>   不属于 ③（宿主独有）**——它们在宿主 57 里实测 absent，在纯 stdio 42 里也 absent。
+> - 本插件面向的是 ①（`goal-graph mcp`），**默认拿不到任何纸条工具**；需要纸条能力须切到 ② 的显式
+>   HTTP `serve` 形态。**不要把「57 个工具」写进本插件文档**——那是 DSH 内部面。
 
 ## 6. 卸载
 
@@ -182,12 +201,29 @@ TMPDIR=/tmp node scripts/g633-opencode-mcp-probe.mjs
 | 进阶 HTTP 负向对照 A：未导出该变量时 | ✅ 已实测（**决定性**） | 探针 `P5`：实收退化为 `Bearer`（长度 6，插值为空）⇒ 替换确实取自环境变量 |
 | 进阶 HTTP 负向对照 B：`${VAR}` 形态 | ✅ 已实测（**决定性**） | 探针 `P6`：实收为字面量 `${GOAL_GRAPH_MCP_TOKEN}`，不插值 ⇒ OpenCode 只认 `{env:}`，与 Claude Code 语法确实可区分 |
 | 进阶 HTTP：MCP 协议往返（真实 `goal-graph serve`） | ✅ 已实测 | 探针 `P7`：`initialize` → `serverInfo=goal-graph-local`；`tools/list` → 11 个工具；`tools/call` 有响应；**不带认证头 → HTTP 401**（认证层确实生效）。**注意：不以应用层错误文本推断认证结果** —— 认证据以「无认证头返回 401」单独证明，`tools/call` 返回的 `E_NOT_INITIALIZED` 只是应用层语义，不作认证证据 |
-| OpenCode **会话内**的工具调用链路（经 LLM 走到 tools/call） | ❌ **未验证** | 本机 LLM 上游不可用，`opencode run` 在拉起 stdio 子进程 / 建立 MCP 连接后即因 `Model is unavailable` 退出，走不到工具调用。已知的是 OpenCode **确实拉起**了 stdio 进程（`P2c`）并发起了连接（`P4`） |
+| OpenCode **会话内**的工具调用链路（经 LLM 走到 tools/call） | ❌ **未验证** | 本机 LLM 上游不可用，`opencode run` 在拉起 stdio 子进程 / 建立 MCP 连接后即因 `Model is unavailable` 退出，走不到工具调用。已知的是 OpenCode **确实拉起**了 stdio 进程（`P2c`）并发起了连接（`P4`）。**g-662 复测**：隔离 XDG 下 `opencode auth list` → `No authenticated integrations`，仍无在线上游 |
+| **子代理是否被真正剥离 `goal-graph` MCP 工具** | ❌ **未验证** | 与上一行同一阻塞点：本机无在线上游（`opencode auth list` → `No authenticated integrations`）。OpenCode 原生子代理的工具裁剪是**模型驱动行为**，拿不到子代理工具清单或拒绝调用原话，**未经确认**；不得以读文档推断代替 |
 | `skills/` 被 OpenCode 自动发现 | ❌ **未验证** | 未在本次实测范围内；OpenCode 侧技能目录规则未确认，请按你的版本手工放置 |
 
 > **关于 `opencode mcp list`**：本环境实测它在**冷启动**时返回 `No MCP servers configured`，
 > 在**跑过一次会话后**能列出 `○ goal-graph pending`（配置本身未变）。**确切原因未查明**，
 > 因此**不作为判据**，也不对机制作任何断言。
+
+## 5b. 子代理 MCP 工具裁剪：风险与缓解（g-662）
+
+**风险**：外部宿主（Claude Code / Codex / OpenCode）的原生子代理是否被**真正剥离** `goal-graph` MCP 工具，
+三座宿主在本轮**均未验证**（阻塞点统一为「本机无在线 LLM 上游」，见各宿主验证状态表）。若某个宿主实际不裁剪，
+子代理会继承 MCP 工具面。**本文件不假设支持**，在该项实测通过前不得按「已剥离」设计工作流。
+
+**缓解（与裁剪无关，纵深防御）**：
+- **纸条永不自动执行**：hook / 轮询摘要只提示「请主管自主判断是否领用处理」，不自动调用任何工具；
+- **主管自主决策**：领用与结单是显式工具调用，且摘要本身只是提示，不构成授权；
+- **Human Gate 保留**：`graph_resolve_accept`、`graph_transition → delivered`、`graph_start_attempt`
+  在**外部 MCP 面不可达**（不在 42 工具面内），即使子代理拿到工具也无法越过人工裁决；
+- **写入前门禁**：无同源接收方时 409 `receiver_not_bound`，绝不落无人查收的孤儿纸条。
+
+> 结论：**裁剪未验证不影响「纸条不会被自动执行、人工裁决不可被绕过」这两条**；它影响的是
+> 「子代理能否读到/写纸条」这一体验与最小权限面。待任一台机器有在线凭据时按各宿主验证状态表复测。
 
 ## 显式主管模式
 

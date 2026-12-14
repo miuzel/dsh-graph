@@ -107,9 +107,27 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 
 ## 6. 能做什么 / 做不到什么
 
-与 Claude Code 版一致：零配置 stdio 默认 42 个读写工具（`--read-only` 或显式 `serve` 默认只读为 11 个）；
+与 Claude Code 版一致：零配置 stdio 默认 42 个读写工具（`--read-only` 为 11 个）；**显式 HTTP `goal-graph serve`
+默认只读为 12 个**（11 + `graph_pending_requests`），`--allow-write` 为 45 个（详见下文三面表）；
 `graph_resolve_accept` / `transition → delivered` / `graph_start_attempt`
 **在任何模式下都不可达**，必须回 DSH 看板或本地 GUI 裁决。详见 `skills/goal-graph/SKILL.md`。
+
+> **⚠️ 三个工具面不要混淆（g-662 实测）**：外部宿主经 MCP 接入有**两种**形态，另有 DSH 宿主内部面。
+>
+> | 工具面 | 入口 | 工具数 | 纸条工具 |
+> |---|---|---|---|
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——纯 stdio 下纸条通道不可用 |
+> | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
+> | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
+>
+> 证据：真实 `tools/list` 逐项比对。宿主 57 与 stdio 42 的差集为 **31 个**（`graph_claim_request`/
+> `graph_ack_request`/`graph_start_review`/`graph_set_relation`/`graph_start_attempt`/`graph_resolve_accept` 等）。
+>
+> **两条容易搞错的地方**：
+> - `graph_pending_requests` / `graph_create_request` / `graph_request_action` **属于 ②（外部 HTTP serve），
+>   不属于 ③（宿主独有）**——它们在宿主 57 里实测 absent，在纯 stdio 42 里也 absent。
+> - 本插件面向的是 ①（`goal-graph mcp`），**默认拿不到任何纸条工具**；需要纸条能力须切到 ② 的显式
+>   HTTP `serve` 形态（见 §9d）。**不要把「57 个工具」写进本插件文档**——那是 DSH 内部面。
 
 ## 7. 卸载
 
@@ -158,6 +176,61 @@ codex plugin marketplace remove goal-graph
 | `skills/` 目录被 Codex 自动发现并加载 | ❌ **未验证** | 未做实测；Codex 侧技能目录规则未确认，请按你的 Codex 版本手工放置或核对 |
 | `codex plugin remove` / `plugin marketplace remove`（§7 卸载命令） | ❌ **未验证** | 卸载命令按 CLI 帮助写成，未在本轮实跑 |
 | Codex 侧「同一 XDG 目录连跑两次第二次不连 MCP」的同类对照 | ❌ **未验证** | 该现象在 **OpenCode 侧**实测到；Codex 侧**没有做**同类对照，故 §8 该行明确写了「Codex 侧未做」 |
+| **子代理是否被真正剥离 `goal-graph` MCP 工具** | ❌ **未验证** | 卡在**无在线 LLM 上游**：`codex exec`（隔离 `CODEX_HOME`）真实调用返回 `ERROR codex_login::auth::manager: Failed to refresh token status=403 Forbidden`（`auth_mode=chatgpt`，`last_refresh=2026-11-01`，token 已过期/被撤销）。子代理裁剪是**模型驱动行为**，无上游即拿不到子代理工具清单或拒绝调用原话。**不得以读文档推断代替** |
+| Codex 原生子代理（`/subagent` 或等价能力）在本版本的可用性与裁剪表现 | ❌ **未验证** | 同上，需真实会话；本轮只到 CLI 探测与认证失败 |
+
+### 9c. hooks 脚本侧协议（**宿主无关**，`request-hook-poll` 真机实测）
+
+> 这一节的结论**不依赖任何宿主 CLI**：直接对真起的隔离 `goal-graph serve` 跑脚本，
+> 因此**可以**作为判据证据；「把脚本挂进某宿主的 hooks 配置后是否按宿主语义注入」仍属 §9b 未验证项。
+
+实测环境：隔离 `serve`（`--root <ws>/.dsh-graph --workspace <exec> --state-dir <0700> --port 0 --host 127.0.0.1` → `http://127.0.0.1:44746`）。
+
+| 路径 | 退出码 | stdout | stderr |
+|---|---|---|---|
+| **有待办（成功）** | `0` | `[goal-graph 待办纸条 1 条（已由权威进程校验）]` + 单行条目 + `请主管自主判断是否领用处理。` | **空** |
+| 无待办 | `0` | **空** | 空 |
+| 缺 `GOAL_GRAPH_MCP_TOKEN` | `16` | **空** | `缺少 GOAL_GRAPH_MCP_TOKEN（对应 serve 0600 凭据），中止轮询` |
+| Bearer 无效 | `11` | **空** | `HTTP 401 未授权：GOAL_GRAPH_MCP_TOKEN 无效或与当前 serve 不匹配` |
+| 服务不可达 | `13` | **空** | `连接权威服务失败（url=…, detail=fetch failed）` |
+| root 不同源 | `12` | **空** | `HTTP 409 root 同源校验失败：本地 expected_root_fp=… 与 … 不一致` |
+| 用法错误 | `2` | **空** | `用法错误：未知选项：--bogus` |
+
+**结论**：stdout/stderr **严格分离**（7 条路径中错误一律不进 stdout），退出码**逐类可区分**且「无待办（0+空）」
+与「出错（非零）」**可严格区分**，因此 hook 框架拿到非零退出码时不会把错误正文污染进模型上下文。
+
+> **语义澄清**：摘要头注「已由权威进程校验」指**完整性/同源**（Bearer + `expected_root_fp` + 哈希），
+> 纸条体本身仍为 `verified:false` —— **不代表来源已认证**，主管仍须自主判断。
+
+### 9d. 无 hooks 兜底双阶段（§8.3）实测：阶段一 ✅ / 阶段二 UNVERIFIED
+
+| 阶段 | 状态 | 证据 / 阻塞点 |
+|---|---|---|
+| 阶段一：**写入前 409 门禁**（无同源接收方时绝不落盘） | ✅ **已实测** | 真实 web-login token 换 `human:web` Cookie 后 `POST /api/dsh-graph/requests`（**无任何 HTTP MCP 接收方绑定**）→ **HTTP 409**，响应体 `{"ok":false,"code":"E_FORBIDDEN","reason":"receiver_not_bound","message":"写入被拒：未检测到接入当前 serve 权威且同 graphRoot（指纹 2756cad8d9650b61）的 HTTP MCP / hook 接收方；纯 stdio 形态下纸条不可达，请将外部宿主切换至 --transport http 连接本服务后重试"}`；`todo/` 前后均 0 个文件 ⇒ **零落盘** |
+| 阶段二：落盘后 **60s 人工唤起提示** | ❌ **未验证** | **缺 UI，不是缺实测环境**：`dsh-graph-host/lib/client/` 下**没有任何纸条/requests 面板模块**（`grep 纸条\|pending_request` 零命中）；g-660 只交付 `POST/DELETE /api/dsh-graph/requests` **API**，g-661 明确「不改 `dsh-graph-host/**`」，设计 §13 四步拆分中也没有任何一步负责看板纸条面板。⇒ 该提示条尚未被任何目标交付，**无界面可验**；本插件文档不对其作「已支持」声明 |
+
+> **对无 hooks 宿主的实际建议**：阶段一保证「不会落无人查收的孤儿纸条」；在阶段二 UI 落地前，
+> 无 hooks 宿主请**主动**在回合结束后调用一次 `graph_pending_requests`，**不要期待**看板会自动提醒你有待办。
+>
+> ⚠️ **前提：必须先切到显式 HTTP `serve` 形态**（`goal-graph serve` 默认即含 `graph_pending_requests`，共 12 个工具；
+> `--allow-write` 为 45 个）。**纯 stdio（`goal-graph mcp`，42 个工具）下该工具不存在**——见 §6 的三面表。
+> 另一条路是配 hooks 跑 `request-hook-poll`，那条不依赖纸条工具。
+
+## 5b. 子代理 MCP 工具裁剪：风险与缓解（g-662）
+
+**风险**：外部宿主（Claude Code / Codex / OpenCode）的原生子代理是否被**真正剥离** `goal-graph` MCP 工具，
+三座宿主在本轮**均未验证**（阻塞点统一为「本机无在线 LLM 上游」，见各宿主验证状态表）。若某个宿主实际不裁剪，
+子代理会继承 MCP 工具面。**本文件不假设支持**，在该项实测通过前不得按「已剥离」设计工作流。
+
+**缓解（与裁剪无关，纵深防御）**：
+- **纸条永不自动执行**：hook / 轮询摘要只提示「请主管自主判断是否领用处理」，不自动调用任何工具；
+- **主管自主决策**：领用与结单是显式工具调用，且摘要本身只是提示，不构成授权；
+- **Human Gate 保留**：`graph_resolve_accept`、`graph_transition → delivered`、`graph_start_attempt`
+  在**外部 MCP 面不可达**（不在 42 工具面内），即使子代理拿到工具也无法越过人工裁决；
+- **写入前门禁**：无同源接收方时 409 `receiver_not_bound`，绝不落无人查收的孤儿纸条。
+
+> 结论：**裁剪未验证不影响「纸条不会被自动执行、人工裁决不可被绕过」这两条**；它影响的是
+> 「子代理能否读到/写纸条」这一体验与最小权限面。待任一台机器有在线凭据时按各宿主验证状态表复测。
 
 ## 显式主管模式
 
