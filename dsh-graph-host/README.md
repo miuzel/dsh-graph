@@ -161,18 +161,17 @@ attempt 与结果面、独立复核与留痕真源、版本泳道与发布红线
 - **鉴权**：只有 `sessionId === readSupervisorSession(root)` 的主管会话能领用/结单；其他会话被拒并留
   `request.consume_denied` 事件。`session_id: "unknown"`（未做会话级校验）的纸条在插件侧**默认不自动消费**，
   摘要中如实标注「未验证」，绝不当作已认证主管指令。
-- **写入 / 领用 / 结单入口**（与轮询器共用同一进程权威，签名密钥不离开进程）：
+- **写入 / 只读诊断入口**（与轮询器共用同一进程权威，签名密钥不离开进程）：
 
   | 方法 | 路径 | 说明 |
   | --- | --- | --- |
   | `POST` | `/api/dsh-graph/requests` | 写纸条。先过 §9.2 写入前门禁，成功后同进程 `dirty` 唤醒（仍受防抖/冷却约束） |
   | `GET` | `/api/dsh-graph/requests` | 只读待办状态（诊断；**绝不**返回未签名正文） |
-  | `POST` | `/api/dsh-graph/requests/claim` | 领用 `todo → doing`；必须携带真实 `session_id`，非主管 403 |
-  | `POST` | `/api/dsh-graph/requests/ack` | 结单 `doing → done`；同样必须由主管会话执行 |
 
-  全部走既有 `/api/dsh-graph/*` 的 Cookie/Origin 鉴权边界，**未新增任何 MCP 工具**。
-  通道未启用 ⇒ 503；门禁不通过（无活跃主管 / 根指纹不符 / 未初始化）⇒ 409 + 可读原因；
-  缺真实 `session_id` ⇒ 403（插件侧绝不替调用方编造 `verified` 身份）。
+  两条均走既有 `/api/dsh-graph/*` 的 Cookie/Origin 鉴权边界。**HTTP 面只负责「写」与「只读诊断」，
+  不参与消费**——GitHub 前端没有宿主注入的真实会话身份，认得你的 Cookie，认不出你是哪个 DSH 会话，
+  所以领用/结单不从 HTTP 走。
+  通道未启用 ⇒ 503；门禁不通过（无活跃主管 / 根指纹不符 / 未初始化）⇒ 409 + 可读原因。
 - **写入前门禁**：没有与本 `root_fingerprint` 绑定的活跃主管时拒绝写入并提示先认领主管，
   绝不落一个无人查收的孤儿纸条。
 - **生命周期**：插件级 `RequestAuthority` 的签名密钥只驻堆内存、从不落盘；`close()` 时 `fill(0)`；
