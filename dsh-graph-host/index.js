@@ -311,7 +311,7 @@ import { readEvents, appendEvent } from "./core/events.js";
 //     本插件绝不另写存储/状态机（判据 1/5：禁止第二套真源）。
 //   · `createRequestPoller` 是纯策略层（timers + 时钟 + 上限），可在假时钟下逐毫秒断言（判据 3/4）。
 import { RequestAuthority, RequestError } from "./core/requests.js";
-import { createRequestPoller } from "./core/request-poller.js";
+import { createRequestPoller, checkRequestWriteGate } from "./core/request-poller.js";
 import { sT, TOOL_CATEGORIES, TOOL_TAXONOMY, helpToolTaxonomyProblems } from "./lib/server-i18n.js";
 // g-133：接入 DSH profile 级用户设置（dsh-settings）。为避免在 @deepseek-ai/* 不可解析的上下文
 // （工作树 link、仅 headless、无 settings 供应商的组合）导致整个插件加载失败、拖垮 GUI，
@@ -364,6 +364,15 @@ export const MAX_JSON_BODY_BYTES = 1024 * 1024;
 // （见 apply 内的 registerHttpRoutes），该入口每请求用宿主公开 `connection.admit(req)` + owner
 // 判定先鉴权，通过后才在插件内部按显式 exact 元数据与两条资产 prefix 分发业务 handler。
 export const API_NAMESPACE = "/api/dsh-graph";
+// g-661：看板纸条（request notes）的读写/消费入口。全部挂在 API_NAMESPACE 之下 ⇒ 走既有
+// `connection.admit` + owner 鉴权边界（与 /mcp 的 Bearer 面**不同**：看板侧只认 Cookie/Origin）。
+//   · POST   /api/dsh-graph/requests        写纸条（过 §9.2 写入前门禁）
+//   · GET    /api/dsh-graph/requests        只读待办状态（诊断；绝不返回未签名正文）
+//   · POST   /api/dsh-graph/requests/claim  领用（todo→doing，核心强制主管会话）
+//   · POST   /api/dsh-graph/requests/ack    结单（doing→done，核心强制主管会话）
+export const REQUESTS_ROUTE = `${API_NAMESPACE}/requests`;
+export const REQUESTS_CLAIM_ROUTE = `${REQUESTS_ROUTE}/claim`;
+export const REQUESTS_ACK_ROUTE = `${REQUESTS_ROUTE}/ack`;
 // 认证后路径分发的尾斜杠策略（唯一真源，测试与实现共用）：
 //   - 尾斜杠**不做重定向、不做等价改写**：`/api/dsh-graph` 是看板首屏 exact 端点，`/api/dsh-graph/`
 //     不是它 ⇒ 分发按「规范路径逐字匹配」判定为未命中，认证后 404（与宿主 exact 表口径一致）；
@@ -420,7 +429,24 @@ const routeStateForReport = { described: null };
 // g-661：纸条轮询运行时的只读观测面（测试/诊断读取 `inspect()/audit()`；不装 timer、不触发扫描）。
 // 未启用（宿主缺能力）或已卸载 ⇒ null。
 let requestRuntimeForReport = null;
+/**
+ * g-661：纸条轮询运行时（apply 内创建；看板路由闭包与网关需要**惰性**读取，故放模块作用域）。
+ * 未启用/已卸载 ⇒ null。每次 apply 覆盖为新实例；disposer 按引用比较清理。
+ */
+let requestRuntime = null;
+/**
+ * g-661 路径 A：本插件进程内的纸条**读写/消费入口**句柄。
+ *
+ * 为什么放在模块作用域而不是 apply 局部：`httpRoutes()`（看板路由定义）在 apply 尾部才构建，
+ * 但路由闭包要能**惰性**读到运行时；用模块级句柄避免 `let` 的 TDZ 与「路由先构建、运行时后创建」
+ * 的时序陷阱。值形如：
+ *   `{ write(workspace, body) -> 结果, claim(workspace, body), ack(workspace, body), armRootFor(root) }`
+ * 未启用 ⇒ null（此时纸条路由一律 fail-closed 返回 503/403，绝不静默成功）。
+ */
+let requestGateway = null;
 export const getRequestRuntime = () => requestRuntimeForReport;
+/** 测试钩子：暴露读写/消费入口（生产代码不消费）。 */
+export const getRequestGateway = () => requestGateway;
 
 export const describeRoutes = (defs) =>
   defs.map((def) => Object.freeze({ path: def.path, kind: def.kind === "prefix" ? "prefix" : "exact" }));
@@ -12317,6 +12343,70 @@ export function apply(ctx, config) {
         }
       },
     },
+    // ── g-661 路径 A：看板纸条读写/消费入口（同进程权威，密钥不离开进程）────────────
+    // 设计 §6.2 / §9.2：字体挂在 `/api/dsh-graph/*` 下走既有 Cookie/Origin 边界（`admitRequest`）。
+    // 三条路由全部**fail-closed**：
+    //   · 未启用纸条通道（`requestGateway === null`）⇒ 503，绝不静默成功；
+    //   · 写入前门禁不通过（无活跃主管 / 根指纹不符 / 未初始化）⇒ 409 + 可读原因；
+    //   · 领用/结单缺真实 `session_id`（或非主管）⇒ 403 + 可读原因（本层**绝不**伪造 human:/verified）。
+    {
+      path: REQUESTS_ROUTE,
+      handler: async (req, res) => {
+        try {
+          const gateway = requestGateway;
+          if (!gateway) return json(res, 503, { ok: false, code: "E_FORBIDDEN", reason: "request_channel_disabled", message: "纸条通道未启用（宿主缺少回合结束事件或工具面裁剪能力）" });
+          const body = await readBody(req);
+          if (req.method === "POST") {
+            const out = gateway.write(body?.workspace ?? workspaceOf(req, body), body);
+            return json(res, out.status, out);
+          }
+          if (req.method === "GET") {
+            // 只读：列出**已验**待办摘要（绝不返回未签名正文）；无主管/未初始化同样如实报错。
+            const runtime = requestRuntimeForReport;
+            if (!runtime) return json(res, 503, { ok: false, code: "E_FORBIDDEN", reason: "request_channel_disabled", message: "纸条通道未启用" });
+            const workspace = workspaceOf(req, body);
+            let root = null;
+            try { root = workspace ? resolveCanonicalRoot(config, workspace).root : null; } catch { root = null; }
+            if (!root) return json(res, 400, { ok: false, code: "E_INPUT", reason: "missing_workspace", message: "缺少 workspace 参数或无法解析看板根" });
+            const state = runtime.inspect(root);
+            return json(res, 200, { ok: true, pendingCount: state?.lastScanPending ?? 0, lastScanAt: state?.lastScanAt ?? null, lastOutcome: state?.lastOutcome ?? null });
+          }
+          return json(res, 405, { ok: false, error: "method not allowed" });
+        } catch (e) {
+          return json(res, 500, { ok: false, error: String(e?.message ?? e).slice(0, 200) });
+        }
+      },
+    },
+    {
+      path: REQUESTS_CLAIM_ROUTE,
+      handler: async (req, res) => {
+        try {
+          if (req.method !== "POST") return json(res, 405, { ok: false, error: "method not allowed" });
+          const gateway = requestGateway;
+          if (!gateway) return json(res, 503, { ok: false, code: "E_FORBIDDEN", reason: "request_channel_disabled", message: "纸条通道未启用" });
+          const body = await readBody(req);
+          const out = gateway.claim(body?.workspace ?? workspaceOf(req, body), body);
+          return json(res, out.status, out);
+        } catch (e) {
+          return json(res, 500, { ok: false, error: String(e?.message ?? e).slice(0, 200) });
+        }
+      },
+    },
+    {
+      path: REQUESTS_ACK_ROUTE,
+      handler: async (req, res) => {
+        try {
+          if (req.method !== "POST") return json(res, 405, { ok: false, error: "method not allowed" });
+          const gateway = requestGateway;
+          if (!gateway) return json(res, 503, { ok: false, code: "E_FORBIDDEN", reason: "request_channel_disabled", message: "纸条通道未启用" });
+          const body = await readBody(req);
+          const out = gateway.ack(body?.workspace ?? workspaceOf(req, body), body);
+          return json(res, out.status, out);
+        } catch (e) {
+          return json(res, 500, { ok: false, error: String(e?.message ?? e).slice(0, 200) });
+        }
+      },
+    },
     // g-183：附件管理端点（列出/读取下载/存储/删除；路径安全与引用守卫由 core 层强制）
     // g-462：设计哲学交互图只读服务（本插件唯一的 text/html 路由）。
     // prefix 路由：尾段由 resolveDesignDiagramRequest 按白名单裁决（见模块顶部常量）。
@@ -13418,7 +13508,8 @@ export function apply(ctx, config) {
     // 能力缺失 fail-closed（判据 7）：`onEvent("agent/status")`（本版本经 `ctx.on`）或
     // `tools.restrict`（子代理裁剪依赖）任一缺失 ⇒ **整块不启用**、写一行可读诊断、其余功能
     // （55 个工具/看板/关照/保活）一律照常。绝不抛错、绝不半启动。
-    let requestRuntime = null;
+    // 运行时句柄用模块级绑定（路由闭包需在 apply 尾部构建后惰性读取，见 `requestGateway` 注释）。
+    requestRuntime = null;
     {
       const hasStatusEvent = typeof ctx?.on === "function";
       const hasRestrict = typeof ctx?.tools?.restrict === "function";
@@ -13534,15 +13625,110 @@ export function apply(ctx, config) {
             for (const agent of Array.isArray(list) ? list : []) armRootFor(requestRootOf(agent?.session?.header?.cwd));
           } catch { /* 无 agents 服务 / 无会话 ⇒ 等 agent 事件 */ }
           // 卸载/HMR：先停轮询（清 timer），再关权威（写 stopped_at + `#secret.fill(0)`，判据 4）。
+          // 句柄清理一律**比对引用**：乱序卸载（旧实例的 disposer 晚于新实例 apply 执行）时，
+          // 绝不清掉后续实例正在使用的 runtime/gateway。
+          const runtimeRef = requestRuntime;
+          const gatewayRef = requestGateway;
           disposers.push(() => {
-            try { requestRuntime?.dispose(); } catch { /* 卸载路径绝不抛 */ }
-            requestRuntime = null;
+            try { runtimeRef?.dispose(); } catch { /* 卸载路径绝不抛 */ }
+            if (requestRuntime === runtimeRef) requestRuntime = null;
+            if (requestGateway === gatewayRef) requestGateway = null;
             for (const { auth } of authorities.values()) {
               try { auth?.close(); } catch { /* 关闭失败不回滚卸载 */ }
             }
             authorities.clear();
             polled.clear();
           });
+          // ── g-661 路径 A：本进程内的**写入 / 认领 / 结单**入口 ──────────────────────────
+          // 全部走同一 `RequestAuthority`（与轮询器同一实例 ⇒ 同一内存 HMAC 密钥）：
+          // 没有这些入口，轮询器会永久空转（插件自己的权威签不出别人的纸条，反之亦然）。
+          // 签名密钥永不离开进程；本层只做「门禁 + 参数整形 + 调用核心」。
+          const asResult = (err) => {
+            // 把核心的 RequestError 映射成**可读**结果（绝不吞成 500，也绝不静默成功）。
+            if (err instanceof RequestError) {
+              const message = err.code === "E_FORBIDDEN" ? "纸条操作被拒绝（非本工作区主管或鉴权失败）"
+                : err.code === "E_NOT_INITIALIZED" ? "纸条通道不可用：当前工作区尚未初始化看板"
+                  : err.code === "E_INPUT" ? `纸条参数无效（${err.reason}）` : `纸条存储不可用（${err.reason}）`;
+              return { ok: false, status: err.code === "E_NOT_INITIALIZED" ? 409 : err.code === "E_FORBIDDEN" ? 403 : 400, code: err.code, reason: err.reason, message };
+            }
+            return { ok: false, status: 500, code: "E_STORAGE", reason: "unexpected", message: String(err?.message ?? err).slice(0, 200) };
+          };
+          const requireRoot = (workspace) => {
+            const root = requestRootOf(workspace);
+            if (!root) return { error: { ok: false, status: 400, code: "E_INPUT", reason: "missing_workspace", message: "缺少 workspace 参数或无法解析看板根" } };
+            return { root };
+          };
+          requestGateway = {
+            /** 写纸条：§9.2 写入前门禁（fail-closed）→ createRequest → markDirty。 */
+            write(workspace, body) {
+              const r = requireRoot(workspace);
+              if (r.error) return r.error;
+              const auth = authorityFor(r.root);
+              if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
+              // 门禁：本 root 必须有活跃已登记主管，否则纸条会无人查收（绝不落孤儿文件）。
+              const gate = checkRequestWriteGate({
+                authorityFingerprint: auth.rootFingerprint,
+                expectedRootFingerprint: typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint : auth.rootFingerprint,
+                supervisorSession: (() => { try { return readSupervisorSession(r.root); } catch { return null; } })(),
+                lang: langNow(),
+              });
+              if (!gate.ok) return { ok: false, status: 409, code: gate.code, reason: gate.reason, message: gate.message };
+              try {
+                const created = auth.createRequest({
+                  source: { harness: "dsh", session_id: "unknown", actor: "human:web", verified: false, auth_basis: "web-session-cookie" },
+                  target: {
+                    goal: typeof body?.goal === "string" ? body.goal : null,
+                    action: ["dispatch", "review", "nudge", "note"].includes(body?.action) ? body.action : "note",
+                    payload: body?.payload && typeof body.payload === "object" ? body.payload : {},
+                  },
+                  reason: String(body?.reason ?? ""),
+                }, auth.rootFingerprint);
+                // 同进程零延迟唤醒（仍受防抖与冷却约束）。
+                try { requestRuntime?.markDirty(r.root); } catch { /* 唤醒失败不影响已落盘 */ }
+                return { ok: true, status: 201, request: created };
+              } catch (e) { return asResult(e); }
+            },
+            /** 领用（todo → doing）：核心强制 sessionId === 主管，非主管一律 403。 */
+            claim(workspace, body) {
+              const r = requireRoot(workspace);
+              if (r.error) return r.error;
+              const auth = authorityFor(r.root);
+              if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
+              // 调用方必须**明确**声明自己是哪个会话；本层绝不替它编一个 session_id（禁伪造 human:/verified）。
+              const sid = typeof body?.session_id === "string" ? body.session_id.trim() : "";
+              if (!sid || sid === "unknown") {
+                return { ok: false, status: 403, code: "E_FORBIDDEN", reason: "session_id_required", message: "领用纸条必须携带真实 session_id（插件侧不做会话级伪造）" };
+              }
+              try {
+                const out = auth.claimRequest(String(body?.id ?? ""), {
+                  session_id: sid, actor: `agent:${sid}`, verified: true, auth_basis: "dsh-session-bound",
+                }, auth.rootFingerprint);
+                return { ok: out.claimed === true, status: out.claimed ? 200 : 409, ...out };
+              } catch (e) { return asResult(e); }
+            },
+            /** 结单（doing → done）：同样必须由主管会话执行。 */
+            ack(workspace, body) {
+              const r = requireRoot(workspace);
+              if (r.error) return r.error;
+              const auth = authorityFor(r.root);
+              if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
+              const sid = typeof body?.session_id === "string" ? body.session_id.trim() : "";
+              if (!sid || sid === "unknown") {
+                return { ok: false, status: 403, code: "E_FORBIDDEN", reason: "session_id_required", message: "结单必须携带真实 session_id（插件侧不做会话级伪造）" };
+              }
+              const receipt = {
+                verdict: ["accepted", "deferred", "rejected"].includes(body?.verdict) ? body.verdict : "deferred",
+                note: String(body?.note ?? ""),
+                ...(typeof body?.takeover_from === "string" ? { takeover_from: body.takeover_from } : {}),
+              };
+              try {
+                const out = auth.ackRequest(String(body?.id ?? ""), {
+                  session_id: sid, actor: `agent:${sid}`, verified: true, auth_basis: "dsh-session-bound",
+                }, receipt, auth.rootFingerprint);
+                return { ok: out.acked === true, status: out.acked ? 200 : 409, ...out };
+              } catch (e) { return asResult(e); }
+            },
+          };
           // 观测面（测试/诊断）：只读，不装 timer、不触发扫描。
           requestRuntimeForReport = requestRuntime;
         } catch (e) {
@@ -13825,6 +14011,7 @@ export function apply(ctx, config) {
         JSON.stringify({ plugin: name, tools: found, validate: validateResult }, null, 2),
       );
     }
+    const reportRef = requestRuntimeForReport;
     return () => {
       closeWatchers();
       invalidateBoardCache();
@@ -13837,8 +14024,9 @@ export function apply(ctx, config) {
       try { careRuntime?.dispose(); } catch { /* 卸载路径绝不抛 */ }
       keepAliveRuntime = null;
       disposers.forEach((d) => d());
-      // g-661：disposers 里已 dispose 轮询并 close() 权威（`#secret.fill(0)`）；这里清掉观测句柄。
-      requestRuntimeForReport = null;
+      // g-661：disposers 里已 dispose 轮询并 close() 权威（`#secret.fill(0)`）；这里按**引用**清观测句柄
+      // （乱序卸载时不得误清后续实例的句柄）。
+      if (requestRuntimeForReport === reportRef) requestRuntimeForReport = null;
     };
   });
 }

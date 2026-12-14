@@ -46,9 +46,15 @@ function harness(options: { pending?: () => RequestSummary[]; send?: () => unkno
   let delivered = 0;
   const disposeFns: (() => void)[] = [];
   let pending = options.pending ?? (() => [] as RequestSummary[]);
+  /** 模拟「扫描本身消耗墙钟」（大目录/锁竞争）：推进假时钟，用于锁死 lastScanAt 取结束时刻。 */
+  let scanCost = 0;
   const authority = {
     rootFingerprint: "0123456789abcdef",
-    listVerifiedRequests() { scans.push(clock); return { pending: pending(), diagnostics: {} }; },
+    listVerifiedRequests() {
+      scans.push(clock);
+      if (scanCost) clock += scanCost;
+      return { pending: pending(), diagnostics: {} };
+    },
   };
   const poller = createRequestPoller({
     authorityOf: (root) => (root === ROOT ? authority : null),
@@ -78,6 +84,7 @@ function harness(options: { pending?: () => RequestSummary[]; send?: () => unkno
     get delivered() { return delivered; },
     get clock() { return clock; },
     setPending: (fn: () => RequestSummary[]) => { pending = fn; },
+    setScanCost: (ms: number) => { scanCost = ms; },
     timerCount: () => timers.size,
   };
 }
@@ -322,4 +329,106 @@ test("criterion 5: 英文语言下提示同样可读", () => {
   });
   assert.equal(verdict.ok, false);
   assert.match((verdict as { message: string }).message, /Claim the supervisor/);
+});
+
+// ── BLOCK 1 回归：留置纸条不得退化为 15s 高频扫盘 ──────────────────────────────
+test("BLOCK1：首投后 0..610s 内只按 300s 档位扫描，不得出现 15s 高频扫盘", () => {
+  const h = harness({ pending: () => [summary("202612140400.1212121212121212")] });
+  h.poller.arm(ROOT, "idle");
+  // 观察窗口取 600s：恰好是 10 分钟防重入的**边界**（`t - prior.at < 600000` 才抑制，
+  // 到 600000 整即允许再提醒）。窗口内必须只投递一次。
+  h.advance(599_000);
+  const gaps = h.scans.slice(1).map((t, i) => t - h.scans[i]);
+  assert.ok(h.scans.length <= 4, `599s 内扫描次数必须很少（实得 ${h.scans.length} 次：${h.scans.join(",")}）`);
+  assert.ok(!gaps.includes(REQUEST_POLL_MIN_COOLDOWN_MS), `不得出现 15s 间隔（实得 ${gaps.join(",")}）`);
+  for (const gap of gaps) assert.ok(gap >= REQUEST_POLL_BACKOFF_MS[REQUEST_POLL_BACKOFF_MS.length - 1], `间隔必须 ≥300s（实得 ${gap}）`);
+  assert.equal(h.delivered, 1, "10 分钟窗口内只投递一次（防重入生效）");
+  // 结果枚举可观测：被防重入抑制，而不是「失败」。
+  assert.equal(h.poller.inspect(ROOT)?.lastOutcome, "suppressed_cooldown");
+  // 越过 600s 边界后才允许再提醒一次——且仍走 300s 档位（不是 15s 高频）。
+  h.advance(10_000);
+  assert.equal(h.delivered, 2, "越过 10 分钟边界允许再提醒一次");
+  const gaps2 = h.scans.slice(1).map((t, i) => t - h.scans[i]);
+  assert.ok(gaps2.every((g) => g >= REQUEST_POLL_BACKOFF_MS[REQUEST_POLL_BACKOFF_MS.length - 1]), `全部间隔 ≥300s（实得 ${gaps2.join(",")}）`);
+});
+
+test("BLOCK1：无主管时走正常退避（30s→60s→120s→300s），不是 2s 快重试", () => {
+  const h = harness({ pending: () => [summary("202612140400.3434343434343434")], supervisor: null });
+  h.poller.arm(ROOT, "idle");
+  h.advance(600_000);
+  const gaps = h.scans.slice(1).map((t, i) => t - h.scans[i]);
+  assert.ok(!gaps.includes(REQUEST_POLL_MIN_COOLDOWN_MS), `无主管时也不得 15s 扫盘（实得 ${gaps.join(",")}）`);
+  // 前几档就是 30s/60s/120s/300s 的退避阶梯（允许首次因防抖略短）。
+  assert.deepEqual(gaps.slice(0, 3), [REQUEST_POLL_BACKOFF_MS[0], REQUEST_POLL_BACKOFF_MS[1], REQUEST_POLL_BACKOFF_MS[2]],
+    `无主管必须按退避阶梯（实得 ${gaps.join(",")}）`);
+  assert.equal(h.delivered, 0, "无主管 ⇒ 零投递");
+  assert.equal(h.poller.inspect(ROOT)?.lastOutcome, "no_supervisor");
+});
+
+test("BLOCK1：send 真失败也按退避收敛，不得无限 15s 轮询", () => {
+  const h = harness({ pending: () => [summary("202612140400.5656565656565656")], send: () => false });
+  h.poller.arm(ROOT, "idle");
+  h.advance(600_000);
+  const gaps = h.scans.slice(1).map((t, i) => t - h.scans[i]);
+  assert.ok(gaps.length >= 2, "持续失败仍要继续尝试（不能放弃）");
+  assert.ok(!gaps.includes(REQUEST_POLL_MIN_COOLDOWN_MS), `关键：失败路径也不得 15s 高频（实得 ${gaps.join(",")}）`);
+  for (const gap of gaps) assert.ok(gap >= REQUEST_POLL_BACKOFF_MS[0], `失败重试间隔必须 ≥30s（退避档）（实得 ${gap}）`);
+  assert.equal(h.poller.inspect(ROOT)?.lastOutcome, "send_failed");
+});
+
+// ── 非阻塞 1：冷却基准必须取「扫描结束」而非「扫描开始」 ──────────────────────
+test("非阻塞1：扫描内部耗时 +5s 时，相邻扫描的真实间隔仍 ≥15s（锁死 lastScanAt 取结束时刻）", () => {
+  const h = harness();
+  // 让「扫描」真的消耗 5 秒墙钟（模拟大目录/锁竞争），从第一次扫描起生效。
+  h.setScanCost(5_000);
+  h.poller.arm(ROOT, "idle");
+  h.advance(REQUEST_POLL_DEBOUNCE_MS);
+  const firstScanStart = h.scans[0];
+  h.poller.markDirty(ROOT);
+  h.advance(REQUEST_POLL_MIN_COOLDOWN_MS + 5_000);
+  const second = h.scans[1];
+  assert.ok(second !== undefined, "应发生第二次扫描");
+  // 若 lastScanAt 取开始时刻 ⇒ 第二次会在 start+15s 发生（真实间隔 15s，但扫描耗时被吃掉）；
+  // 取结束时刻 ⇒ 第二次必 ≥ start + 15s + 5s。这条断言把两种实现区分开。
+  assert.ok(second - firstScanStart >= REQUEST_POLL_MIN_COOLDOWN_MS + 5_000,
+    `扫描耗时必须计入冷却（实得间隔 ${second - firstScanStart}ms，应 ≥ ${REQUEST_POLL_MIN_COOLDOWN_MS + 5_000}）`);
+});
+
+// ── BLOCK 2 回归：任意输入下恒 ≤1,400 字符 ────────────────────────────────────
+test("BLOCK2：EN + 长 session_id + 6 条纸条，摘要恒 ≤1400 字符", () => {
+  const longId = "sess-" + "s".repeat(200);
+  const items = Array.from({ length: 6 }, (_, i) => ({
+    id: `202612140400.${String(i).padStart(16, "0")}`, created_at: "2026-12-14T04:00:00.000+08:00",
+    source: { harness: "dsh", session_id: longId, actor: `agent:${longId}`, verified: true, auth_basis: "dsh-session-bound" },
+    target: { goal: "g-661", action: "dispatch", payload: {} }, reason: "r".repeat(300),
+  })) as never[];
+  for (const lang of ["en", "zh"] as const) {
+    const d = renderRequestDigest(items, lang);
+    assert.ok(d.text.length <= REQUEST_DELIVER_MAX_CHARS, `[${lang}] 必须 ≤ ${REQUEST_DELIVER_MAX_CHARS}（实得 ${d.text.length}）`);
+    assert.ok(d.delivered >= 1, `[${lang}] 至少投递 1 条`);
+    assert.ok(d.delivered <= REQUEST_DELIVER_MAX_ITEMS, `[${lang}] 不超过条数上限`);
+  }
+});
+
+test("BLOCK2：模糊扫描（语言 × session_id 长度 × reason 长度 × 条数）恒不超限", () => {
+  let worst = 0;
+  for (const lang of ["zh", "en"] as const) {
+    for (const sidLen of [1, 20, 80, 200, 900]) {
+      for (const rlen of [0, 50, 100, 300, 2000]) {
+        for (const n of [1, 2, 5, 6, 20]) {
+          const sid = "s".repeat(sidLen);
+          const items = Array.from({ length: n }, (_, i) => ({
+            id: `202612140400.${String(i).padStart(16, "0")}`, created_at: "2026-12-14T04:00:00.000+08:00",
+            source: { harness: "dsh", session_id: sid, actor: `agent:${sid}`, verified: true, auth_basis: "dsh-session-bound" },
+            target: { goal: `g-${i}`, action: "dispatch", payload: {} }, reason: "r".repeat(rlen),
+          })) as never[];
+          const d = renderRequestDigest(items, lang);
+          worst = Math.max(worst, d.text.length);
+          assert.ok(d.text.length <= REQUEST_DELIVER_MAX_CHARS, `超限：lang=${lang} sid=${sidLen} reason=${rlen} n=${n} → ${d.text.length}`);
+          assert.ok(d.delivered >= 1, `空投递：lang=${lang} sid=${sidLen} reason=${rlen} n=${n}`);
+        }
+      }
+    }
+  }
+  assert.ok(worst > 0);
 });

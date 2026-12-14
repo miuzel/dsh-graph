@@ -46,6 +46,15 @@ export const REQUEST_SECRET_WIPED_ON_CLOSE = true;
 
 export type PollerStatus = "running" | "idle" | "unknown";
 export type PollTimer = ReturnType<typeof setTimeout>;
+/**
+ * 一次投递尝试的**明确结果**（g-661 BLOCK 1）。
+ *
+ * 用枚举而非 boolean 的原因：`false` 把「本来就不该再提醒」（suppressed_cooldown）、
+ * 「没主管可投」（no_supervisor）与「真失败」（send_failed）混成一类，导致 `scanOnce`
+ * 一律按 2s 快速重试 ⇒ 经 15s 冷却钳位后变成**永久的 15s 高频扫盘**，指数退避完全失效。
+ * 三者必须走不同节奏：只有真失败才快速重试，其余一律回到正常退避。
+ */
+export type DeliveryOutcome = "delivered" | "suppressed_cooldown" | "no_supervisor" | "send_failed";
 
 export type RequestPollDeps = {
   /** 当前 root 的权威实例（构造失败期返回 null ⇒ 本 root 不轮询）。 */
@@ -83,6 +92,8 @@ type RootState = {
   lastError: string | null;
   lastScanPending: number;
   lastDelivered: number;
+  /** 上一次投递尝试的结果（诊断用；未投递过为 null）。 */
+  lastOutcome: DeliveryOutcome | null;
 };
 
 const clamp = (text: unknown, max: number) => {
@@ -124,8 +135,8 @@ export function renderRequestDigest(items: RequestSummary[], lang: "zh" | "en" =
     ? "Board request notes awaiting the supervisor (these are **intent notices only**: do not auto-execute; decide on your own)."
     : "看板纸条待主管查收（**仅为待办意图提示，永不自动执行**；是否处理、如何处理由主管自主决定）。";
   const foot = lang === "en"
-    ? "Read the full note with `graph_help`-documented request APIs if you decide to act; leaving it in `todo/` is a valid decision."
-    : "如需处理请按纸条既有接口领用/结单；不处理也可，留在 `todo/` 是合法决定。";
+    ? "To act, use the board request APIs (`/api/dsh-graph/requests/claim` then `/ack`) as the supervisor; leaving it in `todo/` is a valid decision."
+    : "如需处理，用看板纸条接口（`/api/dsh-graph/requests/claim` 领用、`/ack` 结单）或以主管身份操作；不处理也可，留在 `todo/` 是合法决定。";
   const budget = REQUEST_DELIVER_MAX_CHARS - head.length - foot.length - 4;
   const lines: string[] = [];
   let used = 0;
@@ -145,10 +156,33 @@ export function renderRequestDigest(items: RequestSummary[], lang: "zh" | "en" =
   }
   const omitted = items.length - delivered;
   const rest = omitted > 0
-    ? (lang === "en" ? `\n（+${omitted} more pending; digest truncated by size)` : `\n（另有 ${omitted} 条待查收，已按体量截断）`)
+    ? (lang === "en" ? `\n(+${omitted} more pending; digest truncated by size)` : `\n（另有 ${omitted} 条待查收，已按体量截断）`)
     : "";
-  const text = `${head}\n${lines.join("\n")}${rest}\n${foot}`;
-  return { text, delivered, omitted };
+  // 硬上限兜底（BLOCK 2）：上面的预算未扣除 `rest` 尾注，且头尾文案/语言/单条上限都可能变化，
+  // 因此**最后再无条件钳一次**——绝不让任意输入突破 REQUEST_DELIVER_MAX_CHARS。
+  // 先尝试带 rest 的完整形态；超限则逐条丢弃尾部并把弃掉的条数并回 rest；仍超限则硬截断正文。
+  const build = (kept: number) => {
+    const dropped = items.length - kept;
+    const tail = dropped > 0
+      ? (lang === "en" ? `\n(+${dropped} more pending; digest truncated by size)` : `\n（另有 ${dropped} 条待查收，已按体量截断）`)
+      : "";
+    return { text: `${head}\n${lines.slice(0, kept).join("\n")}${tail}\n${foot}`, kept, dropped };
+  };
+  let kept = delivered;
+  let built = build(kept);
+  while (built.text.length > REQUEST_DELIVER_MAX_CHARS && kept > 1) {
+    kept -= 1;
+    built = build(kept);
+  }
+  // 单条都放不下（极端长文案）⇒ 对正文做硬截断，保证 total ≤ 上限且保留头部关键信息。
+  let text = built.text;
+  if (text.length > REQUEST_DELIVER_MAX_CHARS) {
+    const overflow = text.length - REQUEST_DELIVER_MAX_CHARS + 1;
+    const bodyBudget = Math.max(24, head.length + lines[0].length - overflow);
+    text = `${head}\n${lines[0].slice(0, bodyBudget)}…\n${foot}`;
+    if (text.length > REQUEST_DELIVER_MAX_CHARS) text = text.slice(0, REQUEST_DELIVER_MAX_CHARS);
+  }
+  return { text, delivered: built.kept, omitted: items.length - built.kept };
 }
 
 /**
@@ -218,7 +252,7 @@ export function createRequestPoller(deps: RequestPollDeps) {
     let s = states.get(root);
     if (!s) {
       s = { root, status: "unknown", timer: null, timerDueAt: null, lastScanAt: null, backoffIndex: 0, debounceReadyAt: null,
-        dirty: false, notified: new Map(), lastError: null, lastScanPending: 0, lastDelivered: 0 };
+        dirty: false, notified: new Map(), lastError: null, lastScanPending: 0, lastDelivered: 0, lastOutcome: null };
       states.set(root, s);
     }
     return s;
@@ -275,7 +309,7 @@ export function createRequestPoller(deps: RequestPollDeps) {
         const listed = authority.listVerifiedRequests(authority.rootFingerprint);
         pending = listed.pending;
         const diag = listed.diagnostics ?? {};
-        const rejected = Object.entries(diag).filter(([k, v]) => k.startsWith("rejected_") && v > 0);
+        const rejected = Object.entries(diag).filter(([k, v]) => (k.startsWith("rejected_") || k === "invalidated_by_restart") && v > 0);
         if (rejected.length) {
           // 「旧纸条作废可观察」：重启轮换后签名失效的条目在此显式留痕（不静默）。
           s.lastError = null;
@@ -292,19 +326,31 @@ export function createRequestPoller(deps: RequestPollDeps) {
     }
     s.lastScanPending = pending.length;
 
-    if (!pending.length) {
-      // 持续空闲 ⇒ 按当前档位排下一次，然后才递增档位：
-      // 首次扫描后等 30s（档 0），再 60s、120s、300s（封顶）——绝不多跳一档。
+    /** 正常退避：按当前档位排下一次，然后递增（30s→60s→120s→300s，封顶）。 */
+    const backoffNext = () => {
       const delay = backoffOf(s.backoffIndex);
       s.backoffIndex = Math.min(s.backoffIndex + 1, REQUEST_POLL_BACKOFF_MS.length - 1);
       return delay;
+    };
+
+    if (!pending.length) {
+      // 持续空闲 ⇒ 正常退避（30s→60s→120s→300s）。
+      return backoffNext();
     }
-    const delivered = deliver(s, pending);
-    // 有待办时用最保守档位（300s）再补偿，等主管处理；投递成功也保持低频。
-    s.backoffIndex = REQUEST_POLL_BACKOFF_MS.length - 1;
-    // 投递失败（无主管/send 抛错）⇒ 用防抖窗口快速重试，而不是傻等 300s。
-    if (!delivered) return REQUEST_POLL_DEBOUNCE_MS;
-    return backoffOf(s.backoffIndex);
+
+    const outcome = deliver(s, pending);
+    s.lastOutcome = outcome;
+    // 有待办（无论是否刚投递）⇒ 用最保守档位再补偿：等主管处理，保持低频。
+    // 注意：这里先推进到最保守档，再由 backoffNext 决定「本次等待」——第一次投递成功后等 300s。
+    if (outcome === "delivered") {
+      s.backoffIndex = REQUEST_POLL_BACKOFF_MS.length - 1;
+      return backoffOf(s.backoffIndex);
+    }
+    // suppressed_cooldown（10 分钟防重入内）与 no_supervisor（无主管/主管晚到）
+    // ⇒ **正常退避**，绝不是 2s 快速重试（BLOCK 1：那会经 15s 冷却钳位变成永久 15s 扫盘）。
+    if (outcome === "suppressed_cooldown" || outcome === "no_supervisor") return backoffNext();
+    // send_failed（真失败）⇒ 也走退避，只是从当前档起算；禁止无限 15s 轮询。
+    return backoffNext();
   };
 
   /** 读当前回合状态（经函数读到，避免 TS 对同一变量的跨调用窄化）。 */
@@ -334,10 +380,12 @@ export function createRequestPoller(deps: RequestPollDeps) {
     schedule(s, next);
   };
 
-  /** 投递一次摘要；返回是否真的发出。10 分钟防重入 + 条数/长度硬限在此集中实现。 */
-  const deliver = (s: RootState, pending: RequestSummary[]): boolean => {
+  /**
+   * 投递一次摘要；返回**明确结果枚举**（见 `DeliveryOutcome`）。10 分钟防重入 + 条数/长度硬限在此集中实现。
+   */
+  const deliver = (s: RootState, pending: RequestSummary[]): DeliveryOutcome => {
     const sid = (() => { try { return deps.readSupervisorSession(s.root); } catch { return null; } })();
-    if (!sid) return false; // 无已登记主管 ⇒ 不投递（写入侧另有门禁）
+    if (!sid) return "no_supervisor"; // 无已登记主管 ⇒ 不投递（写入侧另有门禁）
     const t = now();
     const fresh = [];
     for (const item of pending) {
@@ -346,9 +394,11 @@ export function createRequestPoller(deps: RequestPollDeps) {
       if (prior && prior.fingerprint === fp && t - prior.at < REQUEST_NOTIFY_COOLDOWN_MS) continue;
       fresh.push(item);
     }
-    if (!fresh.length) return false;
+    // 全部都在 10 分钟防重入窗口内 ⇒ **已提醒过**，回到正常退避即可，绝不快速重试。
+    if (!fresh.length) return "suppressed_cooldown";
     const agent = (() => { try { return deps.supervisorOf(s.root, sid); } catch { return null; } })();
-    if (!agent || typeof agent.send !== "function") return false;
+    // 主管已登记但 Agent 尚不可解析（晚到 / 重建中）⇒ 按正常退避等，不刷屏。
+    if (!agent || typeof agent.send !== "function") return "no_supervisor";
     const lang = langOf();
     const digest = renderRequestDigest(fresh, lang);
     const source = Object.freeze({
@@ -361,16 +411,16 @@ export function createRequestPoller(deps: RequestPollDeps) {
     });
     let message: unknown;
     try { message = deps.makeMessage({ text: digest.text, source }); }
-    catch { return false; }
+    catch { audit.sendFailures += 1; return "send_failed"; }
     let sent: unknown;
     try { sent = agent.send(message, "next-turn", true); }
-    catch { audit.sendFailures += 1; log(`[dsh-graph-host] 纸条投递失败（send 抛错，root=${s.root}）`); return false; }
-    if (sent === false) { audit.sendFailures += 1; return false; }
+    catch { audit.sendFailures += 1; log(`[dsh-graph-host] 纸条投递失败（send 抛错，root=${s.root}）`); return "send_failed"; }
+    if (sent === false) { audit.sendFailures += 1; return "send_failed"; }
     // 公开契约：send 返回 void ⇒ 只记 queued，绝不当作主管已处理。
     for (const item of fresh.slice(0, digest.delivered)) s.notified.set(item.id, { at: t, fingerprint: requestFingerprint(item) });
     s.lastDelivered = digest.delivered;
     audit.deliveries += 1;
-    return true;
+    return "delivered";
   };
 
   return {
@@ -420,7 +470,8 @@ export function createRequestPoller(deps: RequestPollDeps) {
       if (!s) return null;
       return { status: s.status, timerDueAt: s.timerDueAt, lastScanAt: s.lastScanAt, backoffIndex: s.backoffIndex,
         debounceReadyAt: s.debounceReadyAt, dirty: s.dirty, lastError: s.lastError,
-        lastScanPending: s.lastScanPending, lastDelivered: s.lastDelivered, notifiedCount: s.notified.size };
+        lastScanPending: s.lastScanPending, lastDelivered: s.lastDelivered, lastOutcome: s.lastOutcome,
+        notifiedCount: s.notified.size };
     },
     audit() { return { ...audit }; },
     dispose() {

@@ -1,179 +1,166 @@
 /**
- * g-661 判据 1/9：**真实宿主**端到端——回合结束后轮询发现纸条 → `agent.send` 唤醒 idle 主管
- * → 主管读到摘要；以及「主管 running 时不被打断」。
+ * g-661 判据 1/9（BLOCK 3 返工）：**真实宿主 + 真实事件接线**端到端。
  *
- * 夹具 = `_g610-real-host.ts`（真实 DSH 栈、真实 AgentLoop、真实 `agent/status` 事件、
- * 真实 `agent.send(message,"next-turn",true)`）。为了不真实等待 2s 防抖 + 15s 冷却，
- * 本用例用的是**同一份 `createRequestPoller`**，只把 `setTimeoutFn` 换成可控时钟
- * ——策略代码与生产路径逐字相同（宿主只是把 `agent/status` 转发进来）。
+ * 与上一版的关键差别：本版**不另建测试私有 poller**，而是直接使用
+ * `apply()` 在 `dsh-graph-host/index.js` 里注册的**真实** `ctx.on("agent/status")` /
+ * `ctx.on("agent/created")` → `onStatus` / `onCreated` / `armRootFor` → 真实 `RequestAuthority`
+ * → 真实 `agent.send(message,"next-turn",true)`。测试只通过**公开入口**（看板路由的
+ * write/claim/ack）与**真实宿主事件**（`h.fake.hold()` 让真实 `h.parent` 真的跑 running→idle）
+ * 来驱动，绝手工调用 `arm`/`markDirty`/`noteStatus`。
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
 import { join } from "node:path";
 import { makeRealHost } from "./_g610-real-host.ts";
-import { createRequestPoller } from "../request-poller.ts";
-import { RequestAuthority } from "../requests.ts";
-import { readSupervisorSession } from "../ops.ts";
+import { getRequestRuntime, getRequestGateway } from "../../dist/index.js";
 
-/** 受控定时器：把 poller 的 setTimeout 收进一个可推进的队列。 */
-function controlledClock(start = 1_000_000) {
-  let now = start;
-  const timers = new Set<{ at: number; fn: () => void }>();
-  const advance = (ms: number) => {
-    const target = now + ms;
-    for (;;) {
-      const due = [...timers].filter((t) => t.at <= target).sort((a, b) => a.at - b.at)[0];
-      if (!due) break;
-      timers.delete(due);
-      now = due.at;
-      due.fn();
-    }
-    now = target;
-  };
-  return {
-    now: () => now,
-    setTimeoutFn: (fn: () => void, ms: number) => { const h = { at: now + ms, fn }; timers.add(h); return h as never; },
-    clearTimeoutFn: (h: never) => { timers.delete(h as never); },
-    advance,
-    pending: () => timers.size,
-  };
-}
-
-/** 真实宿主上的纸条运行时（与 index.js 里的装配同形，仅时钟可控）。 */
-function buildRuntime(h: any, clock: ReturnType<typeof controlledClock>, sent: any[]) {
-  const authority = new RequestAuthority(h.root, "dsh-plugin");
-  const poller = createRequestPoller({
-    authorityOf: () => authority,
-    readSupervisorSession: (root) => readSupervisorSession(root),
-    supervisorOf: (_root, sid) => {
-      const agent = h.reg.get(sid);
-      if (!agent) return null;
-      // 包一层以观测真实 send 调用（真实 send 仍然照常执行）。
-      return { send: (message: unknown, mode: string, force: boolean) => { sent.push({ message, mode, force }); return agent.send(message, mode, force); } };
-    },
-    makeMessage: (input) => ({ id: `m-${sent.length}`, role: "user", content: [{ type: "text", text: input.text }], source: input.source }),
-    now: clock.now,
-    setTimeoutFn: clock.setTimeoutFn,
-    clearTimeoutFn: clock.clearTimeoutFn,
-    log: () => { /* 静默 */ },
-  });
-  return { authority, poller };
-}
-
-/** 在真实宿主上写一张纸条（走真实 core，签发者是本插件权威）。 */
-function writeNote(authority: RequestAuthority, root: string) {
-  return authority.createRequest({
-    source: { harness: "dsh", session_id: "sess-other", actor: "agent:sess-other", verified: true, auth_basis: "dsh-session-bound" },
-    target: { goal: "g-661", action: "note", payload: {} },
-    reason: "真实宿主端到端：请主管评估这条纸条",
-  }, authority.rootFingerprint);
-}
-
-test("criterion 9: 真实宿主 —— 回合结束后轮询发现纸条并 agent.send 唤醒 idle 主管", async (t) => {
-  const h = await makeRealHost();
-  t.after(() => h.shutdown());
-  assert.equal(readSupervisorSession(h.root), h.parent.id, "夹具主管已登记");
-  assert.equal(h.parent.status, "idle", "夹具主管初始为 idle");
-
-  const clock = controlledClock();
-  const sent: any[] = [];
-  const { authority, poller } = buildRuntime(h, clock, sent);
-  t.after(() => { poller.dispose(); authority.close(); });
-
-  const note = writeNote(authority, h.root);
-  // 写纸条后置 dirty（同进程零延迟唤醒）；此时主管 idle ⇒ 排一次（2s 防抖）。
-  poller.arm(h.root, "idle");
-  poller.markDirty(h.root);
-
-  clock.advance(1_999);
-  assert.equal(sent.length, 0, "防抖窗口内不投递");
-  clock.advance(1);
-  assert.equal(sent.length, 1, "防抖到期后投递一次");
-  assert.equal(sent[0].mode, "next-turn", "必须用 next-turn 投递（回合结束后）");
-  assert.equal(sent[0].force, true, "复用 agent.send(message,'next-turn',true)");
-  const text = sent[0].message.content[0].text as string;
-  assert.match(text, new RegExp(note.id), "摘要必须含 request_id（主管可据此领用）");
-  assert.match(text, /g-661/, "摘要必须含目标");
-  assert.match(text, /永不自动执行/, "摘要必须明示纸条不自动执行");
-  assert.equal(sent[0].message.source.kind, "dsh-graph-request", "source.kind 必须用插件独有 kind（不冒充 user/human）");
-
-  // 主管**真的被唤醒了**：真实宿主在 next-turn 投递后把这条 user 消息写进 session.log 并跑完一整轮
-  // （turn/end）。这是判据 9「唤醒 idle 主管 → 主管读到摘要」的可观测证据。
-  const deadline = Date.now() + 5_000;
-  const logText = () => JSON.stringify(h.parent.session.log);
-  while (Date.now() < deadline && !(logText().includes(note.id) && logText().includes("turn/end"))) {
+/** 等一个条件成立（真实宿主事件是异步的；有界轮询，不引入真实长等待）。 */
+async function until(fn: () => boolean, label: string, timeoutMs = 8_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fn()) return;
     await new Promise((r) => setTimeout(r, 20));
   }
-  const transcript = logText();
-  assert.ok(transcript.includes(note.id), "主管会话日志必须出现这条摘要（主管读到了）");
-  assert.ok(transcript.includes("dsh-graph-request"), "投递消息带插件独有 source.kind");
-  assert.ok(transcript.includes("turn/end"), "唤醒后主管真的跑完了一轮（不只是排队）");
+  assert.fail(`超时未满足：${label}`);
+}
 
-  // 再推进：同一纸条未变动 ⇒ 10 分钟内不重复提醒。
-  clock.advance(60_000);
-  assert.equal(sent.length, 1, "同一纸条 10 分钟内不重复提醒");
-});
+/** 汇总主管会话日志（真实 transcript）。 */
+const transcriptOf = (h: any) => JSON.stringify(h.parent.session.log ?? []);
 
-test("criterion 9: 真实宿主 —— 主管 running 期间零投递（不打断进行中的回合）", async (t) => {
+test("criterion 9/1（真实接线）：看板写入 → 回合结束后轮询 → 真实 agent.send 唤醒 idle 主管", async (t) => {
   const h = await makeRealHost();
   t.after(() => h.shutdown());
-  const clock = controlledClock();
-  const sent: any[] = [];
-  const { authority, poller } = buildRuntime(h, clock, sent);
-  t.after(() => { poller.dispose(); authority.close(); });
 
-  writeNote(authority, h.root);
-  // 主管处于 running：任何推进都不得扫描/投递。
-  poller.arm(h.root, "running");
-  poller.markDirty(h.root);
-  clock.advance(600_000);
-  assert.equal(sent.length, 0, "running 期间绝不投递（不打断进行中的回合）");
-  assert.equal(clock.pending(), 0, "running 期间不留待执行 timer");
-  assert.equal(poller.inspect(h.root)?.lastScanAt, null, "running 期间零扫描");
+  // apply 已在 makeRealHost 内执行 ⇒ 真实运行时与网关就位（能力齐备的真实栈）。
+  const gateway = getRequestGateway();
+  const runtime = getRequestRuntime();
+  assert.ok(gateway, "真实 apply 后必须存在读写入口（路径 A 已接线）");
+  assert.ok(runtime, "真实 apply 后必须存在轮询运行时");
 
-  // 回合结束（running → idle）：2s 防抖后才投递。
-  const idleAt = clock.now();
-  poller.noteStatus(h.root, "idle");
-  clock.advance(1_999);
-  assert.equal(sent.length, 0, "回合刚结束不立刻打断");
-  clock.advance(1);
-  assert.equal(sent.length, 1, "回合结束后投递");
-  assert.equal(poller.inspect(h.root)?.lastScanAt, idleAt + 2_000, "首次扫描恰在 running→idle + 2s");
-});
-
-test("criterion 9: 真实宿主 —— 主管不是本 root 登记会话时不投递（隔离不削弱）", async (t) => {
-  const h = await makeRealHost();
-  t.after(() => h.shutdown());
-  const clock = controlledClock();
-  const sent: any[] = [];
-  const authority = new RequestAuthority(h.root, "dsh-plugin");
-  const poller = createRequestPoller({
-    authorityOf: () => authority,
-    readSupervisorSession: (root) => readSupervisorSession(root),
-    // 故意把「主管会话」指向另一个 Agent ⇒ 真源校验失败时不得投递任何消息。
-    supervisorOf: (_root, sid) => {
-      const agent = h.reg.get(sid);
-      if (!agent) return null;
-      return { send: (message: unknown, mode: string, force: boolean) => { sent.push({ message, mode, force }); return agent.send(message, mode, force); } };
-    },
-    makeMessage: (input) => ({ id: `m-${sent.length}`, role: "user", content: [{ type: "text", text: input.text }], source: input.source }),
-    now: clock.now, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn, log: () => {},
+  // ① 通过**看板入口**写一张纸条（走 checkRequestWriteGate + createRequest + markDirty）。
+  const written = gateway!.write(h.ws, {
+    goal: "g-661", action: "note", reason: "真实接线：请主管评估这条纸条",
   });
-  t.after(() => { poller.dispose(); authority.close(); });
+  assert.equal(written.ok, true, `写入必须成功（实得 ${JSON.stringify(written).slice(0, 160)}）`);
+  const requestId: string = written.request.id;
 
-  writeNote(authority, h.root);
-  // 主管会话被摘除（模拟已换会话）：readSupervisorSession 返回一个 registry 里不存在的 id。
-  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-gone\n");
-  poller.arm(h.root, "idle");
-  clock.advance(600_000);
-  assert.equal(sent.length, 0, "登记主管不可解析 ⇒ 零投递（含不存在/未持有 Agent）");
-  assert.ok(poller.inspect(h.root)!.lastScanAt !== null, "扫描仍发生（诊断可见），只是不投递");
+  // ② 主管真实处于 idle；等真实 onEvent 链路把纸条投递出去（防抖 2s）。
+  assert.equal(h.parent.status, "idle");
+  await until(() => transcriptOf(h).includes(requestId), "主管会话读到纸条摘要");
+
+  // ③ 投递形态必须是复用 agent.send(next-turn, force) 的那条插件独有消息。
+  const transcript = transcriptOf(h);
+  assert.ok(transcript.includes("dsh-graph-request"), "投递消息必须带插件独有 source.kind（不冒充 user/human）");
+  assert.ok(transcript.includes("永不自动执行"), "摘要必须明示纸条不自动执行");
+  // 主管真的跑完了一轮（不只是排队）。
+  await until(() => transcriptOf(h).includes("turn/end"), "主管唤醒后跑完一轮");
+
+  // ④ 轮询审计面可观测：确有扫描与投递。
+  const audit = (runtime as any).audit();
+  assert.ok(audit.scans >= 1, "必须发生真实扫描");
+  assert.ok(audit.deliveries >= 1, "必须发生真实投递");
 });
 
-test("criterion 1: 真实宿主 —— 插件 apply 后运行时可用且不新增工具面", async (t) => {
+test("criterion 9/1（真实接线）：主管 running 期间零投递，回合结束后才投递", async (t) => {
+  const h = await makeRealHost();
+  t.after(() => { h.fake.releaseAll(); return h.shutdown(); });
+  const gateway = getRequestGateway()!;
+
+  // 让真实主管**真的**进入 running：hold 住 LLM 适配器，再用真实 send 驱动一轮。
+  // 这不是伪造 status 字段——`agent/status` 由宿主在真实回合起止时发出。
+  h.fake.hold();
+  h.parent.send(h.modules.llm.createUserMessage({
+    content: [{ type: "text", text: "hold-turn" }], source: { kind: "user" },
+  }), "next-turn", true);
+  await until(() => h.parent.status === "running", "主管进入真实 running");
+
+  const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "running 期间不得打断" });
+  assert.equal(written.ok, true);
+  const requestId: string = written.request.id;
+
+  // running 期间：给足时间（> 防抖 2s + 冷却 15s 的观察窗口不是必须，但要确认不投递）。
+  await new Promise((r) => setTimeout(r, 3_500));
+  assert.equal(h.parent.status, "running", "主管仍在真实 running");
+  assert.ok(!transcriptOf(h).includes(requestId), "running 期间绝不投递（不打断进行中的回合）");
+
+  // 回合结束：释放 hold ⇒ 真实 running → idle 事件由宿主发出 ⇒ 才会投递。
+  h.fake.releaseAll();
+  await until(() => h.parent.status === "idle", "主管回到 idle");
+  await until(() => transcriptOf(h).includes(requestId), "回合结束后投递");
+});
+
+test("criterion 5/6（真实接线）：写入前门禁——无已登记主管时拒绝写入并提示先认领", async (t) => {
   const h = await makeRealHost();
   t.after(() => h.shutdown());
-  // 真实宿主 apply 已发生（makeRealHost 末段调用 apply）；工具面仍为 55。
-  assert.equal(h.registered.length, 55, "真实宿主上注册面仍为 55 个 graph_* 工具");
+  const gateway = getRequestGateway()!;
+
+  // 抹掉主管登记 ⇒ 写入前门禁必须 fail-closed（不落无人查收的孤儿纸条）。
+  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: null\n");
+  const denied = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "无主管时不应落盘" });
+  assert.equal(denied.ok, false, "无主管 ⇒ 拒绝写入");
+  assert.equal(denied.status, 409);
+  assert.equal(denied.reason, "supervisor_not_bound");
+  assert.match(String(denied.message), /认领主管/, "必须给「先认领主管」的可读指引");
+  // 绝不落盘：todo/ 里没有新文件。
+  const todo = join(h.root, "requests", "todo");
+  const files = fs.existsSync(todo) ? fs.readdirSync(todo) : [];
+  assert.equal(files.length, 0, "门禁拒绝时绝不留孤儿纸条");
+});
+
+test("criterion 2/6（真实接线）：非主管会话领用/结单被拒；主管可行", async (t) => {
+  const h = await makeRealHost();
+  t.after(() => h.shutdown());
+  const gateway = getRequestGateway()!;
+
+  const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "领用/结单鉴权" });
+  assert.equal(written.ok, true);
+  const requestId: string = written.request.id;
+
+  // 非主管会话（真实 sessionId 但不是 project.yaml 登记的主管）⇒ 403，并有事件留痕。
+  const foreign = gateway.claim(h.ws, { id: requestId, session_id: "sess-not-supervisor" });
+  assert.equal(foreign.ok, false);
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.code, "E_FORBIDDEN");
+
+  // 缺 session_id / 传 unknown ⇒ 403（本层绝不替调用方编一个 verified 身份）。
+  assert.equal(gateway.claim(h.ws, { id: requestId }).status, 403);
+  assert.equal(gateway.claim(h.ws, { id: requestId, session_id: "unknown" }).status, 403);
+  assert.equal(gateway.claim(h.ws, { id: requestId, session_id: "unknown" }).reason, "session_id_required");
+
+  // 真主管 ⇒ 领用成功。
+  const claimed = gateway.claim(h.ws, { id: requestId, session_id: h.parent.id });
+  assert.equal(claimed.ok, true, `主管领用必须成功（实得 ${JSON.stringify(claimed).slice(0, 160)}）`);
+
+  // 真主管结单 ⇒ 成功，done/ 出现人读回执。
+  const acked = gateway.ack(h.ws, { id: requestId, session_id: h.parent.id, verdict: "accepted", note: "已评估" });
+  assert.equal(acked.ok, true, `主管结单必须成功（实得 ${JSON.stringify(acked).slice(0, 160)}）`);
+  assert.ok(fs.existsSync(join(h.root, "requests", "done", `${requestId}.md`)), "done/ 必须留下人读回执");
+});
+
+test("criterion 5/6（真实接线）：根指纹不符 ⇒ 拒绝写入（防跨工作区串写）", async (t) => {
+  const h = await makeRealHost();
+  t.after(() => h.shutdown());
+  const gateway = getRequestGateway()!;
+  const denied = gateway.write(h.ws, {
+    goal: "g-661", action: "note", reason: "错根写入应被拒",
+    expected_root_fingerprint: "ffffffffffffffff",
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.reason, "root_fingerprint_mismatch");
+});
+
+test("criterion 1（真实接线）：注册面仍为 55（不新增 MCP 工具，读写走看板路由）", async (t) => {
+  const h = await makeRealHost();
+  t.after(() => h.shutdown());
+  assert.equal(h.registered.length, 55, "真实宿主上 graph_* 工具数不变");
+  // 路由入口存在且是看板命名空间下的三条。
+  const { getRegisteredRoutes } = await import("../../dist/index.js") as any;
+  const routes = getRegisteredRoutes();
+  if (routes) {
+    const all = [...(routes.exact ?? []), ...(routes.prefixes ?? [])].map((r: any) => r.path);
+    for (const p of ["/api/dsh-graph/requests", "/api/dsh-graph/requests/claim", "/api/dsh-graph/requests/ack"]) {
+      assert.ok(all.includes(p), `看板纸条路由必须注册：${p}`);
+    }
+  }
 });
