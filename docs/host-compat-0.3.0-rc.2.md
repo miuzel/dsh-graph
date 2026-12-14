@@ -396,3 +396,130 @@ dist/lib/client.js node --check → OK
 （F1 / 57 工具 / restrict / 全链路 / 事件 / 能力面一次跑全）、`rc2-graph-tools.json`（57 工具清单）、
 `rc2-events.jsonl`（该次运行的完整事件流）、`rc2-install.log`（安装日志）、`bin/pnpm`（pnpm 拦截垫片）。
 所有试验根均在 `tmp/` 内且被 Git 忽略。
+
+---
+
+## 12. 勘误与补测（`g-665-att-002`，2026-12-15）
+
+本节为负责人 Windows 真机实测暴露后的**追加补测**，只增补证据与勘误，不推翻 §1–§11 已实测结论。
+
+### 12.1 触发问题（负责人真机报告）
+
+```
+T1 · H · H1 shell 工具名解析        → FAIL
+T1 · H · H2 角色白名单求交          → FAIL
+总判定 FAIL，通过 19 / 失败 2 / 告警 1
+同因：dsh-client-ui-exec-host/cordis.patch.yml:9 组合声明了未登记的工具插件 @deepseek-ai/dsh-tool-exec-host
+```
+
+首轮（§1–§11）**没跑** `scripts/win-smoke-test.mjs`，所以没看见这条台账；而
+`DSH_TOOL_PLUGIN_REGISTRY` 在生产脚本里**只有 `scripts/win-smoke-test.mjs` 一个消费者**
+（`grep -rln "DSH_TOOL_PLUGIN_REGISTRY" scripts/ core/tests/` → 仅 `scripts/win-smoke-test.mjs`
++ 测试 `core/tests/g475-harness-combo-probes.test.ts`）⇒ 不跑冒烟就存在观测盲区。
+
+### 12.2 关键更正：`dsh-tool-exec-host` **不是 rc.2 新增**
+
+首轮记载与本次 initial brief 均称该插件为「DSH 0.3.0-rc.2 新增」。逐包实测**不成立**：
+
+```bash
+for r in rc.1 rc.2; do grep -rhoP "@deepseek-ai/dsh-tool-[a-z0-9-]+" --include=cordis.patch.yml $r/node_modules | sort -u; done
+# 两者均为 29 个包名；diff 为空（exit=0）
+diff tmp/rc1-tools.txt tmp/rc2-tools.txt          # → 无输出
+grep -n "exec-host" tmp/rc1-tools.txt tmp/rc2-tools.txt
+#   rc1-tools.txt:8:@deepseek-ai/dsh-tool-exec-host
+#   rc2-tools.txt:8:@deepseek-ai/dsh-tool-exec-host
+
+diff -rq .../rc.1/.../dsh-tool-exec-host/lib .../rc.2/.../dsh-tool-exec-host/lib   # → 无差异（逐字节相同）
+```
+
+**结论**：`rc.1` 的组合里**同样**声明了该插件，`lib/` 逐字节相同 ⇒ 这是**台账缺口**，
+不是 rc.2 引入的回归。同一缺口在 rc.1 栈上照样判红（实测）：
+
+```bash
+node scripts/win-smoke-test.mjs --static-only . --dsh-root <rc.1>/node_modules
+# [FAIL] H1 ... [FAIL] H2 ... 总判定：FAIL ❌   （未修前）
+```
+
+> 对首轮的影响：首轮的 §7「与 rc.1 无实质差异」**本身没有错**——它比较的是 rc.1↔rc.2 的**差异**，
+> 而该插件两边都有，故不计入差异。真正错的是**台账没登记**，以及**首轮遗漏了 Windows 冒烟这条路径**。
+> 本节据此保留 §7 结论，另在 §12.4 补充台账层面的更正。
+
+### 12.3 修复（唯一产品改动：`scripts/win-smoke-test.mjs`，11 行新增、0 行删除）
+
+登记进 `DSH_TOOL_PLUGIN_REGISTRY`，按既有 `executor-native` / `executor-ptc` 口径填 `null` + 非目标理由。
+**凭什么判为非目标（源码可核，非读 README 推断）**：
+
+`@deepseek-ai/dsh-tool-exec-host@0.3.0-rc.2` `lib/index.js`：
+
+- `Config` 默认值 `allowHostSwitch: z.boolean().default(false)`（`lib/index.js:884`）；
+- `apply()` 中 `if (config.allowHostSwitch) ctx.tools.register(listHostTool(aliases));`（`lib/index.js:910`），
+  紧接着 `if (!config.allowHostSwitch) break;`（`lib/index.js:913`）——**默认形态下不注册任何模型面向工具**；
+- 只有 `allowHostSwitch: true` 才继续 `ctx.tools.register(changeHostTool(...))`（`lib/index.js:914`）⇒ `list_host` / `change_host`；
+- `style: parameter` / `prefix` 是给**既有**工具加宿主参数 / 加前缀副本（`new ParameterStyle` / `new PrefixStyle`，
+  `lib/index.js:933-938`），不新增独立工具名。
+
+组合侧佐证：`dsh-client-ui-exec-host/cordis.patch.yml:3` 原文
+「tool-exec-host keeps allowHostSwitch at its default, false, so the model has no change_host tool.」
+
+该包 `package.json` `description` 只是
+`Lets the model switch the host that tool calls run on among registered execution hosts`（**不含任何具体工具名**）
+⇒ 填工具名数组会被 `auditToolRegistry` 的 description 佐证判红，`null` + 非目标理由是正确写法。
+
+### 12.4 举一反三：是否还有其它未登记包
+
+```bash
+node -e '…比对 DSH_TOOL_REGISTRY(32) vs rc.2 组合声明(29)…'
+# registered: 32  rc2 declared: 29
+# MISSING: ["@deepseek-ai/dsh-tool-exec-host"]
+```
+
+⇒ **只有这一个**缺口，已一并补齐；无其它未登记项。
+
+### 12.5 补测结果（本机 = Linux/WSL2，**不是 Windows 真机**）
+
+以下全部在 **Linux x64 / Node v26.13.1** 上取得，**不得**当作 Windows 结论：
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| H1/H2（rc.2 组合根，修前） | `--static-only . --dsh-root <rc.2>/node_modules` | **FAIL / FAIL**（复现负责人真机同因） |
+| H1/H2（rc.2 组合根，修后） | 同上 | **PASS / PASS**，`平台=linux` |
+| H1/H2（rc.1 组合根，修后） | `--dsh-root <rc.1>/node_modules` | **PASS / PASS**（证明是台账缺口而非 rc.2 回归） |
+| 负向对照（删掉该登记行） | 同上（rc.2） | **H1 FAIL / H2 FAIL** ⇒ 断言有判别力，非恒真 |
+| 台账层（判据 4 告警消解） | 仓库根 `--static-only .` | `清单 92 项 / 命中 306 处 / 扫描 31 文件 / 忽略处数=0`，**OK**，无「未找到产品源码」告警 |
+| 单元回归 | `node scripts/run-tests.mjs core/tests/g475-harness-combo-probes.test.ts` | `tests 13 pass 13 fail 0 exit=0` |
+
+修后 rc.2 组合根的报告块：
+
+```
+dsh-graph Windows 冒烟 | 平台=linux/x64 node=v26.13.1
+结果=PASS 通过8/失败0/告警0
+harness 组合矩阵 | 平台=linux | H1=PASS H2=PASS H3=SKIP(需真机/实例) H4=PASS H5=PASS H6=PASS
+```
+
+**判据 4（OS 调用点覆盖清单告警）消解说明**：该告警只在「发布包内、无 `core/*.ts`」时出现
+（`checkOsSiteLedger` 以 cwd/--path 为扫描面）。在仓库根跑 `--static-only .` 即给出上表台账核对结果。
+这是**告警的正确行为**，不是缺陷，故未改代码。
+
+### 12.6 未完成项（如实披露，不得冒充通过）
+
+| 项 | 状态 | 原因 |
+|---|---|---|
+| **Windows 真机完整冒烟（H1/H2 在 win32 转 PASS）** | **UNVERIFIED（需负责人）** | 本会话是 WSL2 沙箱，无法在原生 Windows 运行；Linux 上跑通**不能**替代 |
+| 带 tarball 的**完整**冒烟（T2→T5） | **BLOCKED（环境）** | 宿主 `dsh plugin add` 内部调用 **pnpm**，需写 `~/.npm` 与 pnpm store；沙箱对工作区外只读 ⇒ `Failed to open the store operation lock … Read-only file system (os error 30)`。且本目标全程禁止运行 pnpm，故不自行绕过 |
+| `0.3.0` 正式版 / `0.3.0-rc.3+` | **UNVERIFIED** | 仍未发布（同 §9） |
+
+**给负责人的复核命令**（原生 Windows，仓库根或发布包内均可）：
+
+```bash
+node scripts/win-smoke-test.mjs --static-only .
+node scripts/win-smoke-test.mjs --tarball <dsh-graph-1.3.0-alpha.tgz>
+# 期望：平台=win32/x64；H1=PASS H2=PASS；台账层无「未找到产品源码」告警
+```
+
+### 12.7 本节对判据表的补充
+
+| 判据 | 本节结论 | 依据 |
+|---|---|---|
+| 工具台账完整性（新增视角） | **PASS（Linux 实测）** | §12.4 仅 1 处缺口，已补；§12.5 负向对照判红 |
+| 与 rc.1 的差异（勘误） | **PASS，但更正归因** | §12.2：该插件 rc.1 即有，非 rc.2 新增；rc.1↔rc.2 差异仍见 §7 |
+| Windows 真机 H1/H2 | **UNVERIFIED** | §12.6，需负责人在 win32 上复核 |

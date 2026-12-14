@@ -1474,6 +1474,17 @@ export const DSH_TOOL_PLUGIN_REGISTRY = Object.freeze([
   // DSH 0.2.3-alpha.3 组合新增：模型面向工具 session_send_message（源码 `name:` 一处可核）。
   // 不在 `toolFilterForRole` 的角色白名单里 ⇒ 登记为非目标。
   ["@deepseek-ai/dsh-tool-session-control", null, "会话控制工具（session_send_message），不在角色白名单"],
+  // g-665 att-002（负责人 Windows 真机实测 H1/H2 判红暴露）：rc.1/rc.2 的 `dsh-client-ui-exec-host` 组合
+  // 都声明了 `@deepseek-ai/dsh-tool-exec-host`，此前台账漏登记 ⇒ 组合声明未登记即判红（守卫正确行为）。
+  // 它不是「模型面向工具的直接注册方」，登记为非目标（源码 `lib/index.js` apply() 可核）：
+  //   - 默认 `style: switch` + `allowHostSwitch: false`（`Config` 默认值，见 `allowHostSwitch: z.boolean().default(false)`）
+  //     ⇒ `if (config.allowHostSwitch) ctx.tools.register(listHostTool(...))` 不成立，且随即 `if (!config.allowHostSwitch) break;`
+  //     ⇒ **不注册任何模型面向工具**；`client-ui-exec-host/cordis.patch.yml:3` 明写「keeps allowHostSwitch at its default, false」。
+  //   - 只有打开 `allowHostSwitch` 才注册 `list_host` / `change_host`（同 README 表格与源码两处 `ctx.tools.register`）。
+  //   - `style: parameter` / `style: prefix` 是给既有工具加宿主参数/加前缀副本，不新增独立工具名。
+  // 该包 description 只是「Lets the model switch the host …」，不含任何具体工具名 ⇒ 填 `null` + 非目标理由才过
+  // `auditToolRegistry` 的 description 佐证口径（与 executor-native / executor-ptc 同理）。
+  ["@deepseek-ai/dsh-tool-exec-host", null, "执行宿主动态切换（rc.1 起即有）：默认 style=switch + allowHostSwitch=false ⇒ 不注册模型面向工具；开启 allowHostSwitch 才注册 list_host / change_host"],
 ]);
 
 /** `@deepseek-ai/dsh-tool-x/sub/path` → `@deepseek-ai/dsh-tool-x`（台账按包名比对）。 */
