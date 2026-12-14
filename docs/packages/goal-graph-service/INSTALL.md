@@ -80,7 +80,7 @@ npm uninstall -g goal-graph-service
 node -p "require('goal-graph-service/package.json').engines"
 ```
 
-要求 DSH `>=0.2.2-rc.5 <0.3.1-0`。超出上限（≥ 0.3.1）本包未经适配。
+要求 DSH `>=0.2.2-rc.5 <0.3.1-0`。超出上限（≥ `0.3.1-0`，含 `0.3.1-alpha.1` 这类预发布）本包未经适配。
 区间覆盖 `0.3.0` 全系（`0.3.0-rc.1` 已实测）；`0.3.0-rc.2` 与 `0.3.0` 正式版尚未发布 ⇒ **UNVERIFIED**。
 
 ### 5.2 端口占用

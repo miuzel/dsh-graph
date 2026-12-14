@@ -8908,7 +8908,8 @@ export function apply(ctx, config) {
     const effRoute = (effProvider || effModel) ? `${effProvider ?? "继承"}/${effModel ?? "继承"}` : null;
     const effModeRes = resolveSubagentMode(mode, projectExec.mode, globalSettings.subagentMode, promptLanguage, executorToolCap);
 
-    // 6. 统一校验 subagent prepareContinuable 能力（g-241 判据 4：禁止回退虚构 spawn）
+    // 6. 统一校验 subagent 可续轮能力（`continuable === true` 或 `prepareContinuable`，见 probeContinuableProvider）
+    //    （g-241 判据 4：禁止回退虚构 spawn）
     const subagents = ctx.get?.("subagents");
     let availableProvider = null;
     let providerError = null;
@@ -11196,7 +11197,9 @@ export function apply(ctx, config) {
     req.on("close", () => ac.abort());
     try {
       // subagent provider（spawn/fork）与 LLM provider（模型路由）是两回事：
-      // 这里自动挑选带 prepareContinuable 能力的 subagent provider，绝不把用户选的 LLM provider 当 subagent provider。
+      // 这里自动挑选具备**可续轮**能力的 subagent provider（`continuable === true` 或 `prepareContinuable`，
+      // 见 probeContinuableProvider；g-664 起为二条件并集，不认仅含 start 的一次性 provider），
+      // 绝不把用户选的 LLM provider 当 subagent provider。
       const { provider, error: providerError } = probeContinuableProvider(subagents);
       if (!provider) return { childId: null, parentSessionId: null, error: providerError };
       const effRole = overrides.role ? normalizeSubagentRole(overrides.role) ?? "executor" : "executor";

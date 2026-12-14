@@ -133,7 +133,7 @@ export function selectHostProfile(explicit?: string, env: NodeJS.ProcessEnv = pr
   if (!isHostProfile(name)) {
     throw new HostProfileError(
       `未知宿主 profile：${JSON.stringify(name)}；必须是 ${HOST_PROFILES.map((p) => `"${p}"`).join(" / ")} 之一`
-      + `（声明区间 = dsh-graph-host/package.json 的 engines.dsh）。本表不扩大到 0.2.4 及以上。`,
+      + `（声明区间 = dsh-graph-host/package.json 的 engines.dsh）。本表只列已实测宿主，不扩大到 0.3.1 线及以上。`,
     );
   }
   return name;

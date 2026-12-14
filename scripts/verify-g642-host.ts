@@ -33,11 +33,24 @@ try {
   const manifest = JSON.parse(readFileSync('dsh-graph-host/package.json', 'utf8'));
   const range = manifest.engines.dsh;
   assert.equal(range, manifest.peerDependencies['@deepseek-ai/dsh-settings']);
-  for (const v of ['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3']) assert.ok(semver.satisfies(v, range, { includePrerelease: true }));
-  // g-664：上界抬到 `0.3.1-0` 后 `0.2.4-0` 已落在区间内，反例改为区间外的 `0.3.1-0` / `0.3.1`。
-  for (const v of ['0.2.2-rc.3', '0.2.2-rc.4', '0.3.1-0', '0.3.1']) assert.equal(semver.satisfies(v, range, { includePrerelease: true }), false);
-  // 正向：0.3.0 线必须被放行（F1 修复后实测的宿主），且 `0.2.4-0` 仍是区间内版本。
-  for (const v of ['0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '0.2.4-0']) assert.ok(semver.satisfies(v, range, { includePrerelease: true }), v);
+  // g-664 判据 3：用**真实宿主自带的 semver**（与宿主门禁 `satisfies(..., {includePrerelease:true})`
+  // 同口径）逐版本钉住区间边界。9 个版本 = 区间内 7 + 区间外 2。
+  // 与日常层 `g647` 的「③ 边界逐版本断言」互为独立两条腿：g647 用手写比较器（未装宿主也能跑），
+  // 这里用真实 semver（在真实栈上跑）⇒ 两者一致才算边界真的对。
+  const SATISFIES = (v: string) => semver.satisfies(v, range, { includePrerelease: true });
+  const INSIDE = ['0.2.2-rc.5', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '0.3.0+build.1'];
+  const OUTSIDE = ['0.3.1-alpha.1', '0.3.1'];
+  for (const v of INSIDE) assert.ok(SATISFIES(v), `${v} 必须在声明区间内（实得拒绝；range=${range}）`);
+  for (const v of OUTSIDE) assert.equal(SATISFIES(v), false, `${v} 必须在声明区间外（实得放行；range=${range}）`);
+  // 上界端点自身必须被拒绝（`<` 为开区间）——防止把上界写成 `<=0.3.1-0`。
+  assert.equal(SATISFIES('0.3.1-0'), false, '上界 0.3.1-0 自身必须被拒绝');
+  // 仍受支持的下侧：`0.2.x` 声明线内的历史 profile 与 `0.2.4-0`（上界抬升后已落在区间内）。
+  for (const v of ['0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.4-0']) assert.ok(SATISFIES(v), `${v}：${JSON.stringify(range)}`);
+  // 下侧反例：rc.3 / rc.4 从未声明支持。
+  for (const v of ['0.2.2-rc.3', '0.2.2-rc.4']) assert.equal(SATISFIES(v), false, `${v} 必须在声明区间外`);
+  // 陷阱钉子：若把上界改成 `<0.3.0`，未实测的 `0.3.0-rc.2` 会被误放行 ⇒ 记录该事实，防止回退。
+  assert.equal(semver.satisfies('0.3.0-rc.2', '>=0.2.2-rc.5 <0.3.0', { includePrerelease: true }), true,
+    '0.3.0-rc.2 在 <0.3.0 下被判满足 ⇒ <0.3.0 是「看似收紧实则放宽」的陷阱，必须用 <0.3.1-0');
   const exec = { agent: h.parent, signal: new AbortController().signal };
   const claim = await h.tools.get('graph_claim_supervisor').execute({}, exec);
   assert.equal(readSupervisorSession(h.root), h.parent.id, JSON.stringify(claim));

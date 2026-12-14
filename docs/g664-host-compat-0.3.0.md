@@ -4,6 +4,11 @@
 本文件是 `g-664` 的实施与实测记录，体例对齐 [`g-663` 评估报告](host-compat-0.3.0-rc.1.md)（该报告是**只读真源**）。
 工作树 `.worktrees/g-664-att-01`（分支 `g-664-att-01`），基线 `aae66a7b81a545b370ca9ef5ffc1238cda6c4685`（`v1.3.0-test`）。
 
+> ⚠️ **合入顺序依赖**：上面这个 `host-compat-0.3.0-rc.1.md` 链接的目标文件**不随本目标提交**
+> —— 它由 `g-663` 在提交 `46ab826`（分支 `g-663-att-01`）引入，在本目标基线 `aae66a7` 上**尚不存在**。
+> ⇒ **`g-663` 必须先于本目标合入 `v1.3.0-test`**，否则本文件该相对链接在合并后的树上会指向空。
+> （本目标刻意**不**复制/再提交该报告：它是 `g-663` 的交付物，且属本目标的「只读真源」边界。）
+
 **结论：F1 已修，声明区间扩到 `>=0.2.2-rc.5 <0.3.1-0`。** 在真实 `0.3.0-rc.1` 宿主上，宿主自身的
 `evaluatePluginCompatibility()` 在**非豁免态**返回兼容、插件加载、55 个 `graph_*` 工具注册齐全，
 `graph_start_attempt` **完整参数**走通全链路（CAS 绑定 → 子代理归因 → 结果回写 → 在途结算）。
@@ -78,19 +83,71 @@ $ node -e '...semver.satisfies("0.3.0-rc.2", ">=0.2.2-rc.5 <0.3.0", {includePrer
 
 宿主门禁本身也证实这一点（§3 的 trap 组）：`<0.3.0` 在 `0.3.0-rc.2` 上返回 **COMPATIBLE**。
 
-`<0.3.1-0` 的边界（real semver，`VIOLATIONS: 0`）：
+`<0.3.1-0` 的 9 个边界版本（命令与**原始输出**，非手抄）：
 
-| 版本 | 期望 | 实测 |
+```bash
+node -e '
+const semver=require("<DSH栈>/node_modules/semver");   // 宿主自带 semver 7.8.6
+const R=">=0.2.2-rc.5 <0.3.1-0";
+let bad=0;
+for (const v of ["0.2.2-rc.5","0.2.3-alpha.4","0.3.0-alpha.1","0.3.0-rc.1","0.3.0-rc.2","0.3.0","0.3.0+build.1"])
+  { const ok=semver.satisfies(v,R,{includePrerelease:true}); if(!ok)bad++; console.log("EXPECT-IN ",v.padEnd(14),ok); }
+for (const v of ["0.3.1-alpha.1","0.3.1"])
+  { const ok=semver.satisfies(v,R,{includePrerelease:true}); if(ok)bad++; console.log("EXPECT-OUT",v.padEnd(14),ok); }
+console.log("VIOLATIONS:",bad);
+console.log("trap <0.3.0 admits rc.2 =", semver.satisfies("0.3.0-rc.2",">=0.2.2-rc.5 <0.3.0",{includePrerelease:true}));
+'
+```
+
+原始输出：
+
+```
+semver version: 7.8.6
+range: >=0.2.2-rc.5 <0.3.1-0
+  EXPECT-IN   0.2.2-rc.5     true
+  EXPECT-IN   0.2.3-alpha.4  true
+  EXPECT-IN   0.3.0-alpha.1  true
+  EXPECT-IN   0.3.0-rc.1     true
+  EXPECT-IN   0.3.0-rc.2     true
+  EXPECT-IN   0.3.0          true
+  EXPECT-IN   0.3.0+build.1  true
+  EXPECT-OUT  0.3.1-alpha.1  false
+  EXPECT-OUT  0.3.1          false
+VIOLATIONS: 0
+--- trap: <0.3.0 wrongly admits rc.2 ---
+  satisfies(0.3.0-rc.2, ">=0.2.2-rc.5 <0.3.0") = true
+```
+
+### 2.1.1 这 9 个断言已**落成代码**（不再只存在于一次人工运行）
+
+> 复核 `rev-att-001-01` BLOCK 1 指出：初稿只有手写表格，`core/tests/` 内**无任何**针对
+> `0.2.3-alpha.4` / `0.3.0-*` / `0.3.0+build.1` / `0.3.1-alpha.1` 的用例 ⇒ 下次改上界没有防护。
+> 已补成**两条独立的腿**：
+
+| 位置 | 运行环境 | 断言 |
 |---|---|---|
-| `0.2.2-rc.5` | 区间内 | `true` |
-| `0.2.3-alpha.4` | 区间内 | `true` |
-| `0.3.0-alpha.1` | 区间内 | `true` |
-| `0.3.0-rc.1` | 区间内 | `true` |
-| `0.3.0-rc.2` | 区间内 | `true` |
-| `0.3.0` | 区间内 | `true` |
-| `0.3.0+build.1` | 区间内 | `true` |
-| `0.3.1-alpha.1` | 区间外 | `false` |
-| `0.3.1` | 区间外 | `false` |
+| [`core/tests/g647-host-profile-matrix.test.ts`](../core/tests/g647-host-profile-matrix.test.ts) `g-664 ③` | **日常层**，未装宿主也能跑（手写比较器） | 区间内 7 + 区间外 2 + 上界端点 `0.3.1-0` 自身被拒 + `<0.3.0` 陷阱钉子 |
+| [`scripts/verify-g642-host.ts`](../scripts/verify-g642-host.ts) | **真实宿主栈**（用宿主自带 `semver`） | 同上 9 个版本 + `0.3.1-0` 端点 + `0.2.4-0` 现在在区间内 + `<0.3.0` 陷阱 + 下侧反例 rc.3/rc.4 |
+
+两条腿刻意用**不同实现**（手写 vs 真实 `semver`）⇒ 两者同时绿才说明边界真的对，
+而不是「同一份错误判定被复述两遍」。
+
+**负向对照（守卫确有效力）**——把 manifest 上界改成下列值，`g-664 ③` 必红（实测）：
+
+| 变异 | 结果 |
+|---|---|
+| `<0.3.1-1`（过紧：会放行 `0.3.1-0`） | ✖ fail（`pass 8 / fail 2`） |
+| `<0.3.0`（rc.2 陷阱） | ✖ fail（`pass 9 / fail 1`） |
+| `<0.3.2-0`（过松） | ✖ fail（`pass 8 / fail 2`） |
+
+> **补测中发现并修掉的既有缺陷（如实披露）**：`g647` 原 `compareVersions()` 用
+> `["alpha","beta","rc"].indexOf(label)` 给**标签**排序，对**纯数字**预发布段
+> （`0.3.1-0` / `0.3.1-1`）返回 `-1`，使 `compareVersions("0.3.1-0","0.3.1-1")` 得到 **`NaN`**
+> ⇒ `NaN < 0 === false` ⇒ **上界开区间端点判定被静默跳过**，写成 `<0.3.1-1` 也不会红。
+> 已按 semver 2.0.0 §11 改为逐标识符比较（**纯数字标识符按数值比较、且低于任何含字母标识符**），
+> 并与真实 `semver.compare` 做 **16×16 = 256 对拍：`mismatches=0`**。
+> 该缺陷在本目标之前即已存在（旧上界 `<0.2.4-0` 也走同一条 `-0` 端点路径），
+> 只是没有用例真的去测端点，故一直没暴露。
 
 **工程附带收益**：仓库两处守卫解析器（`g627-host-compat-rules.ts` 的 `parseHostRange`、
 `g647` 的 `satisfiesDeclaredRange`）**只认 `>=X <Y` 形态**；用 `<0.3.1-0` 可沿用既有解析，
@@ -217,6 +274,57 @@ dist/README.md      badge 已同步 0.3.1--0
 `PASS exit=0 tests=1 fail=0 ms=6650`。本轮**新增**的上界变异体：`<0.3.2-0`（放宽）、
 `<0.2.4-0`（收紧回旧值）、`<0.3.0`（rc.2 陷阱）**均判红**。
 
+### 6.0 `goal-graph` / serve 启动验证（判据 6 的「亦可正常启动」）
+
+> 复核 `rev-att-001-01` BLOCK 2 指出：初稿**完全未提及** serve 启动验证。已补。
+
+判据 6 的原文要求「`graph_*` 工具注册数仍为 55 且清单无缺失；**`goal-graph`/serve 亦可正常启动**」。
+这一面由独立的 `goal-graph` CLI 与本地服务承担，**不经**插件加载路径，故单独跑：
+
+```bash
+node scripts/run-tests.mjs \
+  core/tests/g623-service.test.ts \
+  core/tests/g623-service-e2e.test.ts \
+  core/tests/g623-service-security.test.ts \
+  core/tests/g635-standalone.test.ts
+```
+
+原始输出（尾部）：
+
+```
+✔ g-623 端到端：初始化→启动→Web/API/MCP→停止→端口释放→卸载（graph 逐字节不变） (1119.789875ms)
+✔ g-623 端到端：端口占用时 serve 进程明确失败（不抢占、不回退） (579.589561ms)
+✔ g-623 端到端：CLI 用法错误（缺 root/workspace、相对路径、非法 host）一律非零退出且零副作用 (1749.077379ms)
+✔ g-623 端到端（防伪绿对照）：把「认证先行」改坏后，同一负向请求必须判红 (142.487982ms)
+✔ g-623 端到端：serve 省略 --port 时必须沿用 init 写入的 config.port（显式 --port 0 才覆盖为随机端口） (660.18818ms)
+✔ g-623 A 绑定矩阵：0.0.0.0 / :: / LAN / 主机名一律启动前拒绝（正向 127.0.0.1 通过） (1.703917ms)
+✔ g-623 B peer/Host/Origin 矩阵：正向对照通过，非回环 peer、伪造代理头、非法 Host 全部拒绝 (200.181756ms)
+✔ g-623 C token 矩阵：缺失/空/错误/伪参数全部在认证层拒绝且零 graph 副作用（正向对照成功） (201.814928ms)
+✔ g-623 D 轮换矩阵：轮换后旧 token/旧会话全部拒绝、新 token 可用；撤销后一切拒绝 (206.54292ms)
+✔ g-623 E 跨站矩阵：外站 Origin/预检/CORS 拒绝；MCP token 不能调用任何人工审批或写路由 (194.969104ms)
+✔ g-635 actual plugin bundle degrades immutable standalone host capabilities without running session hooks (14.131443ms)
+✔ g-635 same-origin built plugin assets, no secrets, and thin shell (228.746886ms)
+ℹ tests 40
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+[run-tests] ✔ 自证通过：tests=40 (>0) skipped=0 fail=0 cancelled=0 todo=0 pass=40 exit=0 ms=4461
+```
+
+读数：
+- **启动/停止全链路可用**：`初始化→启动→Web/API/MCP→停止→端口释放→卸载`且
+  `graph 逐字节不变`（端到端用例标题即断言内容）。
+- **失败路径 fail-closed**：端口占用时明确失败不抢占；绑定非回环地址在**启动前**拒绝。
+- **鉴权面**：token 缺失/空/错误/伪参数**全部在认证层**拒绝且零 graph 副作用；轮换与撤销生效；
+  `MCP token 不能调用任何人工审批或写路由`。
+- **防伪绿对照**：把「认证先行」改坏后同一负向请求**必须判红** ⇒ 上述绿不是恒真。
+- `g-635` 断言**构建产物**（`dist/`）在不可变 standalone 宿主上降级而不跑会话钩子，
+  且产物同源、无密钥、外壳精简。
+
+与复核 `rev-att-001-01` 独立跑出的结果一致（`g623-service*` + `g635-standalone` **40/40**）。
+
 ### 6.1 环境红线（基线可复现，**不记为通过**）
 
 **候选收口 `full` 层**（287 个文件）：
@@ -255,7 +363,7 @@ $ node scripts/run-tests.mjs core/tests/g637-stdio-mcp-autostart.test.ts core/te
 
 ## 7. 隔离合规（判据 9）
 
-`$WT` = `.worktrees/g-664-att-01`。全部安装、`DSH_HOME`、workspace、npm 缓存都在 `$WT/tmp/` 内；
+`$WT` = `.worktrees/g-664-att-01`。全部安装、workspace、npm 缓存都在 `$WT/tmp/` 内；
 未写主 profile、未碰共享 `node_modules`、**全程未运行任何 pnpm 命令**（含 `pnpm config`）。
 
 | 主树只读量测 | 开工前 | 收工后 |
@@ -264,8 +372,20 @@ $ node scripts/run-tests.mjs core/tests/g637-stdio-mcp-autostart.test.ts core/te
 | `git status --porcelain`（主树） | `?? docs/training/` | `?? docs/training/`（无新增） |
 | `stat -c '%y' dist`（主树） | `2026-12-03 18:19:35.742885026 +0800` | 同左 |
 
-`DSH_HOME`（`$WT/tmp/rc1-home-664`、`$WT/tmp/a3-home-664`、`$WT/tmp/rc5-home-664`）与
-workspace（`$WT/tmp/g664/rc1-*`）全部位于仓库 `tmp/` 内。
+**实际落盘路径**（与仓库 `tmp/` 内现存目录一致）：
+
+| 用途 | 实际路径 |
+|---|---|
+| 三个真实宿主栈 | `$WT/tmp/dsh-0.3.0-rc.1`（rc.1）；`$WT/tmp/host-profiles/{0.2.2-rc.5,0.2.3-alpha.2,0.2.3-alpha.3}` |
+| 构建链依赖（esbuild/react/react-dom/yaml） | `$WT/tmp/build-deps/node_modules`（经 `NODE_PATH` 使用） |
+| npm 缓存 | `$WT/tmp/npmcache` |
+| 探针 workspace（含 `.dsh-graph/` 与 `.sessions/`） | `$WT/tmp/g664/rc1-*`（每次运行一个 mkdtemp 目录） |
+
+> **更正（复核 `rev-att-001-01` BLOCK 2 第 2 点）**：本节初稿曾写
+> `$WT/tmp/{rc1,a3,rc5}-home-664`。经核实**这三个目录从未存在** ——
+> `tmp/rc1-probe-664.mjs` 在**进程内直接装配宿主**（不经 profile 发现），
+> 全程**不读取 `DSH_HOME`**，故不产生任何 `DSH_HOME` 目录；`DSH_HOME` 只是我运行时设置的
+> 环境变量，探针并未消费它。上表为核实后的真实落盘路径（`ls -d` 现场枚举）。
 
 ## 8. 守卫全量同步（判据 5）
 

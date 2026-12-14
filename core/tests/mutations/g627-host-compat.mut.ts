@@ -23,7 +23,7 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
   const expectRed = (mutate: (input: ReturnType<typeof realInput>) => void, needle: string, why: string) => {
     const copy = structuredClone(base);
     mutate(copy);
-  const problems = narrowingProblems(copy);
+    const problems = narrowingProblems(copy);
     assert.ok(problems.some((p) => p.includes(needle)), `期望判红且点名「${needle}」（${why}），实得：${JSON.stringify(problems)}`);
   };
 
