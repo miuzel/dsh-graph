@@ -33,6 +33,10 @@ PARTS=(
   "helpers"
   "session-hooks"
   "live-panel"
+  # g-667：看板纸条面板（主管 statusline 的 chip + 目标卡片快捷交互）。**必须排在 supervisor-bar 之前**：
+  # supervisor-bar 的 SupervisorBar 在函数体内取用 NoteStatusChip（函数声明会提升，但把定义放前面
+  # 可避免「TDZ/未定义」类顺序隐患），且本模块用到 S / dgOverlay / dgT 等工厂作用域符号。
+  "notes-panel"
   "supervisor-bar"
   "card"
   "markdown"

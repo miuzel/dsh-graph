@@ -232,7 +232,8 @@
         "g643-completion-proof.test.ts",
         "g646-care-panel-overlay.test.ts",
         "g643-version-consistency.test.ts",
-        "g660-board-request-service.test.ts"
+        "g660-board-request-service.test.ts",
+        "g667-note-intents.test.ts"
       ]
     },
     "integration": {
@@ -314,7 +315,8 @@
         "g428-win-os-ledger.test.ts",
         "g613-reuse-idle-child-real-host.test.ts",
         "g613-reuse-idle-child.test.ts",
-        "g618-care-wake-compact.test.ts"
+        "g618-care-wake-compact.test.ts",
+        "g667-note-archive.test.ts"
       ]
     }
   },
@@ -489,6 +491,13 @@
           "requests-g661-plugin.test.ts",
           "requests-g661-real-host.test.ts"
         ]
+      },
+      "note-intents": {
+        "description": "g-667 纸条快捷交互专题：三态投影/拒绝原因/主管 statusline 事件流数据源/事件流坏行健壮性/只读与 delivered 负向边界/客户端 statusline 挂载与 i18n 双语对称。为「UI 快捷交互接了没接上主管」与「事件流一行坏数据就整块消失」两类回归而建。",
+        "files": [
+          "g667-note-intents.test.ts",
+          "g667-note-archive.test.ts"
+        ]
       }
     }
   },
@@ -541,7 +550,8 @@
         "g632-write-mode-and-custom-root.test.ts",
         "g637-stdio-mcp-autostart.test.ts",
         "g650-care-capabilities.test.ts",
-        "g660-board-request-service.test.ts"
+        "g660-board-request-service.test.ts",
+        "g667-note-archive.test.ts"
       ]
     },
     "isolation": {
@@ -599,7 +609,8 @@
         "g612-d2-old-outcome-multitarget.test.ts",
         "g618-care-wake-compact.test.ts",
         "g628-resumed-care-effects.test.ts",
-        "g630-events-index.test.ts"
+        "g630-events-index.test.ts",
+        "g667-note-archive.test.ts"
       ]
     }
   },

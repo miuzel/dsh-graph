@@ -633,6 +633,20 @@
       // 单调序列的等价失效判定为 requestSeq !== requestSeqRef.current；保留 g-223 的 guard 形态。
       const currentEtagRef = React.useRef(new Map());
       const boardDataRef = React.useRef(new Map());
+      // ===== g-667：纸条通道的**只读前端状态**（三态投影 + 页面根指纹）=====
+      //
+      // 页面根指纹 = `sha256(规范化 workspace)` 前 16 位 hex，与 core `requestRootFingerprint` **同算法**
+      // （`notes-panel.js` 的 `dgRootFingerprintSync`，纯 JS 实现且有对照测试）。插件侧写纸条的门禁要求
+      // `expected_root_fingerprint`（缺失即 400 fail-closed，服务端也不代为回填）；客户端能独立算出来，
+      // 才不依赖任何「服务端告诉你指纹」的额外端点。软链路径下二者可能不符 ⇒ 服务端拒绝，绝不静默放行。
+      //
+      // 纸条三态数据**不在这里取**：`boardPayload` 的 `notes` 就是 core `readBoardNotes` 的验签+事件折叠
+      // 结果（唯一投影）。写入/新建后只重拉 board（服务端唯一真源，前端不做乐观插入）。
+      const rootFp = activeWs && typeof dgNoteFingerprintFor === "function" ? dgNoteFingerprintFor(activeWs) : null;
+      // 诊断出口（测试/渲染脚本读；不参与业务）：暴露同一函数，供脚本核对「页面算的 = core 算的」。
+      if (typeof window !== "undefined" && typeof dgNoteFingerprintFor === "function") window.__dgNoteFingerprintFor = dgNoteFingerprintFor;
+      const reloadBoard = () => { forceFreshRef.current = true; load(); };
+      const reloadNotes = () => reloadBoard();
       const load = () => {
         if (!activeWs) return;
         const requestIdentity = boardIdentity;
@@ -1612,6 +1626,8 @@
                 _isSearchMatched: !!mInfo,
                 _isSearchCurrent: currentMatchedGoalId === g.id,
                 _snippet: mInfo?.snippet ?? "",
+                // g-667：快捷交互（📝/🚀）经纸条通道发出 —— 需要当前 workspace 与页面根指纹。
+                _workspace: activeWs, _rootFingerprint: rootFp, _onNotesChanged: reloadNotes,
               }, setModalGoal, (goalId, cardId) => setDrawerCard({ goalId, cardId }),
                 modalGoal === g.id, drawerCard?.cardId, goalStatus,
                 expanded,
@@ -1875,6 +1891,8 @@
                 _isSearchMatched: !!mInfo,
                 _isSearchCurrent: currentMatchedGoalId === g.id,
                 _snippet: mInfo?.snippet ?? "",
+                // g-667：快捷交互（📝/🚀）经纸条通道发出 —— 需要当前 workspace 与页面根指纹。
+                _workspace: activeWs, _rootFingerprint: rootFp, _onNotesChanged: reloadNotes,
               }, setModalGoal, (goalId, cardId) => setDrawerCard({ goalId, cardId }),
                 modalGoal === g.id, drawerCard?.cardId, goalStatus,
                 expanded,
@@ -2009,6 +2027,8 @@
             _isSearchMatched: false,
             _isSearchCurrent: currentMatchedGoalId === g.id,
             _snippet: mInfo?.snippet ?? "",
+            // g-667：快捷交互（📝/🚀）经纸条通道发出 —— 需要当前 workspace 与页面根指纹。
+            _workspace: activeWs, _rootFingerprint: rootFp, _onNotesChanged: reloadNotes,
           }, setModalGoal, (goalId, cardId) => setDrawerCard({ goalId, cardId }),
             modalGoal === g.id, drawerCard?.cardId, goalStatus,
             expanded,
@@ -2725,7 +2745,12 @@
         // g-a92e1406：statusLine 传 supervisor 自己的 status_line（board 下发 supervisorStatus）
         b.supervisorSession
           // g-352 att-003 第 3 项：窄档（<480px，仅右侧栏实例）主管区重排为单行 + 图标按钮 + 隐藏模型 id
-          ? h(SupervisorBar, { id: b.supervisorSession, workspace: activeWs, statusLine: b.supervisorStatus ?? null, statusAt: b.supervisorStatusAt ?? null, narrow: narrowActive })
+          ? h(SupervisorBar, {
+              id: b.supervisorSession, workspace: activeWs, statusLine: b.supervisorStatus ?? null, statusAt: b.supervisorStatusAt ?? null, narrow: narrowActive,
+              // g-667：纸条 chip 与主管 statusline **同一行、同一条 DOM**（随 statusline 显隐）。
+              notes: b.notes ?? null, rootFingerprint: rootFp, board: b,
+              onNotesChanged: reloadNotes, onNotesQuery: reloadNotes,
+            })
           : null,
         // g-127/g-156/g-164：折叠时对应列窄化为 36px（blocked 和 deliver 独立折叠），
         // 列模板统一由 gridCols 按当前折叠状态动态计算，与 released 泳道网格保持一致

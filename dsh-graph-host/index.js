@@ -316,7 +316,8 @@ import {
   CARE_COALESCE_WINDOW_MS,
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
-import { readEvents, appendEvent } from "./core/events.js";
+import { readEvents, readEventsCorrupted, appendEvent } from "./core/events.js";
+import { archiveBoardNotes } from "./core/board-notes.js";
 // g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
 //   · `RequestAuthority` 来自 `core/requests.ts` 编译产物 —— 与独立服务（g-660）**同一模块**，
 //     本插件绝不另写存储/状态机（判据 1/5：禁止第二套真源）。
@@ -342,6 +343,8 @@ export { resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
 // g-111 B7：boardPayload 已移入 core（消除 client→host 跨包依赖），此处 re-export 保持兼容。
 // board 载荷含 supervisorSession 字段（project.yaml 的 supervisor.session，g-108），由 host 端点 /api/dsh-graph 下发。
 export { boardPayload, versionGoals, backlogGoals, compareVersions } from "./core/ops.js";
+// g-667：归档已完成纸条（done/ → requests/archive/<YYYY-MM>/，保留原件 + request.archived 审计事件）。
+export { archiveBoardNotes } from "./core/board-notes.js";
 
 // g-495 返工项 B：把 `helpTopicText` 与点题**章节判定**导出为**测试钩子** —— 负向对照必须把
 // 变异后的 help/usage 文本送进**真实实现**得出裁决，而不是用本地纯谓词自证（同义反复）。
@@ -3222,6 +3225,9 @@ export function createCareRuntime(options = {}) {
   /** 事件真源恢复（最后一条 care_state 快照）。损坏/越界 ⇒ fail-closed，绝不重建错误的锁。 */
   const loadCareState = (entry) => {
     let events;
+    // g-667：`readEvents` 改为坏行跳过（不抛错）⇒ 此处必须显式判脏。损坏仍 fail-closed：
+    // 不投递巡检、不重建锁/暂停（绝不半信状态）。
+    if (readEventsCorrupted(entry.root)) { entry.persistenceError = "events_unreadable"; return; }
     try { events = readEvents(entry.root); } catch { entry.persistenceError = "events_unreadable"; return; }
     let state = null;
     for (let i = events.length - 1; i >= 0; i -= 1) {
@@ -12432,6 +12438,28 @@ export function apply(ctx, config) {
         try {
           const gateway = requestGateway;
           if (!gateway) return json(res, 503, { ok: false, code: "E_FORBIDDEN", reason: "request_channel_disabled", message: "纸条通道未启用或已卸载（宿主缺少回合结束事件/工具面裁剪能力，或插件已停用）" });
+          // g-667：归档已完成的纸条（done/ → requests/archive/<YYYY-MM>/，保留原件 + request.archived 审计事件）。
+          // 只作用于 done/、绝不自动、绝无定时器；与写纸条同一套「先拦后写」门禁（指纹必须与权威一致）。
+          if (req.method === "POST" && String(req.url ?? "").startsWith(`${REQUESTS_ROUTE}/archive`)) {
+            const body = await readBody(req);
+            const ws = body?.workspace ?? workspaceOf(req, body);
+            const fp = typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint.trim() : "";
+            // 写门禁复用同一条「先拦后写」：页面根指纹必须显式提供且与权威一致（缺/错都拒绝）。
+            if (!fp) return json(res, 400, { ok: false, status: 400, code: "E_INPUT", reason: "missing_root_fingerprint", message: "归档必须显式提供 expected_root_fingerprint（由调用方本地独立计算）" });
+            const snap = gateway.fingerprint(ws);
+            if (!snap?.ok) return json(res, snap?.status ?? 409, snap ?? { ok: false });
+            if (snap.rootFingerprint !== fp) {
+              return json(res, 409, { ok: false, status: 409, code: "E_FORBIDDEN", reason: "root_fingerprint_mismatch",
+                message: `归档被拒：调用方指纹 ${fp} 与权威 ${snap.rootFingerprint} 不一致` });
+            }
+            const r = requireRoot(ws);
+            if (r.error) return json(res, r.status ?? 400, r);
+            const single = String(req.url ?? "").slice(`${REQUESTS_ROUTE}/archive/`.length);
+            const ids = single && !single.includes("?") ? [decodeURIComponent(single)] : (Array.isArray(body?.ids) ? body.ids.map(String) : []);
+            if (!ids.length) return json(res, 400, { ok: false, code: "E_INPUT", reason: "ids_required", message: "归档需要 ids 数组（或 /api/dsh-graph/requests/archive/<id>）" });
+            const out = archiveBoardNotes(r.root, ids, "human:web", typeof body?.reason === "string" ? body.reason : "manual_archive");
+            return json(res, out.unavailable ? 409 : 200, { ok: !out.unavailable, code: out.unavailable ?? undefined, ...out });
+          }
           // 非阻塞注记 1：先判方法再读 body（GET/HEAD 不读体，避免对无体的只读请求做无谓读取）。
           if (req.method === "POST") {
             const body = await readBody(req);
@@ -12439,7 +12467,8 @@ export function apply(ctx, config) {
             return json(res, out.status, out);
           }
           if (req.method === "GET" || req.method === "HEAD") {
-            // 只读诊断：根指纹 + 轮询状态。未初始化/已卸载 ⇒ 如实报错（不再伪装 200）。
+            // 只读诊断（g-667 起也供看板前端取页面根指纹）：根指纹 + 轮询状态。
+            // 未初始化/已卸载 ⇒ 如实报错（不再伪装 200）。
             const workspace = workspaceOf(req, null);
             const snap = gateway.snapshot(workspace);
             if (!snap.ok) return json(res, snap.status, snap);
@@ -13797,6 +13826,24 @@ export function apply(ctx, config) {
                 try { requestRuntime?.markDirty(r.root); } catch { /* 唤醒失败不影响已落盘 */ }
                 return { ok: true, status: 201, request: created };
               } catch (e) { return asResult(e); }
+            },
+            /**
+             * g-667：供看板前端**只读**取「当前页面根指纹」——快捷按钮（📝/🚀）与「新建纸条」表单
+             * 必须带 `expected_root_fingerprint`，而插件形态没有其它只读诊断端点能拿到它
+             * （g-660 起 `GET /api/dsh-graph/requests` 只承载写/删）。
+             *
+             * 边界：**只回授权 id + 本 root 的指纹**，不返回任何纸条内容、不写盘、不唤醒。
+             * 门禁与写入口同源：`requireRoot(workspace)` 解析不到的 workspace 一律拒绝（fail-closed），
+             * 绝不为未知 workspace 现造权威。
+             */
+            fingerprint(workspace) {
+              const closedGate = ensureOpen();
+              if (closedGate) return closedGate;
+              const r = requireRoot(workspace);
+              if (r.error) return r.error;
+              const auth = authorityFor(r.root);
+              if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
+              return { ok: true, status: 200, rootFingerprint: auth.rootFingerprint, authorityId: auth.id };
             },
             /**
              * BLOCK#2（方案 1）：**撤销**用 `body.session_id` 标 `verified: true` 的伪验路径。

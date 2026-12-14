@@ -56,6 +56,7 @@ import {
 } from "./requests.ts";
 import { HTTP_MCP_CONSUMER, REQUEST_TOOL_NAMES, isRequestToolRegistered } from "./request-tools.ts";
 import { RequestError } from "../requests.ts";
+import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority } from "../board-notes.ts";
 
 /** Web 会话 Cookie 名（HttpOnly + SameSite=Strict；本地 HTTP 下不设 Secure，避免 http:// 被拒收）。 */
 export const WEB_SESSION_COOKIE = "dsh_graph_web";
@@ -219,9 +220,13 @@ function openChannelOrUnavailable(opts: {
   kind: "serve" | "dsh-plugin";
   receivers: ReceiverRegistry;
   doneTtlMs?: number;
+  onAuthority?: (authority: import("../requests.ts").RequestAuthority) => void;
 }): RequestChannel {
   try {
-    return openServiceRequestChannel(opts);
+    const channel = openServiceRequestChannel(opts);
+    // g-667：把通道的**长生命周期**权威登记给看板投影（投影不自建权威，见 core/board-notes.ts）。
+    if (channel.shape === "shared") opts.onAuthority?.(channel.authority);
+    return channel;
   } catch (error) {
     if (error instanceof RequestError && error.code === "E_NOT_INITIALIZED") {
       return { shape: "unavailable", reason: "E_NOT_INITIALIZED", message: "看板未初始化（缺少 events.jsonl）：纸条通道不可用，请先 `goal-graph init` 后重启 serve。" };
@@ -567,6 +572,7 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
       if (opts.requestAuthority !== false) {
         try {
           requestChannelRef.current = openChannelOrUnavailable({
+            onAuthority: (auth) => { try { adoptChannelAuthority(opts.graphRoot, auth); } catch { /* 登记失败不阻断启动 */ } },
             graphRoot: opts.graphRoot,
             executionWorkspace: opts.executionWorkspace,
             kind: "serve",
@@ -637,6 +643,8 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
       const channel = requestChannelRef.current;
       if (channel.shape === "shared") {
         channel.receivers.clear();
+        // 先解登记（投影不再引用），再关权威 —— 顺序反了会让投影短暂持有已关闭的权威。
+        try { releaseChannelAuthority(opts.graphRoot); } catch { /* 解登记失败不阻断停机 */ }
         try { channel.authority.close(); } catch { /* 关闭失败不得阻断服务停机 */ }
       }
       await new Promise<void>((resolve) => {
@@ -831,6 +839,60 @@ async function handleWebRequestRoute(
 ): Promise<void> {
   const isCollection = url.pathname === "/api/dsh-graph/requests";
   try {
+    // ── g-667：只读诊断 —— 页面根指纹（看板快捷按钮/新建表单写入时必须带上）──
+    // 只回授权/指纹、不返回任何纸条内容、不写盘；通道不可用 ⇒ 409（与写入口同一套 code）。
+    // 副本口径与插件侧 `gateway.fingerprint` 一致：调用方（`handleApi`）已保证 human:web 会话。
+    if (method === "GET") {
+      if (!isCollection) {
+        jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "纸条集合 GET 只接受 /api/dsh-graph/requests" }, { allow: "GET" });
+        return;
+      }
+      if (channel.shape !== "shared") {
+        const uninit = channel.reason === "E_NOT_INITIALIZED";
+        jsonResponse(res, 409, {
+          ok: false,
+          code: uninit ? "E_NOT_INITIALIZED" : "E_FORBIDDEN",
+          reason: uninit ? "E_NOT_INITIALIZED" : "request_authority_unavailable",
+          message: channel.message,
+        });
+        return;
+      }
+      jsonResponse(res, 200, { ok: true, rootFingerprint: channel.rootFingerprint, authorityId: channel.authorityId });
+      return;
+    }
+    // ── g-667：归档已完成的纸条（done/ → requests/archive/<YYYY-MM>/，保留原件 + request.archived 审计事件）──
+    // 只认 human:web 会话（调用方 handleApi 已强制）；**只作用 done/**；绝不自动、绝无定时器。
+    if (method === "POST" && (url.pathname === "/api/dsh-graph/requests/archive" || url.pathname.startsWith("/api/dsh-graph/requests/archive/"))) {
+      if (channel.shape !== "shared") {
+        const uninit = channel.reason === "E_NOT_INITIALIZED";
+        jsonResponse(res, 409, { ok: false, code: uninit ? "E_NOT_INITIALIZED" : "E_FORBIDDEN", reason: uninit ? "E_NOT_INITIALIZED" : "request_authority_unavailable", message: channel.message });
+        return;
+      }
+      let body: any;
+      try { body = JSON.parse((await readBodyCapped(req)) || "{}"); } catch {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", message: "请求体不是合法 JSON" });
+        return;
+      }
+      // 写门禁复用同一条「先拦后写」：页面根指纹必须与权威一致（缺/错都拒绝，绝不错根归档）。
+      const pageFp = body?.expected_root_fingerprint ?? headerValue(req.headers as any, "x-goal-graph-root-fp");
+      assertWriteAdmissible(channel, pageFp);
+      const single = url.pathname.startsWith("/api/dsh-graph/requests/archive/")
+        ? decodeURIComponent(url.pathname.slice("/api/dsh-graph/requests/archive/".length))
+        : "";
+      const ids = single ? [single] : (Array.isArray(body?.ids) ? body.ids.map((x: unknown) => String(x)) : []);
+      if (!ids.length) {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", reason: "ids_required", message: "归档需要 ids 数组（或 /api/dsh-graph/requests/archive/<id>）" });
+        return;
+      }
+      const out = archiveBoardNotes(
+        (channel as any).canonicalGraphRoot,
+        ids,
+        "human:web",
+        typeof body?.reason === "string" ? body.reason : "manual_archive",
+      );
+      jsonResponse(res, out.unavailable ? 409 : 200, { ok: !out.unavailable, code: out.unavailable ?? undefined, ...out });
+      return;
+    }
     if (method === "POST") {
       if (!isCollection) {
         jsonResponse(res, 405, { ok: false, code: "E_INPUT", message: "纸条集合只接受 POST /api/dsh-graph/requests" }, { allow: "POST" });

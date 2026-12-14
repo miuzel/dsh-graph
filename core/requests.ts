@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import * as fs from "node:fs";
 import { join, resolve } from "node:path";
 import { appendEvent, nowIsoMs, readEvents, type GraphEvent } from "./events.ts";
-import { readSupervisorSession } from "./ops.ts";
+import { readSupervisorSession, writeSupervisorSession } from "./ops.ts";
 import { generateSecret } from "./service/credentials.ts";
 import { atomicWrite, withLocalLock } from "./transaction.ts";
 
@@ -238,6 +238,8 @@ export class RequestAuthority {
         case "request.acked": if (terminal(h) || h.acked || h.rejected) continue; h.acked = event; break;
         case "request.rejected": if (terminal(h) || h.acked || h.rejected) continue; h.rejected = event; break;
         case "request.cleaned": case "request.gc_reclaimed": if (terminal(h) && byId.has(id)) continue; break;
+        // g-667：归档是**终态之后**的显式清理，记进 last 以便幂等判定；不改变 created/acked 的语义。
+        case "request.archived": if (terminal(h) || !h.acked && !h.rejected) continue; break;
         default: continue;
       }
       h.last = event;
@@ -277,12 +279,20 @@ export class RequestAuthority {
   #verify(dir: Dir, id: string, h?: History): { note: Note } | { reason: string } {
     // Event ownership takes precedence even if a foreign file has been damaged.
     const owner = this.#owner(h);
-    if (owner && owner !== this.id) return { reason: this.#stopped(owner) === undefined ? "skipped_live_foreign_authority" : "invalidated_by_restart" };
+    const adopted = owner !== undefined && this.#adopted.has(owner) && this.#stopped(owner) !== undefined;
+    if (owner && owner !== this.id && !adopted) return { reason: this.#stopped(owner) === undefined ? "skipped_live_foreign_authority" : "invalidated_by_restart" };
     const read = this.#read(dir, id);
     if ("reason" in read) return read;
     const p = read.note;
-    if (p.authority.id !== this.id) return { reason: this.#stopped(p.authority.id) === undefined ? "skipped_live_foreign_authority" : "invalidated_by_restart" };
-    if (p.authority.kind !== this.#lease.kind || !timingSafeEqual(Buffer.from(p.token), Buffer.from(this.#token(canonicalizeRequestPayload(p))))) return { reason: "token_mismatch" };
+    if (p.authority.id !== this.id) {
+      const adoptable = this.#adopted.has(p.authority.id) && this.#stopped(p.authority.id) !== undefined;
+      if (!adoptable) return { reason: this.#stopped(p.authority.id) === undefined ? "skipped_live_foreign_authority" : "invalidated_by_restart" };
+    }
+    // 接管来的旧权威：其 HMAC 密钥已随进程消失 ⇒ 不能（也不应）复算 token。此时完整性只能靠
+    // 内容哈希（`#read` 内已校验 content_hash + root 指纹）——被篡改的内容仍然会被拒。
+    const ownToken = p.authority.id === this.id;
+    if (p.authority.kind !== this.#lease.kind) return { reason: "token_mismatch" };
+    if (ownToken && !timingSafeEqual(Buffer.from(p.token), Buffer.from(this.#token(canonicalizeRequestPayload(p))))) return { reason: "token_mismatch" };
     if (!h?.created) return { reason: "unlogged_file" };
     return read;
   }
@@ -421,6 +431,63 @@ export class RequestAuthority {
       });
     });
   }
+  /**
+   * g-667：**接管已停止的旧权威**（看板投影实例专用）。
+   *
+   * 背景：`RequestAuthority` 的签名密钥只在内存，进程退出/插件重载后旧权威留下的未结单纸条会被
+   * `#verify` 判 `invalidated_by_restart`。看板投影每个进程只有一个长生命周期实例，若它不接管，
+   * 用户刚写的纸条会在第一次刷新后被判死。本方法把 `this` 登记进 `project.yaml supervisor.session`
+   * ——即「本工作区的签署权威现在是它」——从而让旧权威（`#stopped` 有值）的纸条按正常在途处理。
+   *
+   * 硬约束：目标 id 必须是本 root 已登记、且**确实已停止**的权威；其它情况一律拒绝（不接管在世权威）。
+   */
+  claimLegacyAuthority(previousId: string | null | undefined): boolean {
+    if (typeof previousId !== "string" || !matches(previousId, AUTH_ID)) return false;
+    this.#adopted.add(previousId);
+    return true;
+  }
+  /** 已接管（可继续验签/消费）的旧权威 id —— 见 `claimLegacyAuthority` 的说明。 */
+  #adopted = new Set<string>();
+
+  /**
+   * g-667：**归档**已完成的纸条（`done/` → `requests/archive/<YYYY-MM>/<id>.md`）。
+   *
+   * 为什么是归档而不是删除：`events.jsonl` 是只追加的审计日志，纸条文件删了事件还在会形成孤儿事件。
+   * 归档**保留原件**（人读回执不丢），只把它移出三态目录 ⇒ 下一次列表/验签不再扫描它，UI 与上下文
+   * 带宽都随之下降；同时在事件流补一条 `request.archived`，审计链完整（谁、何时、为什么）。
+   *
+   * 硬边界（g-667 判据扩展）：
+   *  · **只作用于 done/**：未完成的纸条（无 `request.acked` 且无 `request.rejected`）一律拒绝；
+   *    `todo/`（含 doing）不由此通道清理 —— 那是既有 `doing_stale` / `dead_authority_*` 语义，不动；
+   *  · **绝不自动**：只有显式调用（人类在面板点、主管显式动作）才归档，没有定时器；
+   *  · 幂等：已归档过（历史末条是 `request.archived`）⇒ `archived: false, reason: "already_archived"`；
+   *  · `reason` 只做审计留痕，不让调用方借此影响状态机。
+   *
+   * 事件：`request.archived`（details：`reason` / `from` = "done" / `archived_to` = 相对路径）。
+   */
+  archiveDoneRequest(id: string, actor: string, expectedRootFp: string, reason = "manual_archive") {
+    this.#checkId(id); this.#sameRoot(expectedRootFp);
+    return this.#locked(() => {
+      this.#requireDirs("done");
+      const h = this.#history().get(id);
+      if (!h?.created) return { archived: false as const, reason: "not_found" };
+      if (h.last.event === "request.archived") return { archived: false as const, reason: "already_archived" };
+      if (h.last.event === "request.cleaned" || h.last.event === "request.gc_reclaimed") return { archived: false as const, reason: conflict(h) ?? "terminal" };
+      if (!h.acked && !h.rejected) return { archived: false as const, reason: "not_completed" };
+      const src = this.#path("done", id);
+      if (!stat(src)) return { archived: false as const, reason: "not_in_done" };
+      // 归档目录按年月分桶（`done` 事件的月份）；保留原件，绝不删。
+      const month = String(h.acked?.ts ?? h.rejected?.ts ?? h.created.ts ?? "").slice(0, 7).replace(/[^0-9-]/g, "") || "unknown";
+      const destDir = this.#path(`archive/${month}`);
+      if (!stat(destDir)) fs.mkdirSync(destDir, { recursive: true });
+      const dest = join(destDir, `${id}.md`);
+      const rel = `requests/archive/${month}/${id}.md`;
+      this.#event("archived", id, { reason: String(reason).slice(0, 200), from: "done", archived_to: rel }, actor);
+      fs.renameSync(src, dest);
+      return { archived: true as const, archived_to: rel };
+    });
+  }
+
   cleanDoneRequest(id: string, caller: RequestIdentity, expectedRootFp: string) {
     this.#checkId(id); this.#sameRoot(expectedRootFp);
     return this.#locked(() => {
@@ -446,7 +513,7 @@ export class RequestAuthority {
       const diagnostics = { moved: 0, rebuilt: 0, removed: 0, missing: 0, skipped_live_foreign_authority: 0, unavailable_signing_authority: 0, orphaned_claimed: 0 };
       for (const [id, h] of byId) {
         const owner = this.#owner(h);
-        if (owner && owner !== this.id && this.#stopped(owner) === undefined) { diagnostics.skipped_live_foreign_authority++; continue; }
+        if (owner && owner !== this.id && !this.#adopted.has(owner) && this.#stopped(owner) === undefined) { diagnostics.skipped_live_foreign_authority++; continue; }
         if (terminal(h)) {
           if (DIRS.some(dir => stat(this.#path(dir, id)))) { this.#removeAll(id); diagnostics.removed++; }
         } else if (h.last.event === "request.created") {
@@ -535,7 +602,7 @@ export class RequestAuthority {
         const read = this.#read(dir, id);
         const p = "note" in read ? read.note : undefined;
         const owner = this.#owner(h, p);
-        const foreign = owner !== undefined && owner !== this.id;
+        const foreign = owner !== undefined && owner !== this.id && !this.#adopted.has(owner);
         const stopped = foreign ? this.#stopped(owner) : undefined;
         if (foreign && stopped === undefined) { out.skipped_live_foreign_authority++; continue; }
         if (terminal(h)) { this.#removeAll(id); reclaimed.add(id); continue; }

@@ -108,8 +108,13 @@ export function requestFingerprint(summary: RequestSummary): string {
 }
 
 /**
- * 渲染单条投递行（≤ 240 字符，含 id/goal/action/来源/理由摘要）。
- * 「不丢关键字段」：id、action、goal、可信度、理由摘要在超长时**逐项保留**，只截断理由正文。
+ * 渲染单条投递行（≤ 240 字符，含 id/goal/action/来源/意图/理由摘要）。
+ * 「不丢关键字段」：id、action、goal、可信度、**结构化意图 intent**、理由摘要在超长时**逐项保留**，
+ * 只截断理由正文。
+ *
+ * g-667：`payload.intent`（polish / dispatch）是看板快捷按钮写进来的**结构化请求**——
+ * 主管据此判断「这是要我做润色/派发」而不是普通纸条。它是**请求不是命令**，故这里只如实呈现，
+ * 不在本模块触发任何动作（纸条永不自动执行）。
  */
 export function renderRequestItem(summary: RequestSummary, lang: "zh" | "en" = "zh"): string {
   const verified = summary.source?.verified === true;
@@ -118,7 +123,9 @@ export function renderRequestItem(summary: RequestSummary, lang: "zh" | "en" = "
   const origin = verified ? `${actor}（session=${session}）` : `${actor}（${lang === "en" ? "unverified" : "未验证"} session=${session}）`;
   const goal = summary.target?.goal ?? (lang === "en" ? "(no goal)" : "（无目标）");
   const action = summary.target?.action ?? "note";
-  const head = `- \`${summary.id}\` [${action}] goal=${goal} ${lang === "en" ? "from" : "来自"} ${origin}`;
+  const rawIntent = (summary.target?.payload as Record<string, unknown> | undefined)?.intent;
+  const intent = typeof rawIntent === "string" && rawIntent.trim() ? rawIntent.trim().slice(0, 32) : null;
+  const head = `- \`${summary.id}\` [${action}]${intent ? ` ${lang === "en" ? "intent" : "意图"}=${intent}` : ""} goal=${goal} ${lang === "en" ? "from" : "来自"} ${origin}`;
   const tail = `${lang === "en" ? "reason" : "理由"}：${clamp(summary.reason, REQUEST_REASON_MAX_CHARS)}`;
   const line = `${head} — ${tail}`;
   return line.length <= REQUEST_ITEM_MAX_CHARS ? line : `${line.slice(0, REQUEST_ITEM_MAX_CHARS - 1)}…`;

@@ -48,7 +48,9 @@ test("g-343 契约：21 个内联浮层调用点全部改走 dgOverlay（无裸 
   const calls = bundle.match(/dgOverlay\(/g) ?? [];
   // g-646：关照面板（supervisor-bar.js）是第 22 个调用点——它同样必须逃出宿主子树
   // （宿主 header `overflow: clip` 会把面板裁到 0.5% 可见），故计数由 22 升至 23。
-  assert.equal(calls.length, 23, "生成 bundle：22 个浮层调用点（含 standalone 迁移与 g-646 关照面板）+ 1 处函数定义 = 23");
+  // g-667：纸条面板（notes-panel.js 的 NoteStatusChip）= 第 23 个调用点，同理必须 portal 到 body
+  // （它挂在主管 statusline 的 chip 上，而 statusline 位于会话头部子树内）⇒ 24。
+  assert.equal(calls.length, 24, "生成 bundle：23 个浮层调用点（含 standalone 迁移、g-646 关照面板与 g-667 纸条面板）+ 1 处函数定义 = 24");
   // g-181 既有契约不回归：guard 仍逐一挂在浮层上
   const guarded = bundle.match(/style: S\.overlay, \.\.\.\w+Guard/g) ?? [];
   assert.equal(guarded.length, 21, "生成 bundle：21 个父级 overlay 仍全部接 guard");

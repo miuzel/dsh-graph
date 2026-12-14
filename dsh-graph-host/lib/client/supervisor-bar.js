@@ -496,9 +496,39 @@
           : null);
     }
 
+    /**
+     * g-667：主管**在线状态位**的降级文案（独立看板 goal-graph serve 专用）。
+     *
+     * 口径（判据 5/6）：主管最新状态摘要、绑定会话、最近汇报时间**本来就在 events.jsonl** 里，
+     * 独立进程扫描事件流即可获得 ⇒ 这些栏位照常显示、**不得标为降级**。真正拿不到的只有
+     * 「主管此刻是否在线」：这里只显示「最后汇报于 X 前」（X 由事件流 ts 与本地时钟算），
+     * **绝不**读 `.authorities/*.json` 的 `heartbeat_at`，也绝不拿陈旧心跳冒充实时在线。
+     */
+    function StandaloneSupervisorStatus(props) {
+      const { statusLine, statusAt } = props;
+      // 每 30s 重算一次时距（与 LiveStrip 的「延续时长」同节奏）；不引入新的轮询真源。
+      const [now, setNow] = React.useState(() => Date.now());
+      React.useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 30000);
+        return () => clearInterval(timer);
+      }, []);
+      const at = typeof statusAt === "number" && Number.isFinite(statusAt) ? statusAt : null;
+      const age = at !== null ? fmtElapsed(at, now) : null;
+      const lastText = at !== null ? dgT("supervisor.lastReport", { age }) : dgT("supervisor.statusNoReport");
+      return h("div", { style: { display: "flex", flexDirection: "column", gap: 2, minWidth: 0 } },
+        h("span", { className: "dg-supervisor-status", style: { ...S.meta, fontSize: 12, color: "var(--dsw-alias-label-primary, #e7e8ee)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+          title: statusLine ?? undefined },
+          dgT("supervisor.statusLabel") + ": " + (statusLine ? String(statusLine) : dgT("supervisor.statusNoReport"))),
+        h("span", { className: "dg-supervisor-last-report", style: { ...S.meta, fontSize: 11, opacity: .9, color: "var(--dsw-alias-label-secondary, #d5d8e0)" }, title: dgT("supervisor.lastReportTooltip") },
+          "⏱ " + lastText));
+    }
+
     function SupervisorBar(props) {
-      if (isStandalone()) return null;
-      const { model, modelErr } = useSessionModel(props.id, null);
+      // g-667：独立看板（goal-graph serve）**也**要显示主管 statusline —— 数据全部来自事件流
+      // （boardPayload 下发的 supervisorSession / supervisorStatus / supervisorStatusAt），
+      // 只是「是否在线」那一栏降级。宿主形态（DSH 插件内）逐字沿用既有渲染路径。
+      const standalone = typeof isStandalone === "function" && isStandalone();
+      const { model, modelErr } = useSessionModel(standalone ? null : props.id, null);
       const jump = () => {
         try {
           // 会话导航统一走 openSessionTarget（uiWorkspace.openSession）；
@@ -517,17 +547,30 @@
       // 模型 id（provider/model 两行）与 meter 在此档不再渲染 ⇒ 不再有文字互相重叠。
       // 宽档（含 conversation.view 路径）走下面原分支，逐字不变。
       const jumpTooltip = dgT('supervisor.goToChatTooltip');
+      // g-667：纸条 chip 挂在**同一条 statusline 内**（随 statusline 显隐），承接「快捷交互」请求。
+      const notesChip = typeof NoteStatusChip === "function"
+        ? h(NoteStatusChip, {
+            notes: props.notes ?? null, workspace: props.workspace ?? null,
+            fingerprint: props.rootFingerprint ?? null,
+            goals: Array.isArray(props.goals) ? props.goals : (typeof allGoalsForNotes === "function" ? allGoalsForNotes(props.board) : []),
+            disabledReason: null, onChanged: props.onNotesChanged, onQuery: props.onNotesQuery,
+          })
+        : null;
       if (narrow) {
         return h(
           "div",
           { style: S.supervisorBar, className: "dg-supervisor dg-supervisor-narrow" },
           h("span", { style: { fontWeight: 600, flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 } },
             dgT('supervisor.label'),
-            h(CareCountdown, { sessionId: props.id, workspace: props.workspace })),
+            h(CareCountdown, { sessionId: props.id, workspace: props.workspace }),
+            notesChip),
           h("div", { style: { flex: 1, minWidth: 0, overflow: "hidden" } },
-            h(LiveStrip, { parentId: null, childId: props.id, statusLine: props.statusLine ?? null, statusAt: props.statusAt ?? null, compact: true, agentKind: "supervisor" })),
+            standalone
+              ? h(StandaloneSupervisorStatus, { statusLine: props.statusLine ?? null, statusAt: props.statusAt ?? null })
+              : h(LiveStrip, { parentId: null, childId: props.id, statusLine: props.statusLine ?? null, statusAt: props.statusAt ?? null, compact: true, agentKind: "supervisor" })),
           // 图标按钮与同行按钮等高（rowBtnStyle({ iconOnly: true }) ⇒ 26×26 方形，第 9 项）
-          h("button", {
+          // g-667：独立形态下「转到对话」够不到宿主会话 ⇒ 不渲染（不做一个点了没用的按钮）。
+          standalone ? null : h("button", {
             style: { ...S.btn, ...rowBtnStyle({ iconOnly: true }), flexShrink: 0 },
             className: "dg-btn dg-supervisor-jump-icon",
             title: jumpTooltip,
@@ -538,19 +581,26 @@
       }
       return h(
         "div",
-        { style: S.supervisorBar, className: "dg-supervisor" },
+        { style: S.supervisorBar, className: "dg-supervisor" + (standalone ? " dg-supervisor-standalone" : "") },
         h("span", { style: { fontWeight: 600, flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 } },
           dgT('supervisor.label'),
-          h(CareCountdown, { sessionId: props.id, workspace: props.workspace })),
+          h(CareCountdown, { sessionId: props.id, workspace: props.workspace }),
+          notesChip),
         h("div", { style: { flex: 1, minWidth: 0 } },
-          h(LiveStrip, { parentId: null, childId: props.id, statusLine: props.statusLine ?? null, statusAt: props.statusAt ?? null, agentKind: "supervisor" })),
-        model
-          ? h("div", { style: { ...S.meta, flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "flex-end", lineHeight: 1.2 } },
-              h("span", null, model.provider),
-              h("span", null, model.model))
-          : h("span", { style: { ...S.meta, flexShrink: 0 } },
-              modelErr ? dgT('supervisor.modelUnavailable') : dgT('supervisor.modelLoading')),
-        h("button", {
+          standalone
+            ? h(StandaloneSupervisorStatus, { statusLine: props.statusLine ?? null, statusAt: props.statusAt ?? null })
+            : h(LiveStrip, { parentId: null, childId: props.id, statusLine: props.statusLine ?? null, statusAt: props.statusAt ?? null, agentKind: "supervisor" })),
+        standalone
+          ? h("span", { className: "dg-supervisor-session", style: { ...S.meta, flexShrink: 0, maxWidth: 260, color: "var(--dsw-alias-label-secondary, #d5d8e0)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+              title: dgT("supervisor.sessionLabel") + ": " + String(props.id ?? dgT("supervisor.sessionUnknown")) },
+              dgT("supervisor.sessionLabel") + ": " + String(props.id ?? dgT("supervisor.sessionUnknown")))
+          : (model
+            ? h("div", { style: { ...S.meta, flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "flex-end", lineHeight: 1.2 } },
+                h("span", null, model.provider),
+                h("span", null, model.model))
+            : h("span", { style: { ...S.meta, flexShrink: 0 } },
+                modelErr ? dgT('supervisor.modelUnavailable') : dgT('supervisor.modelLoading'))),
+        standalone ? null : h("button", {
           style: { ...S.btn, flexShrink: 0 }, className: "dg-btn",
           title: dgT('supervisor.goToChatTooltip'), onClick: jump,
         }, dgT('supervisor.goToChat')),

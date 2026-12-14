@@ -93,8 +93,9 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-659: shared paper-note core compiles to dist/core/requests.js (+1) ⇒ 120 + 1 = 121.
 // g-660: paper-note service wiring compiles to dist/core/service/requests.js +
 //        dist/core/service/request-tools.js + dist/core/cli/request-hook.js (+3) ⇒ 121 + 3 = 124.
-// g-661: DSH-side request polling policy compiles to dist/core/request-poller.js (+1) ⇒ 124 + 1 = 125.
-const DIST_FILE_COUNT = 125;
+// g-661: DSH-side request polling policy compiles to dist/core/request-poller.js (+1) ⇒ 124.
+// g-667: board note projection compiles to dist/core/board-notes.js (+1) ⇒ 125 + 1 = 126.
+const DIST_FILE_COUNT = 126;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）

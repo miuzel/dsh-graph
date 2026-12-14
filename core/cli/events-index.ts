@@ -44,7 +44,7 @@ import { closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readF
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { readEvents, type GraphEvent } from "../events.ts";
+import { readEventsSkipped, type GraphEvent } from "../events.ts";
 // 复用 core 的跨平台原子替换（POSIX rename / Windows 备份-替换-回滚），不自行实现第二套。
 import { replaceFileAtomic, syncDirectorySafely } from "../platform.ts";
 
@@ -226,7 +226,7 @@ function decodeStrict(buf: Buffer): string {
 }
 
 /**
- * 与 core `readEvents`（`core/events.ts:77-80` 契约）同口径校验单行；合格返回解析对象，
+ * 与 core `readEvents`（`core/events.ts` 的行骨架）同口径校验单行；合格返回解析对象，
  * 不合格返回 null（空行返回 undefined）。
  *
  * **这是有意的最小拷贝**（判据 5：「不复制第二套事件解析真源」）：core 的 `readEvents` 把「逐行解析
@@ -246,6 +246,7 @@ function parseEventLine(line: string): GraphEvent | null | undefined {
     const rec = JSON.parse(trimmed);
     if (!rec || typeof rec !== "object" || Array.isArray(rec)) return null;
     if (!rec.event || !rec.actor) return null;
+    if (!("details" in rec) || rec.details === null || rec.details === undefined) rec.details = {};
     return rec as GraphEvent;
   } catch {
     return null;
@@ -507,7 +508,32 @@ export function fullScanAndIndex(root: string): {
     // 事件流不存在：core 返回空数组（既有语义），无可锚定的文件 ⇒ 不写索引。
     return { eventCount: 0, lastEvent: null, lastEventTs: null };
   }
-  const events = readEvents(root);
+  // g-667：列验证**在本函数内**（core `readEvents` 已改为坏行跳过、不再抛错，见 core/events.ts）。
+  // 判红口径与 core 旧实现逐字一致：非法 JSON / 缺 event·actor / 行内含 `\u0000`（二进制残渣）
+  // 一律判红并报**准确行号** —— 损坏的事件流绝不静默返回部分聚合。
+  const events: GraphEvent[] = [];
+  {
+    const lines = readFileSync(file, "utf8").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const rec = parseEventLine(lines[i]);
+      if (rec === undefined) continue;
+      if (rec === null) {
+        const line = lines[i];
+        if (line.includes("\u0000")) throw new Error(`events.jsonl 第 ${i + 1} 行含非法字符（二进制残渣）`);
+        const trimmed = line.trim();
+        try {
+          JSON.parse(trimmed);
+        } catch {
+          throw new Error(`events.jsonl 第 ${i + 1} 行不是合法 JSON`);
+        }
+        throw new Error(`events.jsonl 第 ${i + 1} 行缺少 event/actor 字段`);
+      }
+      events.push(rec);
+    }
+    // 交叉校验：本函数的行判定与 core `readEvents` 的解析结果必须一致（防两套口径漂移而无人发现）。
+    // 上面已逐行判红，故 core 此时不应跳过任何一行；跳过数 ≠ 0 即说明口径已分歧 ⇒ 判红。
+    if (readEventsSkipped(root) !== 0) throw new Error("events.jsonl 行判定与 core 解析结果不一致");
+  }
   const last = events.length > 0 ? events[events.length - 1] : null;
   const result = {
     eventCount: events.length,
