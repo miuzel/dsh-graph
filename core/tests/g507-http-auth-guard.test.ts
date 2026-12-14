@@ -1,10 +1,10 @@
-/** g-507 结构守卫：**生产注册路径不可能留下裸业务路由** + 基线 70 条清单不漂移。
+/** g-507 结构守卫：**生产注册路径不可能留下裸业务路由** + 基线 68 条清单不漂移。
  *
  * A 层用「真实注册入口」证明行为；本套件用**源码结构**证明「未来新增路由也不会绕开门禁」：
  *   · webServer 上只允许一次 `register(...)`，且其参数必须是唯一的 prefix 命名空间入口（dispatchRequest）；
  *   · 取消 provider 的一条路由定义都在命名空间内（越界 ⇒ `buildRouteTable` 抛错 ⇒ 不注册）；
  *   · 业务 handler 只能出现在 `httpRoutes()` 定义数组里，入口之外没有第二条 `webServer.register` 通路；
- *   · 基线 70 条（68 exact + 2 prefix；g-650 att-003 增加关照能力自检；g-661 增加 3 条纸条路由）在**实现里**可被枚举，
+ *   · 基线 68 条（66 exact + 2 prefix；g-650 att-003 增加关照能力自检；g-661 增加纸条写入/诊断入口）在**实现里**可被枚举，
  *     且与 A 层清单逐条一致。
  */
 import test from "node:test";
@@ -95,7 +95,7 @@ test("g-507 S4：业务路由集合来自**真实注册快照**，且与命名�
   bootPlugin();
   const registered = getRegisteredRoutes();
   assert.ok(registered, "必须能从真实注册获得路由快照");
-  assert.equal(registered!.length, 70, `真实业务路由必须恰为 70 条（实得 ${registered!.length}）`);
+  assert.equal(registered!.length, 68, `真实业务路由必须恰为 68 条（实得 ${registered!.length}）`);
   const prefixes = registered!.filter((r) => r.kind === "prefix").map((r) => r.path).sort();
   assert.deepEqual(prefixes, [DESIGN_DIAGRAM_ROUTE, HELP_ASSET_ROUTE].sort(), "只有两条有意 prefix（图 / 帮助资产）");
   assert.equal(DESIGN_DIAGRAM_ROUTE, `${API_NAMESPACE}/diagram`);

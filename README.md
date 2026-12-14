@@ -15,7 +15,7 @@
   <a href="https://github.com/miuzel/dsh-graph/blob/main/dsh-graph-host/package.json"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.2.4--0-2f6feb?style=flat-square" alt="DSH host range"></a>
 </p>
 
-**当前版本 v1.2.0** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 55 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
+**当前版本 v1.2.0** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 57 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
 
 **最新亮点（v1.2.0）**
 
@@ -93,7 +93,7 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 
 ## 提供的工具
 
-55 个 `graph_*` 工具，按功能分组（逐个说明见 [dsh-graph-host/README.md](dsh-graph-host/README.md) 或 `graph_help`）：
+57 个 `graph_*` 工具，按功能分组（逐个说明见 [dsh-graph-host/README.md](dsh-graph-host/README.md) 或 `graph_help`）：
 
 | 分组 | 工具 |
 |------|------|
@@ -112,6 +112,7 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 | 历史讨论 | `graph_add_comment` |
 | 完成摘要 | `graph_write_results` · `graph_refresh_results` |
 | 换会话 | `graph_handoff` · `graph_claim_supervisor` |
+| 看板纸条 | `graph_claim_request` · `graph_ack_request`（身份取宿主会话；纸条永不自动执行） |
 | 帮助 | `graph_help` |
 
 ### 复用专家子代理（`graph_start_attempt(child_id=...)`）

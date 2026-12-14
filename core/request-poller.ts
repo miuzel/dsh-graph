@@ -174,12 +174,23 @@ export function renderRequestDigest(items: RequestSummary[], lang: "zh" | "en" =
     kept -= 1;
     built = build(kept);
   }
-  // 单条都放不下（极端长文案）⇒ 对正文做硬截断，保证 total ≤ 上限且保留头部关键信息。
+  // 单条都放不下（极端长文案）⇒ 对**正文行**做硬截断，保证 total ≤ 上限且保留头部关键信息。
+  // 算术：总长 = head + "\n" + 正文 + "\n" + foot（+ tail 若还有未投递条目）。
+  // 上一版把 `head.length` 也加进 bodyBudget 再拼接 head，等于重复计入；且丢了 tail。此处按分量重算。
   let text = built.text;
   if (text.length > REQUEST_DELIVER_MAX_CHARS) {
-    const overflow = text.length - REQUEST_DELIVER_MAX_CHARS + 1;
-    const bodyBudget = Math.max(24, head.length + lines[0].length - overflow);
-    text = `${head}\n${lines[0].slice(0, bodyBudget)}…\n${foot}`;
+    const dropped = items.length - built.kept; // 仍要如实告知还有几条
+    const tail = dropped > 0
+      ? (lang === "en" ? `\n(+${dropped} more pending; digest truncated by size)` : `\n（另有 ${dropped} 条待查收，已按体量截断）`)
+      : "";
+    // 可用正文预算 = 上限 − (head + 2×换行 + tail + foot + 省略号)
+    const overhead = head.length + foot.length + tail.length + 3 /* \n \n … */ + 1;
+    const bodyBudget = Math.max(24, REQUEST_DELIVER_MAX_CHARS - overhead);
+    const body = lines[0].length <= bodyBudget
+      ? lines[0]
+      : `${lines[0].slice(0, Math.max(1, bodyBudget - 1))}…`;
+    text = `${head}\n${body}${tail}\n${foot}`;
+    // 最后一道保险：仍超限则硬截（保留头部关键信息）。
     if (text.length > REQUEST_DELIVER_MAX_CHARS) text = text.slice(0, REQUEST_DELIVER_MAX_CHARS);
   }
   return { text, delivered: built.kept, omitted: items.length - built.kept };

@@ -25,7 +25,7 @@
 
 本包是 DSH 插件本体（npm 包名 `dsh-graph`），单独安装即可获得完整的 DSH 看板能力；v1.0.0 起 CLI / 本地服务 / 技能包 / MCP 亦可按需单独安装（详见 [多包分发设计](https://github.com/miuzel/dsh-graph/blob/main/docs/multi-package-design.md)）。本包同时集成两大核心能力：
 
-- **Host 端**：向 DSH Agent 提供覆盖目标全生命周期的 55 个 `graph_*` 工具，并暴露 `/api/dsh-graph*` REST API（支持看板投影、目标详情查询与写操作）；
+- **Host 端**：向 DSH Agent 提供覆盖目标全生命周期的 57 个 `graph_*` 工具，并暴露 `/api/dsh-graph*` REST API（支持看板投影、目标详情查询与写操作）；
 - **Client 端**：无缝内嵌于 DSH Web 控制台（`conversation.view` 槽位）的浏览器二维泳道看板，提供直观的可视化交互与实时追踪。
 
 数据以本地纯文本与事件流形式存储于工作区的 `.dsh-graph/` 目录，Git 友好、天然支持协同对账与审计追踪。
@@ -177,15 +177,30 @@ attempt 与结果面、独立复核与留痕真源、版本泳道与发布红线
   绝不落一个无人查收的孤儿纸条。
 - **生命周期**：插件级 `RequestAuthority` 的签名密钥只驻堆内存、从不落盘；`close()` 时 `fill(0)`；
   插件重启后旧纸条一律作废（`diagnostics` 与事件流可观察）。
-- **零增量**：本通道**不新增任何工具**（仍是 55 个），也不向 `GUIDE_HINT` 写入纸条路径与格式细节。
+- **工具面（g-661 方案 1）**：纸条**消费**由两个新增工具承载 —— `graph_claim_request`（领用 todo→doing）
+  与 `graph_ack_request`（结单 doing→done）。身份一律取自宿主注入的 `ex.agent.session.id`，核心层再强制
+  `sessionId === readSupervisorSession(root)`；HTTP 面**不参与消费**（请求体里的 `session_id` 是调用方自报，
+  拿它标 `verified` 就是伪验）。两者对**子代理无条件 deny**（`agent/created` + `at.restrict`），
+  子代理既拿不到消费入口，也无法反向指挥主管。`GUIDE_HINT` 仍零增量（不写纸条路径与格式细节）。
 - **能力缺失 fail-closed**：宿主缺少 `agent/status` 事件或 `tools.restrict` 时整块不启用，写一行可读诊断，
-  看板、55 个工具、关照与保活均不受影响。
+  看板、其余工具、关照与保活均不受影响。
+- **宿主面依赖清单**（升级 DSH 时逐项核对）：
+
+  | 依赖 | 用途 | 缺失/改名后果 |
+  |---|---|---|
+  | `ctx.on("agent/status")` | 回合起止信号（`running` 期间零扫描、`running→idle` 后 2s 防抖） | 整块 fail-closed（不崩、不影响其他功能），纸条不再自动投递 |
+  | `ctx.on("agent/created")` | 新会话创建时补布防轮询；子代理裁剪挂点 | 晚 claim / HMR 后不自动布防；子代理裁剪失效（判据 6 的依赖） |
+  | `ctx.get("agents")` 的 `get(sid)` / `list()` | 把「已登记主管」解析成 live Agent（投递前双重校验真实活跃） | 不投递（保守方向），写入前门禁按「无主管」拒绝 |
+  | `agent.send(message, "next-turn", true)` | 投递紧凑摘要（唯一注入通道） | 退避重试；绝不伪造替代通道 |
+  | `ctx.tools.restrict({ deny })` | 子代理真裁剪（`graph_claim_request`/`graph_ack_request`） | 整块 fail-closed，不启用纸条通道 |
+
+  `ex.agent.session.id`（工具执行上下文）是消费侧**唯一**身份来源，属宿主公开契约。
 
 ---
 
 ### Agent 工具速查表
 
-dsh-graph 为 Agent 提供了完善的工具链（共 55 个 `graph_*` 工具），按功能划分为以下分类：
+dsh-graph 为 Agent 提供了完善的工具链（共 57 个 `graph_*` 工具），按功能划分为以下分类：
 
 | 分类 | 工具名称 | 核心说明 |
 |------|----------|----------|
@@ -241,7 +256,9 @@ dsh-graph 为 Agent 提供了完善的工具链（共 55 个 `graph_*` 工具）
 | | `graph_refresh_results` | 重写 `results.md`：零 LLM 兜底拼装，或采用专用摘要子代理/人工产出的 `content`（旧版自动归档；支持批量 goals[]） |
 | | `graph_handoff` | 生成跨会话交接文档 `HANDOFF.md` |
 | | `graph_claim_supervisor` | 新会话接管 Supervisor 并更新会话元数据 |
-| | `graph_help` | 输出插件功能说明与 55 个工具速查清单 |
+| | `graph_claim_request` | 领用看板纸条（todo → doing）。身份取宿主注入的当前会话，核心强制等于本工作区已登记主管；子代理不可用。纸条**永不自动执行**，是否处理由主管自主决定 |
+| | `graph_ack_request` | 纸条结单（doing → done）。身份口径同上；`verdict`=accepted/deferred/rejected + `note`，`done/` 留人读回执 |
+| | `graph_help` | 输出插件功能说明与 57 个工具速查清单 |
 | **数据与校验** | `graph_validate` | 执行全量不变式检查（状态、依赖环、卡片引用） |
 | | `graph_rebuild` | 从事件流完全重建目标状态并与元数据对账 |
 
@@ -347,7 +364,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 55 个 `graph_*` 工具）
 
 This package is the standalone DSH plugin (`dsh-graph`) providing complete kanban capabilities out-of-the-box; since v1.0.0, companion packages for CLI / local service / skills / MCP are also available separately (see [multi-package design](https://github.com/miuzel/dsh-graph/blob/main/docs/multi-package-design.md)). It provides both halves:
 
-- **Host Side**: Exposes 55 `graph_*` tools to DSH Agents covering the entire goal lifecycle, along with `/api/dsh-graph*` REST endpoints for board projections, goal details, and mutations;
+- **Host Side**: Exposes 57 `graph_*` tools to DSH Agents covering the entire goal lifecycle, along with `/api/dsh-graph*` REST endpoints for board projections, goal details, and mutations;
 - **Client Side**: A browser 2D swimlane kanban board integrated into DSH Web (the `conversation.view` slot) for intuitive visualization and real-time tracking.
 
 All data is stored locally as human-readable files and an append-only event log under `.dsh-graph/`, making it Git-friendly, easily auditable, and collaborative.
@@ -486,7 +503,7 @@ split, with no file, function or internal artifact names inside the figures; the
 
 ### Agent Tools Reference
 
-dsh-graph equips Agents with a comprehensive set of `graph_*` tools (55 in total):
+dsh-graph equips Agents with a comprehensive set of `graph_*` tools (57 in total):
 
 | Category | Tool | Description |
 |----------|------|-------------|
@@ -542,7 +559,9 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (55 in total
 | | `graph_refresh_results` | Regenerate `results.md`: zero-LLM fallback assembly, or a caller-supplied `content` body from the dedicated summarizer subagent / a human (previous version archived; supports a goals[] batch) |
 | | `graph_handoff` | Export cross-session handover document (`HANDOFF.md`) |
 | | `graph_claim_supervisor` | Claim supervisor role in new session & update metadata |
-| | `graph_help` | Display usage instructions and the 55-tool checklist |
+| | `graph_claim_request` | Claim a board request note (todo → doing). Identity is the host-injected session; the core layer enforces it equals this workspace's registered supervisor. Not available to subagents. Notes **never auto-execute** |
+| | `graph_ack_request` | Close out a claimed note (doing → done). Same identity rules; `verdict`=accepted/deferred/rejected + `note`, with a human-readable receipt in `done/` |
+| | `graph_help` | Display usage instructions and the 57-tool checklist |
 | **Validation** | `graph_validate` | Validate full invariants (states, cycles, card refs) |
 | | `graph_rebuild` | Rebuild goal state from `events.jsonl` and reconcile |
 

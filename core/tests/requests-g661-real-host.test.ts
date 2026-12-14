@@ -14,6 +14,10 @@ import fs from "node:fs";
 import { join } from "node:path";
 import { makeRealHost } from "./_g610-real-host.ts";
 import { getRequestRuntime, getRequestGateway } from "../../dist/index.js";
+import { readEvents } from "../events.ts";
+
+/** 按事件名读事件流（诊断用）。 */
+const eventsOf = (root: string, name: string) => readEvents(root).filter((e) => e.event === name);
 
 /** 等一个条件成立（真实宿主事件是异步的；有界轮询，不引入真实长等待）。 */
 async function until(fn: () => boolean, label: string, timeoutMs = 8_000) {
@@ -39,8 +43,10 @@ test("criterion 9/1（真实接线）：看板写入 → 回合结束后轮询 �
   assert.ok(runtime, "真实 apply 后必须存在轮询运行时");
 
   // ① 通过**看板入口**写一张纸条（走 checkRequestWriteGate + createRequest + markDirty）。
+  const fp = gateway!.snapshot(h.ws).rootFingerprint;
   const written = gateway!.write(h.ws, {
     goal: "g-661", action: "note", reason: "真实接线：请主管评估这条纸条",
+    expected_root_fingerprint: fp,
   });
   assert.equal(written.ok, true, `写入必须成功（实得 ${JSON.stringify(written).slice(0, 160)}）`);
   const requestId: string = written.request.id;
@@ -75,7 +81,7 @@ test("criterion 9/1（真实接线）：主管 running 期间零投递，回合�
   }), "next-turn", true);
   await until(() => h.parent.status === "running", "主管进入真实 running");
 
-  const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "running 期间不得打断" });
+  const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "running 期间不得打断", expected_root_fingerprint: gateway.snapshot(h.ws).rootFingerprint });
   assert.equal(written.ok, true);
   const requestId: string = written.request.id;
 
@@ -97,7 +103,7 @@ test("criterion 5/6（真实接线）：写入前门禁——无已登记主管�
 
   // 抹掉主管登记 ⇒ 写入前门禁必须 fail-closed（不落无人查收的孤儿纸条）。
   fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: null\n");
-  const denied = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "无主管时不应落盘" });
+  const denied = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "无主管时不应落盘", expected_root_fingerprint: gateway.snapshot(h.ws).rootFingerprint });
   assert.equal(denied.ok, false, "无主管 ⇒ 拒绝写入");
   assert.equal(denied.status, 409);
   assert.equal(denied.reason, "supervisor_not_bound");
@@ -113,27 +119,41 @@ test("criterion 2/6（真实接线）：非主管会话领用/结单被拒；主
   t.after(() => h.shutdown());
   const gateway = getRequestGateway()!;
 
-  const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "领用/结单鉴权" });
+  const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "领用/结单鉴权", expected_root_fingerprint: gateway.snapshot(h.ws).rootFingerprint });
   assert.equal(written.ok, true);
   const requestId: string = written.request.id;
 
-  // 非主管会话（真实 sessionId 但不是 project.yaml 登记的主管）⇒ 403，并有事件留痕。
-  const foreign = gateway.claim(h.ws, { id: requestId, session_id: "sess-not-supervisor" });
-  assert.equal(foreign.ok, false);
-  assert.equal(foreign.status, 403);
-  assert.equal(foreign.code, "E_FORBIDDEN");
+  // BLOCK#2 / 方案 1：HTTP 消费面**已撤除** —— 自报 session_id 一律拒绝（宁可少一个入口也不伪验）。
+  const viaHttp = gateway.claim(h.ws, { id: requestId, session_id: "sess-dead-ghost" });
+  assert.equal(viaHttp.ok, false, "HTTP 不得再用 body.session_id 消费");
+  assert.equal(viaHttp.status, 403);
+  assert.equal(viaHttp.reason, "tool_only_consumption");
+  assert.equal(gateway.ack(h.ws, { id: requestId, session_id: h.parent.id, verdict: "accepted", note: "x" }).status, 403);
 
-  // 缺 session_id / 传 unknown ⇒ 403（本层绝不替调用方编一个 verified 身份）。
-  assert.equal(gateway.claim(h.ws, { id: requestId }).status, 403);
-  assert.equal(gateway.claim(h.ws, { id: requestId, session_id: "unknown" }).status, 403);
-  assert.equal(gateway.claim(h.ws, { id: requestId, session_id: "unknown" }).reason, "session_id_required");
+  // 零活跃会话时伪造的 session_id 绝不能落 verified:true（复核的实证场景）。
+  assert.equal(eventsOf(h.root, "request.claimed").some((e: any) => e.details?.claimed_by_session === "sess-dead-ghost"), false,
+    "伪造会话绝不得写入 claimed 事件");
 
-  // 真主管 ⇒ 领用成功。
-  const claimed = gateway.claim(h.ws, { id: requestId, session_id: h.parent.id });
+  // 真实工具路径：身份取 ex.agent.session.id（这里用真实 parent agent 执行工具）。
+  const claimTool = h.tools.get("graph_claim_request");
+  const ackTool = h.tools.get("graph_ack_request");
+  assert.ok(claimTool && ackTool, "两个消费工具必须注册");
+  const exec = { agent: h.parent, signal: new AbortController().signal };
+  // 非主管会话调用（另一个真实 Agent，但不是本 root 登记主管）⇒ 拒绝。
+  const strangerExec = { agent: { session: { id: "sess-not-supervisor" } }, signal: new AbortController().signal };
+  const foreign = await claimTool.execute({ id: requestId }, strangerExec);
+  assert.equal(foreign.ok, false, "非主管调用必须被拒");
+  assert.equal(foreign.code, "unauthorized_consumer");
+
+  // 真主管 ⇒ 领用成功，事件带真实 session 且 verified:true。
+  const claimed = await claimTool.execute({ id: requestId }, exec);
   assert.equal(claimed.ok, true, `主管领用必须成功（实得 ${JSON.stringify(claimed).slice(0, 160)}）`);
+  const claimEvent = eventsOf(h.root, "request.claimed").at(-1);
+  assert.equal(claimEvent?.details?.claimed_by_session, h.parent.id, "claimed 事件必须记录真实宿主会话");
+  assert.equal(claimEvent?.details?.verified, true, "真实宿主身份才允许 verified:true");
 
   // 真主管结单 ⇒ 成功，done/ 出现人读回执。
-  const acked = gateway.ack(h.ws, { id: requestId, session_id: h.parent.id, verdict: "accepted", note: "已评估" });
+  const acked = await ackTool.execute({ id: requestId, verdict: "accepted", note: "已评估" }, exec);
   assert.equal(acked.ok, true, `主管结单必须成功（实得 ${JSON.stringify(acked).slice(0, 160)}）`);
   assert.ok(fs.existsSync(join(h.root, "requests", "done", `${requestId}.md`)), "done/ 必须留下人读回执");
 });
@@ -150,17 +170,57 @@ test("criterion 5/6（真实接线）：根指纹不符 ⇒ 拒绝写入（防�
   assert.equal(denied.reason, "root_fingerprint_mismatch");
 });
 
-test("criterion 1（真实接线）：注册面仍为 55（不新增 MCP 工具，读写走看板路由）", async (t) => {
+test("BLOCK#3：缺 expected_root_fingerprint ⇒ 拒绝写入（不回退成恒等式）", async (t) => {
   const h = await makeRealHost();
   t.after(() => h.shutdown());
-  assert.equal(h.registered.length, 55, "真实宿主上 graph_* 工具数不变");
-  // 路由入口存在且是看板命名空间下的三条。
+  const gateway = getRequestGateway()!;
+  const denied = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "未给指纹" });
+  assert.equal(denied.ok, false, "缺指纹必须 fail-closed");
+  assert.equal(denied.status, 400);
+  assert.equal(denied.reason, "expected_root_fingerprint_required");
+});
+
+test("BLOCK#3：陈旧主管（登记在册但 Agent 不活跃）⇒ 拒绝写入", async (t) => {
+  const h = await makeRealHost();
+  t.after(() => h.shutdown());
+  const gateway = getRequestGateway()!;
+  const fp = gateway.snapshot(h.ws).rootFingerprint;
+  // 主管会话改成 registry 里不存在的 id ⇒ 静态 project.yaml 有值但无 live Agent。
+  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-stale-supervisor\n");
+  const denied = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "陈旧主管不应放行", expected_root_fingerprint: fp });
+  assert.equal(denied.ok, false, "陈旧主管必须被拒（不能只读 project.yaml 静态字符串）");
+  assert.equal(denied.reason, "supervisor_not_bound");
+  const todo = join(h.root, "requests", "todo");
+  assert.equal(fs.existsSync(todo) ? fs.readdirSync(todo).length : 0, 0, "门禁拒绝时零落盘");
+});
+
+test("BLOCK#1：卸载后 gateway 为 null，残留引用一律 503 且不懒建权威", async (t) => {
+  const h = await makeRealHost();
+  const gateway = getRequestGateway()!;
+  assert.ok(gateway, "启用时存在句柄");
+  const fp = gateway.snapshot(h.ws).rootFingerprint;
+  await h.shutdown();
+  assert.equal(getRequestGateway(), null, "卸载后模块句柄必须置空（BLOCK#1 的核心回归）");
+  // 残留引用（旧闭包）不得再写/懒建权威。
+  const stale = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "卸载后不应写入", expected_root_fingerprint: fp });
+  assert.equal(stale.ok, false, "卸载后写入必须失败");
+  assert.equal(stale.status, 503);
+  assert.equal(stale.reason, "request_channel_closed");
+  assert.equal(gateway.claim(h.ws, { id: "x" }).status, 503);
+  assert.equal(gateway.ack(h.ws, { id: "x" }).status, 503);
+});
+
+test("criterion 1/8（真实接线）：注册面 57，纸条只保留一条 HTTP 写入/诊断路由", async (t) => {
+  const h = await makeRealHost();
+  t.after(() => h.shutdown());
+  assert.equal(h.registered.length, 57, "真实宿主上 graph_* 工具数为 57（方案 1 只增不减）");
   const { getRegisteredRoutes } = await import("../../dist/index.js") as any;
   const routes = getRegisteredRoutes();
   if (routes) {
     const all = [...(routes.exact ?? []), ...(routes.prefixes ?? [])].map((r: any) => r.path);
-    for (const p of ["/api/dsh-graph/requests", "/api/dsh-graph/requests/claim", "/api/dsh-graph/requests/ack"]) {
-      assert.ok(all.includes(p), `看板纸条路由必须注册：${p}`);
-    }
+    assert.ok(all.includes("/api/dsh-graph/requests"), "纸条写入/诊断路由必须注册");
+    // 方案 1：HTTP 消费面**已撤除**，不得再出现 claim/ack 路由（免得留一条伪验入口）。
+    assert.ok(!all.includes("/api/dsh-graph/requests/claim"), "HTTP claim 路由必须不存在");
+    assert.ok(!all.includes("/api/dsh-graph/requests/ack"), "HTTP ack 路由必须不存在");
   }
 });
