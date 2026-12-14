@@ -352,6 +352,14 @@ test("g-660 ② DELETE /mcp 经 Bearer 释放会话绑定（会话显式关闭�
     const bad = await rawRequest({ port: m.svc.port, path: "/mcp", method: "DELETE", headers: { host: m.host, authorization: "Bearer nope", "mcp-session-id": sessionKey } });
     assert.equal(bad.status, 401);
     assert.equal(channel.receivers.size(), 1, "未认证的 DELETE 不得释放绑定");
+    // URL query 凭据：**即使带了合法 Bearer 也必须拒绝**（与 POST /mcp / pending 同一边界）。
+    // 缺这一道会让 `?token=` 在 DELETE 上成为凭据旁路（复核注记 2）。
+    for (const q of ["?token=x", "?access_token=x", "?api_key=x", "?authorization=x"]) {
+      const bypass = await rawRequest({ port: m.svc.port, path: `/mcp${q}`, method: "DELETE", headers: { host: m.host, authorization: `Bearer ${m.token}`, "mcp-session-id": sessionKey } });
+      assert.equal(bypass.status, 401, `DELETE /mcp${q} 必须拒绝 URL query 凭据（实际 ${bypass.status}）`);
+      assert.equal(bypass.json.reason, "mcp_query_token_forbidden", bypass.body);
+      assert.equal(channel.receivers.size(), 1, `DELETE /mcp${q} 不得释放绑定`);
+    }
     // 认证 DELETE ⇒ 释放
     const ok = await rawRequest({ port: m.svc.port, path: "/mcp", method: "DELETE", headers: { host: m.host, authorization: `Bearer ${m.token}`, "mcp-session-id": sessionKey } });
     assert.equal(ok.status, 200, ok.body);
@@ -885,6 +893,33 @@ test("g-660 ⑨ 窗口内纯内存计数、窗口滚动后才落新事件并携�
   } finally {
     channel.authority.close();
     ws.cleanup();
+  }
+});
+
+test("g-660 ⑨ 窗口键按 graphRoot 隔离：同进程多实例互不串味", async () => {
+  resetConsumeDeniedWindows();
+  const a = workspace("g660-win-a");
+  const b = workspace("g660-win-b");
+  const ca = openServiceRequestChannel({ graphRoot: a.graphRoot, executionWorkspace: a.executionWorkspace });
+  const cb = openServiceRequestChannel({ graphRoot: b.graphRoot, executionWorkspace: b.executionWorkspace });
+  try {
+    assert.notEqual(ca.rootFingerprint, cb.rootFingerprint, "前置：两个实例 root 不同");
+    const t0 = Date.now();
+    const endpoint = "GET /mcp/requests/pending";
+    const hit = (c: any, t: number) => noteConsumeDenied(c, { reason: "mcp_unauthorized", endpoint, tokenPresent: false }, t);
+    assert.equal(hit(ca, t0).written, true, "A 板首条落盘");
+    // B 板同一时刻的命中**不得**被 A 板的窗口吞掉（旧实现键不含 root 就会吞）。
+    assert.equal(hit(cb, t0 + 1).written, true, "B 板必须独立落首条（不得被 A 板窗口压制）");
+    // 各自窗口内继续命中 ⇒ 各自纯内存计数，互不影响
+    assert.deepEqual(hit(ca, t0 + 2), { written: false, suppressed: 1 });
+    assert.deepEqual(hit(cb, t0 + 3), { written: false, suppressed: 1 });
+    assert.equal(readEvents(a.graphRoot).filter((e) => e.event === "request.consume_denied").length, 1);
+    assert.equal(readEvents(b.graphRoot).filter((e) => e.event === "request.consume_denied").length, 1);
+  } finally {
+    ca.authority.close();
+    cb.authority.close();
+    a.cleanup();
+    b.cleanup();
   }
 });
 

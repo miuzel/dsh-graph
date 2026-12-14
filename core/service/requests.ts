@@ -323,7 +323,12 @@ interface DeniedWindow {
   suppressed: number;
 }
 const deniedWindows = new Map<string, DeniedWindow>();
-const DENIED_KEY = (reason: string, endpoint: string) => `${reason}\u0000${endpoint}`;
+/**
+ * 窗口键必须包含 `canonicalGraphRoot`：窗口表是**模块级**的，同一进程内可能存在多个
+ * 服务实例（测试夹具、多板并存）。若键只含 reason/endpoint，不同 graphRoot 的实例会
+ * 互相吞掉对方的首条事件（A 板被抑制的计数记到 B 板头上）。
+ */
+const DENIED_KEY = (root: string, reason: string, endpoint: string) => `${root}\u0000${reason}\u0000${endpoint}`;
 
 /**
  * 记录一次纸条消费/查询被拒（设计 §6.3 / §10.1）。
@@ -350,7 +355,7 @@ export function noteConsumeDenied(
   if (channel.shape !== "shared") return { written: false, suppressed: 0 };
   const root = channel.canonicalGraphRoot;
   if (!existsFile(join(root, "events.jsonl"))) return { written: false, suppressed: 0 };
-  const key = DENIED_KEY(input.reason, input.endpoint);
+  const key = DENIED_KEY(root, input.reason, input.endpoint);
   const window = deniedWindows.get(key);
   if (window && now - window.windowStart < CONSUME_DENIED_WINDOW_MS) {
     // 窗口内：纯内存累加，**不读盘、不写盘**。

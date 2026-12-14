@@ -415,6 +415,13 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
         // **释放该会话的 http-mcp 接收方绑定**（设计 §9.2「会话显式关闭/连接断开立即失效」）。
         // 不依赖它兜底过期：TTL 仍然负责失联场景；这里只是让主动关闭即时生效。
         if (req.method === "DELETE") {
+          // URL query 凭据一律拒绝 —— 与 `POST /mcp`、`GET /mcp/requests/pending` 同一边界。
+          // 缺这一道的旧实现会在带合法 Bearer 时放行 `?token=`，等于给凭据旁路开了个口子。
+          if (hasTokenLikeParam(url.searchParams, null)) {
+            noteReject("mcp_query_token_forbidden");
+            jsonResponse(res, 401, { ok: false, code: "E_FORBIDDEN", reason: "mcp_query_token_forbidden", message: "MCP 端点不接受 URL query 凭据参数" }, { "www-authenticate": "Bearer" });
+            return;
+          }
           const bearer = parseBearer(headerValue(req.headers as any, "authorization"));
           if (!credentials.verify(bearer)) {
             // 同 POST /mcp：无差别认证失败不留纸条事件（保持 g-623「MCP 认证失败零副作用」契约）。
@@ -591,7 +598,18 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
     browserWorkspace = browserWorkspaceId(graphRoot);
     browserInstance = registerBrowserEndpoint(opts.stateDir, origin, graphRoot);
   }
-  catch (error) { await new Promise<void>((resolve) => server.close(() => resolve())); throw error; }
+  catch (error) {
+    // g-660：权威已在 listen 回调里同步建立（会写 .authorities/ 存活租约与 requests/ 目录）。
+    // 此后的启动步骤失败同样必须**归还权威**，否则服务根本没起来、磁盘上却留着一条
+    // 「活的权威」租约，会污染其它权威的 GC 隔离判断（误判为仍存活的 foreign authority）。
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const channel = requestChannelRef.current;
+    if (channel.shape === "shared") {
+      channel.receivers.clear();
+      try { channel.authority.close(); } catch { /* 清理失败不得掩盖原始启动错误 */ }
+    }
+    throw error;
+  }
 
   return {
     server,
