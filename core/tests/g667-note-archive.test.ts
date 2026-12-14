@@ -237,3 +237,30 @@ test("g667-archive ⑥ 客户端与 i18n：面板有归档入口、双语齐全�
   assert.match(fn.slice(0, 2000), /this\.#requireDirs\("done"\)/, "归档只接受 done/ 目录形态");
   assert.ok(!/rmSync|unlinkSync/.test(fn.slice(0, 2600)), "归档**不得**删除文件（保留原件）");
 });
+
+test("g667-archive ⑦ 跨形态接管：插件形态签署、serve 形态投影接管 ⇒ 不得判死（否则用户刚写的纸条变拒绝）", () => {
+  const root = makeRoot("cross-kind");
+  const goal = createGoal(root, { title: "跨形态接管", version: "v1", actor: ROOT_TAG });
+  // 插件形态签署一张**未结单**纸条，然后停止该权威（进程重启/插件重载的真实形态）。
+  const signer = new RequestAuthority(root, "dsh-plugin");
+  writeSupervisorSession(root, signer.id, ROOT_TAG);
+  const fp = signer.rootFingerprint;
+  const note = signer.createRequest({ source: { harness: "web-board", session_id: "unknown", actor: "human:web", verified: false, auth_basis: "web-session-cookie" }, target: { goal, action: "note", payload: { intent: "polish" } }, reason: "重启前写的纸条" }, fp);
+  signer.close();
+
+  // 投影侧的共享权威是 **serve** 形态（独立服务的真实形态）：它接管旧权威后必须照常认可这张纸条。
+  const taker = new RequestAuthority(root, "serve");
+  adoptChannelAuthority(root, taker);
+  taker.claimLegacyAuthority(signer.id);
+
+  const notes = readBoardNotes(root, { fresh: true });
+  const shown = [...notes.todo, ...notes.doing, ...notes.done, ...notes.rejected].find((n) => n.id === note.id);
+  assert.ok(shown, "重启前的纸条必须仍然可见");
+  assert.equal(shown.step, "created", `不得被跨形态接管判死（实际 step=${shown.step} rejection=${JSON.stringify(shown.rejection)}）`);
+  assert.equal(notes.rejected.length, 0, "不得产生 rejected 归类");
+  // 事件流里也不得出现针对它的 request.rejected
+  const events = readFileSync(join(root, "events.jsonl"), "utf8");
+  assert.ok(!/"event":"request\.rejected"[^\n]*"request_id":"(?:[^"]*)"/.test(events.split("\n").find((l) => l.includes(note.id) && l.includes("request.rejected")) ?? ""), "不得写入台拒绝事件");
+  closeBoardNotes(root);
+  taker.close();
+});

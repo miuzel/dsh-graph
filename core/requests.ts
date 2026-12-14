@@ -291,7 +291,11 @@ export class RequestAuthority {
     // 接管来的旧权威：其 HMAC 密钥已随进程消失 ⇒ 不能（也不应）复算 token。此时完整性只能靠
     // 内容哈希（`#read` 内已校验 content_hash + root 指纹）——被篡改的内容仍然会被拒。
     const ownToken = p.authority.id === this.id;
-    if (p.authority.kind !== this.#lease.kind) return { reason: "token_mismatch" };
+    // 形态校验只对**本实例自己签署**的纸条有意义（我们知道自己是什么形态）。接管来的旧权威：
+    // 它的形态由历史决定，与接管者的形态**无关**（例如插件形态签的纸条被 serve 形态的投影接管），
+    // 拿接管者的 kind 去比会把它误判成 `token_mismatch` 并**在 todo/ 里当场判死**——正是 g-667
+    // 实测到的「用户刚写的纸条变成拒绝」。故接管路径跳过 kind 比，只看内容哈希完整性。
+    if (ownToken && p.authority.kind !== this.#lease.kind) return { reason: "token_mismatch" };
     if (ownToken && !timingSafeEqual(Buffer.from(p.token), Buffer.from(this.#token(canonicalizeRequestPayload(p))))) return { reason: "token_mismatch" };
     if (!h?.created) return { reason: "unlogged_file" };
     return read;
