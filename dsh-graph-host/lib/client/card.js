@@ -615,21 +615,11 @@
             ? h(StatusLine, { text: g.status_line, statusState: g.status_state, blocked: g.status === "blocked", running: g.status === "in_progress" })
             : null,
         reusedBy ? h(ReusedBadge, { childId: g.attempt_child_id, reusedBy }) : null,
-        // g-667：快捷交互（📝 定义/润色 · 🚀 执行/派发）——**只写纸条**，不直接派发/推进状态。
-        // 关闭态不渲染（卡片收起时不塞两枚按钮）；点击冒泡被 QuickNoteActions 内部 stopPropagation，
-        // 不会误开目标详情。纸条通道不可用（无指纹/无 workspace）时按钮禁用并如实说明原因。
-        !collapsed && typeof QuickNoteActions === "function"
-          ? h("div", { key: "quick-notes", style: { marginTop: 4 }, onClick: (e) => e.stopPropagation() },
-              h(QuickNoteActions, {
-                goalId: g.id,
-                workspace: g._workspace ?? null,
-                fingerprint: g._rootFingerprint ?? null,
-                // g-668（返工非阻塞#2）：这里**不**传接收方可用性 —— 快捷按钮写入后的文案取自
-                // `POST /api/dsh-graph/requests` 的**响应体**（那一刻的权威口径），而不是页面挂载时
-                // 由看板层 pin 到的旧值。挂载后才发生状态变化时，传下来的旧值会说错话。
-                onChanged: g._onNotesChanged,
-              }))
-          : null,
+        // g-678（负责人 2026-12-16 裁决 ①）：卡片泳道上的快捷交互（📝 定义/润色 · 🚀 执行/派发）
+        // **已删除**。dsh-graph 有 DSH 原生 UI 功能，不需要纸条在卡片上兜一圈：DSH 宿主里由原生 UI
+        // 直接发起，goal-graph 独立形态走纸条面板。卡片打开后的弹窗/抽屉里的对应入口保持不变。
+        // 展开态正文因此结束在这里（`null` 占位让 children 末项仍是节点，不改变已有渲染结果）。
+        null,
         (g.cards ?? []).map((c) =>
           h("div", {
             key: c.id,

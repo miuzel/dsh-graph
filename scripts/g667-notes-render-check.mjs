@@ -200,10 +200,22 @@ try {
   lanes.panelInBody ? ok("notes.panel.portal", "panel parent is document.body") : fail("notes.panel.portal", "panel not portalled to body");
   await page.screenshot({ path: join(outDir, "02-note-panel.png"), fullPage: false });
 
-  // ── 6) 判据 ②：面板内新建纸条 → 真实落盘 + request.created 事件 ──────────────────
-  await page.selectOption(".dg-note-goal-select", GOAL);
-  await page.selectOption(".dg-note-action-select", "note");
-  await page.fill(".dg-note-reason-input", "渲染证据：通过表单新建的纸条");
+  // ── 6) g-678：手动新建纸条表单已删除 ⇒ DOM 中不得再有任何表单控件 ──────────────────
+  //   负责人裁决：「不用保留，用户可以直接跟主管说话」。这里断言的是**真实浏览器 DOM**，
+  //   不是源码字符串：面板里若还有目标/动作/理由三项输入或提交按钮，本项必红。
+  const formDom = await page.evaluate(() => {
+    const panel = document.querySelector(".dg-notes-panel");
+    return {
+      hasPanel: !!panel,
+      dataNoteForm: document.querySelectorAll("[data-note-form]").length,
+      selects: panel ? panel.querySelectorAll("select").length : -1,
+      textareas: panel ? panel.querySelectorAll("textarea").length : -1,
+      createCls: document.querySelectorAll(".dg-note-create, .dg-note-submit, .dg-note-goal-select, .dg-note-action-select, .dg-note-intent-select, .dg-note-reason-input, .dg-note-form-note").length,
+    };
+  });
+  formDom.hasPanel && formDom.dataNoteForm === 0 && formDom.selects === 0 && formDom.textareas === 0 && formDom.createCls === 0
+    ? ok("notes.form.removed", JSON.stringify(formDom))
+    : fail("notes.form.removed", JSON.stringify(formDom));
   // ⚠️ BLOCKER#2：页面**不再本地算指纹**，而是从只读接口 pin。这里核对三件事：
   //   ① 页面 pin 到的指纹 == 服务端权威指纹（这正是写入能被放行的前提）；
   //   ② 页面 pin 到的指纹 == core `requestRootFingerprint(graphRoot)`（算法真源一致）；
@@ -223,40 +235,35 @@ try {
   if (svc.requestChannel.shape === "shared") {
     svc.requestChannel.receivers.touch("http-mcp", pageFp ?? "", "g667-render-check", Date.now());
   }
-  await page.click(".dg-note-submit");
-  await page.waitForFunction(() => {
-    const n = document.querySelector(".dg-note-form-note");
-    return n && n.textContent.length > 0;
-  }, null, { timeout: 8000 });
-  const formNote = await page.textContent(".dg-note-form-note");
-  await new Promise((r) => setTimeout(r, 800));
+  // ── 6b) 判据 ②：面板已无新建入口 ⇒ 计数不变（下面归档段用它反证「没有多建纸条」）────
+  //   g-678 负责人裁决②：手动新建纸条表单已删除（"用户可以直接跟主管说话"）。写入通道本身
+  //   （`POST /api/dsh-graph/requests`）与落盘/事件语义不变，只是页面不再提供这份表单。
   const todoCountAfter = readdirSync(join(graphRoot, "requests", "todo")).length;
-  const eventsAfter = readFileSync(join(graphRoot, "events.jsonl"), "utf8");
-  const createdAfter = (eventsAfter.match(/"event":"request.created"/g) ?? []).length;
-  const lastCreatedLine = eventsAfter.trim().split("\n").filter((l) => l.includes('"event":"request.created"')).pop() ?? "";
-  /已写入|Note written/.test(formNote ?? "") && todoCountAfter > todoCountBefore && createdAfter > createdBefore
-    ? ok("notes.create.landed", `todo ${todoCountBefore}->${todoCountAfter}; created ${createdBefore}->${createdAfter}; event=${lastCreatedLine.slice(0, 160)}`)
-    : fail("notes.create.landed", `note=${formNote}; todo ${todoCountBefore}->${todoCountAfter}; created ${createdBefore}->${createdAfter}`);
+  const createdAfter = (readFileSync(join(graphRoot, "events.jsonl"), "utf8").match(/"event":"request.created"/g) ?? []).length;
+  todoCountAfter === todoCountBefore && createdAfter === createdBefore
+    ? ok("notes.create.absent", `todo ${todoCountBefore}->${todoCountAfter}; created ${createdBefore}->${createdAfter}（面板无新建入口，计数不变）`)
+    : fail("notes.create.absent", `todo ${todoCountBefore}->${todoCountAfter}; created ${createdBefore}->${createdAfter}（面板不该还能建纸条）`);
   await page.screenshot({ path: join(outDir, "03-note-created.png"), fullPage: false });
-
-  // ── 7) 判据 ①②：卡片快捷键（📝 / 🚀）只写纸条，且真的写到服务端 ──────────────────
+  // ── 7) 判据 ①②（g-678 负责人裁决①）：卡片泳道视图上**不得**再渲染两枚快捷按钮 ────────
+  //   删的是「卡片上的这两枚」；入口改由卡片打开后的弹窗/抽屉承载（DSH 宿主直接发起 /
+  //   goal-graph 纸条面板），本段的真实 DOM 断言与 standalone/host 两套证据见 g678 证据脚本。
   await page.keyboard.press("Escape").catch(() => {});
   await page.click(".dg-notes-close").catch(() => {});
   const quick = await page.evaluate(() => {
-    const card = document.querySelector(`[data-goal-id="${document.querySelector(".dg-quick-polish")?.closest("[data-goal-id]")?.getAttribute("data-goal-id") ?? "-"}"]`);
-    return { hasPolish: !!document.querySelector(".dg-quick-polish"), hasDispatch: !!document.querySelector(".dg-quick-dispatch"), cardId: card?.getAttribute("data-goal-id") ?? null };
+    const cards = [...document.querySelectorAll(".dg-card")];
+    return {
+      cards: cards.length,
+      quickActions: document.querySelectorAll(".dg-quick-actions").length,
+      quickPolish: document.querySelectorAll(".dg-quick-polish").length,
+      quickDispatch: document.querySelectorAll(".dg-quick-dispatch").length,
+      // 旧实现里两枚按钮的父节点 key（元素签名里的 `key=quick-notes`）；DOM 上以其 style 无标识，
+      // 故只用类名口径：三类选择器全为 0 即证明「卡片泳道视图不再渲染这两枚按钮」。
+      buttonsWithQuickText: [...document.querySelectorAll("button")].filter((b) => /定义\/润色|执行\/派发|Define \/ polish|Execute \/ dispatch/.test(b.textContent ?? "")).length,
+    };
   });
-  quick.hasPolish && quick.hasDispatch ? ok("quick.buttons.rendered", JSON.stringify(quick)) : fail("quick.buttons.rendered", JSON.stringify(quick));
-  const createdBeforeQuick = (readFileSync(join(graphRoot, "events.jsonl"), "utf8").match(/"event":"request.created"/g) ?? []).length;
-  if (quick.hasPolish) {
-    await page.click(".dg-quick-polish", { force: true });
-    await page.waitForTimeout(1200);
-    const ev = readFileSync(join(graphRoot, "events.jsonl"), "utf8").trim().split("\n").filter((l) => l.includes('"event":"request.created"')).pop() ?? "";
-    const createdAfterQuick = (readFileSync(join(graphRoot, "events.jsonl"), "utf8").match(/"event":"request.created"/g) ?? []).length;
-    /"intent":"polish"/.test(ev) && createdAfterQuick > createdBeforeQuick
-      ? ok("quick.polish.writesNote", ev.slice(0, 200))
-      : fail("quick.polish.writesNote", `created ${createdBeforeQuick}->${createdAfterQuick}; last=${ev.slice(0, 200)}`);
-  } else fail("quick.polish.writesNote", "按钮未渲染");
+  quick.cards > 0 && quick.quickActions === 0 && quick.quickPolish === 0 && quick.quickDispatch === 0 && quick.buttonsWithQuickText === 0
+    ? ok("quick.buttons.removed", JSON.stringify(quick))
+    : fail("quick.buttons.removed", JSON.stringify(quick));
   await page.screenshot({ path: join(outDir, "04-card-quick.png"), fullPage: false });
 
   // ── 7b) 判据扩展：归档入口（单条 / 批量）真实可用，且未完成的一律拒绝 ────────────────

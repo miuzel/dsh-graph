@@ -19,8 +19,10 @@
 - `payload.intent` 是唯一的结构化意图位：
   - `"polish"` → 请求主管对该目标发起定义/润色；`action` 取 `note`（纸条通道白名单动作不含 polish）。
   - `"dispatch"` → 请求主管派发执行子代理；`action` 取 `dispatch`。
-- 按钮**只写纸条**：不改目标状态、不派发、不生成提示词。`intent` 是**请求**不是命令。
-- 目标卡片（`card.js` 的 `Card`）展开态渲染 `QuickNoteActions`（`notes-panel.js`）。
+- 入口**只写纸条**：不改目标状态、不派发、不生成提示词。`intent` 是**请求**不是命令。
+- **g-678（负责人 2026-12-16 裁决）**：卡片泳道上的两枚快捷按钮（`QuickNoteActions`）与纸条面板的
+  手动新建表单（`NoteCreateForm`）均已删除 —— dsh-graph 有 DSH 原生 UI 功能，不需要纸条在卡片上兜一圈。
+  发起入口保留在卡片打开后的弹窗/抽屉（DSH 宿主直接发起 / goal-graph 纸条面板）。
 
 ### 2.2 主管侧按意图处理（主管自主决策）
 

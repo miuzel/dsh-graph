@@ -153,18 +153,26 @@ try {
   await page.waitForSelector(".dg-notes-panel", { timeout: 8000 });
 
   // ── ① 三类入口齐备 ────────────────────────────────────────────────────────────────
+  //   g-678：归档/作废入口**只剩**本面板这一条通道（卡片快捷按钮与手动新建表单已删），
+  //   故这里同时坐实「删得干净」：面板内没有新建表单、卡片上没有两枚快捷按钮。
   const entries = await page.evaluate(() => ({
-    archiveSingle: [...document.querySelectorAll("[data-note-archive]")].length,
+    archiveSingle: [...document.querySelectorAll("[data-note-archive-kind='single']")].length,
     archiveAll: !!document.querySelector(".dg-notes-archive-all"),
     revokeTodo: [...document.querySelectorAll('[data-note-lane="todo"] [data-note-revoke-start]')].map((b) => b.getAttribute("data-note-revoke-start")),
     revokeDoing: [...document.querySelectorAll('[data-note-lane="doing"] [data-note-revoke-start]')].map((b) => b.getAttribute("data-note-revoke-start")),
     revokeDone: [...document.querySelectorAll('[data-note-lane="done"] [data-note-revoke-start]')].length,
     revokeRevokedLane: [...document.querySelectorAll('[data-note-lane="revoked"] [data-note-revoke-start]')].length,
+    // g-678：已删除的控件必须一个都不在
+    removedForms: document.querySelectorAll(".dg-notes-panel [data-note-form], .dg-notes-panel .dg-note-create, .dg-notes-panel .dg-note-submit, .dg-notes-panel select, .dg-notes-panel textarea").length,
+    removedQuick: document.querySelectorAll(".dg-quick-actions, .dg-quick-polish, .dg-quick-dispatch").length,
   }));
   entries.archiveSingle >= 1 && entries.archiveAll && entries.revokeTodo.includes(seeded.todo) && entries.revokeDoing.includes(seeded.doing)
     && entries.revokeDone === 0 && entries.revokeRevokedLane === 0
     ? ok("ui.entries.threeKinds", JSON.stringify(entries))
     : fail("ui.entries.threeKinds", JSON.stringify(entries));
+  entries.removedForms === 0 && entries.removedQuick === 0
+    ? ok("ui.g678.removedControls", `forms=${entries.removedForms}; quick=${entries.removedQuick}`)
+    : fail("ui.g678.removedControls", JSON.stringify(entries));
   await page.screenshot({ path: join(outDir, "01-entries.png") });
 
   // ── ② doing/ 多重确认：第一次点击**不得**生效 ─────────────────────────────────────

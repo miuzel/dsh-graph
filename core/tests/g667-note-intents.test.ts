@@ -376,8 +376,8 @@ test("g-667 ⑧ 新增文案 zh/en 对称：notes-panel 声明的每个键两侧
   assert.match(zh["supervisor.lastReport"], /前/);
   assert.match(en["supervisor.lastReport"], /ago/i);
   assert.doesNotMatch(zh["supervisor.lastReport"], /在线|online/i);
-  // 意图标签与快捷按钮两侧都要有
-  for (const k of ["notes.intent.polish", "notes.intent.dispatch", "quick.polish", "quick.dispatch"]) {
+  // 意图标签两侧都要有（g-678：卡片快捷按钮的 `quick.*` 已随按钮一并删除）
+  for (const k of ["notes.intent.polish", "notes.intent.dispatch"]) {
     assert.ok(zh[k] && en[k], `${k} 必须双语`);
   }
 });
@@ -390,7 +390,6 @@ test("g-667 ④⑨ 客户端真源与 statusline 挂载：chip 在 SupervisorBar
   const clientDir = join(process.cwd(), "dsh-graph-host", "lib", "client");
   const panelSrc = readFileSync(join(clientDir, "notes-panel.js"), "utf8");
   const barSrc = readFileSync(join(clientDir, "supervisor-bar.js"), "utf8");
-  const cardSrc = readFileSync(join(clientDir, "card.js"), "utf8");
   const kanbanSrc = readFileSync(join(clientDir, "kanban.js"), "utf8");
   const buildSrc = readFileSync(join(process.cwd(), "scripts", "build-client.sh"), "utf8");
   const distSrc = readFileSync(join(process.cwd(), "dist", "lib", "client.js"), "utf8");
@@ -432,12 +431,10 @@ test("g-667 ④⑨ 客户端真源与 statusline 挂载：chip 在 SupervisorBar
   assert.ok(distSrc.includes("function NoteStatusChip("), "构建产物必须包含纸条 chip（说明构建确实跑过）");
   assert.ok(panelSrc.includes("expected_root_fingerprint"), "写纸条必须带页面根指纹（服务端门禁要求）");
   assert.ok(panelSrc.includes("/api/dsh-graph/requests"), "写入口必须是既有纸条路由（不新增写路由）");
-  assert.match(cardSrc, /QuickNoteActions/, "目标卡片必须提供快捷交互");
-  assert.match(panelSrc, /intent: "polish"/);
-  assert.match(panelSrc, /intent: "dispatch"/);
-  // 按钮**只写纸条**：面板模块内不得出现派发/状态迁移/结单的调用
+  // g-678（负责人 2026-12-16 裁决 ①）：卡片泳道上的两枚快捷按钮已删除，对应断言随之删除。
+  // 面板模块内仍**只写纸条**（作废/归档通道）：不得出现派发/状态迁移/结单的调用。
   for (const forbidden of ["graph_start_attempt", "/start-execution", "define-polish", "claimRequest", "ackRequest", "transition("]) {
-    assert.ok(!panelSrc.includes(forbidden), `快捷按钮不得直接执行任何事（出现 ${forbidden}）`);
+    assert.ok(!panelSrc.includes(forbidden), `纸条面板不得直接执行任何事（出现 ${forbidden}）`);
   }
 });
 
