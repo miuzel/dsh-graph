@@ -4,12 +4,16 @@
 > 本文所有数字都来自**真实渲染产物**（经 `dispatchExecutionAttempt` 派发链路捕获的最终 prompt），
 > 不是模板源文件字节数。复跑：`node scripts/measure-execution-prompt.mjs`。
 >
-> **本版（att-003）核心修正**：核心指标由「八段整段归桶」改为**按字节真实来源归属**。
+> **核心修正（att-003 引入，att-004/att-005 沿用）**：核心指标由「八段整段归桶」改为**按字节真实来源归属**。
 > 旧数字「固定占 74%–81%」是错的，真实值是**框架固定占 94%–99%**。差异原因见 §3.1。
+>
+> **本版（att-005）只修断言与文档，不改任何数字**：① handoff 纳入 `everyInputAttributed`
+> 的 `expected` 清单（此前只 claim 不 record，禁用认领会静默丢 340 B）；② 删除构造恒真的
+> `spansDisjoint`；③ 勘误文档与脚本头中与实际实现不符的声明。冻结数字逐项未变。
 
 | 项 | 值 |
 |---|---|
-| 基线 commit | `fd23f48`（分支 `g-688-att-03`，源自 att-002 `fd23f48`） |
+| 基线 commit | `3f531fd`（att-003 收口；本版候选 commit `6646323`，分支 `g-688-att-04`→`g-688-att-05`） |
 | 测量脚本 | `scripts/measure-execution-prompt.mjs` |
 | 脚本退出码 | `0`（7 类样本全部渲染成功且不变式成立） |
 | token 口径 | CJK 字符 1 token/字，其余 4 字节/token（固定口径，跨版本可直接对账） |
@@ -49,8 +53,14 @@
   但它在工具层就被白名单丢弃。
 
 ⇒ 真实链路里**只有** `startActivation` 这一跳能拿到最终文本，无法与工具返回值互比。
-本版已删除该不实声明，改为脚本内**能真正成立**的不变式（`coveredExact` / `marksPresent` /
-`everyInputAttributed` / `spansDisjoint` / `xiaosan` / `briefVerbatim`，见 §4）。
+该不实声明已删除，改为脚本内**能真正成立**的不变式（`coveredExact` / `marksPresent` /
+`everyInputAttributed` / `xiaosan` / `briefVerbatim`，见 §4）。
+
+> **归属证据只有一条：`everyInputAttributed`。**
+> 早期的 `attributedWithinTotal` 用 `framework = total - executor` 自证为真，
+> `spansDisjoint` 则在三处 `spans.push` **之前**都已检查重叠的前提下、再遍历最终集合找重叠 ——
+> 同样是**构造恒真**，永远不会因真实 bug 变假。两者均已删除，**不得**再把它们并列为「归属证据」
+> （g-688 rev-att-003-01 / rev-att-004-01 阻断 2）。
 
 ### 1.3 各片段的来源与读取点
 
@@ -254,6 +264,11 @@
 > 使 S4 少算 44 B（435 → 真值 479）、S5 少算 26 B（503 → 真值 529）。
 > 现改为「条目只在自己的小节内认领」（`sectionRange`），并加**真断言** `everyInputAttributed`
 > （逐条核对 expected 清单，任意一条未命中即 `exit=1`），已用负向对照证明可发现字节丢失。
+>
+> **本版补充（rev-att-004-01 阻断 1）**：`everyInputAttributed` 当时**并不覆盖 handoff** ——
+> `attribute()` 对 handoff 只 `claim` 不 `record`，`expected` 里没有条目，禁用认领会静默丢 340 B
+> 而测试仍 `exit=0`。现 handoff 的四个字段已纳入 `expected`（S5 `expected` 6→10、S6 13→17，
+> 执行字节不变），并新增负向对照 `--break-handoff-claim`：**必须 `exit=1` 且报出 340 B**（见 §4）。
 
 ### 3.2 修正后的核心指标
 
@@ -328,23 +343,30 @@
 | **两次运行逐字段相等** | 连跑两次 `--json`，`diff -q` | **IDENTICAL**（0 处差异） |
 | **`--no-variant` 与默认模式逐字段相等** | 两种开关各跑一次 `--json`，去掉变体专属字段后深比较 | **0 处差异**（S6=14566、S7=13626、Δtotal=1047 两模式一致） |
 | 八段覆盖精确 | 脚本内建 `coveredExact` | 7/7 `true`（段字节和 + 2 B 分隔符 = 全文） |
-| 归属不越界 | 脚本内建 `everyInputAttributed` + `spansDisjoint` | 7/7 `true`（**每条任务输入都被归属**、span 互不重叠） |
+| 归属不越界 | 脚本内建 `everyInputAttributed`（**唯一归属断言**） | 7/7 `true`（brief/验收项/描述/判据/卡片行/handoff 字段逐条命中，任意一条未命中即 `exit=1`） |
 | brief 原样承载 | 脚本内建 `briefVerbatim`（追加 N 字节 ⇒ 总量 +N±16） | 7/7 `true` |
 | 负向对照 A | 改坏 `report-skeleton:begin` 标记 | `marksPresent=false`，**exit=1** |
 | 负向对照 B | 强制 `activationPrompt` 返回 `""` | **抛错 exit=1**（绝不产出 0 字节伪绿） |
 | 负向对照 C | 让 `claimWithPrefix` 退回全文匹配（复原重叠吞噬） | S4/S5 `everyInputAttributed=false / droppedInputs=1`，**exit=1** |
+| **负向对照 D** | `--break-handoff-claim`（handoff 进 `expected` 但不认领） | S5/S6 `everyInputAttributed=false / droppedInputs=4 / droppedBytes=340`，**exit=1** |
 | 临时目录清理 | 上述三个路径后检查 | 正常/断言失败/抛错**三种路径都清空** |
 
 **可复现性是如何修好的（阻断 3）**：两次运行的 7 处差异全部来自
 `samples[*].goal` 里的随机 tmp 路径（`measure-execution-prompt-6QDWwt` vs `-FDOa5X`）。
-本版：
+现：
 
-1. `goal` 字段改为**确定性合成路径**（`measure-workspace/.dsh-graph/versions/v-measure-<N>/goals/<gid>`），
-   不再带 tmp 后缀；
+1. `goal` 字段改为**确定性合成路径**（`.dsh-graph/versions/<v-slug>/goals/<sN>/goal.md`），
+   不再带 tmp 后缀。实际取值以 `--json` 为准：`v-m1…v-m7`（每个基础样本一个定宽 11 字符短码），
+   `s1…s7` 为稳定样本键 —— 早期文档写的 `v-measure-<N>` 已过期；
 2. 去掉 `sourceTree: <绝对路径>`（随机器变化 ⇒ 改为稳定标识 `"dsh-graph"`）；
-3. 提供 `normalizeTmp()`，任何残留的 tmp 绝对/相对路径一律归一为 `<TMP_WS>` / `<TMP_WS_REL>`。
+3. `versionSlug()` 定宽 11 字符，版本号在渲染产物里不随派发序号/开关漂移。
 
-⇒ 1.4-F 若做深比较，**不会再随机红**。
+⇒ 同一 commit 连跑两次 `--json` 逐字节相等，1.4-F 若做深比较**不会再随机红**。
+
+> ⚠️ **勘误（rev-att-004-01 阻断 3）**：早期文档与脚本头声称「所有字段经 `normalizeTmp()` 归一，
+> 另加 `reproducible` 断言」。**两者都不曾存在** —— `normalizeTmp` 定义后从未被调用，
+> `reproducible` 断言从未实现。可复现性实际靠上面三条「不把随机路径写进产物」，
+> **不是**事后归一化。该不实声明与未使用的 `normalizeTmp` 已一并删除。
 
 **清理（阻断 5）**：`finally` 语义由 `process.on("exit")` + `SIGINT/SIGTERM/SIGHUP` 处理器覆盖，
 `rmSync` 幂等（`cleaned` 标志），异常路径不再留 `tmp/measure-execution-prompt-*` 垃圾。
@@ -507,6 +529,14 @@
 | 禁 pnpm | 0 | 0 |
 | 极简模式不可用工具 | 1 个（`graph_list_worktrees`） | — |
 
+### 7.5 已知局限与待办（不阻塞本目标）
+
+| # | 事项 | 现状与影响 | 待办 |
+|---|---|---|---|
+| 1 | **探针 workspace 实际 dirty** | `ops.init` 会向 `.gitignore` 追加 `.worktrees/`，导致 `cleanliness=dirty` 告警。当前 7 个样本均**显式传 `worktree`**，数值不受影响；但若将来新增依赖「自动解析隔离」的样本，会被 dirty 状态带偏。 | 未来样本需修 fixture：推进位前先提交 `.gitignore`，或显式传 `worktree`。 |
+| 2 | **attempt / goal ID 定宽** | `att-`/`g-` 前缀 ID **定宽 3 位**（`padStart(3,"0")`，见 `core/ops.ts:935`/`:3655`），`att-001 … att-999` 都是 7 字符；只有到 **`att-1000`/`g-1000` 才开始变宽**（8 字符）。早期执行者自报「att-010 多 1 B」**是错的**——`att-010` 与 `att-009` 等宽。 | 无需修；记住变宽阈值是 1000 而非 10。 |
+| 3 | **goal 字段归一化只改报告，不改 prompt** | 报告里的 `samples[*].goal` 用**稳定合成键** `s1…s7`；渲染产物内真实为 `g-007` 这类**同宽不同内容**的 ID。故两次运行之间**原始 prompt 字符串可能不同（ID 数字不同）但字节数相等**，冻结指标按字节对齐即可。 | 1.4-F 做**深比较**时应只比对归一化后的报告字段，不要拿原始 prompt 字符串逐字节比；比字节数安全。 |
+
 ---
 
 ## 8. 测量脚本
@@ -524,6 +554,8 @@ node scripts/measure-execution-prompt.mjs --json --out tmp/baseline.json
 node scripts/measure-execution-prompt.mjs --dump-dir tmp/dump
 # 跳过 brief 加长变体（更快的回归用）
 node scripts/measure-execution-prompt.mjs --no-variant
+# 负向对照 D：禁用 handoff 认领（**期望 exit=1**，S5/S6 各报 droppedBytes=340）
+node scripts/measure-execution-prompt.mjs --no-variant --break-handoff-claim
 ```
 
 脚本设计要点（供 1.4-F 复用与维护）：
@@ -532,8 +564,8 @@ node scripts/measure-execution-prompt.mjs --no-variant
    工作区前置（版本基线分支）与准入不变式都是真的。
 2. **捕获最末一跳**：拦 `subagents.startActivation(spec)`，按 `ContentBlock[]` 取 `.text`。
    缺失/空串直接抛错，**绝不产出 0 字节的伪绿数据**。
-3. **断言而非沉默**：`coveredExact` / `marksPresent` / `everyInputAttributed` / `spansDisjoint` / `xiaosan` / `briefVerbatim`
-   任一失败即 `exit=1`。
+3. **断言而非沉默**：`coveredExact` / `marksPresent` / `everyInputAttributed` / `xiaosan` / `briefVerbatim`
+   任一失败即 `exit=1`。**`everyInputAttributed` 是唯一归属断言**；`spansDisjoint` 因构造恒真已删除。
 4. **不读宿主全局配置**：探针不提供 `profileContext` / 全局 settings 作用域。
 5. **清理在异常路径同样生效**：`process.on("exit")` + 信号处理器 + 幂等 `rmSync`。
 6. **字节口径陷阱（本版实测踩中并修复）**：span 区间用**字符**索引定位，
@@ -552,6 +584,6 @@ node scripts/measure-execution-prompt.mjs --no-variant
 | 4 六类样本齐全、数据可复现 | ✅ | §2、§4（两次 `--json` 逐字节相等） |
 | 5 固定 vs 任务特定比例 | ✅ | §3.2（**94.26%–98.34% 框架 / 六样本中位数 97.04%**，按字节真实来源；S2 单点 97.57%） |
 | 6 重复约束清单 | ✅ | §5（含关键字命中的八段分摊与口径澄清） |
-| 7 可复跑脚本供 1.4-F 复用 | ✅ | §8 + §4 三组负向对照（含重叠吞噬对照 C） |
-| 8 零行为改动 | ✅ | `git diff --stat fd23f48 -- prompts/ core/ dsh-graph-host/ dist/` 为空 |
-| 9 不伪绿（结论挂命令与输出） | ✅ | 每个数字来自 `--json` 实测；§4 负向对照三条；旧恒真断言已换成真断言 |
+| 7 可复跑脚本供 1.4-F 复用 | ✅ | §8 + §4 四组负向对照（A/B/C/D，含重叠吞噬 C 与 handoff 认领 D） |
+| 8 零行为改动 | ✅ | `git diff --stat 3f531fd 6646323 -- prompts/ core/ dsh-graph-host/ dist/` 为空（diff 仅 `docs/`、`scripts/` 两路径） |
+| 9 不伪绿（结论挂命令与输出） | ✅ | 每个数字来自 `--json` 实测；§4 负向对照四条；恒真断言（`attributedWithinTotal`/`spansDisjoint`）已删除 |

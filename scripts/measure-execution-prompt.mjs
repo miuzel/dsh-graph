@@ -18,10 +18,19 @@
  *
  * ## 自校验（脚本自己断言、不靠人眼）
  *
- * - `coveredExact`：真实来源归属的字节和 + 分隔符字节 === 全文（防止漏归属/重复归属）。
+ * 所有断言都在 `assertions` 数组里、逐样本登记，任一为假即 `exit=1`：
+ *
+ * - `coveredExact`：八段字节和 + 段间分隔符字节 === 全文（防止漏归属/重复归属）。
  * - `marksPresent`：产物必须包含全部框架小节标题（否则切分退化成「静默空段」）。
- * - `briefVerbatim` 等逐样本不变式见 `assertions`。
- * - `reproducible`：同一进程内对**同一输入重渲染**，归一化后须逐字段相等（见下）。
+ * - `everyInputAttributed`：**独有的归属真断言** —— `expected` 清单（brief / 验收项 / 目标描述 /
+ *   判据 / 卡片行 / handoff 字段）每一条都必须在产物中被认领，任一条未命中即判红，并报出
+ *   `droppedInputs` 与 `droppedBytes`。
+ * - `xiaosan`：约束命中的八段分摊和 === 全文命中数（段不重叠的自检）。
+ * - `briefVerbatim`：brief 加长 N 字节 ⇒ 总量涨 N±16。
+ *
+ * ⚠️ **不存在**「span 互不重叠」断言，且刻意不加：三处 `spans.push` 前都已检查重叠，
+ * 遍历最终集合找重叠**构造上恒真**，永远不会因真实 bug 变假（g-688 rev-att-004-01 阻断 2，
+ * 它与更早被删除的 `attributedWithinTotal` 是同一类空转断言）。
  *
  * ⚠️ 关于「工具返回值二次校验」：`graph_start_attempt` 的工具返回是**白名单构造**
  * （`index.js:10826-10840`，g-406/g-437/g-613），**不含 `prompt`**；`dispatchExecutionAttempt`
@@ -39,6 +48,8 @@
  *   node scripts/measure-execution-prompt.mjs --json            # 机器可读 JSON（1.4-F 断言用）
  *   node scripts/measure-execution-prompt.mjs --json --out tmp/baseline.json
  *   node scripts/measure-execution-prompt.mjs --dump-dir tmp/dump  # 落盘原始渲染产物（人工核验）
+ *   node scripts/measure-execution-prompt.mjs --no-variant      # 跳过 brief 加长变体（更快）
+ *   node scripts/measure-execution-prompt.mjs --break-handoff-claim  # 负向对照，**期望 exit=1**
  *
  * 退出码：0 = 全部样本渲染成功且不变式成立；1 = 任一断言失败。
  *
@@ -49,12 +60,22 @@
  *   （早期版本只在成功路径删，异常即留垃圾；g-688 rev-att-002-01 阻断 5 已修）。
  * - 不读、不写宿主 profile 的全局设置（探针不提供 `profileContext` / 全局 settings 作用域）。
  *
- * ## 可复现性（口径）
+ * ## 可复现性（口径 —— 以实际实现为准）
  *
- * 临时工作区路径是随机后缀（`mkdtempSync`），且会进入渲染产物的目标路径行/baseline 事实行。
- * 早期版本把原始路径写进 `--json`，两次运行出现 7 处差异（g-688 rev-att-002-01 阻断 3）。
- * 现在：`--json` 里所有会带出临时路径的字段一律经 `normalizeTmp()` 归一为
- * `<TMP_WS>` / `<TMP_WS_REL>`；另加 `reproducible` 断言（同输入重渲染 → 归一化后逐字段相等）。
+ * 临时工作区路径是随机后缀（`mkdtempSync`）。**可复现性靠的是「不把临时路径写进产物」**，
+ * 不是靠事后归一化：
+ *
+ * 1. `samples[*].goal` 是**确定性合成路径**（`.dsh-graph/versions/<v>/goals/<sN>/goal.md`），
+ *    不带 tmp 后缀；
+ * 2. `sourceTree` 用稳定标识 `"dsh-graph"`，不写 `REPO_ROOT` 绝对路径；
+ * 3. `versionSlug()` 每个基础样本取**定宽 11 字符**短码，渲染产物里版本号不随派发序号漂移。
+ *
+ * ⇒ 同一 commit 连跑两次 `--json` 应逐字节相等（§4 实测 `diff` 无输出）。
+ *
+ * ⚠️ 早期版本头声称「所有字段经 `normalizeTmp()` 归一，另加 `reproducible` 断言」——
+ * **两者都不存在**（`normalizeTmp` 定义了却从未被调用，`reproducible` 断言从未实现）。
+ * 这是「声称不存在的断言」，与 rev-att-002-01 阻断 4 同类错误，本轮已删除该不实声明，
+ * 并把未使用的 `normalizeTmp` 一并删掉（g-688 rev-att-004-01 阻断 3）。
  */
 
 import { execFileSync } from "node:child_process";
@@ -195,14 +216,6 @@ const cleanup = () => {
 process.on("exit", cleanup);
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(sig, () => { cleanup(); process.exit(130); });
-}
-
-/** 把临时工作区绝对/相对路径归一成稳定占位符（可复现性前提）。 */
-const NORM_ABS = H.ws;
-const NORM_REL = NORM_ABS.slice(REPO_ROOT.length + 1);
-function normalizeTmp(s) {
-  if (typeof s !== "string") return s;
-  return s.split(NORM_ABS).join("<TMP_WS>").split(NORM_REL).join("<TMP_WS_REL>");
 }
 
 const TOOL = H.registered.find((d) => d.name === "graph_start_attempt");
@@ -490,7 +503,8 @@ function claimLines(spans, text, lines, source) {
  *
  * 返回 `{ spans, expected }`：`expected` 是「必须被归属」的全部源串清单及其命中情况。
  */
-function attribute(text, sample, r) {
+function attribute(text, sample, r, opts = {}) {
+  const { disableHandoffClaim = false } = opts;
   const spans = [];
   const expected = [];
   const record = (needle, source) => {
@@ -537,11 +551,28 @@ function attribute(text, sample, r) {
       if (rCards) claimInRange(spans, text, line, "cards.content", false, rCards);
     }
   }
-  // ⑦ handoff 正文：core 会把 handoff 重新排版（多行合并/换行位置变化），
-  //    故各字段**不逐字**断言；改为断言「handoff 段存在时，其关键字段前缀必现」。
+  // ⑦ handoff 正文：**必须进 expected 清单**，与其他任务输入同等对待。
+  //
+  // ⚠️ 历史缺陷（g-688 rev-att-004-01 阻断 1）：早期只 `claim` 不 `record` —— 归属字节照算，
+  // 但 `expected` 里没有条目，于是 `everyInputAttributed` 对 handoff **完全无感**：
+  // 副本里禁用 handoff 认领会静默丢 340 B（S5 340→0、S6 340→0），测试照样 `exit=0`。
+  // 而脚本当时还在 :540 附近声称「存在 handoff 断言」。现改为 claim + record 成对出现。
+  //
+  // 为什么可以逐字断言：core 的 `formatReviewedAttemptHandoffsSection` 把四个字段各自
+  // 原样渲染成独立正文块（`**已核实失败/风险：**\n<failures>` 等），字段内部的多行会被
+  // core 合并排版，故**按字段整体**认领，而不是按字段内的单行。这里传入的是样本登记的
+  // 原始字符串，若 core 将来改写排版导致字段不再逐字出现，会立刻判红而不是静默失效。
   if (sample.handoff) {
-    for (const line of Object.values(sample.handoff)) {
-      if (line.trim()) claim(spans, text, line, "handoff.content");
+    for (const [key, value] of Object.entries(sample.handoff)) {
+      if (typeof value !== "string" || !value.trim()) continue;
+      // ⚠️ record 必须先于负向对照的 continue：负向对照要模拟的是「条目在清单里但认领失效」，
+      //    也就是 `expected` 有 handoff 条目、却没有对应 span。若把 continue 放在 record 之前，
+      //    被禁用的条目根本不会进 expected，断言依然全绿 —— 负向对照本身就成了空转。
+      record(value, "handoff.content");
+      // 负向对照开关（`--break-handoff-claim`）：照常 record、但不 claim。
+      // 默认关闭；打开后必须 exit=1 并报出丢弃的 340 B（S5/S6）。
+      if (disableHandoffClaim) continue;
+      claim(spans, text, value, "handoff.content");
     }
   }
 
@@ -557,6 +588,13 @@ function attribute(text, sample, r) {
  *
  * 这不是同义反复（旧 `attributedWithinTotal` 用 `framework = total - executor` 自证为真，
  * 所以 S4/S5 丢字节也照样全绿）：它逐条核对 `expected` 清单，任何一条没命中就判红。
+ *
+ * ⚠️ 这里**没有**「span 互不重叠」断言，而且不应该有（g-688 rev-att-004-01 阻断 2）：
+ * 三处 `spans.push` 之前都已检查重叠（`claimInRange` / `claimWithPrefix` 的
+ * `spans.some((s) => start < s.end && end > s.start)`、`claimLines` 的同类判定），
+ * 所以「遍历最终 span 集合找重叠」**构造上恒为真** —— 它永远不会因真实 bug 而变假，
+ * 只是用新名字替换掉上一个同样空转的 `attributedWithinTotal`。
+ * 真正的归属证据是 `everyInputAttributed`（逐条核对 expected）。
  */
 function attributionIntegrity(text, expected, spans) {
   const dropped = expected.filter((e) => !e.claimed);
@@ -565,21 +603,15 @@ function attributionIntegrity(text, expected, spans) {
   const expectedClaimedBytes = expected
     .filter((e) => e.claimed)
     .reduce((n, e) => n + e.bytes, 0);
-  // span 互不重叠
-  const sorted = [...spans].sort((a, b) => a.start - b.start);
-  let overlapping = false;
-  for (let i = 1; i < sorted.length; i += 1) {
-    if (sorted[i].start < sorted[i - 1].end) overlapping = true;
-  }
   return {
     expectedCount: expected.length,
     claimedCount: expected.length - dropped.length,
     dropped: dropped.map((e) => ({ source: e.source, needle: e.needle.slice(0, 40), bytes: e.bytes })),
     consumedBytes,
     expectedClaimedBytes,
-    // 真断言：无一条被丢弃，且消费字节 ≥ 已认领源串字节（含编号前缀，故允许 ≥ 而非 ==）
+    // 唯一归属断言：无一条被丢弃。注意不变量是「expected 每条都被认领」，
+    // 而不是「consumedBytes == expectedClaimedBytes」—— 后者会被编号前缀合法抬高。
     everyInputAttributed: dropped.length === 0,
-    spansDisjoint: !overlapping,
   };
 }
 
@@ -991,6 +1023,9 @@ async function main() {
   const dumpIdx = argv.indexOf("--dump-dir");
   const dumpDir = dumpIdx >= 0 ? resolve(argv[dumpIdx + 1]) : null;
   const noVariant = argv.includes("--no-variant");
+  // 负向对照 C+（g-688 rev-att-004-01 阻断 1）：禁用 handoff 认领。
+  // 期望：**exit=1**，且 S5/S6 报出被丢弃的 340 B。默认关闭（不影响冻结数字）。
+  const disableHandoffClaim = argv.includes("--break-handoff-claim");
 
   const allowedTools = minimalAllowedTools();
   const results = [];
@@ -1034,7 +1069,7 @@ async function main() {
     const missingMarks = requiredMarks.filter((m) => !prompt.includes(m));
 
     // ── 核心指标：按字节真实来源 ──
-    const { spans, expected } = attribute(prompt, sample, r);
+    const { spans, expected } = attribute(prompt, sample, r, { disableHandoffClaim });
     const integrity = attributionIntegrity(prompt, expected, spans);
     const bySource = sumBySource(spans);
     const executorBytes = EXECUTOR_SOURCES.reduce((n, k) => n + (bySource[k] ?? 0), 0);
@@ -1112,8 +1147,8 @@ async function main() {
       marksPresent: missingMarks.length === 0,
       // 真断言：每条任务输入都必须被归属（旧 attributedWithinTotal 恒真，已删除）
       everyInputAttributed: integrity.everyInputAttributed,
-      spansDisjoint: integrity.spansDisjoint,
       droppedInputs: integrity.dropped.length,
+      droppedBytes: integrity.dropped.reduce((n, d) => n + d.bytes, 0),
       xiaosan: splitOk,
       ...(carried ? { briefVerbatim: carried.verbatim } : {}),
     });
@@ -1161,7 +1196,7 @@ async function main() {
   };
 
   const allOk = assertions.every(
-    (a) => a.coveredExact && a.marksPresent && a.everyInputAttributed && a.spansDisjoint && a.xiaosan
+    (a) => a.coveredExact && a.marksPresent && a.everyInputAttributed && a.xiaosan
       && (a.briefVerbatim === undefined || a.briefVerbatim),
   );
   if (outPath) {
@@ -1244,6 +1279,11 @@ function renderHuman(payload) {
   L.push("## 断言");
   for (const a of payload.assertions) {
     const parts = Object.entries(a).filter(([k]) => k !== "sample").map(([k, v]) => `${k}=${v}`);
+    if (!a.everyInputAttributed) {
+      const s = payload.samples.find((x) => x.id === a.sample);
+      const dropped = s?.fixedVsVariable?.attribution?.dropped ?? [];
+      parts.push(`DROPPED=${dropped.map((d) => `${d.source}:${d.bytes}B`).join(",") || "(none)"}`);
+    }
     L.push(`- ${a.sample}: ${parts.join(" ")}`);
   }
   return L.join("\n");
