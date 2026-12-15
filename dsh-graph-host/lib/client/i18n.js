@@ -1176,6 +1176,11 @@
       'notes.revoke.by': '作废者',
       'notes.revoke.reason': '作废理由',
       'notes.revoke.from': '原泳道',
+      // g-673：已作废泳道默认折叠（展开/收起标识与提示）。
+      'notes.revoked.expand': '展开',
+      'notes.revoked.collapse': '收起',
+      'notes.revoked.expandTooltip': '展开已作废纸条（只读历史）',
+      'notes.revoked.collapseTooltip': '收起已作废纸条',
       'notes.unavailable': '纸条通道不可用（看板未初始化或纸条存储不可读）',
       'notes.neverAuto': '纸条永不自动执行：这里只是「请求主管做某件事」，是否处理、如何处理由主管自主决定。',
       // g-668：接收方可用性**如实两态** —— 绝不让用户误以为「没有接收方＝已实时送达」。
@@ -2878,6 +2883,11 @@
       'notes.revoke.by': 'Revoked by',
       'notes.revoke.reason': 'Revoke reason',
       'notes.revoke.from': 'Originally in',
+      // g-673: revoked lane is collapsed by default (expand/collapse marker and tooltips).
+      'notes.revoked.expand': 'Show',
+      'notes.revoked.collapse': 'Hide',
+      'notes.revoked.expandTooltip': 'Show revoked notes (read-only history)',
+      'notes.revoked.collapseTooltip': 'Hide revoked notes',
       'notes.unavailable': 'The note channel is unavailable (board not initialised, or the note store is unreadable)',
       'notes.neverAuto': 'Notes never execute automatically: they only ask the supervisor to do something; whether and how to act is the supervisor\'s own decision.',
       // g-668: two honest receiver states — never imply "delivered in real time" when nobody is bound.

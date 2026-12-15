@@ -261,6 +261,9 @@
       "notes.revoke.failed", "notes.revoke.partial", "notes.revoke.auditHint",
       "notes.lane.revoked", "notes.step.revoked", "notes.revoke.count",
       "notes.revoke.by", "notes.revoke.reason", "notes.revoke.from",
+      // g-673：已作废泳道默认折叠，展开/收起标识与提示文案。
+      "notes.revoked.expand", "notes.revoked.collapse",
+      "notes.revoked.expandTooltip", "notes.revoked.collapseTooltip",
     ];
 
     /** 快捷交互的意图白名单：只有这两个能经按钮写入（未知值一律不发）。 */
@@ -589,6 +592,9 @@
     function NotePanelBody(props) {
       const { notes, goals, fingerprint, url, busy, onSubmit, disabledReason, onArchive, onRevoke, receiverBound } = props;
       const nowMs = Date.now();
+      // g-673：已作废泳道默认折叠。展开状态是纯 UI 本地状态（不写事件、不改数据、不持久化）。
+      // hook 必须在条件 return 之前调用，避免分支改变 hook 调用顺序。
+      const [revokedOpen, setRevokedOpen] = React.useState(false);
       if (!notes || notes.unavailable) {
         return h("div", { className: "dg-notes-unavailable", style: { fontSize: 12, opacity: .85 } },
           dgT("notes.unavailable") + (notes?.unavailable ? ` (${notes.unavailable})` : ""));
@@ -613,10 +619,24 @@
           `${dgT("notes.revoke.count")}: ${Number(notes?.counts?.revoked ?? 0)}`),
         NOTE_LANES.map((lane) => {
           const items = Array.isArray(notes[lane]) ? notes[lane] : [];
+          // g-673：已作废泳道默认折叠 —— 默认不渲染 revoked 条目行，只保留带计数的可展开标识。
+          const isRevokedLane = lane === "revoked";
+          const expanded = isRevokedLane ? revokedOpen : true;
           const completedIds = items.filter((n) => n.lane === "done").map((n) => n.id);
-          return h("div", { key: lane, className: `dg-note-lane dg-note-lane-${lane}`, "data-note-lane": lane },
+          const titleText = `${dgT(noteLaneLabelKey(lane))} (${items.length})`;
+          return h("div", { key: lane, className: `dg-note-lane dg-note-lane-${lane}`, "data-note-lane": lane,
+              "data-notes-lane-expanded": expanded ? "true" : "false" },
             h("div", { style: { display: "flex", alignItems: "center", gap: 6, marginBottom: 2 } },
-              h("div", { style: { fontWeight: 700, fontSize: 12, color: "var(--dsw-alias-label-primary, #e7e8ee)" } }, `${dgT(noteLaneLabelKey(lane))} (${items.length})`),
+              isRevokedLane
+                ? h("button", {
+                    type: "button", className: "dg-btn dg-notes-revoked-toggle", "data-notes-revoked-toggle": "1",
+                    "aria-expanded": expanded ? "true" : "false",
+                    "aria-label": `${titleText} · ${dgT(expanded ? "notes.revoked.collapse" : "notes.revoked.expand")}`,
+                    title: dgT(expanded ? "notes.revoked.collapseTooltip" : "notes.revoked.expandTooltip"),
+                    style: { ...S.btn, fontSize: 12, fontWeight: 700, padding: "1px 7px", cursor: "pointer" },
+                    onClick: () => setRevokedOpen((v) => !v),
+                  }, `${titleText} · ${dgT(expanded ? "notes.revoked.collapse" : "notes.revoked.expand")}`)
+                : h("div", { style: { fontWeight: 700, fontSize: 12, color: "var(--dsw-alias-label-primary, #e7e8ee)" } }, titleText),
               // 批量归档：只对 done 泳道出现，且只有真的存在已完成条目时才可点。
               onArchive && lane === "done" && completedIds.length
                 ? h("button", {
@@ -626,9 +646,11 @@
                     onClick: () => onArchive(completedIds),
                   }, dgT("notes.archive.all"))
                 : null),
-            items.length
-              ? h("div", { style: { display: "flex", flexDirection: "column", gap: 4 } }, items.map((n) => NoteRow(n, nowMs, onArchive, onRevoke)))
-              : h("div", { style: { fontSize: 11, opacity: .75 } }, dgT("notes.empty")));
+            expanded
+              ? (items.length
+                  ? h("div", { style: { display: "flex", flexDirection: "column", gap: 4 } }, items.map((n) => NoteRow(n, nowMs, onArchive, onRevoke)))
+                  : h("div", { style: { fontSize: 11, opacity: .75 } }, dgT("notes.empty")))
+              : null);
         }),
         h(NoteCreateForm, { goals, fingerprint, url, onSubmit, busy, disabledReason }));
     }

@@ -136,6 +136,15 @@ page.on("response", async (res) => {
   revokeResponses.push(`${res.status()} ${(await res.text().catch(() => "")).slice(0, 200)}`);
 });
 
+/** g-673：已作废泳道默认折叠 —— 需要断言 revoked 条目行时先点击展开标识（不删除/不削弱既有断言）。 */
+async function expandRevokedLane(page) {
+  const toggle = await page.$("[data-notes-revoked-toggle]");
+  if (!toggle) return false;
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await page.waitForFunction(() => document.querySelector("[data-notes-revoked-toggle]")?.getAttribute("aria-expanded") === "true", null, { timeout: 5000 }).catch(() => {});
+  return true;
+}
+
 try {
   await page.goto(loginUrl);
   await page.waitForSelector("#app:not([hidden])", { timeout: 20000 });
@@ -213,6 +222,7 @@ try {
 
   // ── ④ 作废态可见：计数 + 「已作废」泳道（不静默消失）──────────────────────────────
   await page.waitForTimeout(900);
+  await expandRevokedLane(page); // g-673：已作废泳道默认折叠，先展开再断言行内容
   const visible = await page.evaluate((id) => {
     const countEl = document.querySelector("[data-notes-revoked-count]");
     const lane = document.querySelector('[data-note-lane="revoked"]');
