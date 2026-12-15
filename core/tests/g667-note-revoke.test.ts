@@ -485,7 +485,7 @@ test("g667-revoke ⑫ g-669 对照：同一类纸条「人工作废可做、机�
   closeBoardNotes(c.root);
 });
 
-test("g667-revoke ⑬ g-669 反向：终态/不存在/非法 id/孤儿文件/非法格式一律拒绝且零副作用", () => {
+test("g667-revoke ⑬ g-669 反向（g-671 更新）：终态/不存在/非法 id/孤儿文件/非法格式仍拒绝；已判拒且文件在 todo/ 可作废", () => {
   const c = setup("negatives");
   const noRevokedEvent = (id: string) => !eventsOf(c.root, id).some((e: any) => e.event === "request.revoked");
 
@@ -509,17 +509,39 @@ test("g667-revoke ⑬ g-669 反向：终态/不存在/非法 id/孤儿文件/非
   assert.equal(archivedOut.skipped[0]?.reason, "not_in_flight");
   assert.ok(noRevokedEvent(archivedNote.id));
 
-  // ③ rejected（机器验签拒绝写入 request.rejected）⇒ not_in_flight
+  // ③ g-671：rejected（机器验签拒绝写入 request.rejected）且文件仍在 todo/ ⇒ 人工作废必须能清理它，
+  //    事件如实标注 verified:false / verify_reason（不得伪造成已验签）。
   const rejectedNote = makeNote(c, "rejected 负向");
   const rejectedPath = join(c.root, "requests", "todo", `${rejectedNote.id}.md`);
   writeFileSync(rejectedPath, readFileSync(rejectedPath, "utf8").replace("rejected 负向", "已被篡改"), "utf8");
   c.auth.listVerifiedRequests(c.fp);
   assert.deepEqual(eventsOf(c.root, rejectedNote.id).map((e: any) => e.event), ["request.created", "request.rejected"],
     "前置：机器验签必须已写入 request.rejected");
-  const rejectedOut = revokeBoardNotes(c.root, [rejectedNote.id], "human:web");
-  assert.deepEqual(rejectedOut.revoked, []);
-  assert.equal(rejectedOut.skipped[0]?.reason, "not_in_flight");
-  assert.ok(files(c.root, "todo").includes(`${rejectedNote.id}.md`));
+  const rejectedOut = revokeBoardNotes(c.root, [rejectedNote.id], "human:web", "清理判拒遗留");
+  assert.deepEqual(rejectedOut, { revoked: [rejectedNote.id], skipped: [], unavailable: null },
+    `g-671：仍在 todo/ 的已判拒纸条必须可作废（实得 ${JSON.stringify(rejectedOut)}）`);
+  assert.ok(!files(c.root, "todo").includes(`${rejectedNote.id}.md`), "作废后必须离开 todo/");
+  assert.ok(files(c.root, "revoked").includes(`${rejectedNote.id}.md`), "原件必须保留在 revoked/");
+  assert.deepEqual(eventsOf(c.root, rejectedNote.id).map((e: any) => e.event),
+    ["request.created", "request.rejected", "request.revoked"], "事件链必须保留 rejected 并追加 revoked");
+  const rejectedRevoked: any = eventsOf(c.root, rejectedNote.id).find((e: any) => e.event === "request.revoked");
+  assert.equal(rejectedRevoked.details.verified, false, "被篡改判拒纸条作废不得伪造成 verified:true");
+  assert.equal(rejectedRevoked.details.verify_reason, "hash_mismatch");
+  assert.equal(rejectedRevoked.details.authority_id, c.auth.id);
+
+  // ③b 已判拒但文件不在 todo/doing（已被移走/不存在）⇒ 仍拒绝且零副作用。
+  const rejectedGone = makeNote(c, "rejected 文件不在泳道");
+  const gonePath = join(c.root, "requests", "todo", `${rejectedGone.id}.md`);
+  writeFileSync(gonePath, readFileSync(gonePath, "utf8").replace("rejected 文件不在泳道", "已被篡改"), "utf8");
+  c.auth.listVerifiedRequests(c.fp);
+  assert.deepEqual(eventsOf(c.root, rejectedGone.id).map((e: any) => e.event), ["request.created", "request.rejected"],
+    "前置：必须已判拒");
+  rmSync(gonePath, { force: true });
+  const goneOut = revokeBoardNotes(c.root, [rejectedGone.id], "human:web", "文件已移走");
+  assert.deepEqual(goneOut.revoked, [], "文件不在 todo/doing 的已判拒纸条不得作废");
+  assert.equal(goneOut.skipped[0]?.reason, "not_in_flight");
+  assert.ok(!eventsOf(c.root, rejectedGone.id).some((e: any) => e.event === "request.revoked"), "不得写 request.revoked");
+  assert.ok(!files(c.root, "revoked").includes(`${rejectedGone.id}.md`), "不得在 revoked/ 落文件");
 
   // ④ cleaned ⇒ already_reclaimed_or_cleaned
   const ownSource = { harness: "dsh", session_id: c.caller.session_id, actor: c.caller.actor, verified: true, auth_basis: "dsh-session-bound" };

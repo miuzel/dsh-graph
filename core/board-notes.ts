@@ -281,7 +281,9 @@ function foldEvents(events: GraphEvent[]): Map<string, Fold> {
       case "request.cleaned": if (!f.acked) f.gc = event; break;
       // g-667 追加（范围 B）：作废同属终态，与核心 `terminal()` 逐字对齐（`core/requests.ts#history`）。
       // 单列字段（不是复用 `gc`）是因为作废**保留原件**、需要在 UI 上说明「谁、为什么、从哪作废」。
-      case "request.revoked": if (!f.acked && !f.rejected && !f.gc) f.revoked = event; break;
+      // g-671：已判拒但仍在 todo/doing 的纸条人工作废后，revoked 是合法终态（不得因先有 rejected 被忽略，
+      // 否则看板不会把它从排队中移走，也会把它归回 rejected/todo）。
+      case "request.revoked": if (!f.acked && !f.gc) f.revoked = event; break;
       // g-667：归档是终态之后的显式清理（原件已移入 requests/archive/）⇒ 只标记不改变终态语义。
       case "request.archived": f.archived = event; break;
     }
