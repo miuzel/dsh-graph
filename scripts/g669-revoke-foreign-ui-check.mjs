@@ -126,6 +126,15 @@ page.on("response", async (res) => {
   revokeResponses.push(`${res.status()} ${(await res.text().catch(() => "")).slice(0, 200)}`);
 });
 
+/** g-673：已作废泳道默认折叠 —— 需要断言 revoked 条目行时先点击展开标识（不删除/不削弱既有断言）。 */
+async function expandRevokedLane(page) {
+  const toggle = await page.$("[data-notes-revoked-toggle]");
+  if (!toggle) return false;
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await page.waitForFunction(() => document.querySelector("[data-notes-revoked-toggle]")?.getAttribute("aria-expanded") === "true", null, { timeout: 5000 }).catch(() => {});
+  return true;
+}
+
 try {
   await page.goto(loginUrl);
   await page.waitForSelector("#app:not([hidden])", { timeout: 20000 });
@@ -173,6 +182,7 @@ try {
   await page.screenshot({ path: join(outDir, "02-stopped-doing-confirm.png") });
 
   await page.click(`[data-note-revoke-confirm="${stopped.doing}"]`);
+  await expandRevokedLane(page); // g-673：默认折叠，先展开再等待/断言 revoked 行
   await page.waitForFunction((id) => !!document.querySelector(`[data-note-lane="revoked"] [data-note-id="${id}"]`),
     stopped.doing, { timeout: 8000 }).catch(() => {});
   const afterStopped = { doing: lanes("doing"), revoked: lanes("revoked"), events: eventsText(), reqs: revokeRequests.length };
@@ -217,6 +227,7 @@ try {
   if (liveFirst.events === beforeLive.events && liveFirst.reqs === beforeLive.reqs) ok("ui.liveDoing.firstClickNoEffect", "首次点击零请求");
   else fail("ui.liveDoing.firstClickNoEffect", `reqs=${liveFirst.reqs}`);
   await page.click(`[data-note-revoke-confirm="${live.doing}"]`);
+  await expandRevokedLane(page); // g-673：默认折叠，先展开再等待/断言 revoked 行
   await page.waitForFunction((id) => !!document.querySelector(`[data-note-lane="revoked"] [data-note-id="${id}"]`),
     live.doing, { timeout: 8000 }).catch(() => {});
   const afterLive = { doing: lanes("doing"), revoked: lanes("revoked"), events: eventsText(), reqs: revokeRequests.length };
@@ -234,6 +245,7 @@ try {
   ]) {
     const before = { todo: lanes("todo"), revoked: lanes("revoked"), reqs: revokeRequests.length };
     await page.click(`[data-note-revoke-start="${id}"]`);
+    await expandRevokedLane(page); // g-673：默认折叠，先展开再等待/断言 revoked 行
     await page.waitForFunction((nid) => !!document.querySelector(`[data-note-lane="revoked"] [data-note-id="${nid}"]`),
       id, { timeout: 8000 }).catch(() => {});
     const after = { todo: lanes("todo"), revoked: lanes("revoked"), events: eventsText() };
@@ -243,6 +255,7 @@ try {
       ? ok(`ui.${label}.singleConfirmRevoked`, JSON.stringify({ verify_reason: ev.details.verify_reason, from: ev.details.from }))
       : fail(`ui.${label}.singleConfirmRevoked`, JSON.stringify({ todo: after.todo, revoked: after.revoked, ev: ev?.details ?? null }));
   }
+  await expandRevokedLane(page); // g-673：确保 revoked 行处于展开态再计数
   const visible4 = await page.evaluate(() => ({
     count: Number(document.querySelector("[data-notes-revoked-count]")?.getAttribute("data-notes-revoked-count") ?? -1),
     revokedRows: document.querySelectorAll('[data-note-lane="revoked"] .dg-note-row').length,

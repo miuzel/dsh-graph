@@ -128,6 +128,15 @@ page.on("response", async (res) => {
   revokeResponses.push(`${res.status()} ${(await res.text().catch(() => "")).slice(0, 200)}`);
 });
 
+/** g-673：已作废泳道默认折叠 —— 需要断言 revoked 条目行时先点击展开标识（不删除/不削弱既有断言）。 */
+async function expandRevokedLane(page) {
+  const toggle = await page.$("[data-notes-revoked-toggle]");
+  if (!toggle) return false;
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await page.waitForFunction(() => document.querySelector("[data-notes-revoked-toggle]")?.getAttribute("aria-expanded") === "true", null, { timeout: 5000 }).catch(() => {});
+  return true;
+}
+
 try {
   await page.goto(loginUrl);
   await page.waitForSelector("#app:not([hidden])", { timeout: 20000 });
@@ -163,6 +172,7 @@ try {
   // ── ② todo 判拒纸条：单次确认即作废 ───────────────────────────────────────────────────
   const beforeTodo = { todo: lanes("todo"), revoked: lanes("revoked"), events: eventsText(), reqs: revokeRequests.length };
   await page.click(`[data-note-revoke-start="${rejectedTodo.id}"]`);
+  await expandRevokedLane(page); // g-673：默认折叠，先展开再等待/断言 revoked 行
   await page.waitForFunction((id) => !!document.querySelector(`[data-note-lane="revoked"] [data-note-id="${id}"]`),
     rejectedTodo.id, { timeout: 8000 }).catch(() => {});
   const afterTodo = { todo: lanes("todo"), revoked: lanes("revoked"), events: eventsText(), reqs: revokeRequests.length };
@@ -231,6 +241,7 @@ try {
   await page.screenshot({ path: join(outDir, "03-rejected-doing-confirm.png") });
 
   await page.click(`[data-note-revoke-confirm="${rejectedDoing.id}"]`);
+  await expandRevokedLane(page); // g-673：默认折叠，先展开再等待/断言 revoked 行
   await page.waitForFunction((id) => !!document.querySelector(`[data-note-lane="revoked"] [data-note-id="${id}"]`),
     rejectedDoing.id, { timeout: 8000 }).catch(() => {});
   const afterDoing = { doing: lanes("doing"), revoked: lanes("revoked"), events: eventsText(), reqs: revokeRequests.length };
@@ -252,6 +263,7 @@ try {
     ? ok("ui.rejectedDoing.eventHonest", JSON.stringify({ verified: doingEv.details.verified, verify_reason: doingEv.details.verify_reason, from: doingEv.details.from }))
     : fail("ui.rejectedDoing.eventHonest", JSON.stringify(doingEv?.details ?? null));
 
+  await expandRevokedLane(page); // g-673：确保 revoked 行处于展开态再计数（ui.finalBoard revokedRows===2）
   const visible2 = await page.evaluate(() => {
     const countEl = document.querySelector("[data-notes-revoked-count]");
     return {
