@@ -40,27 +40,27 @@
 dsh plugin --profile <profile-name> add dsh-graph
 ```
 
-**当前版本**：v1.2.0。**环境要求**：Node.js ≥ 22（包内预编译 core 运行时）。宿主提供的核心包（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-settings`）以 `peerDependencies` + `peerDependenciesMeta.optional`（DSH 生态惯例）声明，由 DSH 宿主环境提供，安装不产生 peer 告警；`yaml` 为插件自带运行依赖（声明在 `dependencies` 中），避免产生重复的核心包实例。
+**当前版本**：v1.3.0。**环境要求**：Node.js ≥ 22（包内预编译 core 运行时）。宿主提供的核心包（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-settings`）以 `peerDependencies` + `peerDependenciesMeta.optional`（DSH 生态惯例）声明，由 DSH 宿主环境提供，安装不产生 peer 告警；`yaml` 为插件自带运行依赖（声明在 `dependencies` 中），避免产生重复的核心包实例。
 
-**宿主兼容范围**：以 `engines.dsh` 为真源，peer 同步声明 `>=0.2.2-rc.5 <0.3.1-0`；声明不等于逐版验证。`0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3` 与 `0.3.0-rc.1` 已实测；`0.2.2-rc.3` / `rc.4` 不再声明支持且 UNVERIFIED；其他 `0.2.3` alpha/rc/正式版均 UNVERIFIED。**`0.3.0` 全系（alpha/rc/正式版）并入声明区间**：`0.3.0-alpha.1` 实测为同一失效（F1，已修）、`0.3.0-rc.1` 已修后复测通过；`0.3.0-rc.2` 与 `0.3.0` 正式版**尚未发布** ⇒ **UNVERIFIED**。⚠️ **前提披露**：「覆盖 0.3.0 全系」是基于负责人判断「暂不会有 breaking 改动」的**声明**，**不是**逐版实测结论；`0.3.1` 及以后仍排除在区间外。`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围。alpha.2 / alpha.3 要求 Node `^24.22.3 || >=26.13.1`，本插件 Node 下限不变。逐项矩阵及实测状态见 [兼容调查](../docs/g642-compatibility-investigation.md)，历史移除清单见 [host-compat-v0.25.0.md](../docs/host-compat-v0.25.0.md)。**门禁证据范围**：实测宿主在 engines 存在时独立据此准入（含预发布解析）。**安装提示**：推荐经 DSH 官方插件安装器（`dsh plugin add`，plugin-manager 路径）安装，该路径已验证；宿主携带预发布 cordis（如 `4.2.0-alpha.2`）时直接用 `npm install` 可能因 npm 严格 peer 解析报 `ERESOLVE`，请改用官方安装器（勿以 `--legacy-peer-deps` 作为常规用法）。另保留历史调查：已核实的 `0.2.1-rc.5`、`0.2.2-alpha.3` 和 `0.2.2-rc.1` 实现优先 engines，在上述已核实的新实现中 peer 分支不会执行；`0.2.0-rc.2` 及更早则只读 peer。这些旧版记录均属历史且已不在支持范围，不推断门禁切换的首次引入版本。
+**宿主兼容范围**：以 `engines.dsh` 为真源，peer 同步声明 `>=0.2.2-rc.5 <0.3.1-0`；声明不等于逐版验证。`0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测；`0.2.2-rc.3` / `rc.4` 不再声明支持且 UNVERIFIED；其他 `0.2.3` alpha/rc/正式版均 UNVERIFIED。**`0.3.0` 全系（alpha/rc/正式版）并入声明区间**：`0.3.0-alpha.1` 实测为同一失效（F1，已修）、`0.3.0-rc.1` 与 `0.3.0-rc.2` 已修后复测通过；`0.3.0` 正式版**尚未发布** ⇒ **UNVERIFIED**。⚠️ **前提披露**：「覆盖 0.3.0 全系」是基于负责人判断「暂不会有 breaking 改动」的**声明**，**不是**逐版实测结论；`0.3.1` 及以后仍排除在区间外。`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围。alpha.2 / alpha.3 要求 Node `^24.22.3 || >=26.13.1`，本插件 Node 下限不变。逐项矩阵及实测状态见 [兼容调查](../docs/g642-compatibility-investigation.md) 与 [0.3.0-rc.2 实测](../docs/host-compat-0.3.0-rc.2.md)，历史移除清单见 [host-compat-v0.25.0.md](../docs/host-compat-v0.25.0.md)。**门禁证据范围**：实测宿主在 engines 存在时独立据此准入（含预发布解析）。**安装提示**：推荐经 DSH 官方插件安装器（`dsh plugin add`，plugin-manager 路径）安装，该路径已验证；宿主携带预发布 cordis（如 `4.2.0-alpha.2`）时直接用 `npm install` 可能因 npm 严格 peer 解析报 `ERESOLVE`，请改用官方安装器（勿以 `--legacy-peer-deps` 作为常规用法）。另保留历史调查：已核实的 `0.2.1-rc.5`、`0.2.2-alpha.3` 和 `0.2.2-rc.1` 实现优先 engines，在上述已核实的新实现中 peer 分支不会执行；`0.2.0-rc.2` 及更早则只读 peer。这些旧版记录均属历史且已不在支持范围，不推断门禁切换的首次引入版本。
 
 **平台状态**：
 
 | 平台 | 本版状态 |
 |------|----------|
-| Linux / WSL2 | ✅ 已实测通过（本版全量测试 fail 0；已在 DSH `0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3` 上完成安装、生命周期与浏览器看板端到端验证） |
-| macOS | ⚠️ **本版未验证**：v1.2.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
-| 原生 Windows | ✅ **已实测通过（2026-12-03）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。tarball 模式 T1 台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 86 项/296 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](../docs/windows-gate-v1.2.0.md) |
+| Linux / WSL2 | ✅ 已实测通过（本版门禁结论见 [release-checklist-v1.3.0.md](../docs/release-checklist-v1.3.0.md)；全集含 6 条已裁定的 worktree 祖先链红线，详见清单） |
+| macOS | ⚠️ **本版未验证**：v1.3.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
+| 原生 Windows | ⚠️ **最终 1.3.0 发布包待复跑**：上一次在 1.3.0-alpha 试用包（含主题修复）上实测通过（静态 8/0/0 + 完整冒烟 21/0/1 PASS）；最终 1.3.0 tarball 尚未在原生 Windows 复跑，待负责人在原生 Windows 复跑。详见 [Windows 门禁记录](../docs/windows-gate-v1.3.0.md) |
 
 三平台使用同一安装包。**已知限制**：① macOS 默认文件系统 APFS 大小写不敏感 —— 仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上若工作区路径**经显式传入且含符号链接**（如位于 `/tmp`、`/var` 之下），会被拒绝并报 `graph root symlink is not allowed`；由 `process.cwd()` 推导的路径不受影响。
 
-**最新亮点（v1.2.0）**
+**最新亮点（v1.3.0）**
 
-- **完成证明：截图终于能点开看了**：目标详情新增「完成证明」小节，用固定机读表格登记证据，正文一律写 `@att/<name>` 引用，图片、日志、产物直接可点可预览。此前 414 个目标里 9 张 UI 截图**零张**被真正引用。证明条目**不计入**判据判定，也不新增必填校验。
-- **关照能力升级，但永不自动动手**：关照巡检逐项报告宿主支持哪些能力（空闲探测 / 子代理探测 / 进度读取 / 唤醒派发 / 中断 / 续轮），给出可用、缺失或未验证。`interrupt`、`resume`、`abandon_and_restart` 属 `CARE_NEVER_AUTOMATIC_ACTIONS`，只能由人触发，自动介入默认关闭。小弹窗里可直接开关关照、改为跟随全局、调整时长阈值。
-- **新项目自动补忽略规则**：`graph_init` 与归一化入口自动把 `.worktrees/` 和 `tmp/` 写进仓库根 `.gitignore`。判定用三态，git 缺失、超时或探测失败时**一律不写盘**并如实报告缺口。
-- **小改动不再逼子代理跑全量**：新增配置键 `minor_batch_verification`（默认开启）。子代理做零行为逻辑小改动时不再要求自行跑 full 或全集，改由主管按批次统一验证；判定权仍在主管。
-- **主管不再被 timeline 分心**：新增配置键 `supervisor.timeline`（默认 `true`）。显式设为 `false` 时主管提示词不再注入 timeline 分工段并禁止调用 `timeline_*`；子代理始终禁止，不受此键影响。
+- **看板纸条：在 UI 里给主管留待办**：目标卡片新增「📝 定义/润色」「🚀 执行/派发」快捷交互；纸条写入不打断当前回合、永不自动执行，由主管认领并回执结论（接受/暂缓/拒绝 + 说明）。支持人工作废（含已判拒与已回收的遗留条目）、完成后归档、「已作废」泳道默认折叠；没有绑定主管接收方时照常写入并提示到 TUI 提醒；stdio MCP 自启内嵌 Web 共享权威后即可认领/回执同一张纸条。
+- **子代理管辖自有工具**：新增 `graph_list_subagents` 列出真实子会话 ID、短名、运行态与看板归属，`graph_message_subagent` 给可继续的直接子代理发消息（可唤醒空闲子代理）；修复 Agent Teams 开启时采集子代理定位与卡片回填的失败。
+- **跟上 DSH 0.3.0 宿主**：声明范围 `>=0.2.2-rc.5 <0.3.1-0`，修复 0.3.0 上可续轮子代理派发探针的失效；`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测通过，`0.3.0` 正式版尚未发布。
+- **发布包补齐看板静态资源**：`goal-graph-cli` 与 `goal-graph-service` 的发布包带上 `lib/` 与 `diagrams/`，安装后本地 Web 看板不再资源 404，并补上打包自检。
+- **关照弹窗浅色主题修复**：关照弹窗背景回退链改用宿主浅/深两套主题都定义的变量，不再在浅色 DSH 主题下显示深色底。
 
 完整变更史见 [CHANGELOG](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md)。已发布版本支持通过 npm 与 dsh-market 生态分发。
 
@@ -133,6 +133,10 @@ curl -sL -b "" "<URL>" | grep -o '"@deepseek-ai/dsh-client-runtime"' | head -1
   支持生成包含看板投影、长期记忆与关键环境事实的 `HANDOFF.md`，换会话后新 Supervisor 可幂等认领上下文并快速接管。
 - **现代交互与双主题适配**：
   完整适配深色与浅色双套主题（自动跟随 DSH 全局主题变量）；外部数据更新时支持微光动画提醒（支持系统的 `prefers-reduced-motion` 无障碍降级）；弹窗拖拽防误关。
+
+### 外部 MCP 与独立看板工具面
+
+`goal-graph mcp` 零配置 stdio 运行：同进程自启内嵌 Web 共享权威时写模式 44 项（只读 12 项）；复用他人进程 Web 或 `--no-web` 时为 42 / 11；显式 `goal-graph serve` 默认只读 12 项、`--allow-write` 为 44 项（11 只读 + 31 写 + 2 纸条）。DSH 插件宿主面为 57 个 `graph_*` 工具。
 
 ---
 
@@ -378,27 +382,27 @@ Install the plugin using the DSH CLI:
 dsh plugin --profile <profile-name> add dsh-graph
 ```
 
-**Current version**: v1.2.0. **Requirements**: Node.js ≥ 22 (includes the precompiled core runtime). Core packages provided by the DSH host (`@deepseek-ai/cordis`, `@deepseek-ai/schemastery`, `@deepseek-ai/dsh-settings`) are declared under `peerDependencies` with `peerDependenciesMeta.optional` (standard DSH ecosystem convention) and provided by the host runtime without peer warnings; `yaml` is retained in `dependencies` as a plugin-specific runtime dependency, preventing duplicate core package instances.
+**Current version**: v1.3.0. **Requirements**: Node.js ≥ 22 (includes the precompiled core runtime). Core packages provided by the DSH host (`@deepseek-ai/cordis`, `@deepseek-ai/schemastery`, `@deepseek-ai/dsh-settings`) are declared under `peerDependencies` with `peerDependenciesMeta.optional` (standard DSH ecosystem convention) and provided by the host runtime without peer warnings; `yaml` is retained in `dependencies` as a plugin-specific runtime dependency, preventing duplicate core package instances.
 
-**Host compatibility range**: `engines.dsh` is the source of truth; its settings peer declares the same `>=0.2.2-rc.5 <0.3.1-0`. Declaration is not verification. `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.3` and `0.3.0-rc.1` are verified on-device; `0.2.2-rc.3` / `rc.4` are no longer supported and are UNVERIFIED; other `0.2.3` alpha/rc/stable builds are UNVERIFIED. **The whole `0.3.0` line (alpha/rc/stable) is inside the declared range**: `0.3.0-alpha.1` showed the same failure (F1, now fixed) and `0.3.0-rc.1` was re-verified after the fix; `0.3.0-rc.2` and the `0.3.0` stable release are **not published yet** ⇒ **UNVERIFIED**. ⚠️ **Stated premise**: covering the whole `0.3.0` line is a **declaration** based on the maintainer's judgement that no breaking change is expected — it is **not** a version-by-version verification. `0.3.1` and later remain outside the range. Older `0.1.x`, `0.2.0`, `0.2.1` hosts are no longer supported. Alpha.2 / alpha.3 need Node `^24.22.3 || >=26.13.1`. See the [compatibility investigation](../docs/g642-compatibility-investigation.md) and historical [removal list](../docs/host-compat-v0.25.0.md). **Gate evidence scope**: the inspected implementations use engines alone when present, with prerelease-aware parsing. **Install note**: install via the official DSH plugin manager (`dsh plugin add`) — that path is verified. On hosts carrying a **prerelease** cordis (e.g. `4.2.0-alpha.2`), a direct `npm install` may fail with `ERESOLVE` because npm's strict peer resolution does not match prereleases into caret ranges; use the official installer instead (do not treat `--legacy-peer-deps` as the recommended path). Historical evidence is retained: verified `0.2.1-rc.5`, `0.2.2-alpha.3` and `0.2.2-rc.1` implementations prefer engines; in those verified newer implementations the peer branch is never reached; `0.2.0-rc.2` and earlier read only peers. These older builds are historical and no longer supported; this does not guess the first version introducing that gate behavior.
+**Host compatibility range**: `engines.dsh` is the source of truth; its settings peer declares the same `>=0.2.2-rc.5 <0.3.1-0`. Declaration is not verification. `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.3`, `0.3.0-rc.1` and `0.3.0-rc.2` are verified on-device; `0.2.2-rc.3` / `rc.4` are no longer supported and are UNVERIFIED; other `0.2.3` alpha/rc/stable builds are UNVERIFIED. **The whole `0.3.0` line (alpha/rc/stable) is inside the declared range**: `0.3.0-alpha.1` showed the same failure (F1, now fixed), and `0.3.0-rc.1` and `0.3.0-rc.2` were re-verified after the fix; the `0.3.0` stable release is **not published yet** ⇒ **UNVERIFIED**. ⚠️ **Stated premise**: covering the whole `0.3.0` line is a **declaration** based on the maintainer's judgement that no breaking change is expected — it is **not** a version-by-version verification. `0.3.1` and later remain outside the range. Older `0.1.x`, `0.2.0`, `0.2.1` hosts are no longer supported. Alpha.2 / alpha.3 need Node `^24.22.3 || >=26.13.1`. See the [compatibility investigation](../docs/g642-compatibility-investigation.md) and the [0.3.0-rc.2 report](../docs/host-compat-0.3.0-rc.2.md), plus the historical [removal list](../docs/host-compat-v0.25.0.md). **Gate evidence scope**: the inspected implementations use engines alone when present, with prerelease-aware parsing. **Install note**: install via the official DSH plugin manager (`dsh plugin add`) — that path is verified. On hosts carrying a **prerelease** cordis (e.g. `4.2.0-alpha.2`), a direct `npm install` may fail with `ERESOLVE` because npm's strict peer resolution does not match prereleases into caret ranges; use the official installer instead (do not treat `--legacy-peer-deps` as the recommended path). Historical evidence is retained: verified `0.2.1-rc.5`, `0.2.2-alpha.3` and `0.2.2-rc.1` implementations prefer engines; in those verified newer implementations the peer branch is never reached; `0.2.0-rc.2` and earlier read only peers. These older builds are historical and no longer supported; this does not guess the first version introducing that gate behavior.
 
 **Platform status**:
 
 | Platform | Status for this release |
 |----------|-------------------------|
-| Linux / WSL2 | ✅ Verified on-device (this release's full test suite: 0 failures; install, lifecycle and browser-board end-to-end verification on DSH `0.2.2-rc.5`, `0.2.3-alpha.2` and `0.2.3-alpha.3`) |
-| macOS | ⚠️ **Unverified for this release**: `v1.2.0` has not run `win-smoke-test.mjs` / `platform-smoke-test.mjs` on native macOS (last macOS run: `v1.0.0`, 2026-11-21; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
-| Native Windows | ✅ **Verified on-device (2026-12-03)**: native Windows `win-smoke-test.mjs` T1–T5 **PASS 21/0/1** under Node `v24.21.0`; 32-step T3 lifecycle. The tarball-mode T1 ledger warning was closed by a repo-root `--static-only .` run: **PASS 8/0/0 (86 ledger entries / 296 hits)**. H3 real dispatch is explicitly skipped by gate policy and is not counted as passed. See [Windows gate record](../docs/windows-gate-v1.2.0.md). |
+| Linux / WSL2 | ✅ Verified on-device (this release's gate report: [release-checklist-v1.3.0.md](../docs/release-checklist-v1.3.0.md); the full suite includes 6 adjudicated worktree ancestor-chain red lines, described in the checklist) |
+| macOS | ⚠️ **Unverified for this release**: `v1.3.0` has not run `win-smoke-test.mjs` / `platform-smoke-test.mjs` on native macOS (last macOS run: `v1.0.0`, 2026-11-21; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
+| Native Windows | ⚠️ **Final 1.3.0 release tarball pending re-run**: the last run on the 1.3.0-alpha trial tarball (including the theme fix) passed (static 8/0/0 + full smoke 21/0/1 PASS); the final 1.3.0 tarball has not yet been re-run on native Windows and needs the maintainer to re-run it there. See [Windows gate record](../docs/windows-gate-v1.3.0.md). |
 
 All three platforms share the same package. **Known limitations**: (1) APFS, the macOS default, is case-insensitive — entries that differ only by case resolve to the **same entity**, so do not rely on case alone to distinguish goal ids or version lanes; (2) on macOS a workspace path that is **explicitly supplied and contains a symlink** (e.g. under `/tmp` or `/var`) is rejected with `graph root symlink is not allowed`; paths derived from `process.cwd()` are unaffected.
 
-**What's new (v1.2.0)**
+**What's new (v1.3.0)**
 
-- **Completion Proof: screenshots are finally clickable**: goal details gain a "Completion Proof" section that records evidence in a fixed machine-readable table; every reference is written as `@att/<name>`, so images, logs and artifacts are directly clickable and previewable. Previously 9 UI screenshots across 414 goals were **never** actually referenced — they appeared only as bare filenames in plain-text comments. Proof entries do **not** count toward criteria verdicts and add no required validation.
-- **Care upgraded — but never acts on its own**: the care inspection now reports, capability by capability, what the host actually supports (idle probe / children probe / progress read / wake dispatch / interrupt / resume), stating available, missing or unverified instead of assuming. `interrupt`, `resume` and `abandon_and_restart` are `CARE_NEVER_AUTOMATIC_ACTIONS` — human-triggered only, with auto-intervention off by default. The care popover toggles care, reverts to global inheritance, and edits the threshold directly.
-- **New projects get ignore rules automatically**: `graph_init` and the normalisation entry point write `.worktrees/` and `tmp/` into the repo-root `.gitignore`. The check is tri-state; when git is missing, times out, or the probe fails, it writes **nothing** and reports the gap honestly.
-- **Small changes no longer force a full test run**: new config key `minor_batch_verification` (on by default). For zero-behaviour-logic changes the dispatch prompt no longer requires the subagent to run `full` or the whole suite; the supervisor verifies in batches instead. Judgement stays with the supervisor — the engine never decides how big a change is.
-- **Supervisors are no longer distracted by timeline**: new config key `supervisor.timeline` (default `true`). When explicitly `false`, the supervisor prompt drops the timeline section and forbids `timeline_*`; subagents remain forbidden regardless of this key.
+- **Board request notes: leave a to-do for the supervisor from the UI**: goal cards gain quick actions "📝 Define/Polish" and "🚀 Execute/Dispatch". Writing a note never interrupts the current turn and never auto-executes; the supervisor claims it (todo → doing) and acknowledges the outcome (accepted / deferred / rejected + note). Notes can be manually revoked (including rejected and garbage-collected leftovers), archived on completion, and the "revoked" lane is collapsed by default. When no supervisor receiver is bound, notes are still written with a hint to notify the supervisor in the TUI; once stdio MCP starts its embedded Web board with shared authority, it can claim/ack the same notes.
+- **First-party subagent tools**: `graph_list_subagents` lists real child session IDs, short names, running state and board assignment; `graph_message_subagent` messages a continuable direct child (and wakes an idle child). Also fixes collection-subagent lookup and card write-back when Agent Teams is enabled.
+- **DSH 0.3.0 host support**: the declared range becomes `>=0.2.2-rc.5 <0.3.1-0` and the continuable-subagent dispatch probe failure on 0.3.0 is fixed; `0.3.0-rc.1` and `0.3.0-rc.2` are verified, while `0.3.0` stable is not published yet.
+- **Release packages include the board static assets**: the `goal-graph-cli` and `goal-graph-service` packages now ship `lib/` and `diagrams/`, so the local Web board no longer 404s after install, with packaging self-checks added.
+- **Care popover light-theme fix**: the background fallback chain now uses a variable defined in both light and dark DSH themes, so it no longer renders dark under the light theme.
 
 See the [CHANGELOG](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md) for the full history. Official releases are distributed via npm and the dsh-market ecosystem.
 
@@ -485,6 +489,10 @@ external report and host source code; this README does **not** claim the desktop
   Generate `HANDOFF.md` summarizing board projections, long-term memory, and environment facts. A new session can claim the Supervisor role idempotently via `graph_claim_supervisor`.
 - **Modern UI & Dual-Theme Support**:
   Full Dark and Light theme adaptation following DSH variables. Subtle pulse animations highlight external updates (with `prefers-reduced-motion` accessibility support); drag-safe modal text selection.
+
+### External MCP and standalone board tool surface
+
+`goal-graph mcp` runs zero-config over stdio: when it starts an in-process embedded Web board with shared authority, write mode exposes 44 MCP tools (12 read-only); reusing another process's Web board or `--no-web` gives 42 / 11; explicit `goal-graph serve` exposes 12 read-only by default and 44 with `--allow-write` (11 read-only + 31 write + 2 request-note tools). The DSH plugin host surface has 57 `graph_*` tools.
 
 ---
 
