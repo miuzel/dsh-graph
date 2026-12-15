@@ -35,7 +35,7 @@
 
 - **平台真机门禁**：
   - **Linux / WSL2**：✅ 已实测。构建、类型检查、版本一致性、CHANGELOG/README/签名/产物新鲜度等受影响套件全绿（89/89）；全集 `tests 3703 / pass 3697 / fail 6`，6 条均为已裁定的 worktree 祖先链结构性红线（`g314`×2、`g316`、`g317`×2、`g637`），无新增回归；`shakedown` 基线 `tests 2827 / pass 2823 / fail 4`（同属已知红线）。详见 [release-checklist-v1.3.0.md](release-checklist-v1.3.0.md) §4–§5。
-  - **原生 Windows**：⚠️ **最终 1.3.0 发布包待负责人复跑**。2026-12-16 负责人已在 `954f7e11…` 包（`win32/x64`，Node `v24.21.0`）上复跑 **PASS 21/0/1**（T1 台账告警已由仓库根 `--static-only .` 补跑 8/0/0 闭环）；随后 README 平台状态行按实更新使 `dsh-graph` 包指纹变为 `18ef9253…`（仅差 `package/README.md` 文本），最终包结果尚未取得。详见 [Windows 门禁记录](windows-gate-v1.3.0.md)。
+  - **原生 Windows**：✅ 已实测通过（2026-12-16）。最终包 `dsh-graph-1.3.0.tgz`（`sha256:18ef9253…`，`win32/x64`，Node `v24.21.0`）上 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。T1 台账告警已由仓库根 `--static-only .` 补跑 8/0/0 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](windows-gate-v1.3.0.md)。
   - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](platform-gate.md)）。
 - **发布产物**：本版发布全部 **5 个包**（版本统一 `1.3.0`）。release 附件即下列 5 个 tarball + `SHA256SUMS.txt`：
 
