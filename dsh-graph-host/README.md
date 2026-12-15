@@ -48,9 +48,12 @@ dsh plugin --profile <profile-name> add dsh-graph
 
 | 平台 | 本版状态 |
 |------|----------|
-| Linux / WSL2 | ✅ 已实测通过（本版门禁结论见 [release-checklist-v1.3.0.md](../docs/release-checklist-v1.3.0.md)；全集含 6 条已裁定的 worktree 祖先链红线，详见清单） |
-| macOS | ⚠️ **本版未验证**：v1.3.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
-| 原生 Windows | ✅ **已实测通过（2026-12-16）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。tarball 模式 T1 台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 93 项/307 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](../docs/windows-gate-v1.3.0.md) |
+| Linux / WSL2 | ✅ 已实测通过（v1.3.1 候选树：构建、类型检查、打包三步与受影响套件全绿；无参全集门禁的退出码与计数见下方注） |
+| macOS | ⚠️ **本版未验证**：v1.3.1 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
+| 原生 Windows | ⚠️ **本版未验证（待负责人真机跑）**：v1.3.1 尚未在原生 Windows 跑 T1–T5。[上一版 v1.3.0 的实测记录](../docs/windows-gate-v1.3.0.md)（Node `v24.21.0` 下 T1–T5 **PASS 21/0/1**，T3 生命周期 32 步）归属于 **v1.3.0**，不能代表 v1.3.1 |
+
+> **全集门禁注**：Linux/WSL2 行指的是 v1.3.1 候选树上的实测；无参全集门禁的退出码与计数在本版发布清单 [release-checklist-v1.3.1.md](../docs/release-checklist-v1.3.1.md) 中逐条登记。
+
 
 三平台使用同一安装包。**已知限制**：① macOS 默认文件系统 APFS 大小写不敏感 —— 仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上若工作区路径**经显式传入且含符号链接**（如位于 `/tmp`、`/var` 之下），会被拒绝并报 `graph root symlink is not allowed`；由 `process.cwd()` 推导的路径不受影响。
 
@@ -390,15 +393,18 @@ dsh plugin --profile <profile-name> add dsh-graph
 
 | Platform | Status for this release |
 |----------|-------------------------|
-| Linux / WSL2 | ✅ Verified on-device (this release's gate report: [release-checklist-v1.3.0.md](../docs/release-checklist-v1.3.0.md); the full suite includes 6 adjudicated worktree ancestor-chain red lines, described in the checklist) |
-| macOS | ⚠️ **Unverified for this release**: `v1.3.0` has not run `win-smoke-test.mjs` / `platform-smoke-test.mjs` on native macOS (last macOS run: `v1.0.0`, 2026-11-21; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
-| Native Windows | ✅ **Verified on-device (2026-12-16)**: Node `v24.21.0`, `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**; T3 lifecycle 32 steps. The tarball-mode T1 ledger warning was closed by a repo-root `--static-only .` run: **PASS 8/0/0 (ledger 93 items / 307 hits)**. H3 real dispatch is explicitly skipped per gate rules, not counted as pass. See [Windows gate record](../docs/windows-gate-v1.3.0.md). |
+| Linux / WSL2 | ✅ Verified on-device (v1.3.1 candidate tree: build, type check, all three packaging steps and the affected suites are green; the no-arg full-suite gate's exit code and counts are recorded in the note below) |
+| macOS | ⚠️ **Unverified for this release**: `v1.3.1` has not run `win-smoke-test.mjs` / `platform-smoke-test.mjs` on native macOS (last macOS run: `v1.0.0`, 2026-11-21; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
+| Native Windows | ⚠️ **Unverified for this release (owner's on-device T1–T5 run pending)**: `v1.3.1` has not run T1–T5 on native Windows. [The previous release `v1.3.0`'s on-device record](../docs/windows-gate-v1.3.0.md) (T1–T5 **PASS 21/0/1** on Node `v24.21.0`, T3 lifecycle 32 steps) belongs to **v1.3.0** and does not represent `v1.3.1`. |
+
+> **Full-suite gate note**: the Linux/WSL2 row reflects measurements on the `v1.3.1` candidate tree; the no-arg full-suite gate's exit code and counts are recorded in this release's checklist, `docs/release-checklist-v1.3.1.md`.
+
 
 All three platforms share the same package. **Known limitations**: (1) APFS, the macOS default, is case-insensitive — entries that differ only by case resolve to the **same entity**, so do not rely on case alone to distinguish goal ids or version lanes; (2) on macOS a workspace path that is **explicitly supplied and contains a symlink** (e.g. under `/tmp` or `/var`) is rejected with `graph root symlink is not allowed`; paths derived from `process.cwd()` are unaffected.
 
-**What's new (v1.3.0)**
+**What's new (v1.3.1)**
 
-- **Board request notes: leave a to-do for the supervisor from the UI**: goal cards gain quick actions "📝 Define/Polish" and "🚀 Execute/Dispatch". Writing a note never interrupts the current turn and never auto-executes; the supervisor claims it (todo → doing) and acknowledges the outcome (accepted / deferred / rejected + note). Notes can be manually revoked (including rejected and garbage-collected leftovers), archived on completion, and the "revoked" lane is collapsed by default. When no supervisor receiver is bound, notes are still written with a hint to notify the supervisor in the TUI; once stdio MCP starts its embedded Web board with shared authority, it can claim/ack the same notes.
+- **A cleaner board: redundant entry points removed**: the "📝 Define/Polish" and "🚀 Execute/Dispatch" quick-action buttons are gone from goal cards on the board — DSH's native UI already covers the same actions, and the entries stay in the card dialog and drawer; the "create note manually" form in the notes panel is removed too, so leaving a to-do for the supervisor is now just a conversation away. Every core note capability is kept: writing to-dos, claiming and acknowledging, manual revocation, the collapsed "revoked" lane, and archiving on completion.
 - **First-party subagent tools**: `graph_list_subagents` lists real child session IDs, short names, running state and board assignment; `graph_message_subagent` messages a continuable direct child (and wakes an idle child). Also fixes collection-subagent lookup and card write-back when Agent Teams is enabled.
 - **DSH 0.3.0 host support**: the declared range becomes `>=0.2.2-rc.5 <0.3.1-0` and the continuable-subagent dispatch probe failure on 0.3.0 is fixed; `0.3.0-rc.1` and `0.3.0-rc.2` are verified, while `0.3.0` stable is not published yet.
 - **Release packages include the board static assets**: the `goal-graph-cli` and `goal-graph-service` packages now ship `lib/` and `diagrams/`, so the local Web board no longer 404s after install, with packaging self-checks added.
