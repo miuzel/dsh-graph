@@ -69,8 +69,9 @@ test("g393: invalid states, blocked reasons and blocked_from remain fail-closed"
   assert.throws(() => machine.assertTransition({ status: "blocked", blocked_from: "unknown" }, "planning", goodContext), /只能解除回原状态/);
 });
 
-test("g393: execution gate requires rules, substantive criteria and confirmation; force only bypasses gate", () => {
-  for (const from of ["planning", "collecting", "ready", "review", "blocked"]) {
+test("g393: 首进执行门禁（planning/collecting/ready/review）三项齐查，阻断文案含旧片段兼容", () => {
+  // g-682：blocked 不再是「普通首进边」——它走 blocked_from 还原豁免，单独在其后的用例覆盖。
+  for (const from of ["planning", "collecting", "ready", "review"]) {
     const base = { status: from, blocked_from: "in_progress", rules_snapshot: "v1" };
     for (const rules_snapshot of [undefined, null, "", false]) {
       assert.throws(() => machine.assertTransition({ ...base, rules_snapshot }, "in_progress", goodContext), /rules_snapshot/);
@@ -79,6 +80,8 @@ test("g393: execution gate requires rules, substantive criteria and confirmation
       assert.throws(() => machine.assertTransition(base, "in_progress", { ...goodContext, body }), /质量判据小节必须非空/);
     }
     assert.throws(() => machine.assertTransition(base, "in_progress", { ...goodContext, criteriaConfirmed: false }), /criteria.confirmed/);
+    // g-682 契约变更：force 只豁免判据三项；**状态迁移合法性永不豁免**（这里 from===in_progress 是合法边，
+    // 故 force 能放行；draft→in_progress 之流仍被 EDGES 拦下，见下方断言）。
     assert.doesNotThrow(() => machine.assertTransition({ ...base, rules_snapshot: undefined }, "in_progress", { body: "", criteriaConfirmed: false, force: true }));
   }
   assert.throws(() => machine.assertTransition({ status: "draft" }, "in_progress", { ...goodContext, force: true }), /非法迁移/);

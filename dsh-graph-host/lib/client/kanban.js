@@ -327,6 +327,15 @@
       }
 
       // g-77647351：跨列拖动提交（transition API 调用）
+      //
+      // g-682：进入「执行中」的四条路径必须行为一致（真源：core/domain/machine.ts）。
+      //   | 路径                                        | 是否带 force |
+      //   | 普通拖动进执行列（setInProgressPrompt）        | ✅ 带        |
+      //   | 描述列点「执行」按钮（/start-execution）        | ✅ 带        |
+      //   | blocked 拖回 blocked_from（还原）             | ❌ 不带（core 侧还原豁免，无需 force） |
+      //   | 主管派发 graph_start_attempt                  | ❌ 不带（准入必须真过门禁） |
+      // 统一口径：force = 「用户明确的人工作业」；它只豁免**判据三项**，
+      // 永不豁免状态迁移合法性（from===to / blocked_from / EDGES）。
       async function commitCrossColumnDrag(goalId, toStatus, reason) {
         try {
           const body = { goal: goalId, to: toStatus };

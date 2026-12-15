@@ -241,7 +241,8 @@
         "g671-rejected-revoke.test.ts",
         "g674-rejected-gc-revoke.test.ts",
         "g667-revoke-service-http.test.ts",
-        "g681-clean-sandbox-external.test.ts"
+        "g681-clean-sandbox-external.test.ts",
+        "g682-execution-gate-symmetry.test.ts"
       ]
     },
     "integration": {

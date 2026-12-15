@@ -203,6 +203,8 @@ const MIGRATED_SUITES = [
   "g462-board-design-modal.test.ts",
   "g481-help-modal.test.ts",
   "g505-keepalive.test.ts",
+  // g-682：进入执行中的门禁对称性/幂等放行/聚合文案——真实装配插件入口驱动 /start-execution。
+  "g682-execution-gate-symmetry.test.ts",
   "inject-cards.test.ts",
   "inject-handoffs.test.ts",
   "lazy-loading.test.ts",
