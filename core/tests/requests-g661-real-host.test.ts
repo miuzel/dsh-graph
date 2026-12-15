@@ -10,7 +10,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import fs, { mkdtempSync } from "node:fs";
+import fs, { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRealHost } from "./_g610-real-host.ts";
@@ -18,6 +18,36 @@ import { getRequestRuntime, getRequestGateway } from "../../dist/index.js";
 import { readEvents } from "../events.ts";
 import { requestRootFingerprint } from "../requests.ts";
 import * as distBoardNotes from "../../dist/core/board-notes.js";
+
+/**
+ * g-686 att-003：宿主 `graph_*` 工具面的**真源** = `dsh-graph-host/index.js` 的 `const tools = [...]`
+ * （`apply()` 里 `tools.map((t) => ctx.tools.register(t.def))` 是唯一注册路径，逐字来自该数组）。
+ *
+ * 为什么不从 `READ_ONLY_COMMAND_NAMES` / `WRITE_MODE_COMMAND_NAMES` 推导：那两份清单是 **MCP/Web
+ * 服务面**（44 名），与宿主工具面（58 名）不是同一集合——`graph_start_attempt` / `graph_help` /
+ * `graph_memory_recall` 等 31 个工具只在宿主注册，而 `graph_board` / `graph_events` 等 17 个只在
+ * 服务面注册。用服务的清单去断言宿主计数会**静默放行**大批真实注册面变化。
+ */
+const HOST_TOOL_DEF_NAMES: readonly string[] = (() => {
+  const src = readFileSync(join(import.meta.dirname, "../../dsh-graph-host/index.js"), "utf8");
+  const start = src.indexOf("  const tools = [");
+  assert.ok(start >= 0, "必须在 dsh-graph-host/index.js 里找到 `const tools = [` 定义表");
+  // 从 `[` 起做**括号配平**扫描（工具定义内含嵌套对象/数组/字符串），取出整张表再取 name。
+  let i = src.indexOf("[", start);
+  let depth = 0;
+  let end = -1;
+  for (; i < src.length; i += 1) {
+    if (src[i] === "[") depth += 1;
+    else if (src[i] === "]") {
+      depth -= 1;
+      if (depth === 0) { end = i; break; }
+    }
+  }
+  assert.ok(end > start, "工具定义表的括号必须配平");
+  const names = Array.from(src.slice(start, end).matchAll(/name:\s*"([a-z_]+)"/g), (m) => m[1]);
+  assert.ok(names.length > 0, "工具定义表必须至少解析出一个工具名");
+  return names;
+})();
 
 /** 按事件名读事件流（诊断用）。 */
 const eventsOf = (root: string, name: string) => readEvents(root).filter((e) => e.event === name);
@@ -228,10 +258,20 @@ test("BLOCK#1：卸载后 gateway 为 null，残留引用一律 503 且不懒建
   assert.equal(gateway.ack(h.ws, { id: "x" }).status, 503);
 });
 
-test("criterion 1/8（真实接线）：注册面 57，纸条只保留一条 HTTP 写入/诊断路由", async (t) => {
+test("criterion 1/8（真实接线）：注册面与宿主工具定义表一致，纸条只保留一条 HTTP 写入/诊断路由", async (t) => {
   const h = await makeRealHost();
   t.after(() => h.shutdown());
-  assert.equal(h.registered.length, 57, "真实宿主上 graph_* 工具数为 57（方案 1 只增不减）");
+  // g-686 att-003：原为魔法数 57，新增 `graph_set_goal_scope` 后变 58 ⇒ integration/full 全红。
+  // 改为**从宿主真源推导**（`dsh-graph-host/index.js` 的 `const tools = [...]` 是 `apply()` 唯一注册来源），
+  // 以后新增工具无需手改本断言；同时保留**下界守卫**，工具被静默删除仍会变红。
+  const registeredNames = h.registered.map((d: any) => d.name);
+  assert.equal(new Set(registeredNames).size, registeredNames.length, "注册名不得重复");
+  assert.deepEqual(
+    [...registeredNames].sort(),
+    [...HOST_TOOL_DEF_NAMES].sort(),
+    "真实宿主注册的工具面必须与 dsh-graph-host 工具定义表逐名一致（新增/删除工具都在这里显式对账）",
+  );
+  assert.ok(registeredNames.length >= 58, `工具面只增不减：下界 58，实得 ${registeredNames.length}`);
   const { getRegisteredRoutes } = await import("../../dist/index.js") as any;
   const routes = getRegisteredRoutes();
   if (routes) {

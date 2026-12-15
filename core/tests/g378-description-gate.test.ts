@@ -255,7 +255,7 @@ test("g-378 判据 3（豁免正向）：validate 与看板投影不对空描述
 test("g-378 判据 4：graph_* 工具集合只增不减（g-436 起 55），生效面仅『尚未开始执行的准备态』", () => {
   const h = createHarness();
   const graphTools = [...h.toolsByName.keys()].filter((n) => n.startsWith("graph_"));
-  assert.equal(graphTools.length, 57, `graph_* 工具计数必须为 57（g-661 新增两个纸条消费工具），实际 ${graphTools.length}`);
+  assert.equal(graphTools.length, 58, `graph_* 工具计数必须为 58（g-686 新增 graph_set_goal_scope），实际 ${graphTools.length}`);
   assert.deepEqual(
     [...DESCRIPTION_GATE_STATUSES].sort(),
     ["collecting", "ready"],

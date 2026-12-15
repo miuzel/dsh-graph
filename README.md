@@ -15,7 +15,7 @@
   <a href="https://github.com/miuzel/dsh-graph/blob/main/dsh-graph-host/package.json"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.3.1--0-2f6feb?style=flat-square" alt="DSH host range"></a>
 </p>
 
-**当前版本 v1.3.1** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 57 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
+**当前版本 v1.3.1** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 58 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
 
 **本版做了什么**、**各平台实测到哪一版**，各只有一个真源，本文不复制：
 
@@ -55,7 +55,7 @@ npx --package goal-graph-cli goal-graph claim g-1     # 认领目标：推进到
 npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（供 Claude Code / Codex / OpenCode 自动拉起）
 ```
 
-`goal-graph mcp` 的工具面随运行形态变化：同进程自启内嵌 Web 共享权威时默认 44 个读写工具（`--read-only` 为 12 个只读工具）；复用他人进程 Web 或 `--no-web` 时为 42 / 11；显式 `goal-graph serve` 默认只读 12 个，`--allow-write` 为 44 个（11 只读 + 31 写 + 2 个纸条工具）。
+`goal-graph mcp` 的工具面随运行形态变化：同进程自启内嵌 Web 共享权威时默认 45 个读写工具（`--read-only` 为 12 个只读工具）；复用他人进程 Web 或 `--no-web` 时为 43 / 11；显式 `goal-graph serve` 默认只读 12 个，`--allow-write` 为 45 个（11 只读 + 32 写 + 2 个纸条工具）。
 
 > 除 `sync`（投影上下文）与 `claim`（认领目标）外，其余命令全部只读。`claim` 是**唯一会写看板**的命令：
 > 它经 core 状态机把 `planning`/`collecting`/`ready` 推进到 `in_progress`（事件先行），
@@ -83,13 +83,13 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 
 ## 提供的工具
 
-57 个 `graph_*` 工具，按功能分组（逐个说明见 [dsh-graph-host/README.md](dsh-graph-host/README.md) 或 `graph_help`）：
+58 个 `graph_*` 工具，按功能分组（逐个说明见 [dsh-graph-host/README.md](dsh-graph-host/README.md) 或 `graph_help`）：
 
 | 分组 | 工具 |
 |------|------|
 | 目标生命周期 | `graph_create_goal` · `graph_rename_goal` · `graph_set_description` · `graph_set_goal_type` · `graph_set_goal_tags` · `graph_set_goal_budget` · `graph_amend_goal` · `graph_transition` · `graph_postpone_goal` · `graph_archive_goal` · `graph_unarchive_goal` · `graph_delete_goal` · `graph_clean_worktree` · `graph_list_worktrees` |
 | 目标关系 | `graph_set_relation` |
-| 质量判据 | `graph_set_criteria` |
+| 质量判据 | `graph_set_criteria` · `graph_set_goal_scope` |
 | 上下文卡片 | `graph_add_card` · `graph_fill_card` · `graph_review_card` · `graph_bind_collect_card` · `graph_delete_card` · `graph_convert_card_to_shared` · `graph_convert_card_to_owned` · `graph_attach_shared_card` · `graph_detach_shared_card` · `graph_list_shared_cards` |
 | 附件 | `graph_store_attachment` · `graph_delete_attachment` |
 | 排期 | `graph_move_goal` |

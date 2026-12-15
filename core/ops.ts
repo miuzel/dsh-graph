@@ -93,9 +93,19 @@ import {
   normalizeGoalType,
   normalizeGoalTags,
   rebuildCriteriaSection,
+  boundaryItems,
+  BOUNDARY_SECTION,
+  criteriaAndBoundaryCounts,
   type GoalDoc,
   type GoalType,
 } from "./model.ts";
+import {
+  checkCriteriaPurity,
+  isMilestoneGoal,
+  summarizeImpurities,
+  formatImpurityHint,
+  type CriteriaImpurity,
+} from "./domain/criteria-purity.ts";
 export {
   sectionText,
   replaceSection,
@@ -439,6 +449,9 @@ export type {
   CareAuditEntry,
 } from "./care.ts";
 export { allCriteriaVerified, verifiedCriteriaItems, CRITERIA_VERIFIED_MARK } from "./model.ts";
+export { boundaryItems, criteriaAndBoundaryCounts, BOUNDARY_SECTION } from "./model.ts";
+export { checkCriteriaPurity, isMilestoneGoal, summarizeImpurities, formatImpurityHint, stripCriterionOrdinal, stripQuoted } from "./domain/criteria-purity.ts";
+export type { CriteriaImpurity, CriteriaImpurityKind } from "./domain/criteria-purity.ts";
 export { createVersion, renameVersion, deleteVersion, releaseVersion, setVersionStatus, validateVersionRelease, versionDetail };
 export { validateSchema, assertSchema, schemaErrorResponse, settingsPostSchema, unbindPostSchema, abandonAttemptPostSchema };
 export type { ObjectSchema };
@@ -3775,12 +3788,31 @@ export function createGoal(
 }
 
 /** 登记判据（覆盖质量判据小节），快照规则库版本，并记录 criteria.confirmed 事件。 */
+/**
+ * g-686：判据登记结果。
+ *
+ * **向后兼容（硬约束）**：旧签名返回 `void`，调用方忽略返回值；这里改为返回结构化结果，
+ * 所有既有调用点（`if (x) setCriteria(...)` 之外的 `setCriteria(...)` 语句）均不受影响。
+ * 若确需 `void`，用 `void setCriteria(...)` 即可。
+ */
+export interface SetCriteriaResult {
+  goal: string;
+  /** 判据条数。 */
+  criteria_count: number;
+  /** g-686：流程性污染诊断（**软警告**，永不拒绝、永不阻断）。空数组 = 未发现。 */
+  warnings: CriteriaImpurity[];
+  /** 一句话概要（写入事件 details，供统计脚本与看板展示）。 */
+  summary: string;
+  /** 目标是否为里程碑型（v1 豁免已生效时为 true）。 */
+  milestone: boolean;
+}
+
 export function setCriteria(
   root: string,
   id: string,
   criteria: string[],
   actor: string,
-): void {
+): SetCriteriaResult {
   if (criteria.length === 0) throw new GraphError("判据列表不能为空");
   const file = findGoalFile(root, id);
   const doc = loadGoal(file);
@@ -3795,6 +3827,12 @@ export function setCriteria(
   if (!doc.meta.rules_snapshot) {
     doc.meta.rules_snapshot = readRulesVersion(root);
   }
+  // g-686：**软检查**（永不拒绝）。根因是激励结构——流程项 100% 能打勾＝保底分，
+  // 单靠提示词压不住；但硬拒绝可被改写措辞规避、等同噪音。故只提示，并把诊断写进事件 details
+  // 供只读审计与回收验收（`scripts/criteria-purity-audit.mjs`）读取。
+  const criteriaMilestone = isMilestoneGoal(doc.meta.title);
+  const purityWarnings = checkCriteriaPurity(criteria, { milestone: criteriaMilestone });
+  const puritySummary = summarizeImpurities(criteria.length, purityWarnings);
   saveGoal(file, doc);
   appendEvent(root, {
     actor,
@@ -3803,8 +3841,70 @@ export function setCriteria(
     details: {
       criteria_count: criteria.length,
       rules_snapshot: doc.meta.rules_snapshot,
+      purity_warnings: purityWarnings.map((w) => ({ index: w.index, kind: w.kind, rule: w.rule })),
+      purity_summary: puritySummary,
+      milestone: criteriaMilestone,
     },
   });
+  return {
+    goal: id,
+    criteria_count: criteria.length,
+    warnings: purityWarnings,
+    summary: puritySummary,
+    milestone: criteriaMilestone,
+  };
+}
+
+// ---- g-686：执行边界（`## 执行边界`）——边界类要求的唯一落点 ----
+
+/** g-686：设置/替换目标「执行边界」小节（`graph_set_goal_scope`）。
+ *
+ * **为什么单开一个工具而不是给判据加 `kind`**：边界不该以「判据」形态存在——越界是**违规**，
+ * 处置是撤销改动，不是「判据未达成」。head 把它当第二种判据（`kind: product|process`）等于
+ * 让作者自标，而分类本身是灰区；也会污染人读的 Markdown 与 `✅已验` 尾部判定。
+ *
+ * **向后兼容**：`## 执行边界` 是**新增小节**；`criteriaItems()` 只读 `## 质量判据`，
+ * 存量 goal 没有该小节时 `boundaryItems()` 返回 `[]`，**不报错、不改变既有判据**。
+ */
+export function setGoalScope(
+  root: string,
+  goalId: string,
+  boundaries: string[],
+  actor: string,
+): { goal: string; boundaries: string[]; boundary_count: number } {
+  const items = (boundaries ?? [])
+    .map((b) => String(b ?? "").trim())
+    .filter((b) => b !== "");
+  const file = findGoalFile(root, goalId);
+  const doc = loadGoal(file);
+  const content = items.length
+    ? "\n" + items.map((b, i) => `${i + 1}. ${b}`).join("\n") + "\n"
+    : "\n<!-- 边界：不许动的文件/分支/操作/范围；越界是违规，不是「判据未达成」 -->\n";
+  try {
+    doc.body = replaceSection(doc.body, BOUNDARY_SECTION, content);
+  } catch {
+    // 小节不存在（存量 goal 模板）：插在「质量判据」之前，让「边界」紧跟判据、便于对照阅读。
+    const marker = "\n## 质量判据\n";
+    const idx = doc.body.indexOf(marker);
+    if (idx >= 0) {
+      doc.body = doc.body.slice(0, idx) + `\n## ${BOUNDARY_SECTION}\n${content}` + doc.body.slice(idx);
+    } else {
+      doc.body = doc.body.replace(/\n*$/, "") + `\n\n## ${BOUNDARY_SECTION}\n${content}`;
+    }
+  }
+  saveGoal(file, doc);
+  appendEvent(root, {
+    actor,
+    event: "goal.scope_set",
+    goal: goalId,
+    details: { boundary_count: items.length, boundaries: items },
+  });
+  return { goal: goalId, boundaries: items, boundary_count: items.length };
+}
+
+/** 读取目标执行边界（`## 执行边界` 的逐条；小节不存在返回 []）。 */
+export function readGoalScope(root: string, goalId: string): string[] {
+  return boundaryItems(loadGoal(findGoalFile(root, goalId)).body);
 }
 
 // ---- g-170：GUI 判据编辑（方案 A） ----
@@ -7415,7 +7515,11 @@ export interface TargetContextBudgetOptions {
   goalRel?: string;
 }
 
-/** 格式化目标背景（描述 + 质量判据）：严格保证质量判据（验收核心）完整不被丢弃，对超长目标描述按预算裁剪为摘要+截断提示。 */
+/** 格式化目标背景（描述 + 执行边界 + 质量判据）：严格保证质量判据（验收核心）完整不被丢弃，
+ *  对超长目标描述按预算裁剪为摘要+截断提示。
+ *
+ *  g-686：`## 执行边界` 与判据**并列**内联（有边界时才出现，存量 goal 产物逐字节不变），
+ *  让执行者一眼看到「该做什么」与「不许动什么」的分界——边界不再挤进判据里表达。 */
 export function formatTargetContext(
   docOrBody: GoalDoc | string,
   opts?: TargetContextBudgetOptions,
@@ -7423,8 +7527,10 @@ export function formatTargetContext(
   const body = typeof docOrBody === "string" ? docOrBody : docOrBody.body;
   const descRaw = sectionText(body, "目标描述");
   const critRaw = sectionText(body, "质量判据");
+  const boundaryRaw = sectionText(body, BOUNDARY_SECTION);
   let desc = descRaw !== null && descRaw.trim() !== "" ? descRaw.trim() : "（无描述）";
   const crit = critRaw !== null && critRaw.trim() !== "" ? critRaw.trim() : "（无判据）";
+  const boundaries = boundaryRaw !== null && boundaryRaw.trim() !== "" ? boundaryRaw.trim() : null;
 
   const maxDescChars = typeof opts?.maxDescChars === "number" && opts.maxDescChars > 0 ? opts.maxDescChars : 1500;
   if (desc.length > maxDescChars) {
@@ -7433,13 +7539,10 @@ export function formatTargetContext(
       `\n...（⚠️ 目标描述超出预算已截断，完整背景位于 ${goalPath}，请按需查阅）`;
   }
 
-  return [
-    "## 目标描述",
-    desc,
-    "",
-    "## 质量判据",
-    crit,
-  ].join("\n");
+  const out = ["## 目标描述", desc, ""];
+  if (boundaries !== null) out.push(`## ${BOUNDARY_SECTION}`, boundaries, "");
+  out.push("## 质量判据", crit);
+  return out.join("\n");
 }
 
 /** 生成收集子代理的完整提示词（g-145）：注入仓库根、goal/card 元数据、收集范围、
@@ -10920,12 +11023,20 @@ function buildGoalResultsSummary(detail: Record<string, any>, generatedAt: strin
 
   // ---- 判据达成 ----
   lines.push("", "## 判据达成", "");
+  // g-686（负责人裁决方案 B）：结果面**并列展示**「判据 n 条 / 边界 m 条」——判据一旦纯净数量会下降，
+  // 这里让口径变化在 `results.md` 里同样可见（与派发返回的 `criteria_boundaries` 同源同口径，
+  // 均取自 `criteriaAndBoundaryCounts`）。**只展示、不加门禁**：不因边界为空而拒绝、
+  // 不因判据少而告警；fast_track ④ 的 `allCriteriaVerified` 语义一字未动。
+  // 向后兼容：存量目标无 `## 执行边界` ⇒ 计数为 0，正文在该行的既有内容之外只多一句计数。
+  // **必须传原始 body**（含换行）：`oneLine()` 会把正文压成一行、抹掉小节结构，边界计数将恒为 0。
+  const boundaryCount = criteriaAndBoundaryCounts(String(detail?.body ?? "")).boundaries;
   if (criteria.length === 0) {
     lines.push("（目标未登记质量判据）");
   } else {
     lines.push(`共 ${criteria.length} 条，其中带 \`✅已验\` 标记的 ${verified} 条（标记如实转述 goal.md「质量判据」小节原文；本工具不做语义判定）。`, "");
     for (const c of criteria) lines.push(`- ${isCriterionVerified(String(c)) ? "✅" : "⬜"} ${oneLine(c)}`);
   }
+  lines.push("", `判据 ${criteria.length} 条 / 边界 ${boundaryCount} 条（只展示、不加门禁）。`);
 
   // ---- 证据引用（前序历史 attempt 只保留**单行紧凑索引**；不展开 brief/验收项/结果全文）----
   // g-504 att-002：遍历**同一份已定序序列** `attemptsNewestFirst`（最新在前），使交付快照与

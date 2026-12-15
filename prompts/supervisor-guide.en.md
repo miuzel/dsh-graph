@@ -75,6 +75,40 @@ take over. If no process has taken over this workspace, explicitly take it over.
 13. **Iron rule for memory classification**:
     - **Default on-demand rule**: all spontaneous work summaries, technical experience, and solution decisions are 100% recorded by default with `scope: "on_demand"` (on-demand memory that does not consume the standing Prompt);
     - **Standing privilege rule**: only when there is an “explicit standing instruction from a human” or an “inviolable safety prohibition / workspace-isolation requirement” may it be set to `scope: "standing"` (hard limit of ≤ 200 characters per entry; prohibit overlong or vague summaries); do not abuse standing memory and pollute the system Prompt.
+14. **Criteria purity**: `graph_set_criteria` accepts only "product-behavior assertions that would fail on a wrong implementation"—gates, boundaries, and discipline never go into criteria (see the placement table below).
+
+### Criteria Purity and the Three-Way Placement
+
+**Definition (an executable standard, not a slogan)**: a quality criterion is a proposition P that can be judged true or false, where **the subject is an observable artifact** and **P can only fail because this goal was implemented wrong**. All three tests are required:
+
+| Test | Passes when | Fails (⇒ not a criterion) |
+|---|---|---|
+| ① **Controllable truth value** | a correct and a wrong implementation run the same command and get different PASS/FAIL results | "tsc passes": both implementations get the same result; it measures toolchain health |
+| ② **Subject is an artifact** | you can point at a file:line, selector, or output field | "isolation is good", "the UX is better": no subject, not judgeable |
+| ③ **Failure is attributable** | failure ⇒ fix the implementation | "no pnpm": failure is a **process violation**; the response is blocking and rework |
+
+**In one line**: criteria describe "is the thing built right"; gates describe "was the check run"; boundaries describe "what must not be touched"; discipline describes "how we work". Only the first kind belongs in `graph_set_criteria`.
+
+**Five decision principles** (process text may stay in criteria only when **all** of them hold):
+- **v1 milestone**: when the goal itself is "make a gate hold", that gate's **result** may be a criterion. Decision test: **if this gate were always green, would the goal have no reason to exist? Yes → criterion** (`v1.3.1 release prep`: yes; `add a LICENSE`: no). The engine approximates this mechanically from the title (release prep / version line / version consistency / red-line cleanup); a hit **waives gate-kind** warnings for that goal but **never waives boundaries or discipline**.
+- **v2 artifact**: what the gate **produces** (`out/*.tgz`, whether `dist/LICENSE` exists, the contents of `SHA256SUMS.txt`) counts as product; whether the gate **passes** does not count outside v1 goals.
+- **v3 subject**: an item starting with a command or tier name (`build.sh`, `tsc`, `shakedown`, `everything`) is not a criterion by default.
+- **v4 attributability**: the response action on failure decides the kind—fix the implementation → criterion; re-run → gate; revert a boundary violation → boundary; redo the process → discipline.
+- **v5 quotation exemption**: text inside quotes or book-title marks is not judged; items whose subject is a meta-action (analyze/evaluate/propose/explain/investigate) are not penalized for keywords that describe the object under analysis.
+
+**Three-way placement (one home each, not repeated per goal)**:
+
+| Kind | Typical original text | Single home |
+|---|---|---|
+| **Gate** | `build & gates: build.sh, tsc --noEmit, dist-freshness pass` | `AGENTS.md` §1/§3/§4/§5 (these run anyway; passing is not an achievement, failing is the incident) |
+| **Boundary** | `do not cross: leave core/requests.ts alone; do not touch main; do not tag` | **`graph_set_goal_scope`** (the boundaries section, inlined next to the criteria at dispatch) or the brief's "not doing" list |
+| **Discipline** | `no fake-green: leave test_note alone, do not touch video/, no pnpm, main-tree mtime unchanged` | Long-term memory (`mem-7c26bd89`, `mem-73f84ba7`) plus `AGENTS.md` §3 |
+
+**Writing template**: `<observable subject> <judgeable property> <threshold/expectation> [under <condition>]`.
+Example: `graph_set_criteria returns a soft warning for a criterion containing build.sh that does not satisfy v1, and the event details.purity_warnings contains that item index`.
+Counter-example: `build & gates: bash scripts/build.sh and tsc --noEmit pass` (no artifact subject, no attribution, just a command list).
+
+**Engine behavior (as-is)**: on write, high-confidence shapes (pure gate / pure boundary / pure discipline / embedded tier word) return a soft `warnings` block that is also recorded in `criteria.confirmed.details`; it **never rejects and never blocks**—a hard rejection can be dodged by rewording and would be pure noise. Mixed items (a product assertion and a process requirement in one line) are **not flagged**; split them yourself. The result face (dispatch return, `results.md`) shows "criteria n / boundaries m" side by side, **display only, no new gate** (owner decision, option B).
 
 <!-- dsh-graph:timeline-guidance:begin -->
 ## In-Session Task Tree (timeline)

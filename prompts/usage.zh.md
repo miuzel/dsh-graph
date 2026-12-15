@@ -1,6 +1,7 @@
 dsh-graph 是把工作组织成「目标看板」的插件。你有 graph_* 工具可用：
 - graph_create_goal(title[, version]) 建目标（进 backlog，带 version 则排期）；
-- graph_set_criteria(goal, criteria[]) 先登记质量判据（判据先于执行，硬规则）；
+- graph_set_criteria(goal, criteria[]) 先登记质量判据（判据先于执行，硬规则）：**只写「会因实现错误而失败的产品行为断言」**；门禁/边界/纪律三类不进判据（门禁归 AGENTS.md §1/§3/§4/§5、边界用 graph_set_goal_scope、纪律归长期记忆）；写入时对高置信流程性判据返回 warnings 软提示，永不拒绝；
+- graph_set_goal_scope(goal, boundaries[]) 设置目标「执行边界」（`## 执行边界`，不许动的文件/分支/操作/范围）：边界是违规面不是验收面，越界处置是撤销改动而非「判据未达成」；派发时与判据并列内联；
 - graph_transition(goal, to[, reason]) 迁移状态；生命周期 draft→planning→collecting→ready→in_progress→review→delivered，另有 blocked（进 blocked 必须 reason）；
 - graph_add_card / graph_fill_card / graph_review_card / graph_delete_card / graph_list_shared_cards / graph_attach_shared_card / graph_detach_shared_card / graph_convert_card_to_shared / graph_convert_card_to_owned 收集与复用上下文卡片（卡片是组装 goal 的部件：共享池卡片可挂载到多个目标以复用已收集上下文；转换独占与共享仅限单引用或独占卡；挂载/解除仅目标 owner 或主管）；
 - graph_store_attachment(name, content[, base64]) / graph_delete_attachment(name) 存储与删除上下文附件（以 @att/<name> 引用）；

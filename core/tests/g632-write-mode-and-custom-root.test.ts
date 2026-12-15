@@ -241,7 +241,7 @@ test("g-632 A③ 开启写模式后执行类写工具可达并真实修改 graph
   assert.equal(G623_WRITE_TOOLS.length, 27, "g-623 写工具名单必须仍是 27 个（口径基线，不得为了对齐而删名单）");
   assert.equal(new Set(G623_WRITE_TOOLS).size, 27, "g-623 名单不得有重复项");
   assert.equal(HUMAN_GATE_TOOL_NAMES_EXPECTED.length, 2, "整工具 Human Gate 恰为 2 个");
-  assert.equal(WRITE_MODE_COMMAND_NAMES.length, 31, "g-638 仅新增四个写工具（27 + 4）");
+  assert.equal(WRITE_MODE_COMMAND_NAMES.length, 32, "g-686 新增一个写工具 graph_set_goal_scope（28 + 4）");
   for (const name of ["graph_claim_supervisor", "graph_handoff", "graph_write_results", "graph_refresh_results"]) {
     assert.ok(WRITE_MODE_COMMAND_NAMES.includes(name), `${name} 必须进入外部写模式白名单`);
   }
