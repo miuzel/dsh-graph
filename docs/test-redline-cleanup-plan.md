@@ -649,7 +649,7 @@ ls -d ../../.dsh-graph                                     # /home/miuzel/worksp
 即旧报错「请清理 `<repo>/tmp/.dsh-graph`」指向的目录**并不存在**，真正命中的是主树根看板——那不可能、也不应该被清理。
 工作树位于 `.worktrees/` 之下时，`tmp/` 的祖先链必然穿过主树根，因此「仓库内 + 祖先无看板」在 worktree 场景下**无解**。
 
-**例外的边界**：只有 `<os.tmpdir()>/dsh-graph-clean-sandbox/` 之下被认作干净沙箱；其余产物仍按 `AGENTS.md` 放仓库 `tmp/`。
+**例外的边界**：只有 `<realpath(os.tmpdir())>/dsh-graph-clean-sandbox/` 之下被认作干净沙箱；其余产物仍按 `AGENTS.md` 放仓库 `tmp/`。
 
 ### 10.3 落地后的实测（同一 worktree、同一构建）
 
@@ -708,7 +708,7 @@ att-003 的核心实现（沙箱根改仓库外、完整祖先链校验、fail-c
 | --- | --- | --- |
 | ① | `g681:71` `realpathSync(repoTmpRoot)` → 洁净环境 `ENOENT` | 新增 `normalizePathMaybeMissing`：存在走 `realpath`（消除软链），不存在退到 `join(...)`；比较「是否落在其中」照样成立 |
 | ② | `g681:40/83` 硬断言 `REAL_BOARD_ROOT !== null` | 必需负向对照改为**自建脏看板目录**（不依赖仓库祖先有什么）；真实看板场景降为 `if (REAL_BOARD_ROOT !== null)` 的条件附加断言 |
-| ① | `g681:147` 断言 `requireCleanTmpdir(repoTmpRoot).reason` 含 `.dsh-graph` | 分两支：`tmp/` **不存在**时断言原因如实点名该路径；**存在**时才要求原因含 `.dsh-graph`。并受控 `mkdir` 一次再按需删，覆盖「存在」分支 |
+| ③ | `g681:147` 断言 `requireCleanTmpdir(repoTmpRoot).reason` 含 `.dsh-graph` | 分两支：`tmp/` **不存在**时断言原因如实点名该路径；**存在**时才要求原因含 `.dsh-graph`。并受控 `mkdir` 一次再按需删，覆盖「存在」分支 |
 | ④ | `g637` ④ `finally { await closeAndWait(); sandbox.cleanup(); }` | 嵌套 `try/finally`：`closeAndWait()` reject 也必定执行 `cleanup()`；`spawnMcp` 移入内层 `try`（同步抛错不漏容器）；外层再兜一次幂等 `cleanup()` |
 | ⑤ | `requireCleanTmpdir` 注释称「整层入口前置」但无生产调用点 | 改注释（不改行为）：如实写明只有守卫用例调用、**不是**入口前置，入口不校验也不需要校验（`makeCleanSandbox` 自建自证，不依赖进程级 `TMPDIR`） |
 | ⑥ | `g317:859-863` 与 `host-test-environment.md` §7.2 仍称 6 例是「环境红线 / 判据 5 未达成」 | 改为指向本节 §10；§7.2 顶部加「已消解」横幅，旧文保留作历史归因，末尾「未达成」结论标注作废；`g637` ④ 注释同步 |

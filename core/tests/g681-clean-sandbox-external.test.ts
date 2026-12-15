@@ -23,11 +23,15 @@
  *
  * 不用 `repoTmpRoot` 做这两处的前提：`tmp/` 是**未跟踪**目录，全新 worktree / `git archive` 里不存在
  * （att-004 返工项 ①②）。本套件必须在任何环境都绿。
+ *
+ * **`repoTmpRoot` 的并发纪律（att-005）**：判据 3b 会受控 `mkdirSync` 一次仓库 `tmp/`，收尾时**只在
+ * 「开始时不存在且现在为空」**才 `rmdirSync`（非递归），绝不对 `tmp/` 做 `rmSync(recursive)` ——
+ * 那是仓库级共享目录，g637/g670/g668/g652 也在里面建沙箱，递归删会误删他人窗口内新建的内容。
  */
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import {
@@ -225,6 +229,19 @@ test("g-681 判据3b：requireCleanTmpdir 对仓库 tmp/ 与脏祖先 fail-close
     }
   } finally {
     // 只收掉本次受控建出来的目录；本就用存在的 tmp/ 则原样保留（可能有别人的产物）。
-    if (!before) rmSync(repoTmpRoot, { recursive: true, force: true });
+    //
+    // 并行安全（att-005）：这里**绝不** `rmSync(recursive)`。`tmp/` 是仓库级共享目录，同一仓库里的
+    // 其它测试（g637/g670/g668/g652）也在其中建自己的沙箱。本用例从 `mkdirSync` 到这里的窗口里，
+    // 别人可能刚往 `tmp/` 里放了东西；递归删除会把它们一起抹掉（全新 clone 跑全量并行 `node --test`
+    // 时这正是真实竞态）。因此只在「开始时不存在（本次自建）**且现在仍为空**」时用非递归 `rmdirSync`：
+    // - 非空 ⇒ `ENOTEMPTY` 抛出，被 catch 吞掉，目录与他人内容原样保留（失败也只留在 `tmp/`，不误删）；
+    // - 本就用着现成的 `tmp/`（`before === true`）⇒ 完全不碰。
+    if (!before) {
+      try {
+        rmdirSync(repoTmpRoot);
+      } catch {
+        // 他人刚建了东西 / 目录已不存在：都不动它。
+      }
+    }
   }
 });
