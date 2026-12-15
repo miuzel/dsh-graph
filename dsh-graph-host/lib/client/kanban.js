@@ -1641,8 +1641,9 @@
                 _isSearchMatched: !!mInfo,
                 _isSearchCurrent: currentMatchedGoalId === g.id,
                 _snippet: mInfo?.snippet ?? "",
-                // g-667：快捷交互（📝/🚀）经纸条通道发出 —— 需要当前 workspace 与页面根指纹。
-                _workspace: activeWs, _rootFingerprint: rootFp, _receiverBound: receiverBound, _onNotesChanged: reloadNotes,
+                // g-678：卡片泳道快捷按钮已删除 ⇒ `_workspace` / `_rootFingerprint` / `_onNotesChanged`
+                // 三个无消费者挂载一并清掉。`_receiverBound` 是基线既有字段（card.js 从未读取），保持原样。
+                _receiverBound: receiverBound,
               }, setModalGoal, (goalId, cardId) => setDrawerCard({ goalId, cardId }),
                 modalGoal === g.id, drawerCard?.cardId, goalStatus,
                 expanded,
@@ -1906,8 +1907,9 @@
                 _isSearchMatched: !!mInfo,
                 _isSearchCurrent: currentMatchedGoalId === g.id,
                 _snippet: mInfo?.snippet ?? "",
-                // g-667：快捷交互（📝/🚀）经纸条通道发出 —— 需要当前 workspace 与页面根指纹。
-                _workspace: activeWs, _rootFingerprint: rootFp, _receiverBound: receiverBound, _onNotesChanged: reloadNotes,
+                // g-678：卡片泳道快捷按钮已删除 ⇒ `_workspace` / `_rootFingerprint` / `_onNotesChanged`
+                // 三个无消费者挂载一并清掉。`_receiverBound` 是基线既有字段（card.js 从未读取），保持原样。
+                _receiverBound: receiverBound,
               }, setModalGoal, (goalId, cardId) => setDrawerCard({ goalId, cardId }),
                 modalGoal === g.id, drawerCard?.cardId, goalStatus,
                 expanded,
@@ -2042,8 +2044,8 @@
             _isSearchMatched: false,
             _isSearchCurrent: currentMatchedGoalId === g.id,
             _snippet: mInfo?.snippet ?? "",
-            // g-667：快捷交互（📝/🚀）经纸条通道发出 —— 需要当前 workspace 与页面根指纹。
-            _workspace: activeWs, _rootFingerprint: rootFp, _receiverBound: receiverBound, _onNotesChanged: reloadNotes,
+            // g-678：同窄档路径 —— 三个无消费者挂载已清，`_receiverBound` 基线字段保留。
+            _receiverBound: receiverBound,
           }, setModalGoal, (goalId, cardId) => setDrawerCard({ goalId, cardId }),
             modalGoal === g.id, drawerCard?.cardId, goalStatus,
             expanded,

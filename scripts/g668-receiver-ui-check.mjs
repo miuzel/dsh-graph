@@ -61,7 +61,7 @@ const executionWorkspace = join(base, "standalone");
 
 const core = (name) => import(pathToFileURL(join(repoRoot, "dist", "core", name)).href);
 const { init, createGoal, setCriteria, reportSupervisorStatus, writeSupervisorSession } = await core("ops.js");
-const { RequestAuthority, requestRootFingerprint } = await core("requests.js");
+const { requestRootFingerprint } = await core("requests.js");
 const { startService } = await core("service/server.js");
 
 init(graphRoot);
@@ -86,26 +86,29 @@ const countTodo = () => (existsSync(todoDir) ? readdirSync(todoDir).length : 0);
 const countCreated = () => (readFileSync(join(graphRoot, "events.jsonl"), "utf8").match(/"event":"request\.created"/g) ?? []).length;
 
 /**
- * g-678：手动新建纸条表单已按负责人裁决删除（「不用保留，用户可以直接跟主管说话」），
- * 因此这里改用**真实纸条通道**写入（`RequestAuthority.createRequest`，即生产里
- * `POST /api/dsh-graph/requests` 背后同一个入口），落盘与事件仍走服务端唯一真源。
- * 判据 ⑥ 要证明的风险是「**没有在线接收方时写入不能被接收方登记挡住**」——这与从哪个
- * 控件发起无关；接收方租约在两种状态下都未登记（状态①）/已登记（状态②），断言因此仍然有效。
+ * g-678：手动新建纸条表单已按负责人裁决删除（「不用保留，用户可以直接跟主管说话」）。
+ * 这里改走**真实 HTTP 写入路径**，保真度与生产完全一致：
+ *   页面内 `fetch POST /api/dsh-graph/requests`（真实同源 cookie ⇒ 真实 human:web 会话）
+ *   → 服务端 `assertWriteAdmissible(channel, pageFp)` 写入门禁（指纹 + 会话，缺一即拒）
+ *   → `RequestAuthority.createRequest` 落盘并写 `request.created` 事件。
+ * 判据 ⑥ 要证明的风险是「**没有在线接收方时写入不能被接收方登记挡住**」——这与从哪个控件
+ * 发起无关；接收方租约在两种状态下都未登记（状态①）/已登记（状态②），断言因此仍然有效。
+ *
+ * 返回 `{ ok, status, id, reason, rejected }`：`ok=false` 表示服务端拒绝（门禁生效），
+ * 调用方**必须**据此判红，不能把「拒绝」当成「写入成功」。
  */
-const writeNote = (reason) => {
-  const auth = new RequestAuthority(graphRoot, "dsh-plugin");
-  writeSupervisorSession(graphRoot, auth.id, "g668-receiver-check");
-  try {
-    const created = auth.createRequest({
-      source: { harness: "web-board", session_id: "unknown", actor: "human:web", verified: false, auth_basis: "web-session-cookie" },
-      target: { goal: GOAL, action: "note", payload: {} },
-      reason,
-    }, auth.rootFingerprint);
-    return created.id;
-  } finally {
-    auth.close();
-  }
-};
+const writeNoteViaHttp = async (targetPage, reason) => targetPage.evaluate(async ({ goal, reason }) => {
+  const fp = window.__dgPinnedRootFingerprint ?? null;
+  const r = await fetch("/api/dsh-graph/requests", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ goal, action: "note", reason, payload: {}, expected_root_fingerprint: fp }),
+  });
+  const data = await r.json().catch(() => null);
+  return { ok: r.ok && data?.ok === true, status: r.status, id: data?.request?.id ?? null,
+    reason: data?.reason ?? data?.code ?? null, receiverBound: data?.receiverBound ?? null };
+}, { goal: GOAL, reason });
 
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -148,7 +151,12 @@ try {
 
   // ── 无接收方时**照样写成功**（判据 ⑥ 的「无接收方也正常写入」UI 侧证据） ─────────────
   const todo0 = countTodo(); const created0 = countCreated();
-  const note1 = writeNote("渲染证据：无接收方时照写");
+  // 真实 POST：先在本页发（页面已 pin 指纹），服务端走 assertWriteAdmissible 门禁。
+  const post1 = await writeNoteViaHttp(page, "渲染证据：无接收方时照写");
+  const note1 = post1.id;
+  post1.ok && post1.receiverBound === false
+    ? ok("write.unbound.posted", `status=${post1.status} id=${note1} receiverBound=${post1.receiverBound}（真实 POST 经门禁放行）`)
+    : fail("write.unbound.posted", JSON.stringify(post1));
   await page.reload();
   await page.waitForSelector("#app:not([hidden])", { timeout: 20000 });
   await page.waitForFunction(() => window.__dgReceiverBound === false, null, { timeout: 10000 }).catch(() => {});
@@ -156,9 +164,9 @@ try {
   await page.waitForSelector(".dg-notes-panel", { timeout: 5000 });
   const seen1 = await page.evaluate((id) => !!document.querySelector(`[data-note-id="${id}"]`), note1);
   const todo1 = countTodo(); const created1 = countCreated();
-  todo1 === todo0 + 1 && created1 === created0 + 1 && seen1
+  post1.ok && todo1 === todo0 + 1 && created1 === created0 + 1 && seen1
     ? ok("write.unbound.landed", `todo ${todo0}->${todo1}; created ${created0}->${created1}; row=${note1}`)
-    : fail("write.unbound.landed", `todo ${todo0}->${todo1}; created ${created0}->${created1}; row=${seen1}`);
+    : fail("write.unbound.landed", `post=${JSON.stringify(post1)}; todo ${todo0}->${todo1}; created ${created0}->${created1}; row=${seen1}`);
   // 无接收方时面板必须如实说「会存下来 + 需人工提醒」，不得说「已送达」。
   // g-678：表单删除后，这句话只剩面板横幅承载（原文：「纸条会存下来，但当前没有在线接收方
   // —— 请到 TUI 里提醒主管从 .dsh-graph 目录提取纸条。」）。三条语义都必须在：无接收方 / 会存下来 / 需提醒。
@@ -199,7 +207,11 @@ try {
 
   // ── 有接收方时同样正常写入（判据 ⑥ 的「有接收方仍正常写入」） ───────────────────────
   const todoA = countTodo(); const createdA = countCreated();
-  const note2 = writeNote("渲染证据：有接收方时正常写");
+  const post2 = await writeNoteViaHttp(page, "渲染证据：有接收方时正常写");
+  const note2 = post2.id;
+  post2.ok && post2.receiverBound === true
+    ? ok("write.bound.posted", `status=${post2.status} id=${note2} receiverBound=${post2.receiverBound}（真实 POST 经门禁放行）`)
+    : fail("write.bound.posted", JSON.stringify(post2));
   await page.reload();
   await page.waitForSelector("#app:not([hidden])", { timeout: 20000 });
   await page.waitForFunction(() => window.__dgReceiverBound === true, null, { timeout: 15000 }).catch(() => {});
@@ -208,9 +220,9 @@ try {
   const seen2 = await page.evaluate((id) => !!document.querySelector(`[data-note-id="${id}"]`), note2);
   const banner2b = await page.evaluate(() => document.querySelector(".dg-notes-receiver")?.textContent ?? "");
   const todoB = countTodo(); const createdB = countCreated();
-  todoB === todoA + 1 && createdB === createdA + 1 && seen2
+  post2.ok && todoB === todoA + 1 && createdB === createdA + 1 && seen2
     ? ok("write.bound.landed", `todo ${todoA}->${todoB}; created ${createdA}->${createdB}; row=${note2}`)
-    : fail("write.bound.landed", `todo ${todoA}->${todoB}; created ${createdA}->${createdB}; row=${seen2}`);
+    : fail("write.bound.landed", `post=${JSON.stringify(post2)}; todo ${todoA}->${todoB}; created ${createdA}->${createdB}; row=${seen2}`);
   // g-678：表单删除后，「有接收方」这句话只剩面板横幅承载 —— 这里必须**正向**给出它，
   // 否则「接收方提示」这条判据会随表单一起无声消失。
   /有在线接收方/.test(banner2b) && !/没有在线接收方/.test(banner2b)

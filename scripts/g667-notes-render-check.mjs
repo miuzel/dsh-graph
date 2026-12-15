@@ -134,10 +134,6 @@ const seeded = seed();
 const { issueBrowserLink } = await core("service/bootstrap.js");
 const loginUrl = issueBrowserLink(stateDir, Date.now()).replace("127.0.0.1", "localhost");
 
-const todoCountBefore = readdirSync(join(graphRoot, "requests", "todo")).length;
-const eventsBefore = readFileSync(join(graphRoot, "events.jsonl"), "utf8");
-const createdBefore = (eventsBefore.match(/"event":"request.created"/g) ?? []).length;
-
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: false });
 // ⚠️ g-667 返工 BLOCKER#2：**这里不得有任何测试注入**。
@@ -200,22 +196,6 @@ try {
   lanes.panelInBody ? ok("notes.panel.portal", "panel parent is document.body") : fail("notes.panel.portal", "panel not portalled to body");
   await page.screenshot({ path: join(outDir, "02-note-panel.png"), fullPage: false });
 
-  // ── 6) g-678：手动新建纸条表单已删除 ⇒ DOM 中不得再有任何表单控件 ──────────────────
-  //   负责人裁决：「不用保留，用户可以直接跟主管说话」。这里断言的是**真实浏览器 DOM**，
-  //   不是源码字符串：面板里若还有目标/动作/理由三项输入或提交按钮，本项必红。
-  const formDom = await page.evaluate(() => {
-    const panel = document.querySelector(".dg-notes-panel");
-    return {
-      hasPanel: !!panel,
-      dataNoteForm: document.querySelectorAll("[data-note-form]").length,
-      selects: panel ? panel.querySelectorAll("select").length : -1,
-      textareas: panel ? panel.querySelectorAll("textarea").length : -1,
-      createCls: document.querySelectorAll(".dg-note-create, .dg-note-submit, .dg-note-goal-select, .dg-note-action-select, .dg-note-intent-select, .dg-note-reason-input, .dg-note-form-note").length,
-    };
-  });
-  formDom.hasPanel && formDom.dataNoteForm === 0 && formDom.selects === 0 && formDom.textareas === 0 && formDom.createCls === 0
-    ? ok("notes.form.removed", JSON.stringify(formDom))
-    : fail("notes.form.removed", JSON.stringify(formDom));
   // ⚠️ BLOCKER#2：页面**不再本地算指纹**，而是从只读接口 pin。这里核对三件事：
   //   ① 页面 pin 到的指纹 == 服务端权威指纹（这正是写入能被放行的前提）；
   //   ② 页面 pin 到的指纹 == core `requestRootFingerprint(graphRoot)`（算法真源一致）；
@@ -235,35 +215,11 @@ try {
   if (svc.requestChannel.shape === "shared") {
     svc.requestChannel.receivers.touch("http-mcp", pageFp ?? "", "g667-render-check", Date.now());
   }
-  // ── 6b) 判据 ②：面板已无新建入口 ⇒ 计数不变（下面归档段用它反证「没有多建纸条」）────
-  //   g-678 负责人裁决②：手动新建纸条表单已删除（"用户可以直接跟主管说话"）。写入通道本身
-  //   （`POST /api/dsh-graph/requests`）与落盘/事件语义不变，只是页面不再提供这份表单。
-  const todoCountAfter = readdirSync(join(graphRoot, "requests", "todo")).length;
-  const createdAfter = (readFileSync(join(graphRoot, "events.jsonl"), "utf8").match(/"event":"request.created"/g) ?? []).length;
-  todoCountAfter === todoCountBefore && createdAfter === createdBefore
-    ? ok("notes.create.absent", `todo ${todoCountBefore}->${todoCountAfter}; created ${createdBefore}->${createdAfter}（面板无新建入口，计数不变）`)
-    : fail("notes.create.absent", `todo ${todoCountBefore}->${todoCountAfter}; created ${createdBefore}->${createdAfter}（面板不该还能建纸条）`);
   await page.screenshot({ path: join(outDir, "03-note-created.png"), fullPage: false });
-  // ── 7) 判据 ①②（g-678 负责人裁决①）：卡片泳道视图上**不得**再渲染两枚快捷按钮 ────────
-  //   删的是「卡片上的这两枚」；入口改由卡片打开后的弹窗/抽屉承载（DSH 宿主直接发起 /
-  //   goal-graph 纸条面板），本段的真实 DOM 断言与 standalone/host 两套证据见 g678 证据脚本。
+  // g-678：卡片泳道两枚快捷按钮与面板手动新建表单的「不存在」证据**集中**在
+  //   scripts/g678-host-card-entry-ui-check.mjs（host + serve 两形态）；本脚本只负责核心能力，不重复断言。
   await page.keyboard.press("Escape").catch(() => {});
   await page.click(".dg-notes-close").catch(() => {});
-  const quick = await page.evaluate(() => {
-    const cards = [...document.querySelectorAll(".dg-card")];
-    return {
-      cards: cards.length,
-      quickActions: document.querySelectorAll(".dg-quick-actions").length,
-      quickPolish: document.querySelectorAll(".dg-quick-polish").length,
-      quickDispatch: document.querySelectorAll(".dg-quick-dispatch").length,
-      // 旧实现里两枚按钮的父节点 key（元素签名里的 `key=quick-notes`）；DOM 上以其 style 无标识，
-      // 故只用类名口径：三类选择器全为 0 即证明「卡片泳道视图不再渲染这两枚按钮」。
-      buttonsWithQuickText: [...document.querySelectorAll("button")].filter((b) => /定义\/润色|执行\/派发|Define \/ polish|Execute \/ dispatch/.test(b.textContent ?? "")).length,
-    };
-  });
-  quick.cards > 0 && quick.quickActions === 0 && quick.quickPolish === 0 && quick.quickDispatch === 0 && quick.buttonsWithQuickText === 0
-    ? ok("quick.buttons.removed", JSON.stringify(quick))
-    : fail("quick.buttons.removed", JSON.stringify(quick));
   await page.screenshot({ path: join(outDir, "04-card-quick.png"), fullPage: false });
 
   // ── 7b) 判据扩展：归档入口（单条 / 批量）真实可用，且未完成的一律拒绝 ────────────────

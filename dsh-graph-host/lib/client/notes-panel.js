@@ -403,9 +403,6 @@
           ? h("div", { style: { display: "flex", gap: 6 } },
               h("button", {
                 type: "button", className: "dg-btn dg-note-archive", "data-note-archive": note.id,
-                // g-678：只读标识（"single"=单条 / "all"=批量）。卡片快捷按钮与手动新建表单删除后，
-                // 归档/作废入口全部只经这一个面板暴露；真实浏览器证据脚本据此区分两枚按钮。
-                "data-note-archive-kind": "single",
                 style: { ...S.btn, fontSize: 11, padding: "1px 7px", whiteSpace: "nowrap" },
                 title: dgT("notes.archive.singleTooltip"),
                 onClick: () => onArchive([note.id]),
@@ -516,7 +513,6 @@
               onArchive && lane === "done" && completedIds.length
                 ? h("button", {
                     type: "button", className: "dg-btn dg-notes-archive-all", "data-archive-all": lane,
-                    "data-note-archive-kind": "all",
                     style: { ...S.btn, fontSize: 11, padding: "1px 7px", marginLeft: "auto", whiteSpace: "nowrap" },
                     title: dgT("notes.archive.allTooltip"),
                     onClick: () => onArchive(completedIds),

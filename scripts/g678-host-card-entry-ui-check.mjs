@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 /**
- * g-678 **宿主形态（DSH 插件）真实渲染证据**：卡片泳道快捷按钮删除后，卡片弹窗里的
- * 「DSH 直接发起」入口仍存在且可交互。
+ * g-678 **双形态真实渲染证据**（host 宿主形态 + serve 独立形态）：
+ *
+ *   A. 卡片泳道两枚快捷按钮（`.dg-quick-polish` / `.dg-quick-dispatch` / `.dg-quick-actions`）
+ *      与面板「手动新建纸条」表单在这**两种形态的 DOM 里都不存在** —— 这是「已删除控件」
+ *      证据的**唯一集中处**（g667 渲染/作废脚本不再保留这类负向断言）。
+ *   B. host 形态下卡片弹窗里的「DSH 直接发起」两个入口仍存在且可交互。
  *
  * 为什么必须单独一个脚本（不能只靠 `g667-notes-render-check.mjs`）：
  *   `goal-graph serve` 的独立看板加载 `standalone-runtime.mjs`，它注入 `ctx.standalone = true`，
@@ -9,13 +13,15 @@
  *     · `AcceptFeedback` 的「▶ 执行」（`exec.execute`，打开 `InProgressPrompt` 派发确认）
  *     · `DefinitionPolish` 的「📝 定义/润色」（`exec.polish`，走 `POST /api/dsh-graph/define-polish`）
  *   负责人裁决①「按钮在卡片打开的弹窗中有了，dsh 中为 dsh 直接发起」指的就是这两个入口 ——
- *   它们**只存在于宿主形态**。故本脚本在真实浏览器里：
+ *   它们**只存在于宿主形态**。故 host 相位在真实浏览器里：
  *     ① 先走真实一次性票据登录（拿到同源 cookie）；
  *     ② 载入**真实的** `dist/lib/client.js` bundle，但用 `standalone: false` 的**宿主形状 ctx**
  *        （与 `core/service/standalone-runtime.mjs` 同形的最小 shim，仅去掉 `standalone` 自有属性）；
  *     ③ 连到真实 `startService()` 的同源 API，页面数据全部来自真实看板投影。
+ *   serve 相位则直接走**真实** `goal-graph serve` 页面（`/lib/standalone.js` + `/lib/client.js`），
+ *   不做任何注入 —— 那里才是「独立形态」的真身。
  *
- * 证明什么：真实 DOM 里卡片弹窗两个入口**仍在**，且点击后**真的进入下一步 UI**（可交互）。
+ * 证明什么：真实 DOM 里「已删控件」两形态都不在；host 形态弹窗两个入口仍在，点击后真的进入下一步 UI。
  * 不证明什么（如实登记）：真实 DSH 宿主会话投递（`sessionsRt` 直发主管会话、`promptSessionQueue`）
  * 在浏览器里不可用，故只做到「入口存在 + 可交互（展开下一步 UI）」，不声称消息已投递到真实主管会话。
  *
@@ -208,9 +214,12 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 1000
 const page = await context.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
-// 控制台错误里，只过滤掉**明确属于宿主专属路由**的那条 400（Chrome 只给通用文案，
-// 不带 URL）——判定依据是：此刻确实抓到过 `/api/dsh-graph/care/*` 的 4xx，且该文案是它的回显。
-const isHostOnlyEcho = (text) => hostOnlyRoutes.length > 0 && /Failed to load resource.*40[0-9]/.test(text);
+// 控制台错误里，只过滤掉那些**已被确认为 care 专属路由**的 4xx 回显（Chrome 控制台文案不带 URL）。
+// 收窄口径（g-678 att-003）：必须同时满足「确实抓到过 care 路由 4xx」且「本条回显的序号不超过
+// 已观测到的 care 4xx 条数」才豁免 —— 任一其它路由的 4xx 都不再被这条规则吞掉，`page.noErrors` 保持锐利。
+let careEchoSeen = 0;
+const isHostOnlyEcho = (text) => hostOnlyRoutes.length > 0 && /Failed to load resource.*40[0-9]/.test(text)
+  && (++careEchoSeen) <= hostOnlyRoutes.length;
 page.on("console", (m) => { if (m.type() === "error" && !isHostOnlyEcho(m.text())) errors.push("console: " + m.text()); });
 page.on("requestfailed", (r) => errors.push("reqfailed: " + r.url() + " " + (r.failure()?.errorText ?? "")));
 const hostOnlyRoutes = [];
@@ -241,6 +250,46 @@ const clickActionsButton = (re) => page.evaluate((src) => {
   return (b.textContent ?? "").trim();
 }, re);
 
+/**
+ * g-678「已删除控件**不存在**」的**唯一**集中断言（host 与 serve 两形态共用同一份口径）。
+ * 覆盖两处删除：①卡片泳道两枚快捷按钮 ②纸条面板手动新建表单（目标/动作/理由 + 提交按钮）。
+ * 面板可选打开：给了 panelSel 且点了 chip 才评估表单侧；卡片侧始终评估。
+ */
+const assertAbsentControls = async (shape, opts) => {
+  const cardSel = opts.cardSelector;
+  const dom = await page.evaluate(({ cardSel, panelSel }) => {
+    const count = (s, scope) => (scope ?? document).querySelectorAll(s).length;
+    const panel = panelSel ? document.querySelector(panelSel) : null;
+    return {
+      cards: count(cardSel),
+      // ① 卡片泳道两枚快捷按钮：三个类名全为 0
+      quickActions: count(".dg-quick-actions"),
+      quickPolish: count(".dg-quick-polish"),
+      quickDispatch: count(".dg-quick-dispatch"),
+      // 旧父节点 key（元素签名 key=quick-notes）在 DOM 上无稳定标识 ⇒ 再以「按钮文案」兜一道
+      buttonsWithQuickText: [...document.querySelectorAll("button")]
+        .filter((b) => /定义\/润色|执行\/派发|Define \/ ?polish|Execute \/ ?dispatch/i.test(b.textContent ?? "")).length,
+      // ② 面板手动新建表单：容器/提交/三类输入全为 0
+      hasPanel: !!panel,
+      noteForm: count("[data-note-form]"),
+      createCls: count(".dg-note-create, .dg-note-submit, .dg-note-goal-select, .dg-note-action-select, .dg-note-intent-select, .dg-note-reason-input, .dg-note-form-note"),
+      selectInPanel: panel ? count("select", panel) : -1,
+      textareaInPanel: panel ? count("textarea", panel) : -1,
+    };
+  }, { cardSel: cardSel, panelSel: opts.panelSelector ?? null });
+  const cardsOk = dom.cards >= 1;
+  const quickOk = dom.quickActions === 0 && dom.quickPolish === 0 && dom.quickDispatch === 0 && dom.buttonsWithQuickText === 0;
+  const formOk = opts.panelSelector ? (dom.hasPanel && dom.noteForm === 0 && dom.createCls === 0 && dom.selectInPanel === 0 && dom.textareaInPanel === 0) : true;
+  cardsOk && quickOk
+    ? ok(`absent.quick.${shape}`, JSON.stringify({ cards: dom.cards, actions: dom.quickActions, polish: dom.quickPolish, dispatch: dom.quickDispatch, byText: dom.buttonsWithQuickText }))
+    : fail(`absent.quick.${shape}`, JSON.stringify(dom));
+  if (opts.panelSelector) {
+    formOk
+      ? ok(`absent.noteForm.${shape}`, JSON.stringify({ panel: dom.hasPanel, noteForm: dom.noteForm, createCls: dom.createCls, select: dom.selectInPanel, textarea: dom.textareaInPanel }))
+      : fail(`absent.noteForm.${shape}`, JSON.stringify(dom));
+  }
+};
+
 try {
   // ── ① 登录：真实一次性票据（票据只换一次会话；同 origin 的 cookie 由代理原样透传）───────
   await page.goto(`${hostOrigin}${loginUrl.slice(loginUrl.indexOf("/", "http://".length))}`);
@@ -267,16 +316,23 @@ try {
   await page.waitForSelector(".dg-kanban-root", { timeout: 20000 });
   await page.waitForFunction(() => document.querySelectorAll(".dg-card").length >= 2, null, { timeout: 20000 });
 
-  // ── 判据①（宿主形态）：卡片泳道视图上同样没有两枚快捷按钮 ─────────────────────────
-  const cardQuick = await page.evaluate(() => ({
-    cards: document.querySelectorAll(".dg-card").length,
-    actions: document.querySelectorAll(".dg-quick-actions").length,
-    polish: document.querySelectorAll(".dg-quick-polish").length,
-    dispatch: document.querySelectorAll(".dg-quick-dispatch").length,
-  }));
-  cardQuick.cards >= 2 && cardQuick.actions === 0 && cardQuick.polish === 0 && cardQuick.dispatch === 0
-    ? ok("card.quick.removed", JSON.stringify(cardQuick))
-    : fail("card.quick.removed", JSON.stringify(cardQuick));
+  // ── 判据①（宿主形态）：卡片泳道视图上没有两枚快捷按钮；面板里没有手动新建表单 ─────────
+  await assertAbsentControls("host", { cardSelector: ".dg-card" });
+  // 打开纸条面板：宿主形态同样必须没有新建表单（面板可选显隐，故先点 chip 再断言）
+  const hostChip = await page.evaluate(() => {
+    const c = document.querySelector(".dg-notes-chip");
+    if (!c) return false;
+    c.click();
+    return true;
+  });
+  if (hostChip) {
+    await page.waitForSelector(".dg-notes-panel", { timeout: 8000 }).catch(() => {});
+    await assertAbsentControls("host", { cardSelector: ".dg-card", panelSelector: ".dg-notes-panel" });
+    await page.evaluate(() => document.querySelector(".dg-notes-close")?.click()).catch(() => {});
+    await page.waitForTimeout(200);
+  } else {
+    evidence.unverified = "host 形态未渲染 .dg-notes-chip ⇒ 面板新建表单侧未评估";
+  }
   await page.screenshot({ path: join(outDir, "01-host-board.png") });
 
   // ── 判据②（DSH 直接发起 · 执行）：打开卡片 → ▶ 执行 → 派发确认弹窗 ──────────────────
@@ -356,6 +412,75 @@ try {
   reviewHasAccept && !reviewHasLoose
     ? ok("dialog.review.byDesign", `review 态只给「接受」、执行/定义入口按设计隐藏：${JSON.stringify(reviewState.buttons)}`)
     : fail("dialog.review.byDesign", JSON.stringify(reviewState));
+
+  // ── 判据①③（serve 独立形态）：真实 `goal-graph serve` 页面，零注入 ──────────────────
+  //   与 host 相位同一份「已删控件不存在」口径；这一相位证明的是**真实 serve 页面**，
+  //   不是我们拼的 host shim —— 两个相位合起来才覆盖「host + serve 两形态」。
+  const servePage = await context.newPage();
+  const serveErrors = [];
+  servePage.on("pageerror", (e) => serveErrors.push(String(e)));
+  servePage.on("dialog", (d) => d.dismiss().catch(() => {}));
+  try {
+    await servePage.goto(`${serviceOrigin}${loginUrl.slice(loginUrl.indexOf("/", "http://".length))}`);
+    await servePage.waitForSelector("#app:not([hidden])", { timeout: 20000 });
+    // 真实 standalone 页面：`/lib/standalone.js` 注入 standalone:true 后由 `#app` 承载看板
+    await servePage.waitForSelector(".dg-kanban-root", { timeout: 20000 });
+    await servePage.waitForFunction(() => document.querySelectorAll(".dg-card").length >= 1, null, { timeout: 20000 });
+    const serveStandalone = await servePage.evaluate(() => {
+      // 独立形态判定：页面上不应存在宿主专属的「直接发起」按钮（isStandalone() ⇒ 有意隐藏）
+      return { cards: document.querySelectorAll(".dg-card").length };
+    });
+    serveStandalone.cards >= 1
+      ? ok("serve.mount", `真实 serve 页面渲染 ${serveStandalone.cards} 张卡片`)
+      : fail("serve.mount", JSON.stringify(serveStandalone));
+
+    // ① 卡片侧：两枚快捷按钮不存在（与 host 同口径）
+    const serveQuick = await servePage.evaluate(() => ({
+      cards: document.querySelectorAll(".dg-card").length,
+      actions: document.querySelectorAll(".dg-quick-actions").length,
+      polish: document.querySelectorAll(".dg-quick-polish").length,
+      dispatch: document.querySelectorAll(".dg-quick-dispatch").length,
+      byText: [...document.querySelectorAll("button")].filter((b) => /定义\/润色|执行\/派发|Define \/ ?polish|Execute \/ ?dispatch/i.test(b.textContent ?? "")).length,
+    }));
+    serveQuick.cards >= 1 && serveQuick.actions === 0 && serveQuick.polish === 0 && serveQuick.dispatch === 0 && serveQuick.byText === 0
+      ? ok("absent.quick.serve", JSON.stringify(serveQuick))
+      : fail("absent.quick.serve", JSON.stringify(serveQuick));
+    await servePage.screenshot({ path: join(outDir, "04-serve-board.png") });
+
+    // ② 面板侧：手动新建纸条表单不存在
+    const serveChip = await servePage.evaluate(() => {
+      const c = document.querySelector(".dg-notes-chip");
+      if (!c) return false;
+      c.click();
+      return true;
+    });
+    if (serveChip) {
+      await servePage.waitForSelector(".dg-notes-panel", { timeout: 8000 }).catch(() => {});
+      const serveForm = await servePage.evaluate(() => {
+        const panel = document.querySelector(".dg-notes-panel");
+        return {
+          hasPanel: !!panel,
+          noteForm: document.querySelectorAll("[data-note-form]").length,
+          createCls: document.querySelectorAll(".dg-note-create, .dg-note-submit, .dg-note-goal-select, .dg-note-action-select, .dg-note-intent-select, .dg-note-reason-input, .dg-note-form-note").length,
+          select: panel ? panel.querySelectorAll("select").length : -1,
+          textarea: panel ? panel.querySelectorAll("textarea").length : -1,
+        };
+      });
+      serveForm.hasPanel && serveForm.noteForm === 0 && serveForm.createCls === 0 && serveForm.select === 0 && serveForm.textarea === 0
+        ? ok("absent.noteForm.serve", JSON.stringify(serveForm))
+        : fail("absent.noteForm.serve", JSON.stringify(serveForm));
+      await servePage.screenshot({ path: join(outDir, "05-serve-notes-panel.png") });
+    } else {
+      fail("absent.noteForm.serve", "serve 页面未渲染 .dg-notes-chip，无法评估表单侧");
+    }
+    serveErrors.length === 0
+      ? ok("serve.noErrors", "serve 页面无 pageerror")
+      : fail("serve.noErrors", serveErrors.join(" | ").slice(0, 300));
+  } catch (e) {
+    fail("serve.exception", String(e?.message ?? e).slice(0, 300));
+  } finally {
+    await servePage.close().catch(() => {});
+  }
 } catch (e) {
   fail("script.exception", String(e?.message ?? e).slice(0, 400));
 } finally {
