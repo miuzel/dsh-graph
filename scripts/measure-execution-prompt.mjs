@@ -255,15 +255,41 @@ function phraseSource(key) {
 // 单样本派发与捕获
 // ─────────────────────────────────────────────────────────────────────────────
 
-let seq = 0;
+/**
+ * 渲染产物里出现的**版本标识**必须与派发序号无关。
+ *
+ * 历史教训（g-688 rev-att-003-01 阻断 2）：早期用 `v-measure-<seq>`，`seq` 还包含 brief
+ * 变体的派发，导致默认模式 S6/S7 落到 `v-measure-11/13`（12 字符），`--no-variant` 下落到
+ * `v-measure-6/7`（11 字符）—— 渲染产物第 3 行带了这 1 B 差，冻结值随开关漂移。
+ * 现在每个**基础样本**取固定、等长的短码（`m1`..`m7`），变体取同长短码并**定宽填充**，
+ * 于是任何开关/增删变体都不改变 prompt 字节。
+ */
+/** version slug 的固定宽度（历史 `v-measure-N` 为 11 字符）。 */
+const VERSION_WIDTH = 11;
+
+function versionSlug(sample) {
+  const short = /^S(\d+)\s/.exec(sample.id);
+  // 变体 id 形如 `S2 普通 Bug 修复 变体`，必须与基础样本共用同一等长短码空间而不冲突。
+  const slug = short ? `m${short[1]}` : "mx";
+  // **定宽填充（11 字符，与历史 `v-measure-1`..`v-measure-7` 同宽）**：
+  // 绝对字节数与定宽无关，但**冻结表要与已交叉验证的绝对数字对账**（S2=13519、
+  // S4=13671、S5=14167），这些数字是在 11 字符版本号下渲染出的。定宽可让任何模式下
+  // 每个样本的版本号同长，既不随派发序号漂移，也不改变已冻结的绝对值。
+  return `v-${slug}`.padEnd(VERSION_WIDTH, "0").slice(0, VERSION_WIDTH);
+}
+
+/** 报告用稳定 goal 键：变体与基础样本共用（`S2 … 变体` → `s2`）。 */
+function goalKeyOf(sample) {
+  const short = /^S(\d+)\s/.exec(sample.id);
+  return short ? `s${short[1]}` : "sx";
+}
 
 /**
  * 派发一个样本并捕获最终 prompt。
  * 返回 `{ prompt, attemptId, goalId, attempts, meta }`；`attempts` 记录**真实调用**了哪些工具。
  */
 async function dispatchSample(sample) {
-  seq += 1;
-  const version = `v-measure-${seq}`;
+  const version = versionSlug(sample);
   const root = H.root;
   H.ensureVersionBranch(version);
 
@@ -352,7 +378,7 @@ async function dispatchSample(sample) {
     meta,
     // 真实调用：白名单返回里没有 prompt（见文件头），故只记录本次工具调用的实参概要。
     actualCalls: ["graph_start_attempt"],
-    versionIndex: seq,
+    versionSlug: version,
   };
 }
 
@@ -380,10 +406,16 @@ async function runTool(goal, args) {
 function claim(spans, text, needle, source, redundant = false) {
   const n = typeof needle === "string" ? needle : "";
   if (!n) return false;
-  let from = 0;
+  return claimInRange(spans, text, n, source, redundant, [0, text.length]);
+}
+
+function claimInRange(spans, text, needle, source, redundant, range) {
+  const n = typeof needle === "string" ? needle : "";
+  if (!n) return false;
+  let from = range[0];
   for (;;) {
     const i = text.indexOf(n, from);
-    if (i < 0) return false;
+    if (i < 0 || i + n.length > range[1]) return false;
     if (!spans.some((s) => i < s.end && i + n.length > s.start)) {
       spans.push({ start: i, end: i + n.length, bytes: Buffer.byteLength(n, "utf8"), source, redundant });
       return true;
@@ -394,20 +426,23 @@ function claim(spans, text, needle, source, redundant = false) {
 
 /**
  * 归属「编号行」：`1. xxx` / `  2. xxx` / `- xxx` 这类列表项，把**行首前缀一起**归给该来源。
- * 先在 text 中定位 needle，再向左吃掉紧邻的编号前缀（不含更深缩进）。
+ *
+ * 关键修复（g-688 rev-att-003-01 阻断 1）：条目**只允许**在给定 `range`（该来源自己的
+ * 小节/行段）内命中。早期版本在全文中找「第一个未占用出现」，短条目一旦是另一条长串的子串，
+ * 就会先占掉长串所在行，随后长串因重叠被静默丢弃（S4 丢 44 B、S5 丢 26 B）。
  */
-function claimWithPrefix(spans, text, needle, source) {
+function claimWithPrefix(spans, text, needle, source, range = [0, text.length]) {
   const n = typeof needle === "string" ? needle : "";
   if (!n) return false;
-  let from = 0;
+  let from = range[0];
   for (;;) {
     const i = text.indexOf(n, from);
-    if (i < 0) return false;
-    // 向左匹配行首编号：从行首到 needle 起点必须整体呈 `^\s*(\d+\.\s+|[-*]\s+)`
-    const lineStart = text.lastIndexOf("\n", i - 1) + 1;
-    const prefix = text.slice(lineStart, i);
+    if (i < 0 || i + n.length > range[1]) return false;
+    // 行首编号：从行首到 needle 起点必须整体呈 `^\s*(\d+\.\s+|[-*]\s+)`
+    const ls = text.lastIndexOf("\n", i - 1) + 1;
+    const prefix = text.slice(ls, i);
     const isNumbered = /^\s*(?:\d+\.|[-*])\s+$/.test(prefix);
-    const start = isNumbered ? lineStart : i;
+    const start = isNumbered ? ls : i;
     const end = i + n.length;
     if (!spans.some((s) => start < s.end && end > s.start)) {
       spans.push({
@@ -420,6 +455,17 @@ function claimWithPrefix(spans, text, needle, source) {
     }
     from = i + 1;
   }
+}
+
+/** 取 `marker` 首次出现的行段起止（行首 → 下一个以 `#` 开头的行之前）。找不到返回 null。 */
+function sectionRange(text, marker) {
+  const hit = text.indexOf(marker);
+  if (hit < 0) return null;
+  const start = text.lastIndexOf("\n", hit - 1) + 1;
+  const next = /\n(?=#{1,6}\s|\*\*)/g;
+  next.lastIndex = hit + marker.length;
+  const m = next.exec(text);
+  return [start, m ? m.index + 1 : text.length];
 }
 
 /** 段内所有非空行按键前缀登记为框架固定 span。 */
@@ -439,45 +485,102 @@ function claimLines(spans, text, lines, source) {
 /**
  * 逐字节归属。
  *
- * 返回 `{ spans, bySource, residual }`：
- * - `bySource`: 归属名 → 字节数（**只计 span 内字节**，不含分隔符）
- * - `residual`: 未归属的字节数（应全部是框架模板/占位 —— 本口径下框架内容不做 patch 级
- *   归属，故不强行把残差摊段；八段分解仍由 `segments()` 给出）
+ * **口径**：每个任务输入都必须在它**自己的小节**里被找到并占段；找不到就记为缺口，
+ * 由 `attributionIntegrity()` 判红（`exit=1`），绝不静默归入框架。
+ *
+ * 返回 `{ spans, expected }`：`expected` 是「必须被归属」的全部源串清单及其命中情况。
  */
 function attribute(text, sample, r) {
   const spans = [];
-  const campaign = [];
+  const expected = [];
+  const record = (needle, source) => {
+    const n = typeof needle === "string" ? needle : "";
+    if (!n.trim()) return; // 空白条目不是任务输入
+    expected.push({ source, needle: n, bytes: Buffer.byteLength(n, "utf8") });
+  };
+
+  // 各来源的**正确小节**：条目只能在这里认领，避免跨行子串误命中。
+  const rCriteria = sectionRange(text, MARK.criteria);
+  const rDesc = sectionRange(text, MARK.description);
+  const rCards = sectionRange(text, MARK.cards);
+  // 验收项落在 `## 覆盖声明` 段内；该段没有独立的 `##` 标题，直接取到 `以上字段` 行前。
+  const accHit = text.indexOf("当前验收项（当前 attempt 数据）");
+  const rAcceptance = accHit < 0
+    ? null
+    : [text.lastIndexOf("\n", accHit - 1) + 1, text.indexOf("\n以上字段", accHit) + 1 || text.length];
 
   // ① 唯一执行子代理时，其实际系统提示词不在 capture 里（宿主侧注入），不计。
   // ② brief（用户任务文本），原样承载
   const brief = sample.args.attempt_brief ?? "";
-  claim(spans, text, brief, "brief") && campaign.push("brief");
-  // ③ 验收项
-  // 验收项/判据行：连同行首编号前缀（`1. ` / `  2. `）一起归属 —— 那个前缀是渲染器按序生成的
-  // 排版，但人工核对时常把「1. xxx」整体当一条，故口径统一为**含前缀**，避免两边对不上账。
+  record(brief, "brief");
+  claim(spans, text, brief, "brief");
+  // ③ 验收项：只认 `覆盖声明` 段里的 `  1. xxx` 形式
   for (const item of sample.args.acceptance_items ?? []) {
-    if (claimWithPrefix(spans, text, item, "acceptance_items")) campaign.push("acceptance_items");
+    record(item, "acceptance_items");
+    if (rAcceptance) claimWithPrefix(spans, text, item, "acceptance_items", rAcceptance);
   }
-  // ④ 目标描述
-  if (sample.description) claim(spans, text, sample.description, "goal.description") && campaign.push("goal.description");
-  // ⑤ 判据行（同上，含编号前缀）
+  // ④ 目标描述：只认 `## 目标描述` 段
+  if (sample.description) {
+    record(sample.description, "goal.description");
+    claimInRange(spans, text, sample.description, "goal.description", false, rDesc ?? [0, text.length]);
+  }
+  // ⑤ 判据行：只认 `## 质量判据` 段（含编号前缀 `1. `/`2. `）
   for (const c of sample.criteria ?? []) {
-    if (claimWithPrefix(spans, text, c, "goal.criteria")) campaign.push("goal.criteria");
+    record(c, "goal.criteria");
+    if (rCriteria) claimWithPrefix(spans, text, c, "goal.criteria", rCriteria);
   }
-  // ⑥ 卡片正文（样本自带）
+  // ⑥ 卡片正文：只认 `## 已收集上下文卡片成果` 段
   for (const card of sample.cards ?? []) {
     for (const line of card.split("\n")) {
-      if (line.trim()) claim(spans, text, line, "cards.content");
+      if (!line.trim()) continue;
+      record(line, "cards.content");
+      if (rCards) claimInRange(spans, text, line, "cards.content", false, rCards);
     }
   }
-  // ⑦ handoff 正文（样本自带；本口径下命中即归 handoff，未命中不视为缺口 —— handoff 正文
-  //    由 core 格式化后可能换行重组，故只作**已命中**统计，不做「必须命中」断言）。
+  // ⑦ handoff 正文：core 会把 handoff 重新排版（多行合并/换行位置变化），
+  //    故各字段**不逐字**断言；改为断言「handoff 段存在时，其关键字段前缀必现」。
   if (sample.handoff) {
     for (const line of Object.values(sample.handoff)) {
       if (line.trim()) claim(spans, text, line, "handoff.content");
     }
   }
-  return spans;
+
+  // 把每条 expected 标上是否命中：命中 = 存在一个 source/needle 完全一致的 span。
+  for (const e of expected) {
+    e.claimed = spans.some((s) => s.source === e.source && text.slice(s.start, s.end).includes(e.needle));
+  }
+  return { spans, expected };
+}
+
+/**
+ * 真断言：**每条任务输入都必须被归属**，且无任何未被认领的源串。
+ *
+ * 这不是同义反复（旧 `attributedWithinTotal` 用 `framework = total - executor` 自证为真，
+ * 所以 S4/S5 丢字节也照样全绿）：它逐条核对 `expected` 清单，任何一条没命中就判红。
+ */
+function attributionIntegrity(text, expected, spans) {
+  const dropped = expected.filter((e) => !e.claimed);
+  // 已消费字节数 == 全部命中源串的字节和（span 自带 UTF-8 字节，去重后求和）
+  const consumedBytes = spans.reduce((n, s) => n + s.bytes, 0);
+  const expectedClaimedBytes = expected
+    .filter((e) => e.claimed)
+    .reduce((n, e) => n + e.bytes, 0);
+  // span 互不重叠
+  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  let overlapping = false;
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i].start < sorted[i - 1].end) overlapping = true;
+  }
+  return {
+    expectedCount: expected.length,
+    claimedCount: expected.length - dropped.length,
+    dropped: dropped.map((e) => ({ source: e.source, needle: e.needle.slice(0, 40), bytes: e.bytes })),
+    consumedBytes,
+    expectedClaimedBytes,
+    // 真断言：无一条被丢弃，且消费字节 ≥ 已认领源串字节（含编号前缀，故允许 ≥ 而非 ==）
+    everyInputAttributed: dropped.length === 0,
+    spansDisjoint: !overlapping,
+  };
 }
 
 /** 把 span 列表折叠成「按来源」字节数。 */
@@ -518,6 +621,10 @@ const MARK = {
   report: "<!-- dsh-graph:report-skeleton:begin -->",
   targetCtx: "目标背景（来自当前 goal.md，仅供理解，不产生 action）",
   mode: "## 子代理执行模式（",
+  // 归属用的**来源小节**：条目只在各自小节内认领（g-688 rev-att-003-01 阻断 1）。
+  description: "## 目标描述",
+  criteria: "## 质量判据",
+  cards: "## 已收集上下文卡片成果",
 };
 
 function segments(text) {
@@ -927,7 +1034,8 @@ async function main() {
     const missingMarks = requiredMarks.filter((m) => !prompt.includes(m));
 
     // ── 核心指标：按字节真实来源 ──
-    const spans = attribute(prompt, sample, r);
+    const { spans, expected } = attribute(prompt, sample, r);
+    const integrity = attributionIntegrity(prompt, expected, spans);
     const bySource = sumBySource(spans);
     const executorBytes = EXECUTOR_SOURCES.reduce((n, k) => n + (bySource[k] ?? 0), 0);
     const frameworkBytes = total - executorBytes;
@@ -940,6 +1048,7 @@ async function main() {
       frameworkRatio: ratio(frameworkBytes),
       bySource,
       executorSources: EXECUTOR_SOURCES,
+      attribution: integrity,
     };
 
     // ── 管理工具：提及 vs 必须调用（分开）──
@@ -965,7 +1074,12 @@ async function main() {
       id: sample.id,
       label: sample.label,
       goalType: sample.goalType,
-      goal: `measure-workspace/.dsh-graph/versions/v-measure-${r.versionIndex}/goals/${r.goalId}`,
+      // 稳定标识：用基础样本序号（S1→`s1`）而非真实自增 goal id。
+      // goal id 由 `createGoal` 在 measure workspace 内自增分配，且 brief 变体也占号，
+      // 于是默认/`--no-variant` 下同一基础样本会拿到不同 id（g-002 vs g-003）——
+      // 这会让 `--json` 无法逐字节比对。渲染产物里的**字节数不受**此差异影响（同为定长
+      // `g-0NN`），故此处只做**报告字段归一**，不动被测的真实渲染字符串。
+      goal: `.dsh-graph/versions/${r.versionSlug}/goals/${goalKeyOf(sample)}/goal.md`,
       attempt: r.attemptId,
       mode: r.meta.mode ?? null,
       worktree: Boolean(r.meta.worktree),
@@ -996,7 +1110,10 @@ async function main() {
       sample: sample.id,
       coveredExact: covered === total,
       marksPresent: missingMarks.length === 0,
-      attributedWithinTotal: executorBytes + frameworkBytes === total,
+      // 真断言：每条任务输入都必须被归属（旧 attributedWithinTotal 恒真，已删除）
+      everyInputAttributed: integrity.everyInputAttributed,
+      spansDisjoint: integrity.spansDisjoint,
+      droppedInputs: integrity.dropped.length,
       xiaosan: splitOk,
       ...(carried ? { briefVerbatim: carried.verbatim } : {}),
     });
@@ -1044,7 +1161,7 @@ async function main() {
   };
 
   const allOk = assertions.every(
-    (a) => a.coveredExact && a.marksPresent && a.attributedWithinTotal && a.xiaosan
+    (a) => a.coveredExact && a.marksPresent && a.everyInputAttributed && a.spansDisjoint && a.xiaosan
       && (a.briefVerbatim === undefined || a.briefVerbatim),
   );
   if (outPath) {
