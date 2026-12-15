@@ -116,7 +116,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 >
 > | 工具面 | 入口 | 工具数 | 纸条工具 |
 > |---|---|---|---|
-> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——刻意真裁剪：stdio 进程与独立 `serve` 无共享内存权威，这 3 个工具无法在该形态下安全成立（但内嵌 Web 看板仍可**写**纸条，见 §「g-668 更正」） |
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——刻意真裁剪：stdio 进程与独立 `serve` 无共享内存权威，这 3 个工具无法在该形态下安全成立（但内嵌 Web 看板仍可**写**纸条，见 §9d 与 §「子代理 MCP 工具裁剪」中的写入门禁口径） |
 > | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
 > | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
 >
@@ -209,7 +209,7 @@ codex plugin marketplace remove goal-graph
 | 阶段一：~~写入前 409 门禁（无同源接收方时绝不落盘）~~ | **g-668 起已作废** | g-662 当时实测为 `HTTP 409 / reason=receiver_not_bound`、`todo/` 零落盘。**该行为已被负责人 2026-12-15 裁定移除**：纸条是持久化投递载体，没有接收方只是延迟送达（可到 TUI 提醒主管提取），故改为 **200 + 照写 + `receiverBound:false` 提示**。当前口径见 `docs/g657-board-request-notes-design.md` §5.2/§9.2 |
 | 阶段二：落盘后 **60s 人工唤起提示** | ❌ **未验证** | **缺 UI，不是缺实测环境**：`dsh-graph-host/lib/client/` 下**没有任何纸条/requests 面板模块**（`grep 纸条\|pending_request` 零命中）；g-660 只交付 `POST/DELETE /api/dsh-graph/requests` **API**，g-661 明确「不改 `dsh-graph-host/**`」，设计 §13 四步拆分中也没有任何一步负责看板纸条面板。⇒ 该提示条尚未被任何目标交付，**无界面可验**；本插件文档不对其作「已支持」声明 |
 
-> **对无 hooks 宿主的实际建议**：阶段一保证「不会落无人查收的孤儿纸条」；在阶段二 UI 落地前，
+> **对无 hooks 宿主的实际建议**：阶段一那个「绝不落盘」的门禁**已作废**（g-668）——现在纸条**照写**，无人查收时由看板 UI 提示需人工提醒主管提取，因此「纸条写进去就等于主管看到了」是错误预期；在阶段二 UI 落地前，
 > 无 hooks 宿主请**主动**在回合结束后调用一次 `graph_pending_requests`，**不要期待**看板会自动提醒你有待办。
 >
 > ⚠️ **前提：必须先切到显式 HTTP `serve` 形态**（`goal-graph serve` 默认即含 `graph_pending_requests`，共 12 个工具；
@@ -227,7 +227,11 @@ codex plugin marketplace remove goal-graph
 - **主管自主决策**：领用与结单是显式工具调用，且摘要本身只是提示，不构成授权；
 - **Human Gate 保留**：`graph_resolve_accept`、`graph_transition → delivered`、`graph_start_attempt`
   在**外部 MCP 面不可达**（不在 42 工具面内），即使子代理拿到工具也无法越过人工裁决；
-- **写入前门禁**：无同源接收方时 409 `receiver_not_bound`，绝不落无人查收的孤儿纸条。
+- **写入前门禁**（g-668 现行口径）：只拦**真错误**——缺 `expected_root_fingerprint` ⇒ 400、
+  指纹不符 ⇒ 409 `root_fingerprint_mismatch`、权威不可用 ⇒ 409 `request_authority_unavailable`。
+  **无在线接收方不再拒写**：纸条照写落盘 `requests/todo/` 并补 `request.created`，
+  由看板 UI 提示「纸条会存下来，但当前没有在线接收方——请到 TUI 里提醒主管提取」，
+  而不让用户误以为已实时送达（如实字段：服务侧 `receiverBound` / 插件侧 `supervisorBound`）。
 
 > 结论：**裁剪未验证不影响「纸条不会被自动执行、人工裁决不可被绕过」这两条**；它影响的是
 > 「子代理能否读到/写纸条」这一体验与最小权限面。待任一台机器有在线凭据时按各宿主验证状态表复测。

@@ -311,6 +311,14 @@ const token = `hmac-sha256:${tokenHex}`;
 >
 > **仍然保留的拒绝（真错误）**：无共享权威（看板未初始化 / 纯查询形态）⇒ `request_authority_unavailable`；页面指纹缺失 ⇒ `400 missing_root_fingerprint`；指纹不符 ⇒ `409 root_fingerprint_mismatch`。
 >
+> **插件侧（`dsh-graph-host`）只读诊断的唯一性（g-668 返工 BLOCKER#1）**：`GET /api/dsh-graph/requests` 的
+> `supervisorBound` 只由 `gateway.snapshot(workspace)` 提供，而 `snapshot()` 与 `POST` 的写入口共用**同一**
+> `supervisorLiveness(root)` 核验（登记的 `supervisor.session` 必须解析到本 root 的 live Agent，且该 Agent
+> 不在 `running`）。上一版把同一判定分别写在 `write()` 与另一个**无路由调用**的 `fingerprint()` 里，而 GET 走的
+> `snapshot()` 根本没算这个字段 ⇒ GET 恒 `false`、POST 恒 `true`，同一刻给出相反答案，看板在主管真实在线时
+> 仍常驻「无在线接收方」。该 `fingerprint()` 副本现已删除；任何「再写一份同样的判定」都会立即被
+> `core/tests/requests-g661-real-host.test.ts` 的**真实 HTTP 双态**用例（GET 与 POST 交叉对账）打出红。
+>
 > ⚠️ 自启内嵌 Web 的「临时性」缺陷**依然存在且未被本目标修复**：该 Web 随首个 stdio 会话退出即销毁，跨进程 `reused` 时两边的内存权威仍互相独立。因此**生产推荐形态仍是** `goal-graph serve --allow-write` + `--transport http`（§5.2 形态 ①）；内嵌 Web 只是「单会话临时看板」的便利形态。
 
 **纯 `stdio` / 无共享权威时的显式拒绝文案（拟议）**：

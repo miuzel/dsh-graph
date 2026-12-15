@@ -643,9 +643,12 @@
       // 纸条三态数据**不在这里取**：`boardPayload` 的 `notes` 就是 core `readBoardNotes` 的验签+事件折叠
       // 结果（唯一投影）。写入/新建后只重拉 board（服务端唯一真源，前端不做乐观插入）。
       const notesCollectionUrl = activeWs ? graphUrlForActive("/api/dsh-graph/requests", {}, activeWs) : null;
-      const rootFp = usePinnedRootFingerprint(notesCollectionUrl);
-      // g-668：接收方可用性（与上面同一 GET 同源 pin）。只决定**提示文案**，绝不禁用写入口。
-      const receiverBound = usePinnedReceiverBound(notesCollectionUrl);
+      // g-668（返工非阻塞#1）：根指纹与接收方可用性是**同一个** `GET /api/dsh-graph/requests` 响应的
+      // 两个字段，必须由**一个** hook 一次 pin ⇒ 挂载只发一次 GET（上一版两个 hook 各 fetch 一次）。
+      // 接收方可用性只决定**提示文案**，绝不禁用写入口。
+      const requestStatus = usePinnedRequestStatus(notesCollectionUrl);
+      const rootFp = requestStatus.fingerprint;
+      const receiverBound = requestStatus.receiverBound;
       // 诊断出口（测试/渲染脚本读；不参与业务）：暴露 pin 函数，供脚本核对「页面 pin 的 = 权威给的」。
       if (typeof window !== "undefined" && typeof dgPinRootFingerprint === "function") window.__dgPinRootFingerprint = dgPinRootFingerprint;
       const reloadBoard = () => { forceFreshRef.current = true; load(); };

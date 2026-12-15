@@ -78,47 +78,40 @@
 
     /**
      * 页签级「一次 pin」：`collectionUrl` 变化（换工作区）才重新取；同一页签生命周期内只请求一次。
-     * 返回值 `null` 表示权威不可用（插件未启用纸条通道 / 服务无共享权威 / 未登录）——
-     * 调用方据此**禁用**写入口并展示原因，绝不发一个注定被拒的请求。
+     *
+     * ⚠️ g-668（返工非阻塞#1）：**必须**是单次 GET 的单例 hook。上一版把它拆成
+     * `usePinnedRootFingerprint` + `usePinnedReceiverBound` 两个 hook，各自 `fetch(collectionUrl)`，
+     * 而两者取的是**同一个** `GET /api/dsh-graph/requests` ⇒ 看板挂载即发两次完全相同的请求。
+     * 「根指纹」与「接收方可用性」本来就是同一响应的两个字段，拆开只会制造漂移与浪费。
+     *
+     * 返回 `{ fingerprint, receiverBound }`：
+     *   · `fingerprint === null` ⇒ 权威不可用（插件未启用纸条通道 / 服务无共享权威 / 未登录），
+     *     调用方据此**禁用**写入口并展示原因，绝不发一个注定被拒的请求；
+     *   · `receiverBound === null` ⇒ 尚未取到（不显示任何接收方提示，避免闪出一个错的结论）。
      */
-    function usePinnedRootFingerprint(collectionUrl) {
-      const [fp, setFp] = React.useState(null);
+    function usePinnedRequestStatus(collectionUrl) {
+      const [status, setStatus] = React.useState({ fingerprint: null, receiverBound: null });
       React.useEffect(() => {
-        setFp(null);
-        if (!collectionUrl) return undefined;
-        let alive = true;
-        dgPinRootFingerprint(collectionUrl).then((value) => {
-          if (!alive) return;
-          // 诊断出口（渲染证据脚本读；不参与业务）：暴露「页面实际 pin 到的值」，
-          // 供脚本核对它与服务端权威/核心算法一致 —— 而不是让脚本自己算一个来比对。
-          try { if (typeof window !== "undefined") window.__dgPinnedRootFingerprint = value; } catch { /* 忽略 */ }
-          setFp(value);
-        }).catch(() => { if (alive) setFp(null); });
-        return () => { alive = false; };
-      }, [collectionUrl]);
-      return fp;
-    }
-
-    /**
-     * g-668：接收方可用性（页面级一次性 pin，与 `usePinnedRootFingerprint` 同源同请求）。
-     * 返回 `null`＝尚未取到（不显示任何接收方提示，避免闪出一个错的结论）。
-     */
-    function usePinnedReceiverBound(collectionUrl) {
-      const [bound, setBound] = React.useState(null);
-      React.useEffect(() => {
-        setBound(null);
+        setStatus({ fingerprint: null, receiverBound: null });
         if (!collectionUrl) return undefined;
         let alive = true;
         dgPinRequestStatus(collectionUrl).then((st) => {
           if (!alive) return;
-          const value = st ? st.receiverBound === true : null;
-          // 诊断出口（UI 渲染证据脚本读；不参与业务）。
-          try { if (typeof window !== "undefined") window.__dgReceiverBound = value; } catch { /* 忽略 */ }
-          setBound(value);
-        }).catch(() => { if (alive) setBound(null); });
+          const fingerprint = st?.fingerprint ?? null;
+          const receiverBound = st ? st.receiverBound === true : null;
+          // 诊断出口（渲染证据脚本读；不参与业务）：暴露「页面实际 pin 到的值」，
+          // 供脚本核对它与服务端权威/核心算法一致 —— 而不是让脚本自己算一个来比对。
+          try {
+            if (typeof window !== "undefined") {
+              window.__dgPinnedRootFingerprint = fingerprint;
+              window.__dgReceiverBound = receiverBound;
+            }
+          } catch { /* 忽略 */ }
+          setStatus({ fingerprint, receiverBound });
+        }).catch(() => { if (alive) setStatus({ fingerprint: null, receiverBound: null }); });
         return () => { alive = false; };
       }, [collectionUrl]);
-      return bound;
+      return status;
     }
 
     /**
@@ -526,7 +519,9 @@
      * 需要页面指纹（服务端写门禁要求）；缺指纹时按钮禁用并如实说明原因，绝不静默失败。
      */
     function QuickNoteActions(props) {
-      const { goalId, workspace, fingerprint, onChanged, receiverBound } = props;
+      // g-668（返工非阻塞#2）：**不**解构 `receiverBound` —— 该组件从不读它。写入后的文案一律取自
+      // `postBoardNote` 返回的 `POST` 响应体（服务端权威口径），页面挂载时 pin 的旧值不得参与。
+      const { goalId, workspace, fingerprint, onChanged } = props;
       const [busy, setBusy] = React.useState(null);
       const [note, setNote] = React.useState(null);
       const url = workspace ? `/api/dsh-graph/requests?workspace=${encodeURIComponent(workspace)}` : null;

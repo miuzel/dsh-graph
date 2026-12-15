@@ -624,9 +624,9 @@
                 goalId: g.id,
                 workspace: g._workspace ?? null,
                 fingerprint: g._rootFingerprint ?? null,
-                // g-668：接收方可用性只影响提示文案（无接收方 ⇒ 「已存下、需到 TUI 提醒主管提取」），
-                // **不**影响按钮可用性与写入放行。
-                receiverBound: g._receiverBound ?? null,
+                // g-668（返工非阻塞#2）：这里**不**传接收方可用性 —— 快捷按钮写入后的文案取自
+                // `POST /api/dsh-graph/requests` 的**响应体**（那一刻的权威口径），而不是页面挂载时
+                // 由看板层 pin 到的旧值。挂载后才发生状态变化时，传下来的旧值会说错话。
                 onChanged: g._onNotesChanged,
               }))
           : null,

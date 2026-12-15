@@ -213,7 +213,11 @@ claude mcp add --transport stdio goal-graph -- goal-graph mcp
 - **主管自主决策**：领用与结单是显式工具调用，且摘要本身只是提示，不构成授权；
 - **Human Gate 保留**：`graph_resolve_accept`、`graph_transition → delivered`、`graph_start_attempt`
   在**外部 MCP 面不可达**（不在 42 工具面内），即使子代理拿到工具也无法越过人工裁决；
-- **写入前门禁**：无同源接收方时 409 `receiver_not_bound`，绝不落无人查收的孤儿纸条。
+- **写入前门禁**（g-668 现行口径）：只拦**真错误**——缺 `expected_root_fingerprint` ⇒ 400、
+  指纹不符 ⇒ 409 `root_fingerprint_mismatch`、权威不可用 ⇒ 409 `request_authority_unavailable`。
+  **无在线接收方不再拒写**：纸条照写落盘 `requests/todo/` 并补 `request.created`，
+  由看板 UI 提示「纸条会存下来，但当前没有在线接收方——请到 TUI 里提醒主管提取」，
+  而不让用户误以为已实时送达（如实字段：服务侧 `receiverBound` / 插件侧 `supervisorBound`）。
 
 > 结论：**裁剪未验证不影响「纸条不会被自动执行、人工裁决不可被绕过」这两条**；它影响的是
 > 「子代理能否读到/写纸条」这一体验与最小权限面。待任一台机器有在线凭据时按各宿主验证状态表复测。
