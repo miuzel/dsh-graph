@@ -18,6 +18,15 @@
     // 随 statusline 展示而展示、隐藏而隐藏，绝不是常驻浮层。
 
     /**
+     * 接收方可用性的复取周期（ms）。
+     *
+     * 插件侧主管回合结束（`running → idle`）后约 2s 才自动投递纸条；hook 心跳租约 120s、
+     * http-mcp 会话租约 30min。取 10s 与最短的两处状态翻转（~2s 投递延迟 + 120s 心跳）
+     * 都留了余量，同时不至于让看板刷新过于频繁。
+     */
+    const RECEIVER_STATUS_POLL_MS = 10_000;
+
+    /**
      * 纸条集合 url（带 `?workspace=`）⇒ 归档 url（**路径段** `/archive` + 原 query）。
      *
      * 集合 url 形如 `/api/dsh-graph/requests?workspace=<enc>`；归档路由是
@@ -77,7 +86,7 @@
     }
 
     /**
-     * 页签级「一次 pin」：`collectionUrl` 变化（换工作区）才重新取；同一页签生命周期内只请求一次。
+     * 页签级「一次 pin」+ **周期性复取**：`collectionUrl` 变化（换工作区）时重置并重新取。
      *
      * ⚠️ g-668（返工非阻塞#1）：**必须**是单次 GET 的单例 hook。上一版把它拆成
      * `usePinnedRootFingerprint` + `usePinnedReceiverBound` 两个 hook，各自 `fetch(collectionUrl)`，
@@ -88,6 +97,15 @@
      *   · `fingerprint === null` ⇒ 权威不可用（插件未启用纸条通道 / 服务无共享权威 / 未登录），
      *     调用方据此**禁用**写入口并展示原因，绝不发一个注定被拒的请求；
      *   · `receiverBound === null` ⇒ 尚未取到（不显示任何接收方提示，避免闪出一个错的结论）。
+     *
+     * **为什么不是只 pin 一次**：接收方可用性是**随主管状态变化**的活状态——插件侧主管回合结束
+     * （`running → idle`）后约 2s 才会自动投递纸条，期间 `supervisorBound` 为 false；独立服务侧
+     * hook / http-mcp 租约也会上线、过期、续租。若只在挂载时取一次，用户恰好在主管执行回合期间
+     * 打开看板，就会一直看到「无在线接收方，需提醒主管提取」，而该提示 2s 后已不再成立 ⇒
+     * 诱发多余的人工提醒。故按 `RECEIVER_STATUS_POLL_MS` 周期复取。
+     *
+     * 边界：`document.hidden` 时跳过（后台标签不空转）；页面重新可见时立即补取一次。
+     * **仅决定提示文案**——写入放行与否从不由它决定（g-668 已移除无接收方拒写）。
      */
     function usePinnedRequestStatus(collectionUrl) {
       const [status, setStatus] = React.useState({ fingerprint: null, receiverBound: null });
@@ -95,21 +113,42 @@
         setStatus({ fingerprint: null, receiverBound: null });
         if (!collectionUrl) return undefined;
         let alive = true;
-        dgPinRequestStatus(collectionUrl).then((st) => {
-          if (!alive) return;
-          const fingerprint = st?.fingerprint ?? null;
-          const receiverBound = st ? st.receiverBound === true : null;
-          // 诊断出口（渲染证据脚本读；不参与业务）：暴露「页面实际 pin 到的值」，
-          // 供脚本核对它与服务端权威/核心算法一致 —— 而不是让脚本自己算一个来比对。
+        let timer = null;
+        const sync = () => {
+          dgPinRequestStatus(collectionUrl).then((st) => {
+            if (!alive) return;
+            const fingerprint = st?.fingerprint ?? null;
+            const receiverBound = st ? st.receiverBound === true : null;
+            // 诊断出口（渲染证据脚本读；不参与业务）：暴露「页面实际 pin 到的值」，
+            // 供脚本核对它与服务端权威/核心算法一致 —— 而不是让脚本自己算一个来比对。
+            try {
+              if (typeof window !== "undefined") {
+                window.__dgPinnedRootFingerprint = fingerprint;
+                window.__dgReceiverBound = receiverBound;
+              }
+            } catch { /* 忽略 */ }
+            setStatus({ fingerprint, receiverBound });
+          }).catch(() => { if (alive) setStatus({ fingerprint: null, receiverBound: null }); });
+        };
+        const tick = () => {
           try {
-            if (typeof window !== "undefined") {
-              window.__dgPinnedRootFingerprint = fingerprint;
-              window.__dgReceiverBound = receiverBound;
-            }
+            if (typeof document !== "undefined" && document.hidden) return;
           } catch { /* 忽略 */ }
-          setStatus({ fingerprint, receiverBound });
-        }).catch(() => { if (alive) setStatus({ fingerprint: null, receiverBound: null }); });
-        return () => { alive = false; };
+          sync();
+        };
+        const onVisible = () => { if (!alive) return; tick(); };
+        sync();
+        timer = setInterval(tick, RECEIVER_STATUS_POLL_MS);
+        try {
+          if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+        } catch { /* 忽略 */ }
+        return () => {
+          alive = false;
+          if (timer) clearInterval(timer);
+          try {
+            if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+          } catch { /* 忽略 */ }
+        };
       }, [collectionUrl]);
       return status;
     }
