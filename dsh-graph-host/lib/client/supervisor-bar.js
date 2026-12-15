@@ -557,8 +557,8 @@
             fingerprint: props.rootFingerprint ?? null,
             // g-668：接收方可用性（null=未知/未取到，true=有在线接收方，false=需人工提醒主管）。
             receiverBound: props.receiverBound ?? null,
-            goals: Array.isArray(props.goals) ? props.goals : (typeof allGoalsForNotes === "function" ? allGoalsForNotes(props.board) : []),
-            disabledReason: null, onChanged: props.onNotesChanged, onQuery: props.onNotesQuery,
+            // g-678：`goals` / `disabledReason` 只喂给**已删除**的手动新建表单，不再下传。
+            onChanged: props.onNotesChanged, onQuery: props.onNotesQuery,
           })
         : null;
       if (narrow) {

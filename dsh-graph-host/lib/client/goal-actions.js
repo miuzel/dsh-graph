@@ -433,7 +433,10 @@
         return null;
       })();
 
-      return h("div", { style: { marginTop: 8, display: "flex", flexDirection: "column", gap: 6 } },
+      // g-678：`dg-goal-actions` 是**纯展示别名**（不改任何行为）——卡片泳道上的快捷按钮删除后，
+      // DSH 宿主里「直接发起」仍在这里（`exec.execute` / `DefinitionPolish` 的 `exec.polish`），
+      // 真实浏览器证据脚本需要一个稳定选择器来证明该入口仍在且可点击。
+      return h("div", { className: "dg-goal-actions", style: { marginTop: 8, display: "flex", flexDirection: "column", gap: 6 } },
         h("div", { style: { display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" } },
           isReview && acceptState === "none"
             ? h("button", {

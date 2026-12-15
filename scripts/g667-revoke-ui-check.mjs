@@ -153,6 +153,8 @@ try {
   await page.waitForSelector(".dg-notes-panel", { timeout: 8000 });
 
   // ── ① 三类入口齐备 ────────────────────────────────────────────────────────────────
+  //   g-678：两枚卡片快捷按钮与手动新建表单已删除；其「不存在」证据集中在
+  //   scripts/g678-host-card-entry-ui-check.mjs（host + serve 两形态），本脚本不重复断言。
   const entries = await page.evaluate(() => ({
     archiveSingle: [...document.querySelectorAll("[data-note-archive]")].length,
     archiveAll: !!document.querySelector(".dg-notes-archive-all"),

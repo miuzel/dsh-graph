@@ -134,10 +134,6 @@ const seeded = seed();
 const { issueBrowserLink } = await core("service/bootstrap.js");
 const loginUrl = issueBrowserLink(stateDir, Date.now()).replace("127.0.0.1", "localhost");
 
-const todoCountBefore = readdirSync(join(graphRoot, "requests", "todo")).length;
-const eventsBefore = readFileSync(join(graphRoot, "events.jsonl"), "utf8");
-const createdBefore = (eventsBefore.match(/"event":"request.created"/g) ?? []).length;
-
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: false });
 // ⚠️ g-667 返工 BLOCKER#2：**这里不得有任何测试注入**。
@@ -200,10 +196,6 @@ try {
   lanes.panelInBody ? ok("notes.panel.portal", "panel parent is document.body") : fail("notes.panel.portal", "panel not portalled to body");
   await page.screenshot({ path: join(outDir, "02-note-panel.png"), fullPage: false });
 
-  // ── 6) 判据 ②：面板内新建纸条 → 真实落盘 + request.created 事件 ──────────────────
-  await page.selectOption(".dg-note-goal-select", GOAL);
-  await page.selectOption(".dg-note-action-select", "note");
-  await page.fill(".dg-note-reason-input", "渲染证据：通过表单新建的纸条");
   // ⚠️ BLOCKER#2：页面**不再本地算指纹**，而是从只读接口 pin。这里核对三件事：
   //   ① 页面 pin 到的指纹 == 服务端权威指纹（这正是写入能被放行的前提）；
   //   ② 页面 pin 到的指纹 == core `requestRootFingerprint(graphRoot)`（算法真源一致）；
@@ -223,40 +215,11 @@ try {
   if (svc.requestChannel.shape === "shared") {
     svc.requestChannel.receivers.touch("http-mcp", pageFp ?? "", "g667-render-check", Date.now());
   }
-  await page.click(".dg-note-submit");
-  await page.waitForFunction(() => {
-    const n = document.querySelector(".dg-note-form-note");
-    return n && n.textContent.length > 0;
-  }, null, { timeout: 8000 });
-  const formNote = await page.textContent(".dg-note-form-note");
-  await new Promise((r) => setTimeout(r, 800));
-  const todoCountAfter = readdirSync(join(graphRoot, "requests", "todo")).length;
-  const eventsAfter = readFileSync(join(graphRoot, "events.jsonl"), "utf8");
-  const createdAfter = (eventsAfter.match(/"event":"request.created"/g) ?? []).length;
-  const lastCreatedLine = eventsAfter.trim().split("\n").filter((l) => l.includes('"event":"request.created"')).pop() ?? "";
-  /已写入|Note written/.test(formNote ?? "") && todoCountAfter > todoCountBefore && createdAfter > createdBefore
-    ? ok("notes.create.landed", `todo ${todoCountBefore}->${todoCountAfter}; created ${createdBefore}->${createdAfter}; event=${lastCreatedLine.slice(0, 160)}`)
-    : fail("notes.create.landed", `note=${formNote}; todo ${todoCountBefore}->${todoCountAfter}; created ${createdBefore}->${createdAfter}`);
   await page.screenshot({ path: join(outDir, "03-note-created.png"), fullPage: false });
-
-  // ── 7) 判据 ①②：卡片快捷键（📝 / 🚀）只写纸条，且真的写到服务端 ──────────────────
+  // g-678：卡片泳道两枚快捷按钮与面板手动新建表单的「不存在」证据**集中**在
+  //   scripts/g678-host-card-entry-ui-check.mjs（host + serve 两形态）；本脚本只负责核心能力，不重复断言。
   await page.keyboard.press("Escape").catch(() => {});
   await page.click(".dg-notes-close").catch(() => {});
-  const quick = await page.evaluate(() => {
-    const card = document.querySelector(`[data-goal-id="${document.querySelector(".dg-quick-polish")?.closest("[data-goal-id]")?.getAttribute("data-goal-id") ?? "-"}"]`);
-    return { hasPolish: !!document.querySelector(".dg-quick-polish"), hasDispatch: !!document.querySelector(".dg-quick-dispatch"), cardId: card?.getAttribute("data-goal-id") ?? null };
-  });
-  quick.hasPolish && quick.hasDispatch ? ok("quick.buttons.rendered", JSON.stringify(quick)) : fail("quick.buttons.rendered", JSON.stringify(quick));
-  const createdBeforeQuick = (readFileSync(join(graphRoot, "events.jsonl"), "utf8").match(/"event":"request.created"/g) ?? []).length;
-  if (quick.hasPolish) {
-    await page.click(".dg-quick-polish", { force: true });
-    await page.waitForTimeout(1200);
-    const ev = readFileSync(join(graphRoot, "events.jsonl"), "utf8").trim().split("\n").filter((l) => l.includes('"event":"request.created"')).pop() ?? "";
-    const createdAfterQuick = (readFileSync(join(graphRoot, "events.jsonl"), "utf8").match(/"event":"request.created"/g) ?? []).length;
-    /"intent":"polish"/.test(ev) && createdAfterQuick > createdBeforeQuick
-      ? ok("quick.polish.writesNote", ev.slice(0, 200))
-      : fail("quick.polish.writesNote", `created ${createdBeforeQuick}->${createdAfterQuick}; last=${ev.slice(0, 200)}`);
-  } else fail("quick.polish.writesNote", "按钮未渲染");
   await page.screenshot({ path: join(outDir, "04-card-quick.png"), fullPage: false });
 
   // ── 7b) 判据扩展：归档入口（单条 / 批量）真实可用，且未完成的一律拒绝 ────────────────
