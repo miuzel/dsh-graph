@@ -9,8 +9,8 @@
  * 本文件提供三件东西：
  *   ① {@link cleanSandboxContainer} / {@link makeCleanSandbox}：在**仓库外**的 `os.tmpdir()` 下建沙箱，
  *      创建后立刻自证「整个祖先链无 `.dsh-graph`」，不满足就 fail-closed（绝不静默回落到某个"差不多的"目录）；
- *   ② {@link requireCleanTmpdir}：**整层入口的前置检查** —— `TMPDIR` 必须指向一个同样干净、且同样在仓库外的目录，
- *      于是「用例沙箱落在哪」与「TMPDIR 落在哪」由**同一条判据**决定；
+ *   ② {@link requireCleanTmpdir}：把「一个已有目录能否充当干净根」抽成**可单独断言**的纯判定（仓库外 + 祖先链无
+ *      `.dsh-graph`）。注意它**不是**分层入口的前置检查，目前只被守卫用例调用（详见该函数的注释）；
  *   ③ **为什么在仓库外**（g-681 方案 B2，负责人 2026-12-16 裁决）：「祖先链干净」这条要求与「产物放仓库
  *      `tmp/`」**结构性互斥** —— 仓库内任何位置（含主树 `tmp/`，其父即仓库根）的祖先链上，本仓库主树的
  *      `.dsh-graph` 必然出现；attempt 工作树位于 `.worktrees/` 之下时更是如此。故本组用例是
@@ -252,8 +252,15 @@ export function assertCleanSandbox(dir: string): void {
 }
 
 /**
- * **整层入口前置**：`TMPDIR`（及 `DSH_HOME`）必须解析到**仓库外**、且祖先链无 `.dsh-graph` 的目录 ——
- * 这是方案 B2 的要求：本组用例的沙箱与进程级 TMPDIR 由**同一条判据**决定，不允许「沙箱在外、TMPDIR 在内」。
+ * 判定一个**已有目录**能否充当本组用例的「干净根」：在仓库 `tmp/` 之外，且祖先链无 `.dsh-graph`。
+ *
+ * ⚠ 如实说明**调用面**：本函数目前**没有生产调用点**（`scripts/`、`core/cli/`、分层入口都不调用它），
+ * 唯一的调用者是守卫套件 `g681-clean-sandbox-external.test.ts` 的判据 3b。它**不是**「整层入口前置」：
+ * 分层入口不校验 `TMPDIR` 位置，也不需要校验 —— `makeCleanSandbox` 自己就把沙箱建在仓库外的固定根并自证
+ * （见 {@link cleanSandboxContainer} / {@link assertClean}），不依赖进程级 `TMPDIR` 落在哪。
+ *
+ * 保留它是因为它把「目录是否满足干净前提」抽成**可单独断言**的纯判定，守卫用例靠它钉住 fail-closed 文案；
+ * 若将来真的要有前置校验，应显式接入入口，而不是靠本注释暗示它已在生效（att-004 返工项 ⑤ 修的就是这处误导）。
  *
  * @returns 规范化（realpath）后的目录；不满足则返回 `{ ok: false, reason }`（由入口 fail-closed）
  */

@@ -697,3 +697,27 @@ export DSH_GRAPH_HOST_STACK_DIR=<某工作树>/tmp/host-profiles/0.2.2-rc.5/node
 3. **`g637` 只删叶子**：见 10.1 表格，改为调用 `cleanup()`。
 
 上述三条均由**实跑发现**（守卫用例与连续复跑），不是事后补记。
+
+### 10.7 att-004 返工：守卫套件自身的「环境红线」（rev-att-003-01 判 BLOCK）
+
+att-003 的核心实现（沙箱根改仓库外、完整祖先链校验、fail-closed、`/tmp` 清理）经复核 **PASS**，未动。
+但**新增的守卫套件自己成了新的红线**：它假设了 `repo/tmp/` 与 `repo/.dsh-graph/` 存在，而两者都是**未跟踪**目录，
+全新 `git archive` / 全新 clone 里根本没有。本 attempt 只修这些，不动实现。
+
+| # | 缺陷 | 改法 |
+| --- | --- | --- |
+| ① | `g681:71` `realpathSync(repoTmpRoot)` → 洁净环境 `ENOENT` | 新增 `normalizePathMaybeMissing`：存在走 `realpath`（消除软链），不存在退到 `join(...)`；比较「是否落在其中」照样成立 |
+| ② | `g681:40/83` 硬断言 `REAL_BOARD_ROOT !== null` | 必需负向对照改为**自建脏看板目录**（不依赖仓库祖先有什么）；真实看板场景降为 `if (REAL_BOARD_ROOT !== null)` 的条件附加断言 |
+| ① | `g681:147` 断言 `requireCleanTmpdir(repoTmpRoot).reason` 含 `.dsh-graph` | 分两支：`tmp/` **不存在**时断言原因如实点名该路径；**存在**时才要求原因含 `.dsh-graph`。并受控 `mkdir` 一次再按需删，覆盖「存在」分支 |
+| ④ | `g637` ④ `finally { await closeAndWait(); sandbox.cleanup(); }` | 嵌套 `try/finally`：`closeAndWait()` reject 也必定执行 `cleanup()`；`spawnMcp` 移入内层 `try`（同步抛错不漏容器）；外层再兜一次幂等 `cleanup()` |
+| ⑤ | `requireCleanTmpdir` 注释称「整层入口前置」但无生产调用点 | 改注释（不改行为）：如实写明只有守卫用例调用、**不是**入口前置，入口不校验也不需要校验（`makeCleanSandbox` 自建自证，不依赖进程级 `TMPDIR`） |
+| ⑥ | `g317:859-863` 与 `host-test-environment.md` §7.2 仍称 6 例是「环境红线 / 判据 5 未达成」 | 改为指向本节 §10；§7.2 顶部加「已消解」横幅，旧文保留作历史归因，末尾「未达成」结论标注作废；`g637` ④ 注释同步 |
+| ⑦ | `AGENTS.md` 写 `<os.tmpdir()>`，实现取 `realpath(...)`；`g681` 在 `os.tmpdir()` 直接建 `g681-dirty-*` | `AGENTS.md` 改为 `<realpath(os.tmpdir())>` 并登记负向对照临时目录这第二类例外；`g681` 文件头与两处调用点注明「负向对照临时目录，故意脏、不在干净根内、`finally` 即删」 |
+
+**洁净环境验收（本次返工最重要的一条）**：`git archive` 解包到无 `tmp/`、无 `.dsh-graph`、无 `.git` 的目录后
+直接跑守卫套件，必须 `tests 4 / fail 0`。att-003 的代码在同样环境下是 `tests 4 / pass 1~2 / fail 2~3`。
+
+**为什么 ⑤ 选「改注释」而不是「接入入口」**：`makeCleanSandbox` 已经把沙箱建在仓库外固定根并逐条自证，
+进程级 `TMPDIR` 落在哪对判据没有影响；若强行加一道 `TMPDIR` 前置校验，反而会让「`TMPDIR` 指向仓库 `tmp/`」
+的既有合法用法（多数用例根本不要求祖先干净）变成硬失败 —— 那是凭空制造新红线，是 att-003 错误的同型复发。
+保留该函数是因为它把判定抽成可单独断言的纯函数，守卫用例靠它钉住 fail-closed 文案。

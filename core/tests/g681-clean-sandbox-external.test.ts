@@ -13,8 +13,16 @@
  *   不再提示清理一个可能并不存在的 `tmp/.dsh-graph`（旧文案的原始事故）；
  * - 判据 3：清理纪律 —— 用完即删，不在 `/tmp` 留垃圾；多次创建互不干扰。
  *
- * 注：本套件自身的断言不依赖「仓库外」这条例外，只读 helper 的真实行为；
- * 唯一主动用 `os.tmpdir()` 的地方是**故意造一个脏祖先**做负向对照，用完立即删除。
+ * 注：本套件自身的断言不依赖「仓库外」这条例外，只读 helper 的真实行为。
+ *
+ * **`os.tmpdir()` 的用例级使用（负向对照临时目录，已登记）**：判据 2 与判据 3b 各自 `mkdtempSync` 一个
+ * `g681-dirty-*` / `g681-pre-dirty-*`，在里面**故意**放一个 `.dsh-graph/` 当脏祖先，验证 fail-closed 与
+ * 「报错点名真实命中目录」。这两个目录**不受** `AGENTS.md`「产物放仓库 `tmp/`」的管辖，也不在
+ * `dsh-graph-clean-sandbox/` 干净根之内 —— 它们本身就是「脏东西」，放进干净根等于自己污染被测前提。
+ * 生命周期：`try` 内创建、`finally` 立即 `rmSync`，不跨用例存活。
+ *
+ * 不用 `repoTmpRoot` 做这两处的前提：`tmp/` 是**未跟踪**目录，全新 worktree / `git archive` 里不存在
+ * （att-004 返工项 ①②）。本套件必须在任何环境都绿。
  */
 
 import { test } from "node:test";
@@ -100,6 +108,7 @@ test("g-681 判据1：干净沙箱落在仓库外 os.tmpdir() 固定根下，祖
 test("g-681 判据2：祖先链命中看板时 fail-closed，且文案如实点名真实命中的目录", () => {
   // 前提：fail-closed 只认「判定来自真实 fs」。故负向对照一律用**测试内自建**的脏看板目录，
   // 不假设仓库祖先链上一定有看板（主树 .dsh-graph/ 未跟踪，全新 clone / git archive 里不存在）。
+  // 负向对照临时目录（见文件头「用例级使用 os.tmpdir()」）：故意的脏祖先，不在干净根内，finally 立即删。
   const dirtyRoot = normalizePathMaybeMissing(mkdtempSync(join(realpathSync(tmpdir()), "g681-dirty-")));
   try {
     mkdirSync(join(dirtyRoot, GRAPH_DIR), { recursive: true });
@@ -191,6 +200,7 @@ test("g-681 判据3b：requireCleanTmpdir 对仓库 tmp/ 与脏祖先 fail-close
     }
 
     // 自建脏祖先：报错必须点名它（证明判定来自真实 fs，不是写死主树路径）
+    // 同上：负向对照临时目录（脏祖先），不在干净根内，finally 立即删。
     const dirtyRoot = normalizePathMaybeMissing(mkdtempSync(join(realpathSync(tmpdir()), "g681-pre-dirty-")));
     try {
       mkdirSync(join(dirtyRoot, GRAPH_DIR), { recursive: true });
