@@ -393,7 +393,8 @@ test("g-637 ③ Human Gate 3 类与保留参数注入严格 fail-closed", async 
 
 test("g-637 ④ 未初始化工作区照常启动且查询返回 E_NOT_INITIALIZED（零目录副作用）", async () => {
   // 该用例要求「未初始化工作区」= 沿 cwd 向上找不到 .dsh-graph ⇒ 需要祖先链干净的沙箱（见 §7.2 红线）。
-  const dir = makeCleanSandbox("g637-uninit").dir;
+  const sandbox = makeCleanSandbox("g637-uninit");
+  const dir = sandbox.dir;
   const client = spawnMcp(SRC_BIN, ["--no-web"], { cwd: dir });
   try {
     const initResp = await client.request({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
@@ -404,7 +405,8 @@ test("g-637 ④ 未初始化工作区照常启动且查询返回 E_NOT_INITIALIZ
     assert.equal(existsSync(join(dir, ".dsh-graph")), false, "查询未初始化工作区不得创建 .dsh-graph/");
   } finally {
     await client.closeAndWait();
-    rmSync(dir, { recursive: true, force: true });
+    // 用夹具的 cleanup()（连同独占容器一起收掉），不要只删 dir 自己 —— 否则空容器会留在 /tmp。
+    sandbox.cleanup();
   }
 });
 

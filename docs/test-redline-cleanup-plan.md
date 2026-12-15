@@ -615,3 +615,85 @@ node scripts/host-profile.mjs install 0.2.2-rc.5        # 1.2G / 66s
 node scripts/host-profile.mjs report 0.2.2-rc.5         # preflight=PASS
 node scripts/test-tier.mjs shakedown                    # 装栈后：2827/2823/4
 ```
+
+---
+
+## 10. 第二阶段落地记录：方案 B2（g-681 att-003）
+
+负责人 2026-12-16 裁决「那就不用提权，采用 B2」。本节记录**实际落地形态**与实测证据，取代 §5.2 的预演结论。
+
+### 10.1 改动清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `core/tests/_clean-sandbox.ts` | 干净沙箱根由「仓库 `tmp/` 内」改为**仓库外** `<realpath(os.tmpdir())>/dsh-graph-clean-sandbox`；容器由 `mkdtemp` 独占创建；三条前提（在干净根内 / 祖先链无 `.dsh-graph` / 不在 Git 工作树内）逐条自证，不满足即抛；报错**逐条如实点名**命中的看板目录；补全 `requireCleanTmpdir`（原文件末尾只有签名注释、无实现） |
+| `core/tests/g637-stdio-mcp-autostart.test.ts` | 判据 ③ 原为 `makeCleanSandbox(...).dir` + 自己 `rmSync(dir)`，只删叶子不删独占容器 ⇒ 每次运行在 `/tmp` 留一个空容器（旧实现因共用固定容器而未暴露）。改为持有 `sandbox` 并在 `finally` 调 `sandbox.cleanup()` |
+| `core/tests/g681-clean-sandbox-external.test.ts` | 新增 4 个守卫用例（shakedown 层），钉死「仓库外 + fail-closed 文案如实 + 用完即删」 |
+| `core/tests/tier-manifest.json` | 新套件登记进 `shakedown`；四个原套件的层级**未动** |
+
+`makeRepoTmpSandbox`（不需要干净祖先链的普通沙箱）**保持不变**，仍落在仓库 `tmp/` 内。
+
+### 10.2 为什么必须是仓库外（`AGENTS.md` 的显式例外）
+
+`AGENTS.md` 要求「临时或中间文件统一放 workspace 根目录的 `./tmp/`」。本组用例与这条规范**结构性互斥**：
+
+> 该组用例要求沙箱祖先链无 `.dsh-graph`，而仓库内任何位置（含主树 `tmp/`，其父即仓库根）祖先链必含主树看板；故沙箱根必须落在仓库外。
+
+现场证据（`g-681` att-003 实测）：
+
+```bash
+cd .worktrees/g-681-att-03 && ls -d tmp/.dsh-graph        # ls: cannot access 'tmp/.dsh-graph': No such file or directory
+ls -d ../../.dsh-graph                                     # /home/miuzel/workspace/personal/dsh-graph/.dsh-graph  ← 真正命中的是主树根看板
+```
+
+即旧报错「请清理 `<repo>/tmp/.dsh-graph`」指向的目录**并不存在**，真正命中的是主树根看板——那不可能、也不应该被清理。
+工作树位于 `.worktrees/` 之下时，`tmp/` 的祖先链必然穿过主树根，因此「仓库内 + 祖先无看板」在 worktree 场景下**无解**。
+
+**例外的边界**：只有 `<os.tmpdir()>/dsh-graph-clean-sandbox/` 之下被认作干净沙箱；其余产物仍按 `AGENTS.md` 放仓库 `tmp/`。
+
+### 10.3 落地后的实测（同一 worktree、同一构建）
+
+| 命令 | 改动前 | 改动后 |
+| --- | --- | --- |
+| 四组 `g637+g316+g317+g314` | `tests 72 / pass 66 / fail 6` | **`tests 72 / pass 72 / fail 0`**（`skipped=0`） |
+| `node scripts/test-tier.mjs shakedown`（`DSH_GRAPH_HOST_STACK_DIR` 指向 `0.2.2-rc.5`） | `tests 2827 / pass 2823 / fail 4` | **`tests 2831 / pass 2831 / fail 0`** |
+
+两次均 `skipped=0 / todo=0 / cancelled=0`，`node scripts/run-tests.mjs` 自证通过、`exit=0`。
+条数 `2827 → 2831` 的差额正好是新登记进 shakedown 的 `g681` 守卫套件的 4 个用例（文件数 `234 → 235`），
+没有用例被移除，6 条原先的红全部转为通过。
+
+A 类（119 条环境红）由**真装栈 + 共享栈**消解，不是 skip：`_host-profiles.ts` 早已支持 `DSH_GRAPH_HOST_STACK_DIR`（`:157-176`，要求指向 `node_modules/@deepseek-ai`），实测 preflight `problems: []`。执行侧只需把已装好的参考栈指过去：
+
+```bash
+export DSH_GRAPH_HOST_STACK_DIR=<某工作树>/tmp/host-profiles/0.2.2-rc.5/node_modules/@deepseek-ai
+```
+
+### 10.4 为什么不是 skip / 不是削弱断言
+
+| 曾经的红线说法 | 现在的处置 | 是否伪装绿 |
+| --- | --- | --- |
+| 6 个用例永远红、当「已知红线」放行 | 沙箱换到仓库外，**断言原样全跑真绿** | 否：`skipped=0`，断言未改 |
+| A 类 119 条「本机没装栈 ⇒ 永远红」 | 真装栈 + 共享栈指针，**真跑真绿** | 否：栈缺失时仍 fail-closed 抛错（`_host-profiles.ts:180`） |
+| 「非 git 目录」这条曾被列为「围栏内做不到」 | 仓库外沙箱天然不在 Git 工作树内，**原断言成立** | 否：新增自证把「不在 `.git` 工作树内」也钉住 |
+
+**没有引入任何 `test.skip`、没有删除测试、没有放宽断言、没有环境变量逃逸开关。**
+
+### 10.5 残余风险
+
+| 风险 | 说明 |
+| --- | --- |
+| 依赖 `os.tmpdir()` 可写 | 容器与 root 不可写时**判红**（不是 skip）。极端只读环境下本组用例会红——这是 fail-closed 的代价，须显式处理而非静默放行 |
+| `/tmp` 被 `nosuid`/清理策略回收 | 沙箱生命周期短（单个用例内创建并删除），不跨进程存活；**实测连续 3 次运行后 `/tmp` 残留为 0** |
+| 多进程并发 | 每次调用 `mkdtemp` 独占容器，互不干扰（守卫用例覆盖） |
+
+### 10.6 落地过程中自查并修掉的两个缺陷（如实记录）
+
+1. **容器泄漏**：`mkdtemp` 用「随机后缀在模板末尾」展开，若把随机串当上层目录，路径会落在固定根之外。
+   改法：固定根用 `mkdir` 幂等建立，随机后缀只做**容器名**；失败路径用 `disposeContainer` 收掉刚建的空容器。
+2. **失败路径留垃圾**：初次实现中「祖先链被污染」判红时把容器原样留着（怕误删），结果每次判红都在 `/tmp` 留一个空目录，
+   而且**下一次运行**会在这些残留容器的祖先链上看到污染，造成「同样的命令时红时绿」的假失败。
+   改法：判红只**收掉本次刚建的空容器**，绝不"顺手清理"造成判红的那个看板（那是要被人看见并处理的事实）；
+   修复后污染场景连跑 2 次均为 `66/6`、残留仅剩被植入的 `.dsh-graph`，确定且无垃圾。
+3. **`g637` 只删叶子**：见 10.1 表格，改为调用 `cleanup()`。
+
+上述三条均由**实跑发现**（守卫用例与连续复跑），不是事后补记。
