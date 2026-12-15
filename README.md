@@ -17,26 +17,10 @@
 
 **当前版本 v1.3.1** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 57 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
 
-**最新亮点（v1.3.1）**
+**本版做了什么**、**各平台实测到哪一版**，各只有一个真源，本文不复制：
 
-- **看板更干净：撤掉重复入口**：目标卡片泳道上的「📝 定义/润色」「🚀 执行/派发」两枚快捷按钮已移除——同样的操作 DSH 原生界面已经承担，入口保留在卡片弹窗与抽屉里；纸条面板的「手动新建纸条」表单也已删除，想给主管留待办直接对话即可。纸条核心能力（待办、认领与回执、作废、归档、「已作废」折叠泳道）全部保留。
-- **子代理管辖自有工具**：新增 `graph_list_subagents` 列出真实子会话 ID、短名、运行态与看板归属，`graph_message_subagent` 给可继续的直接子代理发消息（可唤醒空闲子代理）；修复 Agent Teams 开启时采集子代理定位与卡片回填的失败。
-- **跟上 DSH 0.3.0 宿主**：声明范围 `>=0.2.2-rc.5 <0.3.1-0`，修复 0.3.0 上可续轮子代理派发探针的失效；`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测通过，`0.3.0` 正式版尚未发布。
-- **发布包补齐看板静态资源**：`goal-graph-cli` 与 `goal-graph-service` 的发布包带上 `lib/` 与 `diagrams/`，安装后本地 Web 看板不再资源 404，并补上打包自检。
-- **关照弹窗浅色主题修复**：关照弹窗背景回退链改用宿主浅/深两套主题都定义的变量，不再在浅色 DSH 主题下显示深色底。
-
-变更史见 [CHANGELOG.md](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md)。
-
-## 平台状态
-
-| 平台 | 本版状态 |
-|------|----------|
-| Linux / WSL2 | ✅ 已实测通过（v1.3.1 候选树：构建、类型检查、打包三步与受影响套件全绿；无参全集门禁的退出码与计数见下方注） |
-| macOS | ⚠️ **本版未验证**：v1.3.1 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](docs/platform-gate.md)） |
-| 原生 Windows | ✅ **已实测通过**（原生 `win32/x64`，Node `v24.21.0`）：T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 32 步，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。唯一告警为 tarball 模式的 T1 台账层未对账，已由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 93 项 / 307 处）闭环。被测产物 `sha256:6a161675…`；记录见 [docs/windows-gate-v1.3.1.md](docs/windows-gate-v1.3.1.md)。[上一版 v1.3.0 的实测记录](docs/windows-gate-v1.3.0.md)（同样 Node `v24.21.0` 下 T1–T5 **PASS 21/0/1**，T3 生命周期 32 步）归属于 **v1.3.0**，为历史留档 |
-
-> **全集门禁注**：Linux/WSL2 行指的是 v1.3.1 候选树上的实测；无参全集门禁的退出码与计数在本版发布清单 `docs/release-checklist-v1.3.1.md` 中逐条登记。
-
+- 每个版本的变更结论见 **[CHANGELOG.md](CHANGELOG.md)**；
+- 平台门禁的逐项实测明细（哪一版在哪台机器跑了什么、结论与留痕）见 **[docs/platform-gate.md](docs/platform-gate.md)**，每版的原始报告见 `docs/windows-gate-v<ver>.md`。
 
 三平台共用同一安装包。已知限制：① macOS 默认文件系统 APFS 大小写不敏感——仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上**经显式传入且含符号链接**的工作区路径（如位于 `/tmp`、`/var` 之下）会被拒绝并报 `graph root symlink is not allowed`，由 `process.cwd()` 推导的路径不受影响。
 
@@ -56,7 +40,7 @@ dsh plugin --profile <name> add dsh-graph
 
 兼容声明不等于逐版验证：声明范围为 `>=0.2.2-rc.5 <0.3.1-0`；`0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测；`0.2.2-rc.3` / `rc.4` 不再声明支持且 **UNVERIFIED**；未实测的其他 `0.2.3` alpha/rc/正式版以及尚未发布的 `0.3.0` 正式版均 **UNVERIFIED**。本次精确版本证据与真实模型验证边界见 [兼容矩阵](docs/g642-compatibility-investigation.md) 与 [0.3.0-rc.2 实测报告](docs/host-compat-0.3.0-rc.2.md)。
 
-需要 Node ≥ 22。依赖说明、宿主兼容范围（`engines.dsh` 声明与实测宿主）、侧边栏用法、数据目录等完整内容，见 **[dsh-graph-host/README.md](dsh-graph-host/README.md)**（即 npm 包内 README）。升级宿主后若 Web 看板半边不激活（`web boot: … did not activate`），见该 README 的「[升级残留自检与清理](dsh-graph-host/README.md#升级残留自检与清理)」。
+需要 Node ≥ 22。依赖说明、宿主兼容范围（`engines.dsh` 声明与实测宿主）、侧边栏用法、数据目录等完整内容，见 **[dsh-graph-host/README.md](dsh-graph-host/README.md)**（仓库内完整使用文档；npm 包内 README 是稳定极简版，完整文档从这里看）。升级宿主后若 Web 看板半边不激活（`web boot: … did not activate`），见该 README 的「[升级残留自检与清理](dsh-graph-host/README.md#升级残留自检与清理)」。
 
 ## 命令行（goal-graph）
 
@@ -79,10 +63,9 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 
 > `npx --package goal-graph-cli goal-graph …` 是**不预先安装**的写法（临时拉包后执行其 `bin` 条目）；
 > 已装进 `devDependencies` 时直接用 `npx goal-graph …` 或 `./node_modules/.bin/goal-graph …`。
-> 本 CLI 的实测平台为 **Linux / WSL2**；**Windows / macOS 未验证**（未做真机兼容性测试，
-> 尤其未经 Windows 上 `npx` 与路径分隔符链路验证）。注：v1.3.1 的 Windows 真机 T1–T5 已 PASS
-> （见上表与 [docs/windows-gate-v1.3.1.md](docs/windows-gate-v1.3.1.md)），但覆盖的是冒烟脚本的
-> 安装/生命周期/REST 链路，并不等于 `npx goal-graph …` 这条 CLI 分发路径已单独验证。
+> **限制说明**：CLI 的 `npx` 分发路径（尤其 Windows 上的 `npx` 与路径分隔符链路）**未单独验证**；
+> 冒烟脚本覆盖的安装 / 生命周期 / REST 链路与它不是同一件事。各版本、各平台的实测结论一律以
+> **[docs/platform-gate.md](docs/platform-gate.md)** 为唯一真源，本文不复述。
 
 用法、退出码、路径定位规则与冷启动实测口径见 **[docs/dsh-graph-guide.md](docs/dsh-graph-guide.md)**。
 
