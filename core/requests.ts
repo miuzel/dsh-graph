@@ -30,7 +30,10 @@ type Lease = {
   authority_id: string; kind: Kind; pid: number; root_fingerprint: string;
   started_at: string; heartbeat_at: string; lease_ttl_ms: number; stopped_at: string | null;
 };
-type History = { created?: GraphEvent; claimed?: GraphEvent; acked?: GraphEvent; rejected?: GraphEvent; last: GraphEvent };
+type History = { created?: GraphEvent; claimed?: GraphEvent; acked?: GraphEvent; rejected?: GraphEvent; revoked?: GraphEvent;
+  /** g-667 追加（范围 B）：最近一条 `request.archived`（归档后的再次归档要能判 `already_archived`）。 */
+  archived?: GraphEvent;
+  last: GraphEvent };
 type Receipt = { verdict: "accepted" | "deferred" | "rejected"; note: string; takeover_from?: string };
 export type RequestSummary = Pick<Note, "id" | "created_at" | "source" | "target" | "reason">;
 
@@ -133,7 +136,8 @@ function render(p: Note, ack?: GraphEvent, recovered = false) {
   return `---\n${JSON.stringify(p, null, 2)}\n---\n\n## 请求说明\n\n${p.reason}\n${receipt}`.replace(/\r\n?/g, "\n");
 }
 const summary = ({ id, created_at, source, target, reason }: Note): RequestSummary => ({ id, created_at, source, target, reason });
-const terminal = (h?: History) => h?.last.event === "request.cleaned" || h?.last.event === "request.gc_reclaimed";
+const terminal = (h?: History) => h?.last.event === "request.cleaned" || h?.last.event === "request.gc_reclaimed"
+  || h?.last.event === "request.revoked";
 function conflict(h?: History) {
   if (terminal(h) || h?.last.event === "request.rejected") return "already_reclaimed_or_cleaned";
   if (h?.last.event === "request.acked") return "already_acked";
@@ -238,8 +242,14 @@ export class RequestAuthority {
         case "request.acked": if (terminal(h) || h.acked || h.rejected) continue; h.acked = event; break;
         case "request.rejected": if (terminal(h) || h.acked || h.rejected) continue; h.rejected = event; break;
         case "request.cleaned": case "request.gc_reclaimed": if (terminal(h) && byId.has(id)) continue; break;
+        // g-667（范围 B）：作废 = **终态**（同 cleaned/gc_reclaimed 的语义层级）。与它们的不同只在于
+        // 原件**保留**在 `requests/revoked/`（审计可查），而不是删除。
+        case "request.revoked":
+          if (terminal(h) || h.acked || h.rejected) continue;
+          h.revoked = event; break;
         // g-667：归档是**终态之后**的显式清理，记进 last 以便幂等判定；不改变 created/acked 的语义。
-        case "request.archived": if (terminal(h) || !h.acked && !h.rejected) continue; break;
+        // 归档之后可能再作废（「作废可删除已 delivered 目标的相关记录」的审计底线正是靠这里的先后次序守住）。
+        case "request.archived": if (!h.acked && !h.rejected) continue; h.archived = event; break;
         default: continue;
       }
       h.last = event;
@@ -495,6 +505,8 @@ export class RequestAuthority {
       const h = this.#history().get(id);
       if (!h?.created) return { archived: false as const, reason: "not_found" };
       if (h.last.event === "request.archived") return { archived: false as const, reason: "already_archived" };
+      // g-667（范围 B）：已作废的纸条原件在 `requests/revoked/`，归档不接管它（作废已是终态、审计链已完整）。
+      if (h.last.event === "request.revoked") return { archived: false as const, reason: "already_revoked" };
       if (h.last.event === "request.cleaned" || h.last.event === "request.gc_reclaimed") return { archived: false as const, reason: conflict(h) ?? "terminal" };
       if (!h.acked && !h.rejected) return { archived: false as const, reason: "not_completed" };
       const src = this.#path("done", id);
@@ -508,6 +520,66 @@ export class RequestAuthority {
       this.#event("archived", id, { reason: String(reason).slice(0, 200), from: "done", archived_to: rel }, actor);
       fs.renameSync(src, dest);
       return { archived: true as const, archived_to: rel };
+    });
+  }
+
+  /**
+   * g-667 追加（负责人 2026-12-15，范围 B）：**作废**在途纸条（`todo/` 或 `doing/` → `requests/revoked/`）。
+   *
+   * 为什么需要：`todo/` 里写错/发不出去的纸条此前没有任何撤回通道；`doing/` 被领用后卡死只能等 24h
+   * `doing_stale` 自动回收。负责人要的是「让用户自己决定」——**手动作废是新增通道，不是替代**：
+   * `doing_stale` / `dead_authority_*` 的回收判定一行未改（见 `gcRequests`）。
+   *
+   * 为什么是「移入 `revoked/`」而不是物理删除：`events.jsonl` 是只追加的审计日志，删掉原件会让
+   * 事件流变成孤儿链。「作废」= 离开原泳道 + 原件保留 + 补写 `request.revoked`，三者缺一不可。
+   *
+   * 硬边界：
+   *  · **只作用于 todo/ 与 doing/**：`done/`（含已归档）不由此通道处理 —— 已 delivered 目标的回执
+   *    必须原样保留（审计底线）；`archiveDoneRequest` 也拒绝接管已作废的纸条；
+   *  · **绝不自动**：只有显式调用（人类在面板点完确认、或主管显式动作）才作废，没有定时器；
+   *  · **先移动、后落事件**（同一把锁内）：移动失败 ⇒ 零副作用（无事件、不改状态）；
+   *    事件落盘时原件必然已在 `revoked/`，故不存在「已作废但仍留在 todo/」的中间态被读到。
+   *    `appendEvent` 是 `appendFileSync` 追加（O_APPEND），`events.jsonl` 只追加不改写；
+   *  · **幂等**：已作废 ⇒ `revoked: false, reason: "already_revoked"`；
+   *  · `reason` 只做审计留痕（截断 200 字符），不让调用方借此影响状态机。
+   *
+   * 事件：`request.revoked`（details：`reason` / `from` = "todo"|"doing" / `revoked_by` / `revoked_to`
+   * 相对路径 / `claimed_by_actor`（仅 doing：用户需要知道「谁被强行中断」））。
+   */
+  revokeRequest(id: string, actor: string, expectedRootFp: string, reason = "manual_revoke") {
+    this.#checkId(id); this.#sameRoot(expectedRootFp);
+    return this.#locked(() => {
+      const h = this.#history().get(id);
+      if (!h?.created) return { revoked: false as const, reason: "not_found" };
+      if (h.revoked) return { revoked: false as const, reason: "already_revoked" };
+      if (terminal(h)) return { revoked: false as const, reason: conflict(h) ?? "terminal" };
+      // 已结单 / 已判拒 ⇒ 不在在途泳道，不由此通道处理（done/ 的清理归归档通道）。
+      if (h.acked || h.rejected) return { revoked: false as const, reason: "not_in_flight" };
+      // 目录只当**物理位置**用：状态归事件流，文件在哪个泳道决定「从哪移走」。
+      const inTodo = !!stat(this.#path("todo", id));
+      const inDoing = !!stat(this.#path("doing", id));
+      const from: "todo" | "doing" | null = inDoing ? "doing" : inTodo ? "todo" : null;
+      if (!from) return { revoked: false as const, reason: "not_in_flight" };
+      // 文件在原泳道 ⇒ 验签必须过（本实例签署 + HMAC 复算 + 有 created 事件），
+      // 否则「作废」就成了绕过验签直接丢弃纸条的后门。
+      const verified = this.#verify(from, id, h);
+      if ("reason" in verified) return { revoked: false as const, reason: verified.reason };
+      const destDir = this.#path("revoked");
+      if (!stat(destDir)) fs.mkdirSync(destDir, { recursive: true });
+      const dest = join(destDir, `${id}.md`);
+      // 先移动再落事件：移动失败 ⇒ 零副作用（不写事件、不改状态）；事件落盘后文件必然已在 revoked/。
+      try { fs.renameSync(this.#path(from, id), dest); }
+      catch (error) {
+        if (!absent(error)) throw error;
+        return this.#storage("revoke_rename_failed");
+      }
+      const rel = `requests/revoked/${id}.md`;
+      const claimedBy = from === "doing" ? String(h.claimed?.details?.claimed_by_actor ?? "") : "";
+      this.#event("revoked", id, {
+        reason: String(reason).slice(0, 200), from, revoked_by: String(actor).slice(0, 200), revoked_to: rel,
+        ...(from === "doing" ? { claimed_by_actor: claimedBy, claimed_by_session: String(h.claimed?.details?.claimed_by_session ?? "") } : {}),
+      }, actor);
+      return { revoked: true as const, from, revoked_to: rel };
     });
   }
 

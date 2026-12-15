@@ -258,7 +258,12 @@ test("g667-archive ⑥ 客户端与 i18n：面板有归档入口、双语齐全�
   assert.match(src, /postArchiveNotes/, "归档必须走真实请求");
   assert.match(src, /requests\/archive/, "归档路由必须指向 /archive");
   // 安全：客户端不得出现「未完成也能归档」的路径（只有 done 泳道渲染按钮）。
-  assert.match(src, /note\.lane !== "done"\) return null/, "单条归档只对 done 泳道渲染（其余泳道直接返回 null）");
+  // g-667 追加（范围 B）后 `NoteRowActions` 同时承载两个动作入口，故判定改成「归档入口的条件
+  // 必须是 `note.lane === 'done'`」——比旧正则（整组件 `return null`）更精确地表达同一约束：
+  // 作废入口出现与否**不得**影响归档入口的泳道条件。
+  assert.match(src, /canArchive = !!onArchive && note\.lane === "done"/, "单条归档只对 done 泳道渲染");
+  assert.match(src, /revokeSteps = onRevoke \? noteRevokeStepsFor\(note\.lane\) : 0/, "作废入口按泳道步数表裁决（todo=1 / doing=2）");
+  assert.match(src, /NOTE_REVOKE_STEPS = \{ todo: 1, doing: 2 \}/, "doing/ 的作废必须是多重确认（≥2 步）");
   assert.match(src, /lane === "done" && completedIds\.length/, "批量归档只对 done 泳道渲染");
   // 没有定时器：归档只能由点击触发
   assert.ok(!/setInterval\([^)]*archive|archiveNotes.*setInterval|setTimeout\([^)]*archive/i.test(src), "客户端不得自动归档");
@@ -337,7 +342,7 @@ test("g667-archive ⑧ 纵深对称：权威路径投影不得把已归档纸条
     assert.equal(ids.includes(b), false, `已归档 ${b} 不得出现在 ${lane}`);
   }
   assert.deepEqual(afterView.done.map((n) => n.id), [keep], "对照纸条必须仍在 done（加严不得误伤）");
-  assert.deepEqual(afterView.counts, { todo: 0, doing: 0, done: 1, rejected: 0, archived: 2 }, `计数必须只体现未归档者（实得 ${JSON.stringify(afterView.counts)}）`);
+  assert.deepEqual(afterView.counts, { todo: 0, doing: 0, done: 1, rejected: 0, archived: 2, revoked: 0 }, `计数必须只体现未归档者（实得 ${JSON.stringify(afterView.counts)}）`);
   assert.deepEqual(afterView.archived_ids.sort(), [a, b].sort(), "已归档仍须在 archived_ids 里可追溯");
 
   // 与 foldOnly（无权威）逐字段一致 ⇒ 两条路径不存在第二套判定。
@@ -377,7 +382,7 @@ test("g667-archive ⑨ 纵深对称（残留文件）：done/ 里遗留已归档
     assert.equal(view[lane].map((n) => n.id).includes(a), false, `已归档 ${a}（残留文件）不得出现在 ${lane}`);
   }
   assert.deepEqual(view.done.map((n) => n.id), [keep], "对照纸条必须仍在 done");
-  assert.deepEqual(view.counts, { todo: 0, doing: 0, done: 1, rejected: 0, archived: 1 }, `计数必须只体现未归档者（实得 ${JSON.stringify(view.counts)}）`);
+  assert.deepEqual(view.counts, { todo: 0, doing: 0, done: 1, rejected: 0, archived: 1, revoked: 0 }, `计数必须只体现未归档者（实得 ${JSON.stringify(view.counts)}）`);
 
   // 与 foldOnly 同口径。
   closeBoardNotes(root);

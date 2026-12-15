@@ -317,7 +317,7 @@ import {
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
 import { readEvents, readEventsCorrupted, appendEvent } from "./core/events.js";
-import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority } from "./core/board-notes.js";
+import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revokeBoardNotes } from "./core/board-notes.js";
 // g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
 //   · `RequestAuthority` 来自 `core/requests.ts` 编译产物 —— 与独立服务（g-660）**同一模块**，
 //     本插件绝不另写存储/状态机（判据 1/5：禁止第二套真源）。
@@ -345,6 +345,8 @@ export { resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
 export { boardPayload, versionGoals, backlogGoals, compareVersions } from "./core/ops.js";
 // g-667：归档已完成纸条（done/ → requests/archive/<YYYY-MM>/，保留原件 + request.archived 审计事件）。
 export { archiveBoardNotes } from "./core/board-notes.js";
+// g-667 追加（范围 B）：作废在途纸条（todo/ doing/ → requests/revoked/，保留原件 + request.revoked 审计事件）。
+export { revokeBoardNotes } from "./core/board-notes.js";
 
 // g-495 返工项 B：把 `helpTopicText` 与点题**章节判定**导出为**测试钩子** —— 负向对照必须把
 // 变异后的 help/usage 文本送进**真实实现**得出裁决，而不是用本地纯谓词自证（同义反复）。
@@ -393,6 +395,13 @@ export const REQUESTS_ROUTE = `${API_NAMESPACE}/requests`;
 //   · 更深子路径 ⇒ 404；非法百分号编码 ⇒ 400；非 POST ⇒ 405
 // 这是本插件第 3 条 prefix 路由（另两条是 diagram / help/asset），鉴权矩阵需同步登记。
 export const REQUESTS_ARCHIVE_ROUTE = `${REQUESTS_ROUTE}/archive`;
+// g-667 追加（负责人 2026-12-15，范围 B）：**作废**在途纸条（todo/ doing/ → requests/revoked/）。
+// 与归档**完全同形**：同样是独立 **prefix** 路由（REQUESTS_ROUTE 仍是 exact，绝不能改成 prefix）。
+//   · POST /api/dsh-graph/requests/revoke            批量（body.ids）
+//   · POST /api/dsh-graph/requests/revoke/<id>       单条
+//   · 更深子路径 ⇒ 404；非法百分号编码 ⇒ 400；非 POST ⇒ 405
+// 这是本插件第 4 条 prefix 路由（archive / diagram / help/asset），鉴权矩阵需同步登记。
+export const REQUESTS_REVOKE_ROUTE = `${REQUESTS_ROUTE}/revoke`;
 /** 消费侧工具名（唯一真源；工具注册与帮助文档都引用这两个常量）。 */
 export const CLAIM_REQUEST_TOOL = "graph_claim_request";
 export const ACK_REQUEST_TOOL = "graph_ack_request";
@@ -677,6 +686,31 @@ export const HELP_CATALOG_ROUTE = "/api/dsh-graph/help/catalog";
  * @returns {{status: 200, mode: "batch"|"single", id?: string} | {status: 400|404, reason: string}}
  */
 export function resolveArchiveRequestPath(rawUrl) {
+  return resolveNotesActionPath(rawUrl, REQUESTS_ARCHIVE_ROUTE, "archive");
+}
+
+/**
+ * g-667 追加（范围 B）：裁决**作废**路由（prefix）的路径形态 —— 与归档**逐字同一条判定**。
+ *
+ * 为什么复用同一个裁决函数而不是复制一份：上一轮 `g-667` 栽在「归档路由未声明 prefix ⇒ 恒 404」，
+ * 以及「裁剪顺序错把 query 当 id」。把判定抽成单参数化的纯函数，作废就不可能再踩一次同类坑；
+ * 两套入口的唯一差别只剩「动哪个目录」（归 done/ ↔ 作用 todo/doing），那是业务层的事。
+ *   · `pathOnly === REQUESTS_REVOKE_ROUTE`           ⇒ 批量（ids 取自 body）
+ *   · `pathOnly === REQUESTS_REVOKE_ROUTE/<一段 id>` ⇒ 单条
+ *   · 尾斜杠 / 多段 ⇒ 404；非法百分号编码或解码为空 ⇒ 400
+ */
+export function resolveRevokeRequestPath(rawUrl) {
+  return resolveNotesActionPath(rawUrl, REQUESTS_REVOKE_ROUTE, "revoke");
+}
+
+/**
+ * 归档 / 作废共用的路径裁决（纯函数：不读文件系统、不调用业务）。
+ * @param {string} rawUrl 完整请求 URL（含 query）
+ * @param {string} routePath 该动作的 prefix 路由常量
+ * @param {string} label 仅用于 404 的原因串前缀（`not-an-archive-route` / `not-a-revoke-route`）
+ * @returns {{status: 200, mode: "batch"|"single", id?: string} | {status: 400|404, reason: string}}
+ */
+function resolveNotesActionPath(rawUrl, routePath, label) {
   let pathname;
   try {
     // 只取 pathname：id **只**来自路径段，query（`?workspace=...`）绝不参与 id 解析。
@@ -685,9 +719,9 @@ export function resolveArchiveRequestPath(rawUrl) {
     return { status: 400, reason: "malformed-url" };
   }
   // 尾斜杠不视为等价：`/archive/` 是「有分隔符但没有 id」的畸形形态，按未知子路径 404。
-  if (pathname === REQUESTS_ARCHIVE_ROUTE) return { status: 200, mode: "batch" };
-  if (!pathname.startsWith(`${REQUESTS_ARCHIVE_ROUTE}/`)) return { status: 404, reason: "not-an-archive-route" };
-  const tail = pathname.slice(REQUESTS_ARCHIVE_ROUTE.length + 1);
+  if (pathname === routePath) return { status: 200, mode: "batch" };
+  if (!pathname.startsWith(`${routePath}/`)) return { status: 404, reason: `not-a-${label}-route` };
+  const tail = pathname.slice(routePath.length + 1);
   if (!tail || tail.includes("/")) return { status: 404, reason: "unknown-endpoint" };
   let id;
   try {
@@ -12553,6 +12587,40 @@ export function apply(ctx, config) {
         }
       },
     },
+    // ── g-667 追加（范围 B）：作废在途纸条 —— **独立 prefix 路由**（与 archive 完全同形）──────────
+    // 为什么另起一条而不是把 archive 改成 `archive|revoke`：prefix 路由按**最长段边界**匹配，
+    // 两个动词必须是两条独立前缀；合成一条就得在里面再裁决动词，把协议层判断和业务判断混在一起
+    // （上一轮「handler 里够不到 requireRoot」就是这种混写的后果）。
+    // 本 handler 只做协议层裁决（路径形态 / 方法 / body），业务门禁与执行全部委托
+    // `gateway.revoke()`（与 archive 同一闭包作用域，复用 ensureOpen/requireRoot/authorityFor）。
+    //   · 更深子路径（`a/b`、尾斜杠）⇒ 404；非法百分号编码 ⇒ 400 `E_INPUT`；非 POST ⇒ 405；
+    //   · 错指纹 ⇒ 409 `root_fingerprint_mismatch`；缺指纹 ⇒ 400 `missing_root_fingerprint`。
+    {
+      kind: "prefix",
+      path: REQUESTS_REVOKE_ROUTE,
+      handler: async (req, res) => {
+        try {
+          const gateway = requestGateway;
+          if (!gateway) return json(res, 503, { ok: false, code: "E_FORBIDDEN", reason: "request_channel_disabled", message: "纸条通道未启用或已卸载（宿主缺少回合结束事件/工具面裁剪能力，或插件已停用）" });
+          const decision = resolveRevokeRequestPath(req.url);
+          if (decision.status !== 200) {
+            return json(res, decision.status, { ok: false, status: decision.status, code: decision.status === 400 ? "E_INPUT" : "E_NOT_FOUND", reason: decision.reason, error: decision.status === 400 ? decision.reason : "unknown endpoint" });
+          }
+          // 方法错配在路径裁决之后判定（绝不因此跳过认证——认证已在 dispatchRequest 完成）。
+          if (req.method !== "POST") {
+            return json(res, 405, { ok: false, status: 405, code: "E_INPUT", reason: "method_not_allowed", error: "method not allowed" }, { allow: "POST" });
+          }
+          const body = await readBody(req);
+          const ws = workspaceOf(req, body);
+          // 单条的 id **只**来自路径段；批量的 ids 来自体。两者互斥，绝不合并（路径 id 优先且唯一）。
+          const payload = decision.mode === "single" ? { ...(body ?? {}), ids: [decision.id] } : (body ?? {});
+          const out = gateway.revoke(ws, payload);
+          return json(res, out.status ?? 200, out);
+        } catch (e) {
+          return json(res, 500, { ok: false, error: String(e?.message ?? e).slice(0, 200) });
+        }
+      },
+    },
     // g-183：附件管理端点（列出/读取下载/存储/删除；路径安全与引用守卫由 core 层强制）
     // g-462：设计哲学交互图只读服务（本插件唯一的 text/html 路由）。
     // prefix 路由：尾段由 resolveDesignDiagramRequest 按白名单裁决（见模块顶部常量）。
@@ -13992,6 +14060,52 @@ export function apply(ctx, config) {
               // 全部 skipped（无一条真正归档）⇒ 不是 5xx，而是带原因的 200：调用方据 skipped[].reason
               // 自行分流（如 `not_completed` / `already_archived`），与独立服务侧响应形状一致。
               return { ok: true, status: 200, archived: out.archived, skipped: out.skipped };
+            },
+            /**
+             * g-667 追加（范围 B）：**作废在途纸条**的唯一执行入口（`todo/`|`doing/` → `requests/revoked/`）。
+             *
+             * 与 `archive()` **同一闭包、同一门禁顺序**（`ensureOpen` → `requireRoot` → 指纹 →
+             * `revokeBoardNotes`），差别只有两个：
+             *   · 作用域相反：归档只动 `done/`，作废只动 `todo/` 与 `doing/`（已结单/已归档 ⇒ `not_in_flight`）；
+             *   · 语义相反：归档之后仍是「已完成」，作废之后是**终态中断**，但原件同样保留（`revoked/`）。
+             *
+             * 多步确认**在 UI 层**（`doing/` 至少二次确认），服务端不做确认计数——那是展示策略，不是安全边界；
+             * 服务端守住的是「只能动在途纸条 + 必须验签 + 必须指纹一致 + 绝不自动」。
+             */
+            revoke(workspace, body) {
+              const closedGate = ensureOpen();
+              if (closedGate) return closedGate;
+              const r = requireRoot(workspace);
+              if (r.error) return r.error;
+              const fp = typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint.trim() : "";
+              if (!fp) {
+                return { ok: false, status: 400, code: "E_INPUT", reason: "missing_root_fingerprint",
+                  message: "作废必须显式提供 expected_root_fingerprint（由调用方本地独立计算）" };
+              }
+              const auth = authorityFor(r.root);
+              if (!auth) {
+                return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable",
+                  message: "纸条通道不可用：该工作区看板尚未初始化" };
+              }
+              if (auth.rootFingerprint !== fp) {
+                return { ok: false, status: 409, code: "E_FORBIDDEN", reason: "root_fingerprint_mismatch",
+                  message: `作废被拒：调用方指纹 ${fp} 与权威 ${auth.rootFingerprint} 不一致` };
+              }
+              const raw = Array.isArray(body?.ids) ? body.ids : [];
+              const ids = [...new Set(raw.filter((x) => typeof x === "string").map((x) => x.trim()).filter(Boolean))];
+              if (!ids.length) {
+                return { ok: false, status: 400, code: "E_INPUT", reason: "ids_required",
+                  message: "作废需要 ids 数组（或 /api/dsh-graph/requests/revoke/<id>）" };
+              }
+              const reason = typeof body?.reason === "string" ? body.reason : "manual_revoke";
+              const out = revokeBoardNotes(r.root, ids, "human:web", reason);
+              if (out.unavailable) {
+                return { ok: false, status: 409, code: out.unavailable, reason: out.unavailable,
+                  message: "纸条通道不可用：该工作区看板尚未初始化", revoked: [], skipped: [] };
+              }
+              // 全部 skipped（无一条真正作废）⇒ 带原因的 200：调用方据 skipped[].reason 分流
+              // （`not_in_flight` / `already_revoked` / `invalid_format` …），与独立服务侧响应形状一致。
+              return { ok: true, status: 200, revoked: out.revoked, skipped: out.skipped };
             },
             /**
              * BLOCK#2（方案 1）：**撤销**用 `body.session_id` 标 `verified: true` 的伪验路径。

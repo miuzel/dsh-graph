@@ -235,7 +235,9 @@
         "g660-board-request-service.test.ts",
         "g667-note-intents.test.ts",
         "g668-no-receiver-write.test.ts",
-        "g668-att-002-stdio-embedded-web.test.ts"
+        "g668-att-002-stdio-embedded-web.test.ts",
+        "g667-note-revoke.test.ts",
+        "g667-revoke-service-http.test.ts"
       ]
     },
     "integration": {
@@ -303,7 +305,8 @@
         "g650-care-capabilities.test.ts",
         "g651-care-panel-config.test.ts",
         "requests-g661-real-host.test.ts",
-        "g667-plugin-archive-http.test.ts"
+        "g667-plugin-archive-http.test.ts",
+        "g667-plugin-revoke-http.test.ts"
       ]
     },
     "full": {
@@ -499,7 +502,10 @@
         "description": "g-667 纸条快捷交互专题：三态投影/拒绝原因/主管 statusline 事件流数据源/事件流坏行健壮性/只读与 delivered 负向边界/客户端 statusline 挂载与 i18n 双语对称。为「UI 快捷交互接了没接上主管」与「事件流一行坏数据就整块消失」两类回归而建。",
         "files": [
           "g667-note-intents.test.ts",
-          "g667-note-archive.test.ts"
+          "g667-note-archive.test.ts",
+          "g667-note-revoke.test.ts",
+          "g667-revoke-service-http.test.ts",
+          "g667-plugin-revoke-http.test.ts"
         ]
       }
     }
@@ -532,6 +538,13 @@
         "files": [
           "g627-host-compat.mut.ts"
         ]
+      },
+      "g667-revoke": {
+        "class": "validation-mutation",
+        "description": "g-667 追加（范围 B）作废通道负向对照：把 foldOnly 分流 / 权威路径分流 / 归档拒绝面 / 作废验签 / doing 多重确认步数逐条改坏后，g667-note-revoke.test.ts 必红（M1/M2/M4/M5/M6 关把；M3 recover 终态分支实测无黑盒差异，如实登记存活）。入口 scripts/g667-revoke-mutation-check.mjs。",
+        "files": [
+          "g667-revoke.mut.ts"
+        ]
       }
     }
   },
@@ -555,7 +568,10 @@
         "g650-care-capabilities.test.ts",
         "g660-board-request-service.test.ts",
         "g667-note-archive.test.ts",
-        "g667-plugin-archive-http.test.ts"
+        "g667-plugin-archive-http.test.ts",
+        "g667-note-revoke.test.ts",
+        "g667-revoke-service-http.test.ts",
+        "g667-plugin-revoke-http.test.ts"
       ]
     },
     "isolation": {
