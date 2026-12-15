@@ -238,6 +238,7 @@
         "g668-att-002-stdio-embedded-web.test.ts",
         "g670-stdio-embedded-request-tools.test.ts",
         "g667-note-revoke.test.ts",
+        "g671-rejected-revoke.test.ts",
         "g667-revoke-service-http.test.ts"
       ]
     },
@@ -505,6 +506,7 @@
           "g667-note-intents.test.ts",
           "g667-note-archive.test.ts",
           "g667-note-revoke.test.ts",
+          "g671-rejected-revoke.test.ts",
           "g667-revoke-service-http.test.ts",
           "g667-plugin-revoke-http.test.ts"
         ]
@@ -571,6 +573,7 @@
         "g667-note-archive.test.ts",
         "g667-plugin-archive-http.test.ts",
         "g667-note-revoke.test.ts",
+        "g671-rejected-revoke.test.ts",
         "g667-revoke-service-http.test.ts",
         "g667-plugin-revoke-http.test.ts"
       ]

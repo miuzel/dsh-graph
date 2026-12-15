@@ -270,3 +270,106 @@ test("g-669 独立服务侧：外部存活 / 已停止权威签署的在途 todo
     }
   });
 });
+
+test("g-671 独立服务侧：旧权威签发 → 新权威 listVerifiedRequests 判拒 → HTTP 作废成功（todo/doing 判拒均可）", async () => {
+  await service("g671revoke-rejected", async (m) => {
+    const cookie = await m.login();
+    const root = m.ws.graphRoot;
+    const src = { harness: "web-board", session_id: "unknown", actor: "human:web", verified: false, auth_basis: "web-session-cookie" };
+    const serviceCaller = { session_id: "unknown", actor: "mcp:local-service", verified: false, auth_basis: "trusted-local-bearer" };
+    const signer = new RequestAuthority(root, "serve");
+    try {
+      const mk = (suffix: string) => signer.createRequest(
+        { source: src, target: { goal: null, action: "note", payload: {} }, reason: `服务侧判拒 ${suffix}` }, m.fp);
+      const todo = mk("todo");
+      const doing = mk("doing");
+      assert.equal(signer.claimRequest(doing.id, serviceCaller, m.fp).claimed, true, "前置：旧权威必须能领用 doing 纸条");
+      signer.close();
+
+      // 真实 MCP list 路径：新权威 listVerifiedRequests 扫描 todo/ 判拒（写 request.rejected），文件仍留在 todo/。
+      const listed = await callTool(m, "graph_pending_requests", {});
+      assert.equal(listed.ok, true);
+      assert.deepEqual(listed.pending, [], "判拒纸条不得进入机器可消费 pending");
+      assert.equal(listed.diagnostics.invalidated_by_restart, 1,
+        `listVerifiedRequests 必须报告 invalidated_by_restart=1（实得 ${JSON.stringify(listed.diagnostics)}）`);
+      assert.deepEqual(eventsFor(root, todo.id), ["request.created", "request.rejected"], "前置：必须已判拒");
+      assert.ok(laneFiles(root, "todo").includes(`${todo.id}.md`), "前置：todo 判拒后文件仍在 todo/");
+
+      // doing 经机器 ack 路径判拒。
+      const ack = await callTool(m, "graph_request_action", { op: "ack", id: doing.id, verdict: "accepted", note: "试图回执" });
+      assert.equal(ack.acked, false, "已停权威的 doing 仍不可被机器回执");
+      assert.equal(ack.reason, "invalidated_by_restart");
+      assert.deepEqual(eventsFor(root, doing.id), ["request.created", "request.claimed", "request.rejected"],
+        "前置：doing 必须已判拒");
+      assert.ok(laneFiles(root, "doing").includes(`${doing.id}.md`), "前置：doing 判拒后文件仍在 doing/");
+
+      // HTTP：todo 判拒件单条件作废。
+      const single = await m.api(`/api/dsh-graph/requests/revoke/${todo.id}`, "POST",
+        { workspace: "standalone", expected_root_fingerprint: m.fp, reason: "清理重启判拒" }, { cookie });
+      assert.equal(single.status, 200, `单条作废必须 200（实得 ${single.status}: ${single.body.slice(0, 240)}）`);
+      const singleBody = JSON.parse(single.body);
+      assert.deepEqual(singleBody.revoked, [todo.id],
+        `已判拒但仍在 todo/ 的纸条必须作废成功（实得 ${single.body.slice(0, 240)}）`);
+
+      // HTTP：doing 判拒件批量作废。
+      const batch = await m.api("/api/dsh-graph/requests/revoke", "POST",
+        { workspace: "standalone", ids: [doing.id], expected_root_fingerprint: m.fp, reason: "清理 doing 判拒" }, { cookie });
+      assert.equal(batch.status, 200, `批量作废必须 200（实得 ${batch.status}: ${batch.body.slice(0, 240)}）`);
+      const batchBody = JSON.parse(batch.body);
+      assert.deepEqual(batchBody.revoked, [doing.id],
+        `已判拒但仍在 doing/ 的纸条必须作废成功（实得 ${batch.body.slice(0, 240)}）`);
+
+      // 判据落在磁盘 + 事件流（不信响应体）。
+      assert.ok(!laneFiles(root, "todo").includes(`${todo.id}.md`), "todo/ 不得残留已作废判拒纸条");
+      assert.ok(!laneFiles(root, "doing").includes(`${doing.id}.md`), "doing/ 不得残留已作废判拒纸条");
+      assert.ok(laneFiles(root, "revoked").includes(`${todo.id}.md`), "todo 判拒原件必须进 revoked/");
+      assert.ok(laneFiles(root, "revoked").includes(`${doing.id}.md`), "doing 判拒原件必须进 revoked/");
+      assert.deepEqual(eventsFor(root, todo.id), ["request.created", "request.rejected", "request.revoked"]);
+      assert.deepEqual(eventsFor(root, doing.id), ["request.created", "request.claimed", "request.rejected", "request.revoked"]);
+      for (const [id, from, reason] of [[todo.id, "todo", "清理重启判拒"], [doing.id, "doing", "清理 doing 判拒"]] as const) {
+        const ev: any = events(root).find((e: any) => e.event === "request.revoked" && e.details?.request_id === id);
+        assert.ok(ev, `必须写入 request.revoked（${id}）`);
+        assert.equal(ev.details.from, from);
+        assert.equal(ev.details.revoked_by, "human:web");
+        assert.equal(ev.details.reason, reason);
+        assert.equal(ev.details.verified, false, "已判拒纸条作废绝不得被标成 verified:true");
+        assert.equal(ev.details.verify_reason, "invalidated_by_restart", "必须如实记录 verify_reason");
+        assert.equal(ev.details.authority_id, signer.id, "必须记录原 authority id");
+        assert.equal(ev.details.authority_kind, "serve");
+        assert.equal(ev.details.revoked_to, `requests/revoked/${id}.md`);
+      }
+      const doingEv: any = events(root).find((e: any) => e.event === "request.revoked" && e.details?.request_id === doing.id);
+      assert.equal(doingEv.details.claimed_by_actor, serviceCaller.actor, "doing 判拒作废仍必须带领用人");
+
+      // 作废后机器消费仍不复活：pending 列表为空、诊断归零。
+      const pendingAfter = await callTool(m, "graph_pending_requests", {});
+      assert.deepEqual(pendingAfter.pending, [], "作废后 listVerifiedRequests 不得复活");
+      assert.equal(pendingAfter.diagnostics.invalidated_by_restart ?? 0, 0,
+        `作废后已离开 todo/，不得再被扫描判拒（实得 ${JSON.stringify(pendingAfter.diagnostics)}）`);
+
+      // 幂等：重复 HTTP 作废返 already_revoked，不追加事件。
+      const revokeEventsBefore = events(root).filter((e: any) => e.event === "request.revoked").length;
+      const again = await m.api(`/api/dsh-graph/requests/revoke/${todo.id}`, "POST",
+        { workspace: "standalone", expected_root_fingerprint: m.fp }, { cookie });
+      assert.equal(again.status, 200);
+      const againBody = JSON.parse(again.body);
+      assert.deepEqual(againBody.revoked, []);
+      assert.equal(againBody.skipped?.[0]?.reason, "already_revoked",
+        `重复作废必须返 already_revoked（实得 ${again.body.slice(0, 200)}）`);
+      assert.equal(events(root).filter((e: any) => e.event === "request.revoked").length, revokeEventsBefore,
+        "重复作废不得追加 request.revoked");
+
+      // 看板投影：进入只读 revoked 桶，计数更新，原泳道不再显示。
+      const board = await m.api("/api/dsh-graph", "GET", undefined, { cookie });
+      assert.equal(board.status, 200);
+      const notes = JSON.parse(board.body)?.notes;
+      assert.ok(notes, "看板载荷必须带 notes");
+      assert.deepEqual(notes.todo, [], "todo 泳道必须为空");
+      assert.deepEqual(notes.doing, [], "doing 泳道必须为空");
+      assert.deepEqual(notes.revoked.map((n: any) => n.id).sort(), [todo.id, doing.id].sort(), "两条判拒作废纸条必须在 revoked 泳道");
+      assert.equal(notes.counts.revoked, 2, "作废计数必须为 2");
+    } finally {
+      try { signer.close(); } catch { /* 已关闭则忽略 */ }
+    }
+  });
+});

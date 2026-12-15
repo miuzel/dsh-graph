@@ -259,7 +259,9 @@ export class RequestAuthority {
         // g-667（范围 B）：作废 = **终态**（同 cleaned/gc_reclaimed 的语义层级）。与它们的不同只在于
         // 原件**保留**在 `requests/revoked/`（审计可查），而不是删除。
         case "request.revoked":
-          if (terminal(h) || h.acked || h.rejected) continue;
+          // g-671：已判拒但文件仍物理留在 todo/doing 的纸条允许人工作废 ⇒ 拒后作废是合法终态，
+          // 必须让 revoked 成为最后事件（否则重复作废会回落到 not_in_flight，且终态投影失灵）。
+          if (terminal(h) || h.acked) continue;
           h.revoked = event; break;
         // g-667：归档是**终态之后**的显式清理，记进 last 以便幂等判定；不改变 created/acked 的语义。
         // 归档之后可能再作废（「作废可删除已 delivered 目标的相关记录」的审计底线正是靠这里的先后次序守住）。
@@ -573,8 +575,10 @@ export class RequestAuthority {
       if (!h?.created) return { revoked: false as const, reason: "not_found" };
       if (h.revoked) return { revoked: false as const, reason: "already_revoked" };
       if (terminal(h)) return { revoked: false as const, reason: conflict(h) ?? "terminal" };
-      // 已结单 / 已判拒 ⇒ 不在在途泳道，不由此通道处理（done/ 的清理归归档通道）。
-      if (h.acked || h.rejected) return { revoked: false as const, reason: "not_in_flight" };
+      // 已结单 ⇒ 不在在途泳道，不由此通道处理（done/ 的清理归归档通道）。
+      // g-671：已判拒（request.rejected）不再直接拒绝 —— 重启判拒遗留的文件仍物理留在 todo/doing，
+      // 人工作废必须能清理它；是否真在泳道由下面的物理位置判定，文件已移走/不存在仍拒绝。
+      if (h.acked) return { revoked: false as const, reason: "not_in_flight" };
       // 目录只当**物理位置**用：状态归事件流，文件在哪个泳道决定「从哪移走」。
       const inTodo = !!stat(this.#path("todo", id));
       const inDoing = !!stat(this.#path("doing", id));
