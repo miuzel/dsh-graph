@@ -428,7 +428,26 @@ TMP_ROOT=$(realpath -e "$TMP_PATH") || die "无法 canonicalize 测试根：$TMP
 case "$TMP_ROOT" in "$REPO_ROOT/tmp"|"$REPO_ROOT/tmp"/*) ;; *) die "仓库 tmp symlink 越界：$TMP_ROOT";; esac
 mkdir -p "$DSH_HOME" "$WORKSPACE" "$CACHE_ROOT/npm" "$CACHE_ROOT/xdg" "$VERSION_ROOT/pnpm-store"
 cd "$WORKSPACE"
-export DSH_HOME npm_config_cache="$CACHE_ROOT/npm" pnpm_config_store_dir="$VERSION_ROOT/pnpm-store" XDG_CACHE_HOME="$CACHE_ROOT/xdg"
+# g-678：pnpm 把 store **操作锁**放在 $XDG_RUNTIME_DIR（实测 pnpm 12：mkdir
+# "$XDG_RUNTIME_DIR/pnpm-store-operation-locks-<uid>"）。部分沙盒/容器把 /run/user/<uid>
+# 以只读方式挂载，于是任何安装都死在
+#   ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK ... Read-only file system (os error 30)
+# ——与本次要验证的插件毫无关系，只是运行时装不上。故只在**现存 runtime dir 不可写**时把它
+# 重定向到隔离根内的 $VERSION_ROOT/rt（与 npm/xdg 缓存同层）；可写时保持原值不变
+# （此时启动路径的 stdout/stderr 与历史实现逐字相同，g-483 的逐字对账不受影响）。
+# 只写路径、不回显任何环境变量的值；DSH_HOME/cache/store 的既有语义一字未改。
+# 提示**默认静默**：stdout/stderr 都是启动路径的既有输出契约（g-483 逐字对账），
+# 环境差异不得往契约里添行；需要时用 DSH_TEST_WEB_XDG_NOTICE=1 让它打到 stderr。
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+if [ ! -d "$XDG_RUNTIME_DIR" ] || [ ! -w "$XDG_RUNTIME_DIR" ]; then
+  XDG_RUNTIME_DIR="$VERSION_ROOT/rt"
+  mkdir -p "$XDG_RUNTIME_DIR"
+  chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+  if [ "${DSH_TEST_WEB_XDG_NOTICE:-0}" = "1" ]; then
+    printf '==> XDG_RUNTIME_DIR 不可写 ⇒ pnpm store 锁改到 %s\n' "$XDG_RUNTIME_DIR" >&2
+  fi
+fi
+export DSH_HOME npm_config_cache="$CACHE_ROOT/npm" pnpm_config_store_dir="$VERSION_ROOT/pnpm-store" XDG_CACHE_HOME="$CACHE_ROOT/xdg" XDG_RUNTIME_DIR
 printf '==> DSH %s | root %s | profile web | DSH_HOME %s | workspace %s | port %s\n' "$FULL_VERSION" "$TEST_ROOT" "$DSH_HOME" "$WORKSPACE" "$PORT"
 # pnpm takes the *nearest* pnpm-workspace.yaml as its workspace root. Every path here lives
 # under $REPO_ROOT/tmp, so without a nearer file pnpm adopts the repo root's config
