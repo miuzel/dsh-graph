@@ -8,8 +8,8 @@
  * 本套件用真实文件、真实验签、真实事件流覆盖：
  *   ① 真实复现：旧权威签发 → 新权威 `listVerifiedRequests` 判拒 → 作废成功（todo）；
  *   ② doing 判拒（ack 通道）与其它 rejected reason（hash_mismatch）也可作废，审计如实；
- *   ③ 仍拒绝：done/acked、archived、cleaned、gc_reclaimed、already_revoked、文件不在泳道、
- *      invalid_format（真错误）—— 逐类负向且零副作用；
+ *   ③ 仍拒绝：done/acked、archived、cleaned、already_revoked、invalid_format（真错误）
+ *      —— 逐类负向且零副作用；g-674 起 gc_reclaimed 与「已判拒但无文件」改为允许作废（下方正向断言）；
  *   ④ 机器消费不放宽：claim/ack/list/inspect 对 rejected/invalidated 仍 fail-closed，作废后不复活；
  *   ⑤ 幂等与正常在途纸条作废路径不回归；
  *   ⑥ 看板投影（权威路径与 foldOnly）把作废后的纸条从 todo 移入只读 revoked 桶。
@@ -253,7 +253,7 @@ test("g671 ② doing 判拒（ack 路径）与其它 rejected reason（hash_mism
   assert.ok(folded.revoked.every((n) => n.lane === "revoked"));
 });
 
-test("g671 ③ 负向：done/acked、archived、cleaned、gc_reclaimed、already_revoked、文件不在泳道、invalid_format 仍拒绝且零副作用", () => {
+test("g671 ③ 负向：done/acked、archived、cleaned、already_revoked、invalid_format 仍拒绝且零副作用（g-674 起 gc_reclaimed/无文件改正向）", () => {
   const c = setup("negatives");
   const noRevokedEvent = (id: string) => !eventsOf(c.root, id).some((e: any) => e.event === "request.revoked");
   const mk = (reason: string) => c.auth.createRequest(
@@ -308,8 +308,9 @@ test("g671 ③ 负向：done/acked、archived、cleaned、gc_reclaimed、already
   assert.equal(cleanedOut.skipped[0]?.reason, "already_reclaimed_or_cleaned");
   assert.ok(noRevokedEvent(cleanedNote.id));
 
-  // ④ gc_reclaimed ⇒ already_reclaimed_or_cleaned。
-  const gcNote = mk("gc 负向");
+  // ④ gc_reclaimed（g-674 起允许作废）：原件已被 GC 移除 ⇒ 纯事件终态作废成功，零文件移动，
+  //    事件如实标注 verified:false / verify_reason=file_missing / 原 authority。
+  const gcNote = mk("gc 正向");
   c.auth.claimRequest(gcNote.id, c.caller, c.fp);
   const eventFile = join(c.root, "events.jsonl");
   const aged = readFileSync(eventFile, "utf8").split("\n").filter(Boolean).map((line) => {
@@ -320,10 +321,25 @@ test("g671 ③ 负向：done/acked、archived、cleaned、gc_reclaimed、already
   writeFileSync(eventFile, aged.join("\n") + "\n", "utf8");
   assert.ok(c.auth.gcRequests().reclaimed >= 1, "前置：doing_stale 必须仍能回收 25h 的 doing");
   assert.ok(eventsOf(c.root, gcNote.id).some((e: any) => e.event === "request.gc_reclaimed"));
-  const gcOut = revokeBoardNotes(c.root, [gcNote.id], "human:web");
-  assert.deepEqual(gcOut.revoked, []);
-  assert.equal(gcOut.skipped[0]?.reason, "already_reclaimed_or_cleaned");
-  assert.ok(noRevokedEvent(gcNote.id));
+  assert.ok(!files(c.root, "todo").includes(`${gcNote.id}.md`) && !files(c.root, "doing").includes(`${gcNote.id}.md`),
+    "前置：gc_reclaimed 后原件必须已被 GC 移除（无文件）");
+  const gcEventsBefore = eventsText(c.root);
+  const gcOut = revokeBoardNotes(c.root, [gcNote.id], "human:web", "清理 gc 回收纸条");
+  assert.deepEqual(gcOut, { revoked: [gcNote.id], skipped: [], unavailable: null },
+    `g-674：gc_reclaimed（无文件）纸条作废必须成功（实得 ${JSON.stringify(gcOut)}）`);
+  assert.ok(eventsText(c.root).startsWith(gcEventsBefore), "events.jsonl 只追加不改写");
+  assert.ok(!files(c.root, "revoked").includes(`${gcNote.id}.md`), "无文件时不移动任何文件（不得凭空产生 revoked/ 原件）");
+  assert.deepEqual(eventsOf(c.root, gcNote.id).map((e: any) => e.event),
+    ["request.created", "request.claimed", "request.gc_reclaimed", "request.revoked"]);
+  const gcEv: any = eventsOf(c.root, gcNote.id).find((e: any) => e.event === "request.revoked");
+  assert.equal(gcEv.details.from, "gc_reclaimed");
+  assert.equal(gcEv.details.verified, false, "已回收纸条作废不得伪造成 verified:true");
+  assert.equal(gcEv.details.verify_reason, "file_missing");
+  assert.equal(gcEv.details.authority_id, c.auth.id);
+  assert.equal(gcEv.details.revoked_to, undefined, "无文件时不得写 revoked_to");
+  const gcView = readBoardNotes(c.root, { fresh: true });
+  assert.ok(!gcView.rejected.some((n) => n.id === gcNote.id), "不得留在被拒桶");
+  assert.ok(gcView.revoked.some((n) => n.id === gcNote.id), "必须进入只读已作废桶");
 
   // ⑤ already_revoked（幂等）。
   const revNote = mk("幂等负向");
@@ -334,7 +350,7 @@ test("g671 ③ 负向：done/acked、archived、cleaned、gc_reclaimed、already
   assert.equal(again.skipped[0]?.reason, "already_revoked");
   assert.equal(eventsText(c.root), eventsAfter, "重复作废不得追加事件");
 
-  // ⑥ 已判拒但文件不在 todo/doing（已被移走/不存在）⇒ not_in_flight，零作用。
+  // ⑥ 已判拒且文件不在 todo/doing（纯 rejected，无 gc 事件）⇒ g-674 起允许作废（纯事件终态，零文件移动）。
   const goneRejected = mk("判拒后移走文件");
   const gonePath = join(c.root, "requests", "todo", `${goneRejected.id}.md`);
   writeFileSync(gonePath, readFileSync(gonePath, "utf8").replace("判拒后移走文件", "被篡改"), "utf8");
@@ -343,10 +359,18 @@ test("g671 ③ 负向：done/acked、archived、cleaned、gc_reclaimed、already
   rmSync(gonePath, { force: true });
   const goneBefore = eventsText(c.root);
   const goneOut = revokeBoardNotes(c.root, [goneRejected.id], "human:web");
-  assert.deepEqual(goneOut.revoked, []);
-  assert.equal(goneOut.skipped[0]?.reason, "not_in_flight");
-  assert.equal(eventsText(c.root), goneBefore, "文件不在泳道时拒绝必须零副作用");
-  assert.ok(!files(c.root, "revoked").includes(`${goneRejected.id}.md`));
+  assert.deepEqual(goneOut, { revoked: [goneRejected.id], skipped: [], unavailable: null },
+    `g-674：纯 rejected（无文件、无 gc 事件）纸条作废必须成功（实得 ${JSON.stringify(goneOut)}）`);
+  assert.ok(eventsText(c.root).startsWith(goneBefore), "events.jsonl 只追加不改写");
+  assert.ok(!files(c.root, "revoked").includes(`${goneRejected.id}.md`), "无文件时不移动任何文件");
+  assert.deepEqual(eventsOf(c.root, goneRejected.id).map((e: any) => e.event),
+    ["request.created", "request.rejected", "request.revoked"]);
+  const goneEv: any = eventsOf(c.root, goneRejected.id).find((e: any) => e.event === "request.revoked");
+  assert.equal(goneEv.details.from, "rejected");
+  assert.equal(goneEv.details.verified, false);
+  assert.equal(goneEv.details.verify_reason, "file_missing");
+  assert.equal(goneEv.details.revoked_to, undefined);
+  assert.equal(goneEv.details.authority_id, c.auth.id);
 
   // ⑦ 已判拒但文件格式非法（invalid_format 属真错误，不放行）⇒ 拒绝且零副作用。
   const malformed = mk("判拒后格式非法");

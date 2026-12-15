@@ -11,7 +11,7 @@
  *  ③ 未登录 ⇒ 401（不泄漏路由存在性）；错指纹 ⇒ 409；缺指纹 ⇒ 400 —— 与归档同口径。
  */
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -370,6 +370,98 @@ test("g-671 独立服务侧：旧权威签发 → 新权威 listVerifiedRequests
       assert.equal(notes.counts.revoked, 2, "作废计数必须为 2");
     } finally {
       try { signer.close(); } catch { /* 已关闭则忽略 */ }
+    }
+  });
+});
+
+test("g674 独立服务侧：rejected→gc_reclaimed 无文件与纯 rejected 无文件均可经真实 HTTP 作废", async () => {
+  await service("g674revoke-gc", async (m) => {
+    const cookie = await m.login();
+    const root = m.ws.graphRoot;
+    const src = { harness: "web-board", session_id: "unknown", actor: "human:web", verified: false, auth_basis: "web-session-cookie" };
+    const signer = new RequestAuthority(root, "serve");
+    let gcNote: any, pureNote: any;
+    try {
+      const mk = (suffix: string) => signer.createRequest(
+        { source: src, target: { goal: null, action: "note", payload: {} }, reason: `服务侧 g674 ${suffix}` }, m.fp);
+      gcNote = mk("gc");
+      pureNote = mk("pure");
+      signer.close();
+
+      // 真实 MCP list 路径判拒两张（写 request.rejected），文件仍在 todo/。
+      const listed = await callTool(m, "graph_pending_requests", {});
+      assert.deepEqual(listed.pending, [], "判拒纸条不得进入机器可消费 pending");
+      assert.equal(listed.diagnostics.invalidated_by_restart, 2,
+        `listVerifiedRequests 必须报告 invalidated_by_restart=2（实得 ${JSON.stringify(listed.diagnostics)}）`);
+      for (const n of [gcNote, pureNote]) {
+        assert.deepEqual(eventsFor(root, n.id), ["request.created", "request.rejected"]);
+        assert.ok(laneFiles(root, "todo").includes(`${n.id}.md`), "前置：判拒后文件仍在 todo/");
+      }
+      // 纯 rejected 无文件：删除原件（无 gc_reclaimed 事件）。
+      rmSync(join(root, "requests", "todo", `${pureNote.id}.md`), { force: true });
+      // rejected→gc_reclaimed：真实 gcRequests 回收 gcNote（无文件）。
+      const OriginalNow = Date.now;
+      try {
+        (Date as any).now = () => OriginalNow() + 2 * 3600_000;
+        const gc = (m.channel as any).authority.gcRequests();
+        assert.ok(gc.reclaimed >= 1, "前置：真实 GC 必须回收");
+      } finally {
+        (Date as any).now = OriginalNow;
+      }
+      assert.deepEqual(eventsFor(root, gcNote.id), ["request.created", "request.rejected", "request.gc_reclaimed"]);
+      assert.ok(!laneFiles(root, "todo").includes(`${gcNote.id}.md`), "前置：GC 后无文件");
+      assert.ok(!laneFiles(root, "todo").includes(`${pureNote.id}.md`), "前置：纯 rejected 已无文件");
+
+      // 真实 HTTP：批量作废两条。
+      const r = await m.api("/api/dsh-graph/requests/revoke", "POST",
+        { workspace: "standalone", ids: [gcNote.id, pureNote.id], expected_root_fingerprint: m.fp, reason: "清理被拒/已回收" }, { cookie });
+      assert.equal(r.status, 200, `g-674 作废必须 200（实得 ${r.status}: ${r.body.slice(0, 240)}）`);
+      const body = JSON.parse(r.body);
+      assert.deepEqual((body.revoked ?? []).slice().sort(), [gcNote.id, pureNote.id].sort(),
+        `两条必须作废成功（实得 ${r.body.slice(0, 240)}）`);
+      assert.deepEqual(body.skipped ?? [], []);
+
+      // 磁盘 + 事件流（无文件不移动、不凭空产生 revoked/ 原件）。
+      assert.deepEqual(laneFiles(root, "revoked"), [], "无文件作废不得产生 revoked/ 文件");
+      assert.deepEqual(eventsFor(root, gcNote.id), ["request.created", "request.rejected", "request.gc_reclaimed", "request.revoked"]);
+      assert.deepEqual(eventsFor(root, pureNote.id), ["request.created", "request.rejected", "request.revoked"]);
+      const evGc: any = events(root).find((e: any) => e.event === "request.revoked" && e.details?.request_id === gcNote.id);
+      assert.equal(evGc.details.from, "gc_reclaimed");
+      assert.equal(evGc.details.revoked_by, "human:web");
+      assert.equal(evGc.details.reason, "清理被拒/已回收");
+      assert.equal(evGc.details.verified, false);
+      assert.equal(evGc.details.verify_reason, "file_missing");
+      assert.equal(evGc.details.authority_id, signer.id);
+      assert.equal(evGc.details.authority_kind, "serve");
+      assert.equal(evGc.details.revoked_to, undefined);
+      const evPure: any = events(root).find((e: any) => e.event === "request.revoked" && e.details?.request_id === pureNote.id);
+      assert.equal(evPure.details.from, "rejected");
+      assert.equal(evPure.details.verified, false);
+      assert.equal(evPure.details.verify_reason, "file_missing");
+      assert.equal(evPure.details.revoked_to, undefined);
+
+      // 看板投影：rejected 桶清空，revoked 桶计入，counts.rejected 减、counts.revoked 增。
+      const board = await m.api("/api/dsh-graph", "GET", undefined, { cookie });
+      assert.equal(board.status, 200);
+      const notes = JSON.parse(board.body)?.notes;
+      assert.ok(notes, "看板载荷必须带 notes");
+      assert.deepEqual(notes.rejected, [], "被拒桶必须清空");
+      assert.deepEqual(notes.revoked.map((n: any) => n.id).sort(), [gcNote.id, pureNote.id].sort(), "进入已作废泳道");
+      assert.equal(notes.counts.rejected, 0);
+      assert.equal(notes.counts.revoked, 2);
+      assert.ok(notes.revoked.every((n: any) => n.lane === "revoked"));
+
+      // 幂等：重复作废 already_revoked，不追加事件。
+      const countBefore = events(root).filter((e: any) => e.event === "request.revoked").length;
+      const again = await m.api(`/api/dsh-graph/requests/revoke/${gcNote.id}`, "POST",
+        { workspace: "standalone", expected_root_fingerprint: m.fp }, { cookie });
+      assert.equal(again.status, 200);
+      const againBody = JSON.parse(again.body);
+      assert.deepEqual(againBody.revoked, []);
+      assert.equal(againBody.skipped?.[0]?.reason, "already_revoked");
+      assert.equal(events(root).filter((e: any) => e.event === "request.revoked").length, countBefore);
+    } finally {
+      try { signer.close(); } catch { /* 已关闭 */ }
     }
   });
 });

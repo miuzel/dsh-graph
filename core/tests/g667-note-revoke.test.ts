@@ -485,7 +485,7 @@ test("g667-revoke ⑫ g-669 对照：同一类纸条「人工作废可做、机�
   closeBoardNotes(c.root);
 });
 
-test("g667-revoke ⑬ g-669 反向（g-671 更新）：终态/不存在/非法 id/孤儿文件/非法格式仍拒绝；已判拒且文件在 todo/ 可作废", () => {
+test("g667-revoke ⑬ g-669 反向（g-671/g-674 更新）：done/archived/cleaned/已作废/不存在/非法 id/孤儿文件/非法格式仍拒绝；已判拒与已回收纸条可作废", () => {
   const c = setup("negatives");
   const noRevokedEvent = (id: string) => !eventsOf(c.root, id).some((e: any) => e.event === "request.revoked");
 
@@ -529,7 +529,7 @@ test("g667-revoke ⑬ g-669 反向（g-671 更新）：终态/不存在/非法 i
   assert.equal(rejectedRevoked.details.verify_reason, "hash_mismatch");
   assert.equal(rejectedRevoked.details.authority_id, c.auth.id);
 
-  // ③b 已判拒但文件不在 todo/doing（已被移走/不存在）⇒ 仍拒绝且零副作用。
+  // ③b g-674：已判拒且文件不在 todo/doing（纯 rejected 无文件）⇒ 只追加事件作废成功，不移动任何文件。
   const rejectedGone = makeNote(c, "rejected 文件不在泳道");
   const gonePath = join(c.root, "requests", "todo", `${rejectedGone.id}.md`);
   writeFileSync(gonePath, readFileSync(gonePath, "utf8").replace("rejected 文件不在泳道", "已被篡改"), "utf8");
@@ -537,11 +537,19 @@ test("g667-revoke ⑬ g-669 反向（g-671 更新）：终态/不存在/非法 i
   assert.deepEqual(eventsOf(c.root, rejectedGone.id).map((e: any) => e.event), ["request.created", "request.rejected"],
     "前置：必须已判拒");
   rmSync(gonePath, { force: true });
+  const goneBefore = readFileSync(join(c.root, "events.jsonl"), "utf8");
   const goneOut = revokeBoardNotes(c.root, [rejectedGone.id], "human:web", "文件已移走");
-  assert.deepEqual(goneOut.revoked, [], "文件不在 todo/doing 的已判拒纸条不得作废");
-  assert.equal(goneOut.skipped[0]?.reason, "not_in_flight");
-  assert.ok(!eventsOf(c.root, rejectedGone.id).some((e: any) => e.event === "request.revoked"), "不得写 request.revoked");
-  assert.ok(!files(c.root, "revoked").includes(`${rejectedGone.id}.md`), "不得在 revoked/ 落文件");
+  assert.deepEqual(goneOut, { revoked: [rejectedGone.id], skipped: [], unavailable: null },
+    `g-674：纯 rejected 无文件必须可作废（实得 ${JSON.stringify(goneOut)}）`);
+  assert.ok(readFileSync(join(c.root, "events.jsonl"), "utf8").startsWith(goneBefore), "events.jsonl 只追加不改写");
+  assert.deepEqual(eventsOf(c.root, rejectedGone.id).map((e: any) => e.event),
+    ["request.created", "request.rejected", "request.revoked"]);
+  const goneEv: any = eventsOf(c.root, rejectedGone.id).find((e: any) => e.event === "request.revoked");
+  assert.equal(goneEv.details.from, "rejected");
+  assert.equal(goneEv.details.verified, false);
+  assert.equal(goneEv.details.verify_reason, "file_missing");
+  assert.equal(goneEv.details.revoked_to, undefined);
+  assert.ok(!files(c.root, "revoked").includes(`${rejectedGone.id}.md`), "无文件时不得在 revoked/ 落文件");
 
   // ④ cleaned ⇒ already_reclaimed_or_cleaned
   const ownSource = { harness: "dsh", session_id: c.caller.session_id, actor: c.caller.actor, verified: true, auth_basis: "dsh-session-bound" };
@@ -554,8 +562,8 @@ test("g667-revoke ⑬ g-669 反向（g-671 更新）：终态/不存在/非法 i
   assert.equal(cleanedOut.skipped[0]?.reason, "already_reclaimed_or_cleaned");
   assert.ok(noRevokedEvent(cleanedNote.id));
 
-  // ⑤ gc_reclaimed ⇒ already_reclaimed_or_cleaned
-  const gcNote = makeNote(c, "gc_reclaimed 负向");
+  // ⑤ g-674：gc_reclaimed（原件已被 GC 移除）⇒ 纯事件终态作废成功，不移动任何文件。
+  const gcNote = makeNote(c, "gc_reclaimed 正向");
   c.auth.claimRequest(gcNote.id, c.caller, c.fp);
   const eventFile = join(c.root, "events.jsonl");
   const aged = readFileSync(eventFile, "utf8").split("\n").filter(Boolean).map((l) => {
@@ -567,10 +575,15 @@ test("g667-revoke ⑬ g-669 反向（g-671 更新）：终态/不存在/非法 i
   const gc = c.auth.gcRequests();
   assert.ok(gc.reclaimed >= 1, `前置：25h 前的 doing 必须被 gc 回收（实得 ${JSON.stringify(gc)}）`);
   assert.ok(eventsOf(c.root, gcNote.id).some((e: any) => e.event === "request.gc_reclaimed"), "前置：必须已写 gc_reclaimed");
-  const gcOut = revokeBoardNotes(c.root, [gcNote.id], "human:web");
-  assert.deepEqual(gcOut.revoked, []);
-  assert.equal(gcOut.skipped[0]?.reason, "already_reclaimed_or_cleaned");
-  assert.ok(noRevokedEvent(gcNote.id));
+  const gcOut = revokeBoardNotes(c.root, [gcNote.id], "human:web", "清理已回收");
+  assert.deepEqual(gcOut, { revoked: [gcNote.id], skipped: [], unavailable: null },
+    `g-674：gc_reclaimed 无文件必须可作废（实得 ${JSON.stringify(gcOut)}）`);
+  assert.ok(!files(c.root, "revoked").includes(`${gcNote.id}.md`), "无文件时不得在 revoked/ 落文件");
+  const gcEv: any = eventsOf(c.root, gcNote.id).find((e: any) => e.event === "request.revoked");
+  assert.equal(gcEv.details.from, "gc_reclaimed");
+  assert.equal(gcEv.details.verified, false);
+  assert.equal(gcEv.details.verify_reason, "file_missing");
+  assert.equal(gcEv.details.revoked_to, undefined);
 
   // ⑥ already revoked（幂等）
   const revNote = makeNote(c, "幂等负向");
