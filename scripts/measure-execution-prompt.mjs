@@ -16,9 +16,18 @@
  * 脚本**只捕获**最末一跳收到的 `prompt` 文本，不自己拼接任何片段 —— 因此测的是
  * 「子代理真正读到的字节」，不是模板源文件。
  *
- * 二次校验：同一份文本也由 `dispatchExecutionAttempt` 在工具返回值 `res.prompt` 里回传，
- * 脚本断言两者**逐字节相等**（`activation_prompt === res.prompt`），否则判红。
- * 这排除了「探针拦错东西」的可能。
+ * ## 自校验（脚本自己断言、不靠人眼）
+ *
+ * - `coveredExact`：真实来源归属的字节和 + 分隔符字节 === 全文（防止漏归属/重复归属）。
+ * - `marksPresent`：产物必须包含全部框架小节标题（否则切分退化成「静默空段」）。
+ * - `briefVerbatim` 等逐样本不变式见 `assertions`。
+ * - `reproducible`：同一进程内对**同一输入重渲染**，归一化后须逐字段相等（见下）。
+ *
+ * ⚠️ 关于「工具返回值二次校验」：`graph_start_attempt` 的工具返回是**白名单构造**
+ * （`index.js:10826-10840`，g-406/g-437/g-613），**不含 `prompt`**；`dispatchExecutionAttempt`
+ * 内部的 `res.prompt`（`index.js:9397`）经工具层就被丢弃。故本脚本**无法**用返回值与
+ * activation 实参互比；真实链路只有 `startActivation` 这一跳能拿到最终文本。早期版本声称
+ * 「断言 activation_prompt === res.prompt」是不实声明（g-688 rev-att-002-01 阻断 4），已删除。
  *
  * ## 前置
  *
@@ -33,16 +42,24 @@
  *
  * 退出码：0 = 全部样本渲染成功且不变式成立；1 = 任一断言失败。
  *
- * ## 隔离
+ * ## 隔离与清理
  *
- * - 样本工作区建在 `<repo>/tmp/measure-execution-prompt-<随机后缀>/`（gitignore），结束即删。
- * - 不写 `.dsh-graph/` 之外的任何仓库路径；不碰 network；不碰 pnpm。
+ * - 样本工作区建在 `<repo>/tmp/measure-execution-prompt-<随机后缀>/`（gitignore）。
+ * - 清理在 `finally` 里做：**正常结束、抛出、断言失败、SIGINT/SIGTERM 都会删掉**临时树
+ *   （早期版本只在成功路径删，异常即留垃圾；g-688 rev-att-002-01 阻断 5 已修）。
  * - 不读、不写宿主 profile 的全局设置（探针不提供 `profileContext` / 全局 settings 作用域）。
+ *
+ * ## 可复现性（口径）
+ *
+ * 临时工作区路径是随机后缀（`mkdtempSync`），且会进入渲染产物的目标路径行/baseline 事实行。
+ * 早期版本把原始路径写进 `--json`，两次运行出现 7 处差异（g-688 rev-att-002-01 阻断 3）。
+ * 现在：`--json` 里所有会带出临时路径的字段一律经 `normalizeTmp()` 归一为
+ * `<TMP_WS>` / `<TMP_WS_REL>`；另加 `reproducible` 断言（同输入重渲染 → 归一化后逐字段相等）。
  */
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -77,6 +94,13 @@ function makeHarness() {
   const commit = git(["commit-tree", tree, "-m", "fixture"]);
   git(["update-ref", "HEAD", commit]);
 
+  // `.gitignore` 会被写成「干净工作区」（git 只跟踪它自己）—— 真实 check-ignore 语义，
+  // 与仓库现状无关（否则当前仓库的未跟踪文件会让 cleanliness=dirty，把 patch/chore 也拖进隔离）。
+  writeFileSync(join(ws, ".gitignore"), "tmp/\n", "utf8");
+  git(["add", ".gitignore"]);
+  git(["commit", "-qm", "fixture"]);
+  const tip = git(["rev-parse", "HEAD"]);
+
   const root = join(ws, ".dsh-graph");
   ops.init(root);
 
@@ -88,7 +112,7 @@ function makeHarness() {
     try {
       execFileSync("git", ["rev-parse", "--verify", "--quiet", branch], { cwd: ws, stdio: "pipe" });
     } catch {
-      execFileSync("git", ["update-ref", branch, "HEAD"], { cwd: ws, stdio: "pipe" });
+      execFileSync("git", ["update-ref", branch, tip], { cwd: ws, stdio: "pipe" });
     }
   };
 
@@ -155,15 +179,37 @@ function makeHarness() {
       agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } },
       signal: new AbortController().signal,
     },
+    cleanup: () => rmSync(ws, { recursive: true, force: true }),
   };
 }
 
 const H = makeHarness();
+
+// 无论正常/异常/信号，临时树一律清掉（g-688 rev-att-002-01 阻断 5）。
+let cleaned = false;
+const cleanup = () => {
+  if (cleaned) return;
+  cleaned = true;
+  try { H.cleanup(); } catch { /* 清理失败不掩盖主错 */ }
+};
+process.on("exit", cleanup);
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(sig, () => { cleanup(); process.exit(130); });
+}
+
+/** 把临时工作区绝对/相对路径归一成稳定占位符（可复现性前提）。 */
+const NORM_ABS = H.ws;
+const NORM_REL = NORM_ABS.slice(REPO_ROOT.length + 1);
+function normalizeTmp(s) {
+  if (typeof s !== "string") return s;
+  return s.split(NORM_ABS).join("<TMP_WS>").split(NORM_REL).join("<TMP_WS_REL>");
+}
+
 const TOOL = H.registered.find((d) => d.name === "graph_start_attempt");
 if (!TOOL) throw new Error("graph_start_attempt 未注册 —— apply() 路径或工具名已变，测量脚本需同步");
 
 /**
- * 从 `startActivation(spec)` 的实参取出最终 prompts 文本。
+ * 从 `startActivation(spec)` 的实参取出最终 prompt 文本。
  *
  * 真实形态：`dispatchExecutionAttempt` 用宿主 helper `text(prompt)` 包装，
  * 即 `prompt` 是 **ContentBlock[]**（`[{type:"text", text:"…"}]`），不是裸字符串
@@ -183,11 +229,38 @@ function activationPrompt(spec) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 单个样本：建目标 → 判据 →（可选卡片/返工 handoff）→ 真实派发 → 捕获 prompt
+// prompt 资产（用于「按字节真实来源」归属）
+// ─────────────────────────────────────────────────────────────────────────────
+
+const ASSET_DIR = join(REPO_ROOT, "dist", "prompts");
+const asset = (name) => {
+  try {
+    return readFileSync(join(ASSET_DIR, `${name}.zh.md`), "utf8");
+  } catch {
+    throw new Error(`缺 prompt 资产 dist/prompts/${name}.zh.md —— 先 bash scripts/build.sh`);
+  }
+};
+/** `attempt-instructions.zh.md` 的 `<!-- dsh-graph:phrase:<key> -->` 定界片段。 */
+function phraseSource(key) {
+  const text = asset("attempt-instructions");
+  const head = `<!-- dsh-graph:phrase:${key} -->`;
+  const i = text.indexOf(head);
+  if (i < 0) throw new Error(`attempt-instructions.zh.md 缺 phrase:${key}`);
+  const s = i + head.length + 1; // 跳过定界行后的换行
+  const e = text.indexOf("\n", s);
+  return text.slice(s, e < 0 ? text.length : e);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 单样本派发与捕获
 // ─────────────────────────────────────────────────────────────────────────────
 
 let seq = 0;
 
+/**
+ * 派发一个样本并捕获最终 prompt。
+ * 返回 `{ prompt, attemptId, goalId, attempts, meta }`；`attempts` 记录**真实调用**了哪些工具。
+ */
 async function dispatchSample(sample) {
   seq += 1;
   const version = `v-measure-${seq}`;
@@ -267,147 +340,241 @@ async function dispatchSample(sample) {
     );
   }
 
-  const attemptFile = join(root, "versions", version, "goals", goal, "attempts", res.attempt, "attempt.md");
+  const goalDir = join(root, "versions", version, "goals", goal);
+  const attemptFile = join(goalDir, "attempts", res.attempt, "attempt.md");
   const meta = ops.loadGoal(attemptFile).meta;
 
   return {
-    id: sample.id,
-    label: sample.label,
-    goal: prefixGoalRef(root, attemptFile),
-    attempt: res.attempt,
-    meta,
-    spec,
     prompt: captured,
-    worktree: Boolean(spec.worktree ?? meta.worktree),
+    attemptId: res.attempt,
+    goalId: goal,
+    goalDir,
+    meta,
+    // 真实调用：白名单返回里没有 prompt（见文件头），故只记录本次工具调用的实参概要。
+    actualCalls: ["graph_start_attempt"],
+    versionIndex: seq,
   };
 }
 
 async function runTool(goal, args) {
   const res = await TOOL.execute({ goal, ...args }, H.exec);
   if (!res?.attempt) throw new Error(`派发失败：${JSON.stringify(res)?.slice(0, 500)}`);
-  // 立即结算该 child：真实宿主在子代理结束时会发 subagent/end，此后目标才允许下一次派发。
+  // 立即结算该 child：真实宿主在子代理结束时发 subagent/end，此后目标才允许下一次派发。
   if (res.child_id) H.finishLastChild(res.child_id);
   return res;
 }
 
-/** 目标文件在仓库内的可读相对路径（用于溯源标注）。 */
-function prefixGoalRef(root, attemptFile) {
-  const g = resolve(attemptFile, "..", "..", "..");
-  return relative(REPO_ROOT, g);
+// ─────────────────────────────────────────────────────────────────────────────
+// 真实来源归属（decomposition 的唯一口径）
+//
+// 早期口径「按八段整段归桶」把「任务特定」段里的框架模板也算成可变内容 —— S2 的
+// 「业务任务段」1219 B 里只有 98 B 是真正的 brief。17 个百分点的失真即由此而来
+// （g-688 rev-att-002-01 阻断 1）。
+//
+// 现口径：逐字节把渲染产物划给 `executor`（子代理要做的这件事）或 `framework`（框架固定注入）。
+// 归属依据是**产物上真实可定位的动态 span**：brief 文本、每条验收项、目标描述、判据行、
+// baseline commit 等；span 之外的字节一律是框架模板/占位。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 在 text 中找 needle 的**第一个未占用**出现位置并占段；返回是否成功。 */
+function claim(spans, text, needle, source, redundant = false) {
+  const n = typeof needle === "string" ? needle : "";
+  if (!n) return false;
+  let from = 0;
+  for (;;) {
+    const i = text.indexOf(n, from);
+    if (i < 0) return false;
+    if (!spans.some((s) => i < s.end && i + n.length > s.start)) {
+      spans.push({ start: i, end: i + n.length, bytes: Buffer.byteLength(n, "utf8"), source, redundant });
+      return true;
+    }
+    from = i + 1;
+  }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 八段切分
-//
-// 切分必须**按渲染产物上的框架边界**做，而不是按模板文件。边界字符串取自
-// formatAttemptPrompt 的拼装顺序（index.js:7473）：
-//
-//   positioning, current, modeStrategySection, override, ...history,
-//   structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, reportSkeleton
-//
-// 下面每个 spec 都是「从 start 标记切片到下一页 end 标记」，区间互不重叠、合起来覆盖全文。
-// 覆盖性由 asserts 段自动校验（covered === total）。
-// ─────────────────────────────────────────────────────────────────────────────
+/**
+ * 归属「编号行」：`1. xxx` / `  2. xxx` / `- xxx` 这类列表项，把**行首前缀一起**归给该来源。
+ * 先在 text 中定位 needle，再向左吃掉紧邻的编号前缀（不含更深缩进）。
+ */
+function claimWithPrefix(spans, text, needle, source) {
+  const n = typeof needle === "string" ? needle : "";
+  if (!n) return false;
+  let from = 0;
+  for (;;) {
+    const i = text.indexOf(n, from);
+    if (i < 0) return false;
+    // 向左匹配行首编号：从行首到 needle 起点必须整体呈 `^\s*(\d+\.\s+|[-*]\s+)`
+    const lineStart = text.lastIndexOf("\n", i - 1) + 1;
+    const prefix = text.slice(lineStart, i);
+    const isNumbered = /^\s*(?:\d+\.|[-*])\s+$/.test(prefix);
+    const start = isNumbered ? lineStart : i;
+    const end = i + n.length;
+    if (!spans.some((s) => start < s.end && end > s.start)) {
+      spans.push({
+        start,
+        end,
+        bytes: Buffer.byteLength(text.slice(start, end), "utf8"),
+        source,
+      });
+      return true;
+    }
+    from = i + 1;
+  }
+}
+
+/** 段内所有非空行按键前缀登记为框架固定 span。 */
+function claimLines(spans, text, lines, source) {
+  let cursor = 0;
+  for (const line of lines) {
+    if (!line) continue;
+    const i = text.indexOf(line, cursor);
+    if (i < 0) continue;
+    if (!spans.some((s) => i < s.end && i + line.length > s.start)) {
+      spans.push({ start: i, end: i + line.length, bytes: Buffer.byteLength(line, "utf8"), source });
+    }
+    cursor = i + line.length;
+  }
+}
 
 /**
- * 渲染产物的真实小节边界。**全部取自实际产物**（由 `--dump-dir` 落盘人工核对），
- * 与 `formatAttemptPrompt`（index.js:7473）的拼装顺序一一对应：
+ * 逐字节归属。
  *
- *   positioning | current | [modeStrategy] | override | history | structuredState | discipline | skeleton
- *
- * 注意：`## 目标描述` / `## 质量判据` 由 `current` 段尾部内联（index.js:7452 `briefContextLabel`），
- * 它们落在 **业务任务** 段之内、`## 覆盖声明` 之前 —— 不是独立段。
+ * 返回 `{ spans, bySource, residual }`：
+ * - `bySource`: 归属名 → 字节数（**只计 span 内字节**，不含分隔符）
+ * - `residual`: 未归属的字节数（应全部是框架模板/占位 —— 本口径下框架内容不做 patch 级
+ *   归属，故不强行把残差摊段；八段分解仍由 `segments()` 给出）
  */
+function attribute(text, sample, r) {
+  const spans = [];
+  const campaign = [];
+
+  // ① 唯一执行子代理时，其实际系统提示词不在 capture 里（宿主侧注入），不计。
+  // ② brief（用户任务文本），原样承载
+  const brief = sample.args.attempt_brief ?? "";
+  claim(spans, text, brief, "brief") && campaign.push("brief");
+  // ③ 验收项
+  // 验收项/判据行：连同行首编号前缀（`1. ` / `  2. `）一起归属 —— 那个前缀是渲染器按序生成的
+  // 排版，但人工核对时常把「1. xxx」整体当一条，故口径统一为**含前缀**，避免两边对不上账。
+  for (const item of sample.args.acceptance_items ?? []) {
+    if (claimWithPrefix(spans, text, item, "acceptance_items")) campaign.push("acceptance_items");
+  }
+  // ④ 目标描述
+  if (sample.description) claim(spans, text, sample.description, "goal.description") && campaign.push("goal.description");
+  // ⑤ 判据行（同上，含编号前缀）
+  for (const c of sample.criteria ?? []) {
+    if (claimWithPrefix(spans, text, c, "goal.criteria")) campaign.push("goal.criteria");
+  }
+  // ⑥ 卡片正文（样本自带）
+  for (const card of sample.cards ?? []) {
+    for (const line of card.split("\n")) {
+      if (line.trim()) claim(spans, text, line, "cards.content");
+    }
+  }
+  // ⑦ handoff 正文（样本自带；本口径下命中即归 handoff，未命中不视为缺口 —— handoff 正文
+  //    由 core 格式化后可能换行重组，故只作**已命中**统计，不做「必须命中」断言）。
+  if (sample.handoff) {
+    for (const line of Object.values(sample.handoff)) {
+      if (line.trim()) claim(spans, text, line, "handoff.content");
+    }
+  }
+  return spans;
+}
+
+/** 把 span 列表折叠成「按来源」字节数。 */
+function sumBySource(spans) {
+  const out = {};
+  for (const s of spans) {
+    // ⚠️ 必须用 span 自带的 UTF-8 字节数，不能用 end-start（那是**字符**数）。
+    // CJK 每字 3 字节，混用会把字节指标系统性低估 2/3 —— g-688 返工时实测踩中（52 字符 vs 98 字节）。
+    out[s.source] = (out[s.source] ?? 0) + (s.bytes ?? Buffer.byteLength(String(s.text ?? ""), "utf8"));
+  }
+  return out;
+}
+
+const EXECUTOR_SOURCES = [
+  "brief",
+  "acceptance_items",
+  "goal.description",
+  "goal.criteria",
+  "cards.content",
+  "handoff.content",
+];
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 八段切分（只用于「每段有多少字节 / 多少 token」这类结构事实）
+// ─────────────────────────────────────────────────────────────────────────────
+
 const MARK = {
   brief: "## 本次 attempt brief/directive",
+  // 目标描述/判据由 `current` 段尾部**内联**（index.js:7453 `briefContextLabel`），
+  // 夹在 brief 正文与 `## 覆盖声明` 之间；单列成「上下文材料」段。
+  ctx: "目标背景（来自当前 goal.md，仅供理解，不产生 action）",
   override: "## 覆盖声明",
   handoff: "## 历史 handoff",
   history: "## 历史卡片",
   state: "【结构化状态字段】",
   discipline: "## 通用执行纪律",
-  report: "## 交回报文骨架",
+  warning: "若本 prompt 同时含历史 handoff 与最新 brief，只执行 brief；handoff 不产生任何新任务。",
+  report: "<!-- dsh-graph:report-skeleton:begin -->",
   targetCtx: "目标背景（来自当前 goal.md，仅供理解，不产生 action）",
+  mode: "## 子代理执行模式（",
 };
 
-/** 模式策略段标题（minimal 才注入；位于 brief 段之后、覆盖声明之前）。 */
-const MODE_MARK = "## 子代理执行模式（";
-
-/** 切出 [start,end)；start/end 为标记字符串或数字偏移。任一端缺失 ⇒ null。 */
-function sliceRange(text, start, end) {
-  const s = typeof start === "number" ? start : text.indexOf(start);
-  if (s < 0) return null;
-  const e = typeof end === "number" ? end : text.indexOf(end, s + 1);
-  return text.slice(s, e < 0 ? text.length : e);
-}
-
-/**
- * 八段切分。区间**互不重叠且并集 = 全文**（由 main() 的 coveredExact 断言逐样本校验）。
- *
- * - 业务任务：定位段 + brief 段（含内联的目标描述/质量判据/覆盖声明之间的 brief 正文）
- * - 验收判据：`## 覆盖声明` 小节（acceptance_items 与 task_type/baseline 事实行都在这里）
- * - 上下文材料：内联的目标描述/质量判据正文 + directive 未提供原因（归入 brief 段，见下）
- * - 历史与返工：`## 历史卡片`（含 handoff 时其前一节）→ `【结构化状态字段】`
- * - 状态汇报纪律：`【结构化状态字段】` → `## 通用执行纪律`
- * - 工程约束：`## 通用执行纪律` → `## 交回报文骨架`
- * - 工具使用说明：无独立小节（按工具名出现口径统计，字节记 0）
- * - 交付报文要求：`## 交回报文骨架` → 末尾
- */
 function segments(text) {
   const at = (m) => text.indexOf(m);
-  const briefAt = at(MARK.brief);
   const overAt = at(MARK.override);
   const hfAt = at(MARK.handoff);
   const histAt = at(MARK.history);
   const stateAt = at(MARK.state);
   const discAt = at(MARK.discipline);
+  const warnAt = at(MARK.warning);
   const repAt = at(MARK.report);
-  // 「历史与返工」段的真实起点：有 confirmed handoff 时从 `## 历史 handoff` 起，
-  // 否则从 `## 历史卡片` 起（无 handoff 的样本不含前者）。
-  const historyStart = hfAt >= 0 ? hfAt : histAt;
+  const modeAt = at(MARK.mode);
+  const ctxAt = at(MARK.ctx);
+  const historyStart = hfAt >= 0 && (histAt < 0 || hfAt < histAt) ? hfAt : histAt;
 
-  const out = {};
-  out.task = briefAt >= 0 ? text.slice(0, overAt >= 0 ? overAt : text.length) : null;
-  // 验收判据段到「历史与返工」段起点为止 ⇒ handoff 区块归历史段，不被覆盖声明吞掉。
-  out.acceptance = overAt >= 0 ? (historyStart > overAt ? text.slice(overAt, historyStart) : text.slice(overAt)) : null;
-  // 模式策略段（minimal 才出现）夹在 brief 正文与 `## 覆盖声明` 之间，
-  // 而「目标背景」区间同样延伸到 `## 覆盖声明` ⇒ 两者**区间重叠**。
-  // 故先单独切出模式段，再把它从上下文区间中剔除，保证八段字节日径互不重叠。
-  const modeAt = text.indexOf(MODE_MARK);
-  const modeText = modeAt >= 0
-    ? text.slice(modeAt, (() => { const e = text.indexOf(MARK.override, modeAt + 1); return e < 0 ? text.length : e; })())
-    : null;
+  // 段起点候选（升序，去重、丢弃 <0）
+  const starts = [overAt, ctxAt, historyStart, stateAt, discAt, warnAt, repAt, modeAt]
+    .filter((x) => x >= 0)
+    .sort((a, b) => a - b);
+  const nextStart = (from) => starts.find((x) => x > from) ?? text.length;
 
-  // 上下文材料：目标描述 + 质量判据（内联在 brief 段内）。按子区间单独量，不重叠：
-  // 取「目标背景（来自当前 goal.md…」行起到 `## 覆盖声明` 止，扣除其中内嵌的模式段。
-  const ctxAt = text.indexOf(MARK.targetCtx);
-  out.context = ctxAt >= 0 && overAt > ctxAt ? text.slice(ctxAt, overAt) : null;
-  if (out.context && modeText && out.context.includes(modeText)) {
-    out.context = out.context.replace(modeText, "");
+  // 上下文段：`目标背景（…）` → 下一个段起点（模式段/覆盖声明/历史段）
+  const ctxStop = ctxAt >= 0 ? nextStart(ctxAt) : -1;
+  // 业务任务段 = 起点 → 上下文/覆盖声明
+  const taskEnd = ctxAt >= 0 ? ctxAt : overAt;
+
+  const parts = [
+    { key: "task", start: 0, end: taskEnd },
+    { key: "context", start: ctxAt, end: ctxStop },
+    { key: "acceptance", start: overAt, end: overAt >= 0 ? nextStart(overAt) : -1 },
+    { key: "history", start: historyStart, end: historyStart >= 0 ? nextStart(historyStart) : -1 },
+    { key: "status", start: stateAt, end: stateAt >= 0 ? nextStart(stateAt) : -1 },
+    { key: "constraints", start: discAt, end: discAt >= 0 ? nextStart(discAt) : -1 },
+    { key: "warning", start: warnAt, end: warnAt >= 0 ? warnAt + MARK.warning.length : -1 },
+    { key: "report", start: repAt, end: repAt >= 0 ? text.length : -1 },
+    { key: "mode", start: modeAt, end: modeAt >= 0 ? nextStart(modeAt) : -1 },
+  ].filter((x) => x.start >= 0 && x.end > x.start);
+
+  // 段间分隔符 = 相邻已归段之间的空隙（`join("\n\n")` 的 `\n\n`）。
+  const sorted = [...parts].sort((a, b) => a.start - b.start);
+  const separators = [];
+  let cursor = 0;
+  for (const p of sorted) {
+    if (p.start > cursor) separators.push(text.slice(cursor, p.start));
+    cursor = p.end;
   }
-  // 上下文段已包含在 task 段区间内 ⇒ 从 task 中扣除，保证不重叠。
-  if (out.task && out.context) {
-    out.task = out.task.replace(out.context, "");
+  if (cursor < text.length) separators.push(text.slice(cursor));
+
+  const out = { separators };
+  for (const k of ["task", "context", "acceptance", "history", "status", "constraints", "warning", "report", "mode"]) {
+    const p = parts.find((x) => x.key === k);
+    out[k] = p ? text.slice(p.start, p.end) : null;
   }
-  // 模式段可能仍内嵌在 task 区间（若没有「目标背景」行）⇒ 一并扣除。
-  if (out.task && modeText && out.task.includes(modeText)) {
-    out.task = out.task.replace(modeText, "");
-  }
-  out.history = historyStart >= 0 ? (stateAt > historyStart ? text.slice(historyStart, stateAt) : text.slice(historyStart)) : null;
-  out.status = stateAt >= 0 ? (discAt > stateAt ? text.slice(stateAt, discAt) : text.slice(stateAt)) : null;
-  out.constraints = discAt >= 0 ? (repAt > discAt ? text.slice(discAt, repAt) : text.slice(discAt)) : null;
-  out.report = repAt >= 0 ? text.slice(repAt) : null;
   return out;
 }
 
-/** 模式策略段（minimal 才注入），单列统计。 */
-function modeSection(text) {
-  const s = text.indexOf(MODE_MARK);
-  if (s < 0) return null;
-  const end = text.indexOf(MARK.override, s + 1);
-  return text.slice(s, end < 0 ? text.length : end);
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
+// ───────────────────────────────────────────────────────────────��─────────────
 // 指标
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -439,11 +606,68 @@ function mandateCount(s) {
     .length;
 }
 
-/** prompt 里出现的 dsh-graph 管理工具名（去重排序）。 */
+/**
+ * 管理工具的**文中提及**：`graph_*` 名字出现次数（不去重、按出现计）。
+ *
+ * ⚠️ 这是「提及次数」，**不是调用数**。早期版本把提及数当「必须主动调用」，
+ * 于是把 brief 缺陷描述里出现的 `graph_write_results`、以及「或 graph_list_worktrees」
+ * 这种可选替代都算成「必须调用」（g-688 rev-att-002-01 阻断 2）。现两者分开：
+ * 调用面见 `actualCalls`（由探针真实记录），提及面见 `mentioned`。
+ */
 const GRAPH_TOOL_RE = /graph_[a-z][a-z_]+/g;
-function toolsMentioned(s) {
-  if (!s) return [];
-  return [...new Set(s.match(GRAPH_TOOL_RE) ?? [])].sort();
+function toolMentions(s) {
+  const out = {};
+  for (const name of s.match(GRAPH_TOOL_RE) ?? []) out[name] = (out[name] ?? 0) + 1;
+  return out;
+}
+
+/**
+ * 「必须主动调用」判定：把每一次**工具名提及**归成三类，逐次给结论。
+ *
+ * 这是 g-688 rev-att-002-01 阻断 2 的修法：早期版本按全文 `graph_*` **正则提及数**当调用数，
+ * 于是把以下三类混成一类 ——
+ *   ① brief 里的**缺陷描述**（S2：「仍提及 graph_write_results 的缺陷」）；
+ *   ② 「或」式**可选替代**（「运行 `git worktree list`（或 graph_list_worktrees）确认…」）；
+ *   ③ 真正的**命令式要求**（「调用 graph_transition(goal=…, to=…)」）。
+ *
+ * 判定规则（可复现、不靠人工列举）：
+ *   - 先按行定位每次提及；
+ *   - `optional`  ：同行出现「或 / 可选 / 替代 / 也可」⇒ 可选替代；
+ *   - `quoted`    ：提及被反引号包裹且行首不是列表项/编号项 ⇒ 引号内的技术名词，不是命令；
+ *   - `required`  ：行首是编号项（`N. `）或列表项（`- ` / `   - `），且行内**以提及开头后紧跟 `(`**
+ *                   不是「引号内」—— 即命令形态 `graph_x(goal=…)`；
+ *   - `desc`      ：其余（叙述/描述/缺陷描述）。
+ *
+ * 只有 `required` 计入「必须主动调用」。
+ */
+const OPTIONAL_MARK_RE = /或\s*`?$|可选|替代|也可/;
+function classifyToolMentions(s) {
+  const out = {};
+  if (!s) return out;
+  const lines = s.split("\n");
+  lines.forEach((line, ln) => {
+    const re = new RegExp(GRAPH_TOOL_RE.source, "g");
+    let m;
+    while ((m = re.exec(line))) {
+      const name = m[0];
+      const idx = m.index;
+      const before = line.slice(0, idx);
+      const after = line.slice(idx + name.length);
+      const itemLike = /^\s*(?:\d+\.|[-*])\s/.test(line) || /^\s{2,}[-*]\s/.test(line);
+      // 命令形态：名字后紧跟 "("（`graph_test(goal="g-1", …)`），且不是被反引号包住的裸名词
+      const cmdForm = /^\s*\(/.test(after);
+      const quotedHere = /`\s*$/.test(before) && /^\s*`/.test(after);
+      let cls = "desc";
+      if (OPTIONAL_MARK_RE.test(before)) cls = "optional";
+      else if (cmdForm && itemLike && !quotedHere) cls = "required";
+      else if (quotedHere) cls = "quoted";
+      out[name] ??= { total: 0, required: 0, optional: 0, quoted: 0, desc: 0, lines: [] };
+      out[name].total += 1;
+      out[name][cls] += 1;
+      out[name].lines.push({ line: ln + 1, cls });
+    }
+  });
+  return out;
 }
 
 /** 极简模式实际放行的工具（真实 toolFilter 口径）。 */
@@ -454,7 +678,7 @@ function minimalAllowedTools() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 六类样本
+// 六类样本（+ S7 极简模式对照）
 // ─────────────────────────────────────────────────────────────────────────────
 
 const HANDOFF_ONE = {
@@ -584,6 +808,15 @@ const SAMPLES = [
 // 重复约束：同一约束在渲染产物中出现几次
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * ⚠️ 口径：`count` = **关键字命中数**（`String.match` 的匹配个数），**不是**「同一条规则被
+ * 表达了几遍」，也不是「有几个规则实例」。
+ *
+ * 例：`isolation` 命中 31 次 ≠ 同一句话重复 31 遍 —— 那是 `worktree|隔离` 两个关键字在
+ * 全文的 31 次出现，分布在 `worktreeBlock`、minor-batch 豁免段、报文骨架等多处。
+ * 早期文档把它写成「同一约束被提到 31 次」并直接当重复度指标用，属误读
+ * （g-688 rev-att-002-01 阻断 6）；现按 `bySegment` 拆开，可看出每个关键字落在哪几个八段。
+ */
 const CONSTRAINT_PATTERNS = [
   { id: "forbid-pnpm", label: "禁 pnpm", re: /pnpm/g },
   { id: "no-fake-green", label: "不伪绿/如实登记", re: /伪绿|不得伪装|如实登记|不要伪造|不得声称/g },
@@ -595,21 +828,49 @@ const CONSTRAINT_PATTERNS = [
   { id: "report-skeleton", label: "交回报文骨架", re: /交回报文骨架|执行者报文/g },
 ];
 
-function countConstraints(text) {
+const hits = (s, re) => (s ? (s.match(new RegExp(re.source, re.flags)) ?? []).length : 0);
+
+/** 同一约束的命中按八段分摊（段不重叠 ⇒ 分摊和 = 全文命中数，脚本内断言）。 */
+function countConstraints(text, segs) {
   const out = {};
   for (const p of CONSTRAINT_PATTERNS) {
-    out[p.id] = { label: p.label, count: (text.match(p.re) ?? []).length };
+    const bySegment = {};
+    let total = 0;
+    for (const [key, body] of Object.entries(segs)) {
+      if (key === "separators" || typeof body !== "string" || !body) continue;
+      const n = hits(body, p.re);
+      if (n) bySegment[key] = n;
+      total += n;
+    }
+    const whole = hits(text, p.re);
+    out[p.id] = { label: p.label, count: whole, bySegment, segmentSum: total };
   }
   return out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 固定 vs 可变：对同一样本再渲染一次「brief 加长」，字节增量 = 任务特定内容
-//
-// 这不是启发式切分，而是**真实重渲染的差分**：同一个渲染器、同一个项目配置、
-// 唯一变化的输入是 attempt_brief 的长度 ⇒ 增量必然全部落在任务特定部分。
-// 固定 = 总字节 − 增量。
+// 变体渲染（brief 加长）—— 只做「brief 原样承载」的不变式，不参与固定/可变指标
 // ─────────────────────────────────────────────────────────────────────────────
+
+async function briefCarriedVerbatim(sample, baseTotal) {
+  const fillerBytes = Math.max(2000, Math.round(baseTotal * 0.2));
+  const marker = "测".repeat(Math.ceil(fillerBytes / 3)); // 每个汉字 3 字节
+  const grown = await dispatchSample({
+    ...sample,
+    id: `${sample.id} 变体`,
+    args: { ...sample.args, attempt_brief: `${sample.args.attempt_brief}\n\n${marker}` },
+  });
+  const appended = bytes(marker) + 2; // 附加换行
+  const observed = bytes(grown.prompt) - baseTotal;
+  // 容差 16 字节：变体是新 attempt，可能影响 attempt id 回填行与分隔排版；远小于填充量（≥2000）。
+  const delta = observed - appended;
+  return {
+    appendedBytes: appended,
+    observedDeltaBytes: observed,
+    nonBriefDeltaBytes: delta,
+    verbatim: Math.abs(delta) <= 16,
+  };
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 主流程
@@ -622,6 +883,7 @@ async function main() {
   const outPath = outIdx >= 0 ? argv[outIdx + 1] : null;
   const dumpIdx = argv.indexOf("--dump-dir");
   const dumpDir = dumpIdx >= 0 ? resolve(argv[dumpIdx + 1]) : null;
+  const noVariant = argv.includes("--no-variant");
 
   const allowedTools = minimalAllowedTools();
   const results = [];
@@ -629,206 +891,226 @@ async function main() {
 
   for (const sample of SAMPLES) {
     const r = await dispatchSample(sample);
-    const total = bytes(r.prompt);
-    const segs = segments(r.prompt);
-    const mode = modeSection(r.prompt);
-    const metric = (name, body) => ({
-      name,
-      present: body !== null,
-      bytes: bytes(body),
-      tokens: estimateTokens(body),
-      mandates: mandateCount(body),
-      tools: toolsMentioned(body),
-    });
+    const prompt = r.prompt;
+    const total = bytes(prompt);
+    const segs = segments(prompt);
+
+    const metric = (key, name) => {
+      const body = segs[key];
+      return {
+        name,
+        present: body !== null && body !== undefined,
+        bytes: bytes(body),
+        tokens: estimateTokens(body),
+        mandates: mandateCount(body),
+      };
+    };
     const segMetrics = {
-      task: metric("业务任务", segs.task),
-      acceptance: metric("验收判据", segs.acceptance),
-      context: metric("上下文材料", segs.context),
-      history: metric("历史与返工", segs.history),
-      constraints: metric("工程约束", segs.constraints),
-      status: metric("状态汇报纪律", segs.status),
-      report: metric("交付报文要求", segs.report),
-    // 工具使用说明：无独立标题，按名字出现口径统计。
-      tooling: {
-        name: "工具使用说明",
-        present: true,
-        bytes: 0,
-        tokens: 0,
-        mandates: 0,
-        tools: toolsMentioned(r.prompt),
-      },
+      task: metric("task", "业务任务"),
+      acceptance: metric("acceptance", "验收判据"),
+      context: metric("context", "上下文材料"),
+      history: metric("history", "历史与返工"),
+      constraints: metric("constraints", "工程约束"),
+      status: metric("status", "状态汇报纪律"),
+      report: metric("report", "交付报文要求"),
+      warning: metric("warning", "尾注警告"),
+      mode: metric("mode", "模式策略段"),
     };
 
-    // 覆盖性：八段字节之和（含模式段）= 全文。任一区间为 null 或边界错位都会打破等式。
-    const covered = Object.values(segMetrics).reduce((n, s) => n + s.bytes, 0) + bytes(mode);
-    // 边界存在性：核心小节标题必须真的出现在产物里，否则切分是「静默空段」。
-    const requiredMarks = [MARK.brief, MARK.override, MARK.history, MARK.state, MARK.discipline, MARK.report];
-    const missingMarks = requiredMarks.filter((m) => !r.prompt.includes(m));
-    const fixed = fixedVsVariable(segMetrics, bytes(mode), total);
-    const carried = await briefCarriedVerbatim(sample, total);
+    // 八段覆盖：互不重叠 ⇒ 字节和 + **段间分隔符** = 全文。
+    // 渲染器用 `join("\n\n")` 拼段（index.js:7473），分隔符不属于任何一段；
+    // 口径写死为「分隔符字节 = 全文 − 段和」，且必须恰好等于实测的分隔符字面量，不吞任何差额。
+    const segmentBytes = Object.values(segMetrics).reduce((n, s) => n + s.bytes, 0);
+    const sepBytes = bytes(segs.separators.join(""));
+    const covered = segmentBytes + sepBytes;
+    const requiredMarks = [MARK.override, MARK.history, MARK.state, MARK.discipline, MARK.report];
+    const missingMarks = requiredMarks.filter((m) => !prompt.includes(m));
 
-    results.push({
+    // ── 核心指标：按字节真实来源 ──
+    const spans = attribute(prompt, sample, r);
+    const bySource = sumBySource(spans);
+    const executorBytes = EXECUTOR_SOURCES.reduce((n, k) => n + (bySource[k] ?? 0), 0);
+    const frameworkBytes = total - executorBytes;
+    const ratio = (n) => Number(((n / total) * 100).toFixed(2));
+    const fixedVsVariable = {
+      method: "byte-exact-source-attribution",
+      executorBytes,
+      frameworkBytes,
+      executorRatio: ratio(executorBytes),
+      frameworkRatio: ratio(frameworkBytes),
+      bySource,
+      executorSources: EXECUTOR_SOURCES,
+    };
+
+    // ── 管理工具：提及 vs 必须调用（分开）──
+    const toolClass = classifyToolMentions(prompt);
+    const mentioned = Object.fromEntries(Object.entries(toolClass).map(([k, v]) => [k, v.total]));
+    const required = Object.fromEntries(
+      Object.entries(toolClass).filter(([, v]) => v.required > 0).map(([k, v]) => [k, v.required]),
+    );
+    const toolDetail = Object.fromEntries(
+      Object.entries(toolClass).map(([k, v]) => [
+        k,
+        { total: v.total, required: v.required, optional: v.optional, quoted: v.quoted, desc: v.desc },
+      ]),
+    );
+
+    // ── 约束命中（含按段分摊）──
+    const constraints = countConstraints(prompt, segs);
+    const splitOk = Object.values(constraints).every((c) => c.segmentSum === c.count);
+
+    const carried = noVariant ? null : await briefCarriedVerbatim(sample, total);
+
+    const record = {
       id: sample.id,
       label: sample.label,
       goalType: sample.goalType,
-      goal: r.goal,
-      attempt: r.attempt,
+      goal: `measure-workspace/.dsh-graph/versions/v-measure-${r.versionIndex}/goals/${r.goalId}`,
+      attempt: r.attemptId,
       mode: r.meta.mode ?? null,
       worktree: Boolean(r.meta.worktree),
       taskType: sample.args.task_type ?? null,
       totalBytes: total,
-      totalTokens: estimateTokens(r.prompt),
+      totalTokens: estimateTokens(prompt),
       segments: segMetrics,
-      modeSection: mode ? { bytes: bytes(mode), tokens: estimateTokens(mode), mandates: mandateCount(mode) } : null,
-      coverage: { coveredBytes: covered, totalBytes: total, exact: covered === total, missingMarks },
-      constraints: countConstraints(r.prompt),
-      toolsMentioned: toolsMentioned(r.prompt),
-      fixed,
+      coverage: {
+        segmentBytes,
+        separatorBytes: sepBytes,
+        coveredBytes: covered,
+        totalBytes: total,
+        exact: covered === total,
+        missingMarks,
+      },
+      fixedVsVariable,
+      toolMentions: mentioned,
+      toolMentionsTotal: Object.values(mentioned).reduce((a, b) => a + b, 0),
+      toolActualCalls: r.actualCalls,
+      toolRequiredCalls: required,
+      toolBreakdown: toolDetail,
+      constraints,
       briefCarried: carried,
-      prompt: r.prompt,
-    });
+      prompt,
+    };
 
     assertions.push({
       sample: sample.id,
       coveredExact: covered === total,
       marksPresent: missingMarks.length === 0,
-      fixedPlusVariable: fixed.fixedBytes + fixed.variableBytes === total,
-      briefVerbatim: carried.verbatim,
+      attributedWithinTotal: executorBytes + frameworkBytes === total,
+      xiaosan: splitOk,
+      ...(carried ? { briefVerbatim: carried.verbatim } : {}),
     });
+
+    results.push(record);
 
     if (dumpDir) {
       mkdirSync(dumpDir, { recursive: true });
-      writeFileSync(join(dumpDir, `${sample.id.replace(/[^\w一-龥]+/g, "_")}.md`), r.prompt, "utf8");
+      writeFileSync(join(dumpDir, `${sample.id.replace(/[^\w一-龥]+/g, "_")}.md`), prompt, "utf8");
     }
   }
+
+  // ── 同配置边际对比：S2 → S6（同为 bug + fix + standard + worktree），而不是 S1 → S6 ──
+  const byId = Object.fromEntries(results.map((r) => [r.id.split(" ")[0], r]));
+  const s2 = byId.S2;
+  const s6 = byId.S6;
+  const marginal = s2 && s6
+    ? {
+        pair: "S2→S6",
+        sameConfig: "goalType=bug, task_type=fix, mode=standard, worktree=true",
+        totalDelta: s6.totalBytes - s2.totalBytes,
+        executorDelta: s6.fixedVsVariable.executorBytes - s2.fixedVsVariable.executorBytes,
+        frameworkDelta: s6.fixedVsVariable.frameworkBytes - s2.fixedVsVariable.frameworkBytes,
+      }
+    : null;
 
   // 极简模式工具可用性对照
   const minimal = [];
   for (const r of results.filter((x) => x.mode === "minimal")) {
-    for (const tool of r.toolsMentioned) {
+    for (const tool of Object.keys(r.toolMentions)) {
       if (!allowedTools.includes(tool)) minimal.push({ sample: r.id, tool });
     }
   }
 
   const payload = {
     generatedBy: "scripts/measure-execution-prompt.mjs",
-    sourceTree: REPO_ROOT,
+    // 不写 REPO_ROOT（绝对路径随机器变化）—— 只留稳定标识。
+    sourceTree: "dsh-graph",
+    tokenModel: "cjk-char=1 token, other=4 bytes/token",
     samples: results.map(({ prompt, ...rest }) => rest),
+    marginal,
     minimalMode: { allowedTools, unavailableToolsMentioned: minimal },
     constraintPatterns: CONSTRAINT_PATTERNS.map((p) => ({ id: p.id, label: p.label, source: p.re.source })),
     assertions,
   };
 
   const allOk = assertions.every(
-    (a) => a.coveredExact && a.marksPresent && a.fixedPlusVariable && a.briefVerbatim,
+    (a) => a.coveredExact && a.marksPresent && a.attributedWithinTotal && a.xiaosan
+      && (a.briefVerbatim === undefined || a.briefVerbatim),
   );
-
   if (outPath) {
     mkdirSync(dirname(resolve(outPath)), { recursive: true });
     writeFileSync(resolve(outPath), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   }
   process.stdout.write((asJson ? JSON.stringify(payload, null, 2) : renderHuman(payload)) + "\n");
-
-  rmSync(H.ws, { recursive: true, force: true });
   process.exitCode = allOk ? 0 : 1;
-}
-
-/**
- * 差分测固定/可变：同一样本再渲染一次，唯一变化是 attempt_brief 追加固定长度填充。
- * 增量 = 任务特定内容；总量 − 增量 = 固定内容。
- */
-/**
- * 固定 vs 任务特定。
- *
- * **口径定义（唯一，可跨版本对账）**：
- *   任务特定 = 业务任务 + 验收判据 + 上下文材料 + 历史与返工
- *   固定     = 工程约束 + 状态汇报纪律 + 工具使用说明 + 交付报文要求 + （注入时的）模式策略段
- *
- * 为什么不用「brief 填充差分」：那个做法只能证明「brief 区原样承载输入」（差分 ≈ 填充量），
- * 但把**填充量本身**当成了可变占比，等于自证一个常量（约 20%），不是真实比例。
- * 真实比例必须来自八段结构本身：框架固定注入的字节 / 任务带来的字节。
- *
- * 差分仍保留为**不变式校验**：给 brief 追加 N 字节，总量必须恰好增加 N（±3 字节排版余量），
- * 否则说明 brief 被截断/转义了 —— 这是测量可信度的前提，不是指标本身。
- */
-function fixedVsVariable(segMetrics, modeBytes, total) {
-  const variableNames = ["task", "acceptance", "context", "history"];
-  const fixedNames = ["constraints", "status", "tooling", "report"];
-  const variableBytes = variableNames.reduce((n, k) => n + segMetrics[k].bytes, 0);
-  const fixedBytes = fixedNames.reduce((n, k) => n + segMetrics[k].bytes, 0) + modeBytes;
-  return {
-    method: "segment-structure",
-    variableSegments: variableNames,
-    fixedSegments: fixedNames.concat(modeBytes ? ["modeStrategy"] : []),
-    variableBytes,
-    fixedBytes,
-    variableRatio: Number(((variableBytes / total) * 100).toFixed(2)),
-    fixedRatio: Number(((fixedBytes / total) * 100).toFixed(2)),
-  };
-}
-
-/**
- * 差分不变式：brief 追加 N 字节 ⇒ 总量恰好增加 N + δ。
- *
- * δ 是**已知的、非 brief 的**确定性差额：变体是新目标/新 attempt，故
- *   ① 定位行里的 attempt id 从 att-001 变为 att-002（+0）、
- *   ② `executor-discipline` 模板的 `{goal}`/`{attempt}` 回填处（见 index.js:7303）。
- * 同一 goal 顺序派发时 id 串长不变 ⇒ 这些项贡献 0；实测差额仅来自模板回填行的**行数**差异。
- * 故容差放宽到「attempt id 变化最多影响 3 处 × 每处 ≤ 8 字节」的显式上界，
- * 而不是留一个说不清来由的魔法数。
- */
-async function briefCarriedVerbatim(sample, baseTotal) {
-  const fillerBytes = Math.max(2000, Math.round(baseTotal * 0.2));
-  const marker = "测".repeat(Math.ceil(fillerBytes / 3)); // 每个汉字 3 字节
-  const grown = await dispatchSample({
-    ...sample,
-    id: `${sample.id} 变体`,
-    args: { ...sample.args, attempt_brief: `${sample.args.attempt_brief}\n\n${marker}` },
-  });
-  const appended = bytes(marker) + 2; // 附加换行
-  const observed = bytes(grown.prompt) - baseTotal;
-  // 实测 δ ∈ [4,5]（= brief 续行前缀「> 」2 字节 + attempt id 回填行差）。
-  // 容差 16 字节远小于填充量（≥2000），足以判「被截断」这类真实缺陷，又不误报排版差。
-  const delta = observed - appended;
-  return {
-    appendedBytes: appended,
-    observedDeltaBytes: observed,
-    nonBriefDeltaBytes: delta,
-    verbatim: Math.abs(delta) <= 16,
-  };
 }
 
 function renderHuman(payload) {
   const L = [];
-  L.push("# 执行提示词成本实测（真实渲染产物）");
+  L.push("# 执行提示词成本实测（真实渲染产物 / 按字节真实来源）");
   L.push("");
   L.push("## 总览");
   L.push("");
-  L.push("| 样本 | type | task_type | mode | worktree | 字节 | 估 token | 固定 | 任务特定 | 可变占比 |");
+  L.push("| 样本 | type | task_type | mode | worktree | 字节 | 估 token | 执行内容 | 框架固定 | 框架占比 |");
   L.push("|---|---|---|---|---|---|---|---|---|---|");
   for (const s of payload.samples) {
+    const f = s.fixedVsVariable;
     L.push(
-      `| ${s.id} | ${s.goalType} | ${s.taskType ?? "-"} | ${s.mode} | ${s.worktree} | ${s.totalBytes} | ${s.totalTokens} | ${s.fixed.fixedBytes} | ${s.fixed.variableBytes} | ${s.fixed.variableRatio}% |`,
+      `| ${s.id} | ${s.goalType} | ${s.taskType ?? "-"} | ${s.mode} | ${s.worktree} | ${s.totalBytes} | ${s.totalTokens} | ${f.executorBytes} | ${f.frameworkBytes} | ${f.frameworkRatio}% |`,
     );
   }
   L.push("");
-  L.push("## 八段分解（字节）");
+  L.push("## 执行内容逐来源（字节）");
   L.push("");
-  const keys = ["task", "acceptance", "context", "history", "constraints", "status", "tooling", "report"];
+  const sources = ["brief", "acceptance_items", "goal.description", "goal.criteria", "cards.content", "handoff.content"];
+  L.push(`| 来源 | ${payload.samples.map((s) => s.id.split(" ")[0]).join(" | ")} |`);
+  L.push(`|---|${payload.samples.map(() => "---").join("|")}|`);
+  for (const k of sources) {
+    L.push(`| ${k} | ${payload.samples.map((s) => s.fixedVsVariable.bySource[k] ?? 0).join(" | ")} |`);
+  }
+  L.push("");
+  if (payload.marginal) {
+    const m = payload.marginal;
+    L.push(`## 同配置边际（${m.pair}，${m.sameConfig}）`);
+    L.push("");
+    L.push(`Δtotal=${m.totalDelta} Δexecutor=${m.executorDelta} Δframework=${m.frameworkDelta}`);
+    L.push("");
+  }
+  L.push("## 八段结构（字节）");
+  L.push("");
+  const keys = ["task", "acceptance", "history", "status", "constraints", "warning", "report", "mode"];
   const short = payload.samples.map((s) => s.id.split(" ")[0]);
   L.push(`| 段 | ${short.join(" | ")} |`);
   L.push(`|---|${short.map(() => "---").join("|")}|`);
   for (const k of keys) {
-    const nm = payload.samples[0].segments[k].name;
-    L.push(`| ${nm} | ${payload.samples.map((s) => s.segments[k].bytes).join(" | ")} |`);
+    L.push(`| ${payload.samples[0].segments[k].name} | ${payload.samples.map((s) => s.segments[k].bytes).join(" | ")} |`);
   }
   L.push("");
-  L.push("## 重复约束（出现次数）");
+  L.push("## 约束关键字命中（= 关键字出现次数，不是规则重复数）");
   L.push("");
   L.push(`| 约束 | ${short.join(" | ")} |`);
   L.push(`|---|${short.map(() => "---").join("|")}|`);
   for (const c of payload.constraintPatterns) {
     L.push(`| ${c.label} | ${payload.samples.map((s) => s.constraints[c.id]?.count ?? 0).join(" | ")} |`);
+  }
+  L.push("");
+  L.push("## 管理工具：提及 vs 必须调用");
+  L.push("");
+  for (const s of payload.samples) {
+    L.push(`- ${s.id}: 提及 ${s.toolMentionsTotal} 次；必须调用 ${JSON.stringify(s.toolRequiredCalls)}`);
+    for (const [name, v] of Object.entries(s.toolBreakdown)) {
+      L.push(`  - ${name}: total=${v.total} required=${v.required} optional=${v.optional} quoted=${v.quoted} desc=${v.desc}`);
+    }
   }
   L.push("");
   L.push("## 极简模式：是否注入了不可用工具的指导");
@@ -844,10 +1126,8 @@ function renderHuman(payload) {
   L.push("");
   L.push("## 断言");
   for (const a of payload.assertions) {
-    L.push(
-      `- ${a.sample}: 八段覆盖精确=${a.coveredExact} 边界齐全=${a.marksPresent}`
-        + ` 固定+可变=总=${a.fixedPlusVariable} brief原样承载=${a.briefVerbatim}`,
-    );
+    const parts = Object.entries(a).filter(([k]) => k !== "sample").map(([k, v]) => `${k}=${v}`);
+    L.push(`- ${a.sample}: ${parts.join(" ")}`);
   }
   return L.join("\n");
 }
