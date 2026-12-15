@@ -346,6 +346,11 @@
         "file": "g434-script-var-multibyte-guard.test.ts",
         "why": "3 用例 / 8 assert，纯读 scripts/ 下非 archived 的 .sh；防「$VAR 紧跟全角字符」被 macOS bash 3.2 吞并变量名（g-434 真机源码构建 100% 失败的事故）。",
         "guard": "判据 3 自带判别力自检：真机事故原样必命中、加花括号/紧跟 ASCII 必不命中；判据 1 断言文件集非空且含 4 个具名脚本 ⇒ 不空跑。"
+      },
+      {
+        "file": "g677-github-completeness.test.ts",
+        "why": "4 用例 / 8 assert，纯读根 LICENSE / SECURITY.md / .github/dependabot.yml / workflow 四个文件；为 g-677「GitHub 项目完整性」补机器守护，防根 LICENSE 与 host 漂移、SECURITY.md 泄邮箱或空承诺 SLA、dependabot 生态缺项、scanner workflow 被误加回自动触发。",
+        "guard": "每组 2-3 条注入负向对照（改动一个字节 / 注入邮箱与假 SLA / 改掉 actions 生态 / 加回 push 触发）⇒ 非恒真。"
       }
     ]
   },
@@ -508,7 +513,7 @@
           "g667-note-archive.test.ts",
           "g667-note-revoke.test.ts",
           "g671-rejected-revoke.test.ts",
-        "g674-rejected-gc-revoke.test.ts",
+          "g674-rejected-gc-revoke.test.ts",
           "g667-revoke-service-http.test.ts",
           "g667-plugin-revoke-http.test.ts"
         ]
