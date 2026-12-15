@@ -22,7 +22,9 @@
  *     且包内 README **不是** `dsh-graph-host/README.md`（判据 1：`dist/README.md` 源自它，与本处无关）。
  *  C. **每个包的 README 都确实来自 `docs/packages/`**：在**一次性沙箱**里删掉 docs 真源，真实组装代码
  *     必须 fail-closed。**不碰受版本控制的文件**（att-002 用原地 `renameSync` 把它挪到仓库根，进程被
- *     kill 就留脏树、还与并发读 `docs/` 的测试竞态）；沙箱用完即删。
+ *     kill 就留脏树、还与并发读 `docs/` 的测试竞态）；沙箱用完即删 —— 由 `after()` **真的删**
+ *     （att-003 的注释这么写、代码却只删了 `realRoot`，`/tmp` 每次跑完都留一个 `g685-sandbox-*`）。
+ *     `after()` 同时把 `DSH_GRAPH_PACK_ROOT` / `DSH_GRAPH_PACKAGES_DIR` 还原成进入本文件前的值。
  *  D. **负向对照**（同一套判定函数，改坏必红）：
  *     ①混入版本字面量 ②`## 最新亮点` ③`**What's new (v1.3.0)**` ④表头 `| 平台 | 本版状态 |`
  *     ⑤表头 `| Platform | Status for this release |` ⑥`## Release highlights`；
@@ -117,12 +119,61 @@ before(() => {
 let realRoot: string | null = null;
 let realPackagesDir: string | null = null;
 
+/** 沙箱根（判据 C/D2 用）：同样**跑完即删**，与 `realRoot` 一起在 `after()` 里清。 */
+type Sandbox = {
+  mod: any;
+  root: string;
+  /** 沙箱里 `docs/packages/<name>/README.md` 的路径（注入用）。 */
+  docsReadme: (name: string) => string;
+};
+
+let sandbox: Sandbox | null = null;
+
+/**
+ * 清理一切本文件创建的东西：两处 mkdtemp 根 + 两个被改写的 env 变量。
+ *
+ * att-003 的教训（att-004 返工阻断）：`after()` 只删了 `realRoot`，**沙箱 `mkdtemp` 从未清理** ——
+ * 每次跑完（即便 6/6 全绿）都在 `/tmp` 留下一个 `g685-sandbox-*`，内含 dist/scripts/docs 镜像与
+ * 组装包；注释却写着「沙箱用完即删」。同类问题还有 `DSH_GRAPH_PACK_ROOT` 设了不还原，
+ * 测试跑完给同进程后续用例留下全局副作用。
+ *
+ * 恢复 env 用 `delete` 而非赋 `undefined`：`process.env.X = undefined` 会写入字符串 `"undefined"`，
+ * 那不是「未设置」，反而会造出新的脏状态。
+ */
+const ENV_KEYS = ["DSH_GRAPH_PACK_ROOT", "DSH_GRAPH_PACKAGES_DIR"] as const;
+const originalEnv = new Map<string, string | undefined>(ENV_KEYS.map((k) => [k, process.env[k]]));
+
 after(() => {
   if (realRoot !== null) rmSync(realRoot, { recursive: true, force: true });
+  if (sandbox !== null) rmSync(sandbox.root, { recursive: true, force: true });
+  for (const k of ENV_KEYS) {
+    const before = originalEnv.get(k);
+    if (before === undefined) delete process.env[k];
+    else process.env[k] = before;
+  }
 });
 
+/**
+ * 真实组装模块（`scripts/pack-packages.mjs`），每个进程只 `import()` 一次。
+ *
+ * **顺序依赖（att-004 返工点 ③，只记录不改结构）**：`pack-packages.mjs` 在**模块求值期**就把
+ * `DSH_GRAPH_PACK_ROOT` / `DSH_GRAPH_PACKAGES_DIR` 读进常量 `repoRoot` / `PACKAGES`，而 ES 模块
+ * 缓存使同一 URL 只求值一次。因此：
+ *   1. **硬性**：本函数必须在设好 `DSH_GRAPH_PACKAGES_DIR` **之后**才首次 `import`（见下方 `if` 块）——
+ *      先 import 后改 env，模块读到的还是旧目录，写盘会落到别处而断言仍可能「偶然」通过。
+ *   2. **软性**：它现在恰好先于沙箱 import 调用，但两者 import 的是**不同 URL**（沙箱内是另一份脚本
+ *      副本），各有自己的模块常量，**互不干扰**，因此不构成必须维持的顺序。若将来有人把两者改成
+ *      import 同一 URL，才会踩到「后 import 覆盖先 import 的 env」的坑。
+ * 之所以不改成显式传参/工厂函数：那要改 `pack-packages.mjs` 的导出契约（发布链脚本），
+ * 超出本目标范围，记录约束即可。
+ */
 async function realPackModule() {
   assert.ok(existsSync(DIST), "缺少 dist/（before 守卫应已拦下）");
+  // 真实组装必须指「本仓库」：若调用方环境里已设 `DSH_GRAPH_PACK_ROOT`（例如有人在别的沙箱里跑本文件），
+  // `pack-packages.mjs` 会把它当仓库根，于是去读一个不存在、甚至指向别处仓库的 docs 真源 ——
+  // 那既不是本守卫要判的对象，也会让断言在有 dist/ 的情况下莫名判红。显式清掉，让「真实组装」
+  // 就是「本仓库的真实组装」。与 `after()` 的还原配套：这里删的是**本文件自己**引入的泄漏源。
+  delete process.env.DSH_GRAPH_PACK_ROOT;
   if (realPackagesDir === null) {
     realRoot = mkdtempSync(join(tmpdir(), "g685-pkg-"));
     realPackagesDir = join(realRoot, "packages");
@@ -191,21 +242,17 @@ test("g-685 B：包内 README 与 docs/packages/<name>/README.md 逐字相同，
 // 判据 C：沙箱注入（不碰受版本控制的文件）
 // =====================================================================================
 
-type Sandbox = {
-  mod: any;
-  root: string;
-  /** 沙箱里 `docs/packages/<name>/README.md` 的路径（注入用）。 */
-  docsReadme: (name: string) => string;
-};
-
-let sandbox: Sandbox | null = null;
-
 /**
- * 造一个**与真实仓库同构的一次性组装沙箱**：`scripts/` + `docs/` + `dist/` + `LICENSE` 镜像，
+ * 造一个**与真实仓库同构的一次性组装沙箱**：`scripts/` + `docs/` + `dist/` + `prompts/` + `dsh-graph-host/` 镜像，
  * `node_modules` 以软链共享（与 g348 / g353 的构建沙箱同构，不写仓库）。
  *
  * 真实组装代码经 `DSH_GRAPH_PACK_ROOT` 指到沙箱 ⇒ 删/改沙箱里的 docs 真源，**真实**的
  * `assemblePackage` 就会看到变化，而 `docs/packages/...`（受版本控制）一个字节都不动。
+ *
+ * **`prompts/` 是必须的，不是可选项**（att-004 返工点 ①）：`assemblePackage("goal-graph-skills")`
+ * 走 `writeSkillsPackage()`，那里逐文件 `join(repoRoot, "prompts/usage.zh.md")` 等，缺了直接抛
+ * 「skills 源缺失」。此前沙箱没镜像 `prompts/`，本文件的用例恰好只组装 mcp 与 dsh-graph 而没踩到，
+ * 一旦有人把 skills 包也纳入沙箱验证就会因缺 `prompts/` 而莫名失败。镜像成本很低，就不留这个雷。
  */
 async function sandboxModule(): Promise<Sandbox> {
   if (sandbox !== null) return sandbox;
@@ -216,11 +263,17 @@ async function sandboxModule(): Promise<Sandbox> {
   cpSync(join(repoRoot, "scripts"), join(repo, "scripts"), { recursive: true });
   cpSync(join(repoRoot, "docs", "packages"), join(repo, "docs", "packages"), { recursive: true });
   cpSync(DIST, join(repo, "dist"), { recursive: true });
+  cpSync(join(repoRoot, "prompts"), join(repo, "prompts"), { recursive: true });
   mkdirSync(join(repo, "dsh-graph-host"), { recursive: true });
   cpSync(join(repoRoot, "dsh-graph-host", "LICENSE"), join(repo, "dsh-graph-host", "LICENSE"));
   cpSync(join(repoRoot, "dsh-graph-host", "package.json"), join(repo, "dsh-graph-host", "package.json"));
   symlinkSync(join(repoRoot, "node_modules"), join(repo, "node_modules"), "dir");
   assert.equal(existsSync(join(repo, "docs", "packages", "dsh-graph", "README.md")), true, "沙箱镜像缺 docs 真源");
+  // prompts/ 必须真的进了镜像：skills 包的组装源全在这里（缺了 `assemblePackage("goal-graph-skills")` 直接抛错）。
+  // 断言具体文件而不是目录存在，避免空目录蒙混过关。
+  for (const f of ["prompts/usage.zh.md", "prompts/supervisor-guide.zh.md"]) {
+    assert.equal(existsSync(join(repo, f)), true, `沙箱镜像缺 ${f}（skills 包的组装源）`);
+  }
 
   process.env.DSH_GRAPH_PACK_ROOT = repo;
   process.env.DSH_GRAPH_PACKAGES_DIR = join(root, "packages");
