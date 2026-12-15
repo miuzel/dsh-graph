@@ -59,10 +59,10 @@ const MUTATIONS = [
   },
   {
     id: "M5.revoke-skips-verify",
-    why: "作废跳过验签 ⇒ 作废成为「绕过验签直接丢弃纸条」的后门",
+    why: "作废跳过验签 ⇒ 无法验签的纸条被伪造成 verified:true（g-669 起仍可人工作废，但必须如实标注）",
     file: "requests",
-    apply: (src) => (src.includes("const verified = this.#verify(from, id, h);") ? src.replace("const verified = this.#verify(from, id, h);", 'const verified = { note: {} } as any;') : null),
-    needle: "const verified = this.#verify(from, id, h);",
+    apply: (src) => (src.includes("const verification = this.#verify(from, id, h);") ? src.replace("const verification = this.#verify(from, id, h);", 'const verification = { note: {} } as any;') : null),
+    needle: "const verification = this.#verify(from, id, h);",
   },
   {
     id: "M7.revoked-lane-keeps-origin",

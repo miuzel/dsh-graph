@@ -16,6 +16,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { init } from "../ops.ts";
+import { RequestAuthority } from "../requests.ts";
 import { startService } from "../service/server.ts";
 import { makePrivateWorkspace, rawRequest } from "./fixtures/g623-service.ts";
 
@@ -191,5 +192,81 @@ test("g-667 追加 独立服务侧：已完成的纸条不可作废（not_in_fli
     assert.deepEqual(body.revoked, [], "已完成的纸条绝不能被作废");
     assert.equal(body.skipped?.[0]?.reason, "not_in_flight", `必须给出稳定原因码（实得 ${r.body.slice(0, 200)}）`);
     assert.equal(readFileSync(join(m.ws.graphRoot, "requests", "done", `${id}.md`), "utf8"), before, "done/ 原件必须逐字节不变（审计底线）");
+  });
+});
+
+test("g-669 独立服务侧：外部存活 / 已停止权威签署的在途 todo/doing 经真实 HTTP 作废成功，事件如实标注 verified:false", async () => {
+  await service("g669revoke-foreign", async (m) => {
+    const cookie = await m.login();
+    const root = m.ws.graphRoot;
+    const src = { harness: "web-board", session_id: "unknown", actor: "human:web", verified: false, auth_basis: "web-session-cookie" };
+    const serviceCaller = { session_id: "unknown", actor: "mcp:local-service", verified: false, auth_basis: "trusted-local-bearer" };
+    const makeSignerNotes = (label: string, stop: boolean) => {
+      const signer = new RequestAuthority(root, "serve");
+      const mk = (suffix: string) => signer.createRequest({ source: src, target: { goal: null, action: "note", payload: {} }, reason: `${label} ${suffix}` }, m.fp);
+      const todo = mk("todo");
+      const doing = mk("doing");
+      const claimed = signer.claimRequest(doing.id, serviceCaller, m.fp);
+      assert.equal(claimed.claimed, true, `前置：${label} doing 必须能由外部签发权威领用（实得 ${JSON.stringify(claimed)}）`);
+      if (stop) signer.close();
+      return { signer, todo, doing };
+    };
+    const live = makeSignerNotes("服务侧存活外部权威", false);
+    const stopped = makeSignerNotes("服务侧已停权威", true);
+    try {
+      // 机器侧只读投影仍 fail-closed（真实服务 HTTP 看板 GET 的 diagnostics 可见）。
+      const boardBefore = await m.api("/api/dsh-graph", "GET", undefined, { cookie });
+      assert.equal(boardBefore.status, 200);
+
+      // 真实 HTTP：单条作废外部存活 doing；批量作废其余三张（含已停权威 doing）。
+      const single = await m.api(`/api/dsh-graph/requests/revoke/${live.doing.id}`, "POST",
+        { workspace: "standalone", expected_root_fingerprint: m.fp, reason: "外部 doing 卡死" }, { cookie });
+      assert.equal(single.status, 200, `单条作废必须 200（实得 ${single.status}: ${single.body.slice(0, 200)}）`);
+      assert.deepEqual(JSON.parse(single.body).revoked, [live.doing.id],
+        `外部权威 doing 必须作废成功（实得 ${single.body.slice(0, 200)}）`);
+
+      const rest = [live.todo.id, stopped.todo.id, stopped.doing.id];
+      const batch = await m.api("/api/dsh-graph/requests/revoke", "POST",
+        { workspace: "standalone", ids: rest, expected_root_fingerprint: m.fp, reason: "清理卡死纸条" }, { cookie });
+      assert.equal(batch.status, 200, `批量作废必须 200（实得 ${batch.status}: ${batch.body.slice(0, 200)}）`);
+      assert.deepEqual(JSON.parse(batch.body).revoked.sort(), rest.slice().sort(),
+        `外部/已停权威纸条必须全部作废成功（实得 ${batch.body.slice(0, 240)}）`);
+      assert.deepEqual(JSON.parse(batch.body).skipped, [], "不得再以 skipped_live_foreign_authority / invalidated_by_restart 跳过");
+
+      // 判据落在磁盘 + 事件流（不信响应体）。
+      for (const [note, signer, from, reason] of [
+        [live.todo, live.signer, "todo", "skipped_live_foreign_authority"],
+        [live.doing, live.signer, "doing", "skipped_live_foreign_authority"],
+        [stopped.todo, stopped.signer, "todo", "invalidated_by_restart"],
+        [stopped.doing, stopped.signer, "doing", "invalidated_by_restart"],
+      ] as const) {
+        assert.ok(!laneFiles(root, "todo").includes(`${note.id}.md`), "todo/ 不得残留已作废纸条");
+        assert.ok(!laneFiles(root, "doing").includes(`${note.id}.md`), "doing/ 不得残留已作废纸条");
+        assert.ok(laneFiles(root, "revoked").includes(`${note.id}.md`), "原件必须保留在 requests/revoked/");
+        const chain = eventsFor(root, note.id);
+        assert.deepEqual(chain, from === "doing"
+          ? ["request.created", "request.claimed", "request.revoked"]
+          : ["request.created", "request.revoked"], "事件链必须完整");
+        const ev: any = events(root).find((e: any) => e.event === "request.revoked" && e.details?.request_id === note.id);
+        assert.equal(ev.details.from, from);
+        assert.equal(ev.details.revoked_by, "human:web", "独立服务侧作废者必须是 human:web");
+        assert.equal(ev.details.verified, false, "无法验签的作废事件绝不得写成 verified:true");
+        assert.equal(ev.details.verify_reason, reason, `verify_reason 必须如实为 ${reason}`);
+        assert.equal(ev.details.authority_id, signer.id, "必须记录原 authority id");
+        assert.equal(ev.details.revoked_to, `requests/revoked/${note.id}.md`);
+      }
+
+      // 看板投影：进入只读 revoked 桶，计数更新，原泳道不再显示。
+      const board = await m.api("/api/dsh-graph", "GET", undefined, { cookie });
+      const notes = JSON.parse(board.body)?.notes;
+      assert.ok(notes, "看板载荷必须带 notes");
+      assert.deepEqual(notes.todo, [], "todo 泳道必须为空");
+      assert.deepEqual(notes.doing, [], "doing 泳道必须为空");
+      assert.deepEqual(notes.revoked.map((n: any) => n.id).sort(),
+        [live.todo.id, live.doing.id, stopped.todo.id, stopped.doing.id].sort(), "四条必须在 revoked 泳道");
+      assert.equal(notes.counts.revoked, 4, "作废计数必须为 4");
+    } finally {
+      try { live.signer.close(); } catch { /* 已关闭则忽略 */ }
+    }
   });
 });
