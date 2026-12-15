@@ -1,10 +1,13 @@
 /**
  * g-660：纸条通道的 **MCP 工具面**（设计 §8.3 第 1 点 / §9.2 / §7.2）。
  *
- * 工具数量**硬控 ≤ 3**（§8.4 提示词体积预算）：
+ * 工具数量**硬控 ≤ 2**（§8.4 提示词体积预算）：
  *   ① `graph_pending_requests`（只读查询已校验待办）
- *   ② `graph_create_request`（签发一张纸条）
- *   ③ `graph_request_action`（合并 `claim` / `ack` 两个动作）
+ *   ② `graph_request_action`（合并 `claim` / `ack` 两个动作）
+ *
+ * **`graph_create_request` 已撤除**（负责人 2026-12-15 裁定）：它的初衷是给**别的项目**留纸条，
+ * 而当前实现只能写入 serve 自身 graphRoot（同工作区）⇒ 等于给自己留纸条、容易死循环。
+ * 纸条机制先留作 goal-graph 内部投递（看板 UI / `POST /api/dsh-graph/requests` 人工会话写）。
  *
  * **删除（clean）不是智能体可用的工具**：纸条的创建/管理/删除属于用户侧（看板 UI /
  * `DELETE /api/dsh-graph/requests/<id>` 人工会话），智能体只负责**认领**与**交付**。
@@ -12,7 +15,7 @@
  *
  * 注册面受**写模式**约束（判据 6）：
  *   · `--allow-write` 关闭 ⇒ **只**注册只读的 `graph_pending_requests`；
- *   · 纯 `stdio` 形态 ⇒ 三个工具都**不注册**（写入口即使被直接调用也返回
+ *   · 纯 `stdio` 形态 ⇒ 两个工具都**不注册**（写入口即使被直接调用也返回
  *     `E_FORBIDDEN` / `request_authority_unavailable`，绝不静默丢弃）。
  *
  * 每个工具都校验调用方的本地 root 指纹（`X-Goal-Graph-Root-Fp` 请求头优先，其次
@@ -31,10 +34,9 @@ import {
 
 export type { RequestChannel } from "./requests.ts";
 
-/** 三个工具名（**硬上限 3**；新增名字会让判据 6 的计数断言变红）。 */
+/** 两个工具名（**硬上限 2**；新增名字会让判据 6 的计数断言变红）。 */
 export const REQUEST_TOOL_NAMES = Object.freeze([
   "graph_pending_requests",
-  "graph_create_request",
   "graph_request_action",
 ] as const);
 
@@ -42,7 +44,7 @@ export const REQUEST_TOOL_NAMES = Object.freeze([
 export const REQUEST_READONLY_TOOL_NAMES = Object.freeze(["graph_pending_requests"] as const);
 
 /** 写工具（`--allow-write` 关闭时**根本不注册**）。 */
-export const REQUEST_WRITE_TOOL_NAMES = Object.freeze(["graph_create_request", "graph_request_action"] as const);
+export const REQUEST_WRITE_TOOL_NAMES = Object.freeze(["graph_request_action"] as const);
 
 /**
  * `graph_request_action` 的合法动作（claim/ack 合并为单工具）。
@@ -107,7 +109,7 @@ export function requireSharedChannel(channel: RequestChannel): Extract<RequestCh
  * 单工具 description ≤ 120 字符（§8.4 的体积预算）。
  */
 export function requestToolDescriptors(opts: { allowWrite: boolean; channel: RequestChannel }): any[] {
-  // 纯 stdio：纸条通道不可用 ⇒ 三个工具都不注册（能力裁剪优于运行时拦截）。
+  // 纯 stdio：纸条通道不可用 ⇒ 两个工具都不注册（能力裁剪优于运行时拦截）。
   if (opts.channel.shape !== "shared") return [];
   const readonly = {
     name: "graph_pending_requests",
@@ -126,23 +128,6 @@ export function requestToolDescriptors(opts: { allowWrite: boolean; channel: Req
   if (!opts.allowWrite) return [readonly];
   return [
     readonly,
-    {
-      name: "graph_create_request",
-      description: "签发一张待办纸条给主管（不会自动执行；需本地 X-Goal-Graph-Root-Fp）。",
-      inputSchema: {
-        type: "object",
-        properties: {
-          expected_root_fp: { type: "string", description: "本地计算的 16 位 graphRoot 指纹" },
-          goal: { type: "string", description: "目标编号（全局类请求可省略）" },
-          action: { type: "string", description: "dispatch | review | nudge | note" },
-          reason: { type: "string", description: "人类可读说明（≤2000 字符）" },
-          payload: { type: "object", description: "建议性参数（不得含 actor/approval/token）" },
-        },
-        required: ["action", "reason"],
-        additionalProperties: false,
-      },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    },
     {
       name: "graph_request_action",
       description: "对待办纸条执行 claim/ack（需本地 X-Goal-Graph-Root-Fp）。",
@@ -167,7 +152,7 @@ export function requestToolDescriptors(opts: { allowWrite: boolean; channel: Req
 export function isRequestToolRegistered(name: string, opts: { allowWrite: boolean; channel: RequestChannel }): boolean {
   if (opts.channel.shape !== "shared") return false;
   if (name === "graph_pending_requests") return true;
-  return opts.allowWrite && (name === "graph_create_request" || name === "graph_request_action");
+  return opts.allowWrite && name === "graph_request_action";
 }
 
 /** 纸条工具是否为只读（`tools/list` 注解与写模式判断共用）。 */
@@ -187,9 +172,6 @@ export const HTTP_MCP_CONSUMER: Readonly<RequestIdentity> = Object.freeze({
   verified: false,
   auth_basis: "trusted-local-bearer",
 });
-
-/** 允许动作的枚举（`dispatch|review|nudge|note`，与 `core/requests.ts` 同口径）。 */
-const TARGET_ACTIONS = new Set(["dispatch", "review", "nudge", "note"]);
 
 /**
  * 执行一个纸条工具。
@@ -255,28 +237,6 @@ function invoke(
         total: listed.pending.length,
         diagnostics: listed.diagnostics,
       };
-    }
-    case "graph_create_request": {
-      const action = String(args.action ?? "");
-      if (!TARGET_ACTIONS.has(action)) {
-        throw new ServiceError("E_INPUT", `action 必须是 dispatch|review|nudge|note：${action}`, 400);
-      }
-      const reason = typeof args.reason === "string" ? args.reason : "";
-      const goal = args.goal === undefined || args.goal === null ? null : String(args.goal);
-      const payload = args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
-        ? (args.payload as Record<string, unknown>)
-        : {};
-      // 写入前门禁：本通道自身即接收方，登记后立即获得同源活跃租约（见 server.ts），
-      // 但核心层仍会在锁内复核 root 指纹与载荷合法性。
-      const summary = authority.createRequest(
-        {
-          source: { harness: "mcp-http", ...HTTP_MCP_CONSUMER },
-          target: { goal, action: action as any, payload },
-          reason,
-        },
-        callerFp,
-      );
-      return { ok: true, request: summary };
     }
     case "graph_request_action": {
       const op = String(args.op ?? "");

@@ -8,7 +8,7 @@ goal-graph 命令行：`info` / `status` / `goal list|show` / `version` / `sync`
 | 形态 | 启动方式 | 只读工具 | 默认（写模式）工具 |
 |---|---|---|---|
 | ① 零配置 stdio | `goal-graph mcp` | `--read-only` ⇒ **11** | **42**（11 只读 + 31 写） |
-| ② 显式 HTTP 服务 | `goal-graph serve` | **12**（只读为默认） | `--allow-write` ⇒ **45** |
+| ② 显式 HTTP 服务 | `goal-graph serve` | **12**（只读为默认） | `--allow-write` ⇒ **44** |
 
 > ③ DSH 插件宿主内部的工具面是 **57**，那是 `dsh-graph` 插件的事，**不在本包范围**。
 > ② 比 ① 多的是「纸条」通道工具（`serve` 与独立看板共享内存权威，stdio 形态没有共享权威）。

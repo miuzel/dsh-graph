@@ -669,7 +669,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 
 当宿主不支持 hooks（如 Kimi 现状或用户禁用 hooks），但已通过 `--transport http` 连入 `goal-graph serve` 时，采用三层退路：
 
-1. **显式拉取与消费工具（拟议新增）**：在 MCP 工具面新增 `graph_pending_requests`（只读查询已校验待办列表，返回完整已验结构化字段）与精简写工具（如 `graph_create_request` + `graph_request_action` 合并 `claim`/`ack`），均绑定权威校验与本地 `expected_root_fp` 核验。**`clean` 不属于智能体工具面**（见 §11.1：删除是用户侧操作）。
+1. **显式拉取与消费工具（拟议新增）**：在 MCP 工具面新增 `graph_pending_requests`（只读查询已校验待办列表，返回完整已验结构化字段）与精简写工具 `graph_request_action`（合并 `claim`/`ack`），均绑定权威校验与本地 `expected_root_fp` 核验。**`clean` 不属于智能体工具面**（见 §11.1：删除是用户侧操作）；**`graph_create_request` 已撤除**（负责人 2026-12-15：它只能写到 serve 自身的 graphRoot，等于给自己留纸条、易死循环；纸条暂留作 goal-graph 内部投递，签发走看板 UI/`POST /api/dsh-graph/requests`）。
 2. **既有只读工具附带极轻待办摘要**：在高频入口工具（`graph_board`、`graph_list_goals`、`graph_query_goal`）的 JSON 返回体顶部，**仅当 `pending_count > 0` 时**附加 `_pending_requests` 摘要字段（`pending_count === 0` 时完全省略该键）：
    ```json
    "_pending_requests": {
@@ -696,7 +696,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 
 | 成本项 | 代码层硬限（可执行） | 估算 Token 开销 | 控制策略 |
 |---|---|---|---|
-| **新增 MCP 工具 Schema**（每轮随 `tools/list` 注入） | 拟新增工具数硬控 **≤ 3 个**（合并 `claim`/`ack` 为单个 `graph_request_action`；`clean` 不给智能体），单工具 description ≤ 120 字符 | 现有写模式 MCP 共 42 个工具（`plugins/codex/skills/goal-graph/SKILL.md:27,52`）。新增 3 个工具约 **+260 ~ +420 tokens / 轮**（纯只读 `serve` 仅暴露 `graph_pending_requests`，约 **+90 ~ +120 tokens / 轮**） | 合并同族操作、保持单句 description；禁止在 schema 描述中堆砌长示例 |
+| **新增 MCP 工具 Schema**（每轮随 `tools/list` 注入） | 拟新增工具数硬控 **≤ 2 个**（`graph_pending_requests` + 合并 `claim`/`ack` 的 `graph_request_action`；`clean` 不给智能体；`graph_create_request` 已撤除），单工具 description ≤ 120 字符 | 现有写模式 MCP 共 42 个工具（`plugins/codex/skills/goal-graph/SKILL.md:27,52`）。新增 2 个工具（预算上限不变，约 **+260 ~ +420 tokens / 轮**）（纯只读 `serve` 仅暴露 `graph_pending_requests`，约 **+90 ~ +120 tokens / 轮**） | 合并同族操作、保持单句 description；禁止在 schema 描述中堆砌长示例 |
 | **既有工具返回体附带摘要**（`_pending_requests`） | `count === 0` 时省略该键（**0 字符**）；`count > 0` 时最多内嵌 **3 条**精简索引，单次附带硬限 **≤ 320 字符** | `count === 0` 为 **0 tokens**；`count > 0` 估算约 **~60–110 tokens** | 绝不在既有工具返回体中内嵌 `reason` 长正文或 `payload`，仅放 `id`/`goal`/`action`/`from` |
 | **hook / DSH 注入提示词** | 单条 `reason` 截断 **≤ 100 字符**，单条渲染 **≤ 240 字符**，单次上限 **5 条**，单轮注入总长硬限 **≤ 1,400 字符** | 按中英文混合估算约 **~450–700 tokens**（超 5 条仅附一句 `其余 M 条请查收`） | 防止纸条堆积撑爆主管上下文；仅取已验结构化字段，严禁注入未签名正文或 HTTP 错误体 |
 | **DSH 引导提示词（`GUIDE_HINT`）** | 维持现有 ~120 字规模（`dsh-graph-host/index.js:13242`），增量为 **0 字符** | **0 tokens** | **不向子代理或普通会话的 `GUIDE_HINT` 写入纸条文件路径与格式细节**（保持子代理不知情与零额外开销） |
@@ -723,7 +723,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
      - **hook 路径（拟议）**：每次轮询基于当前 `$PWD` 实时调用 `goal-graph root-fingerprint --cwd "$PWD"` 计算 16 位指纹并置于必填查询参数 `expected_root_fp=<clientFp>`；
      - **原生 HTTP MCP 客户端路径 ①（推荐，拟议扩展）**：由配置生成器 `scripts/mcp/index.mjs:1-19` 在为当前工作区生成 `--transport http` 配置时，在本地独立计算当前工作区规范化 `graphRoot` 指纹并写入静态请求头 `X-Goal-Graph-Root-Fp: <16 hex>`（或经配套本地 launcher/wrapper 按运行期 `$PWD` 动态计算并附加到每次 HTTP 请求头）；
      - **原生 HTTP MCP 客户端路径 ②（辅助，拟议，宿主支持度标 `UNVERIFIED`）**：对支持 MCP `roots/list` 的宿主，服务端可在 `initialize` 后请求 `roots/list` 复核客户端申报工作区并本地折算指纹（未实测确认支持 `roots/list` 的外部宿主一律标 `UNVERIFIED`，不作为唯一依赖）；
-     - 此外，所有新增纸条 MCP 工具（`graph_pending_requests`、`graph_create_request`、`graph_request_action`）均显式校验调用方本地工作区指纹（优先取请求头 `X-Goal-Graph-Root-Fp`，工具入参可辅带本地计算的 `expected_root_fp`），缺失或不一致一律 fail-closed 拒绝。
+     - 此外，所有新增纸条 MCP 工具（`graph_pending_requests`、`graph_request_action`）均显式校验调用方本地工作区指纹（优先取请求头 `X-Goal-Graph-Root-Fp`，工具入参可辅带本地计算的 `expected_root_fp`），缺失或不一致一律 fail-closed 拒绝。
    - **权威校验与 `ReceiverRegistry` 分类租约（区分 hook 高频心跳 vs 无 hook HTTP MCP 长空闲会话）**：
      - 权威进程逐字比对 `clientFp === authority.rootFingerprint`：
        - **不匹配** ⇒ 立即返回 **`409 Conflict`**（`code: "E_INPUT"`, `reason: "root_fingerprint_mismatch"`）并写诊断日志，**绝不登记接收方、绝不返回空待办列表**；

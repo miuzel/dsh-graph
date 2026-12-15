@@ -83,7 +83,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 - **默认零配置 stdio（`goal-graph mcp`）**：42 个工具（11 只读 + 31 写工具），可建目标、登记判据、迁移到
   `draft/planning/collecting/ready/in_progress/review/blocked`、写卡片/评论/记忆/设置（actor=`mcp:local-service`）。
 - **只读模式**：`goal-graph mcp --read-only` 为 **11** 个查询工具；**显式 HTTP `goal-graph serve` 默认只读为 12 个**
-  （11 + `graph_pending_requests`，g-660 共享权威），`--allow-write` 为 45 个（42 + 3 个纸条工具）。详见下文三面表。
+  （11 + `graph_pending_requests`，g-660 共享权威），`--allow-write` 为 44 个（42 + 2 个纸条工具）。详见下文三面表。
 - **做不到（人工裁决保留项）**：`graph_resolve_accept`、`graph_transition → delivered`、
   `graph_start_attempt` 在任何模式下都不可达。
   Claude 最多把目标推进到 `review`，**必须由人在 DSH 看板或本地 GUI 裁决**。
@@ -95,16 +95,16 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 >
 > | 工具面 | 入口 | 工具数 | 纸条工具 |
 > |---|---|---|---|
-> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——刻意真裁剪：stdio 进程与独立 `serve` 无共享内存权威，这 3 个工具（消费/签发）无法在该形态下安全成立 |
-> | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（42 + 3，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_create_request`、`graph_request_action` |
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **42**（11 只读 + 31 写）/ **11** | **0 个**——刻意真裁剪：stdio 进程与独立 `serve` 无共享内存权威，这 2 个工具（消费）无法在该形态下安全成立 |
+> | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **44**（42 + 2，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_request_action` |
 > | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
 >
-> 证据：真实 `tools/list` 逐项比对 —— ① `42` / `11`；② HTTP `serve` 只读 `12`、`--allow-write` `45`；
+> 证据：真实 `tools/list` 逐项比对 —— ① `42` / `11`；② HTTP `serve` 只读 `12`、`--allow-write` `44`；
 > ③ 宿主 `57`。宿主 57 与 stdio 42 的差集为 **31 个**（`graph_claim_request`/`graph_ack_request`/
 > `graph_start_review`/`graph_set_relation`/`graph_start_attempt`/`graph_resolve_accept` 等）。
 >
 > **两条容易搞错的地方**：
-> - `graph_pending_requests` / `graph_create_request` / `graph_request_action` **属于 ②（外部 HTTP serve），
+> - `graph_pending_requests` / `graph_request_action` **属于 ②（外部 HTTP serve），
 >   不属于 ③（宿主独有）**——它们在宿主 57 里实测 absent，在纯 stdio 42 里也 absent。
 > - 本插件面向的是 ①（`goal-graph mcp`），因此**外部宿主默认拿不到任何纸条工具**；
 >   需要宿主侧**领用/结单**纸条能力须切到 ② 的显式 HTTP `serve` 形态。**不要把「57 个工具」写进本插件文档**——

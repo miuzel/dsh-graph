@@ -610,10 +610,10 @@ test("g-660 ⑤ POST/DELETE /api/dsh-graph/requests 拒绝 Bearer，只认 human
 // 判据 6：MCP 纸条工具 ≤ 3、注册面受写模式约束、指纹 fail-closed
 // ─────────────────────────────────────────────────────────────────────────────
 
-test("g-660 ⑥ 纸条工具恰为 3 个；--allow-write 关闭时只暴露 graph_pending_requests", async () => {
-  assert.equal(REQUEST_TOOL_NAMES.length, 3, "纸条工具硬上限 3");
+test("g-660 ⑥ 纸条工具恰为 2 个；--allow-write 关闭时只暴露 graph_pending_requests", async () => {
+  assert.equal(REQUEST_TOOL_NAMES.length, 2, "纸条工具硬上限 2（graph_create_request 已撤除）");
   assert.deepEqual([...REQUEST_READONLY_TOOL_NAMES], ["graph_pending_requests"]);
-  assert.deepEqual([...REQUEST_WRITE_TOOL_NAMES].sort(), ["graph_create_request", "graph_request_action"]);
+  assert.deepEqual([...REQUEST_WRITE_TOOL_NAMES].sort(), ["graph_request_action"]);
 
   await service({}, async (m) => {
     const list = await m.mcp({ jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -627,7 +627,7 @@ test("g-660 ⑥ 纸条工具恰为 3 个；--allow-write 关闭时只暴露 grap
     const base = names.filter((n) => !(REQUEST_TOOL_NAMES as readonly string[]).includes(n));
     assert.deepEqual(base.sort(), [...READ_ONLY_COMMAND_NAMES].sort());
     // 直接调用未注册的写纸条工具 ⇒ -32601
-    const call = await m.mcp({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "graph_create_request", arguments: { action: "note", reason: "x" } } });
+    const call = await m.mcp({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "graph_request_action", arguments: { op: "claim", id: "x" } } });
     assert.equal(call.json.error?.code, -32601);
   });
 
@@ -635,7 +635,9 @@ test("g-660 ⑥ 纸条工具恰为 3 个；--allow-write 关闭时只暴露 grap
     const list = await m.mcp({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const names = (list.json.result.tools as any[]).map((t) => t.name);
     const requestTools = names.filter((n) => (REQUEST_TOOL_NAMES as readonly string[]).includes(n));
-    assert.deepEqual(requestTools.sort(), [...REQUEST_TOOL_NAMES].sort(), "写模式暴露全部 3 个纸条工具");
+    assert.deepEqual(requestTools.sort(), [...REQUEST_TOOL_NAMES].sort(), "写模式暴露全部 2 个纸条工具");
+    // 已撤除的 graph_create_request 不得再出现（给别的项目留纸条的通道暂不提供）
+    assert.equal(names.includes("graph_create_request"), false, "graph_create_request 已撤除，不得注册");
     // Human Gate 仍不外露（写模式下同样 fail-closed）
     for (const gate of ["graph_resolve_accept", "graph_start_attempt"]) {
       assert.equal(names.includes(gate), false, `Human Gate 不得暴露：${gate}`);
@@ -665,18 +667,20 @@ test("g-660 ⑥ 指纹缺失/需求头与入参都不符 ⇒ fail-closed；请�
   });
 });
 
-test("g-660 ⑥ 请求头指纹登记 http-mcp 绑定后，写纸条工具端到端可用（claim→ack；clean 不属智能体工具）", async () => {
+test("g-660 ⑥ 请求头指纹登记 http-mcp 绑定后，纸条消费工具端到端可用（claim→ack；创建走用户侧；clean 不属智能体工具）", async () => {
   await service({ allowWrite: true }, async (m) => {
     await bindHttpMcp(m);
+    const cookie = await m.login();
+    // 创建只走用户侧（human:web Cookie）—— graph_create_request 已撤除，智能体不再能签发纸条。
+    const created = await m.api("/api/dsh-graph/requests", "POST",
+      { action: "note", goal: "g-660", reason: "端到端", expected_root_fingerprint: m.fp },
+      { cookie });
+    assert.equal(created.status, 200, `用户侧签发必须成功：${created.body}`);
+    const id = created.json.request.id;
     const call = (name: string, args: Record<string, unknown>) => m.mcp(
       { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
       { "x-goal-graph-root-fp": m.fp },
     );
-    const created = await call("graph_create_request", { action: "note", goal: "g-660", reason: "端到端" });
-    assert.equal(created.json.result.isError, false, JSON.stringify(created.json.result));
-    const id = JSON.parse(created.json.result.content[0].text).request.id;
-    // 未签名正文不进入工具返回
-    assert.ok(!created.json.result.content[0].text.includes("token"));
     const listed = await call("graph_pending_requests", {});
     assert.equal(JSON.parse(listed.json.result.content[0].text).pending.length, 1);
     const claimed = await call("graph_request_action", { op: "claim", id });
@@ -688,29 +692,25 @@ test("g-660 ⑥ 请求头指纹登记 http-mcp 绑定后，写纸条工具端到
     assert.equal(ackEvent?.details.acked_by_session, "unknown");
     assert.equal(ackEvent?.details.verified, false);
     assert.equal(ackEvent?.details.auth_basis, "trusted-local-bearer");
-    // 负向：clean 不属于智能体工具面（工具名保留 ≤3，但动作集合只有 claim/ack）
+    // 负向：clean 不属于智能体工具面（动作集合只有 claim/ack）
     // 调用 op:clean 必须被拒（E_INPUT），且**零落盘零事件**——done/<id>.md 仍在、无 request.cleaned。
     const cleanViaTool = await call("graph_request_action", { op: "clean", id });
     assert.equal(cleanViaTool.json.result.isError, true, "op:clean 必须被智能体工具拒绝");
     assert.match(JSON.stringify(cleanViaTool.json.result.content), /E_INPUT|claim\|ack/);
     assert.equal(existsSync(join(m.ws.graphRoot, "requests", "done", `${id}.md`)), true, "op:clean 被拒后 done 回执必须仍在");
     assert.equal(readEvents(m.ws.graphRoot).some((e) => e.event === "request.cleaned" && e.details.request_id === id), false, "op:clean 被拒后不得写 request.cleaned");
-    // 正向：删除是用户侧操作 —— 看板 DELETE 路由（human:web Cookie）仍可清理**自己签发**的已完成纸条。
-    const cookie = await m.login();
-    const uiCreated = await m.api("/api/dsh-graph/requests", "POST",
-      { action: "note", goal: "g-660", reason: "用户侧清理", expected_root_fingerprint: m.fp },
-      { cookie });
-    assert.equal(uiCreated.status, 200, `用户侧签发必须成功：${uiCreated.body}`);
-    const uiId = uiCreated.json.request.id;
-    const uiClaimed = await call("graph_request_action", { op: "claim", id: uiId });
-    assert.equal(JSON.parse(uiClaimed.json.result.content[0].text).claimed, true);
-    const uiAcked = await call("graph_request_action", { op: "ack", id: uiId, verdict: "accepted", note: "已评估" });
-    assert.equal(JSON.parse(uiAcked.json.result.content[0].text).acked, true);
-    const cleaned = await m.api(`/api/dsh-graph/requests/${uiId}`, "DELETE", undefined, { cookie });
+    // 正向：删除是用户侧操作 —— 看板 DELETE 路由（human:web Cookie）清理**自己签发**的已完成纸条。
+    const cleaned = await m.api(`/api/dsh-graph/requests/${id}`, "DELETE", undefined, { cookie });
     assert.equal(cleaned.status, 200, `用户侧 DELETE 必须清理：${cleaned.body}`);
     assert.equal(cleaned.json.cleaned, true);
-    assert.equal(existsSync(join(m.ws.graphRoot, "requests", "done", `${uiId}.md`)), false, "用户侧 DELETE 后 done 回执被移除");
-    assert.equal(readEvents(m.ws.graphRoot).some((e) => e.event === "request.cleaned" && e.details.request_id === uiId), true);
+    assert.equal(existsSync(join(m.ws.graphRoot, "requests", "done", `${id}.md`)), false, "用户侧 DELETE 后 done 回执被移除");
+    assert.equal(readEvents(m.ws.graphRoot).some((e) => e.event === "request.cleaned" && e.details.request_id === id), true);
+    // 已撤除的 graph_create_request：工具表不得出现，直接调用必须 -32601（不是可执行的写入口）。
+    const listedTools = await m.mcp({ jsonrpc: "2.0", id: 9, method: "tools/list" });
+    const toolNames = (listedTools.json.result.tools as any[]).map((t) => t.name);
+    assert.equal(toolNames.includes("graph_create_request"), false, "写模式工具表不得含 graph_create_request");
+    const gone = await call("graph_create_request", { action: "note", goal: "g-660", reason: "x" });
+    assert.equal(gone.json.error?.code, -32601, "graph_create_request 必须已从工具面撤除（-32601）");
   });
 });
 
@@ -720,7 +720,7 @@ test("g-660 ⑥ 请求头指纹登记 http-mcp 绑定后，写纸条工具端到
 
 test("g-660 ⑦ 纯 stdio 形态：纸条工具不注册；直接调用返回 E_FORBIDDEN / request_authority_unavailable", () => {
   const channel = unavailableChannel("stdio_no_shared_authority");
-  // ① 注册面：三个工具全部不注册（能力真裁剪）。
+  // ① 注册面：两个工具全部不注册（能力真裁剪）。
   assert.deepEqual(requestToolDescriptors({ allowWrite: true, channel }), []);
   assert.deepEqual(requestToolDescriptors({ allowWrite: false, channel }), []);
   const names = registeredToolNames({ writeMode: { enabled: true }, requestChannel: channel } as any);
@@ -771,8 +771,7 @@ test("g-660 ⑦ 真实 stdio 子进程：纸条工具不在 tools/list 中（端
       // 读入口
       JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "graph_pending_requests", arguments: { expected_root_fp: fp } } }),
       // 写入口（stdio 写模式下也不得静默丢弃）
-      JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "graph_create_request", arguments: { expected_root_fp: fp, action: "note", reason: "stdio 写" } } }),
-      JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "graph_request_action", arguments: { expected_root_fp: fp, op: "claim", id: "202601010000.0123456789abcdef" } } }),
+      JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "graph_request_action", arguments: { expected_root_fp: fp, op: "claim", id: "202601010000.0123456789abcdef" } } }),
     ].join("\n") + "\n";
     const env = { ...process.env, HOME: ws.home, XDG_STATE_HOME: join(ws.base, "xdg"), NODE_PATH: process.env.NODE_PATH ?? "" };
     // 写模式（不加 --read-only）才能同时覆盖读入口与写入口；工具表仍不得含纸条工具。
@@ -784,7 +783,7 @@ test("g-660 ⑦ 真实 stdio 子进程：纸条工具不在 tools/list 中（端
     assert.equal(names.length, READ_ONLY_COMMAND_NAMES.length + WRITE_MODE_COMMAND_NAMES.length, "stdio 写模式仍恰为既有计数（不因纸条接入而膨胀）");
     // 读入口 + 写入口都必须给 E_FORBIDDEN / request_authority_unavailable + 引导，
     // **不得**退化成 -32601 的泛化「未注册工具」文案（BLOCK-4）。
-    for (const id of [3, 4, 5]) {
+    for (const id of [3, 4]) {
       const call = responses.find((r) => r.id === id);
       assert.ok(call, `响应缺失：id=${id}`);
       assert.equal(call.error, undefined, `id=${id} 不得返回 JSON-RPC 错误（-32601 泛化拒绝）`);

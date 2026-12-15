@@ -1,13 +1,13 @@
 # goal-graph-service 安装指南
 
-goal-graph 本地服务模块：提供零配置 stdio MCP（`goal-graph mcp`，按工作区以 `127.0.0.1:0` 自动起/复用本地 Web 看板，默认 42 工具、`--read-only` 11 只读工具）与显式 HTTP 服务（`goal-graph serve`，同一进程提供 Web App `/`、Web API `/api/…` 与 localhost MCP `POST /mcp`，默认只读 12 工具、按需 `--allow-write` 45 工具）。
+goal-graph 本地服务模块：提供零配置 stdio MCP（`goal-graph mcp`，按工作区以 `127.0.0.1:0` 自动起/复用本地 Web 看板，默认 42 工具、`--read-only` 11 只读工具）与显式 HTTP 服务（`goal-graph serve`，同一进程提供 Web App `/`、Web API `/api/…` 与 localhost MCP `POST /mcp`，默认只读 12 工具、按需 `--allow-write` 44 工具）。
 
 ### 工具面（三种形态，数量不同，别混用）
 
 | 形态 | 启动方式 | 只读工具 | 默认（写模式）工具 |
 |---|---|---|---|
 | ① 零配置 stdio | `goal-graph mcp` | `--read-only` ⇒ **11** | **42**（11 只读 + 31 写） |
-| ② 显式 HTTP 服务 | `goal-graph serve` | **12**（只读为默认） | `--allow-write` ⇒ **45** |
+| ② 显式 HTTP 服务 | `goal-graph serve` | **12**（只读为默认） | `--allow-write` ⇒ **44** |
 
 > ③ DSH 插件宿主内部的工具面是 **57**，属 `dsh-graph` 插件，**不在本包范围**。
 > ② 比 ① 多的是「纸条」通道工具：`serve` 与独立看板共享内存权威，纯 stdio 形态没有共享权威。
@@ -75,7 +75,7 @@ curl -s -X POST http://127.0.0.1:7801/mcp \
 MCP initialize → {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18",
   "serverInfo":{"name":"goal-graph-local","version":"<版本>"} ...}}
 tools/list → 12 个只读工具（graph_board、graph_list_goals、graph_query_goal … + 纸条取件工具）
-serve --allow-write 时 tools/list → 45 个工具
+serve --allow-write 时 tools/list → 44 个工具
 无 token / 错 token → HTTP 401
 ```
 
