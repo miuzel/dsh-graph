@@ -50,7 +50,7 @@ dsh plugin --profile <profile-name> add dsh-graph
 |------|----------|
 | Linux / WSL2 | ✅ 已实测通过（v1.3.1 候选树：构建、类型检查、打包三步与受影响套件全绿；无参全集门禁的退出码与计数见下方注） |
 | macOS | ⚠️ **本版未验证**：v1.3.1 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
-| 原生 Windows | ⚠️ **本版未验证（待负责人真机跑）**：v1.3.1 尚未在原生 Windows 跑 T1–T5。[上一版 v1.3.0 的实测记录](../docs/windows-gate-v1.3.0.md)（Node `v24.21.0` 下 T1–T5 **PASS 21/0/1**，T3 生命周期 32 步）归属于 **v1.3.0**，不能代表 v1.3.1 |
+| 原生 Windows | ✅ **已实测通过**（原生 `win32/x64`，Node `v24.21.0`）：T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 32 步，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。唯一告警为 tarball 模式的 T1 台账层未对账，已由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 93 项 / 307 处）闭环。被测产物 `sha256:6a161675…`；记录见 [windows-gate-v1.3.1.md](../docs/windows-gate-v1.3.1.md)。[上一版 v1.3.0 的实测记录](../docs/windows-gate-v1.3.0.md)（同样 Node `v24.21.0` 下 T1–T5 **PASS 21/0/1**，T3 生命周期 32 步）归属于 **v1.3.0**，为历史留档 |
 
 > **全集门禁注**：Linux/WSL2 行指的是 v1.3.1 候选树上的实测；无参全集门禁的退出码与计数在本版发布清单 [release-checklist-v1.3.1.md](../docs/release-checklist-v1.3.1.md) 中逐条登记。
 
@@ -395,7 +395,7 @@ dsh plugin --profile <profile-name> add dsh-graph
 |----------|-------------------------|
 | Linux / WSL2 | ✅ Verified on-device (v1.3.1 candidate tree: build, type check, all three packaging steps and the affected suites are green; the no-arg full-suite gate's exit code and counts are recorded in the note below) |
 | macOS | ⚠️ **Unverified for this release**: `v1.3.1` has not run `win-smoke-test.mjs` / `platform-smoke-test.mjs` on native macOS (last macOS run: `v1.0.0`, 2026-11-21; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
-| Native Windows | ⚠️ **Unverified for this release (owner's on-device T1–T5 run pending)**: `v1.3.1` has not run T1–T5 on native Windows. [The previous release `v1.3.0`'s on-device record](../docs/windows-gate-v1.3.0.md) (T1–T5 **PASS 21/0/1** on Node `v24.21.0`, T3 lifecycle 32 steps) belongs to **v1.3.0** and does not represent `v1.3.1`. |
+| Native Windows | ✅ **Verified on device** (native `win32/x64`, Node `v24.21.0`): T1–T5 **PASS — 21 passed / 0 failed / 1 warning**, T3 lifecycle 32 steps, harness matrix **5/6** (H3 explicitly skipped: needs a real device/instance). The single warning is the tarball-mode T1 ledger (OS call-site inventory) check, which cannot run inside a packed tarball; it was closed by re-running `win-smoke-test.mjs --static-only .` at the repo root — **8/0/0** (ledger: 93 items / 307 hits). Artifact under test: `sha256:6a161675…`; see [windows-gate-v1.3.1.md](../docs/windows-gate-v1.3.1.md). [The previous release `v1.3.0`'s on-device record](../docs/windows-gate-v1.3.0.md) (also T1–T5 **PASS 21/0/1** on Node `v24.21.0`, T3 lifecycle 32 steps) belongs to **v1.3.0** and is kept as history. |
 
 > **Full-suite gate note**: the Linux/WSL2 row reflects measurements on the `v1.3.1` candidate tree; the no-arg full-suite gate's exit code and counts are recorded in this release's checklist, `docs/release-checklist-v1.3.1.md`.
 

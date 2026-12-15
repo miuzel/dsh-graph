@@ -33,7 +33,7 @@
 |------|----------|
 | Linux / WSL2 | ✅ 已实测通过（v1.3.1 候选树：构建、类型检查、打包三步与受影响套件全绿；无参全集门禁的退出码与计数见下方注） |
 | macOS | ⚠️ **本版未验证**：v1.3.1 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](docs/platform-gate.md)） |
-| 原生 Windows | ⚠️ **本版未验证（待负责人真机跑）**：v1.3.1 尚未在原生 Windows 跑 T1–T5。[上一版 v1.3.0 的实测记录](docs/windows-gate-v1.3.0.md)（Node `v24.21.0` 下 T1–T5 **PASS 21/0/1**，T3 生命周期 32 步）归属于 **v1.3.0**，不能代表 v1.3.1 |
+| 原生 Windows | ✅ **已实测通过**（原生 `win32/x64`，Node `v24.21.0`）：T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 32 步，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。唯一告警为 tarball 模式的 T1 台账层未对账，已由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 93 项 / 307 处）闭环。被测产物 `sha256:6a161675…`；记录见 [docs/windows-gate-v1.3.1.md](docs/windows-gate-v1.3.1.md)。[上一版 v1.3.0 的实测记录](docs/windows-gate-v1.3.0.md)（同样 Node `v24.21.0` 下 T1–T5 **PASS 21/0/1**，T3 生命周期 32 步）归属于 **v1.3.0**，为历史留档 |
 
 > **全集门禁注**：Linux/WSL2 行指的是 v1.3.1 候选树上的实测；无参全集门禁的退出码与计数在本版发布清单 `docs/release-checklist-v1.3.1.md` 中逐条登记。
 
@@ -80,7 +80,9 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 > `npx --package goal-graph-cli goal-graph …` 是**不预先安装**的写法（临时拉包后执行其 `bin` 条目）；
 > 已装进 `devDependencies` 时直接用 `npx goal-graph …` 或 `./node_modules/.bin/goal-graph …`。
 > 本 CLI 的实测平台为 **Linux / WSL2**；**Windows / macOS 未验证**（未做真机兼容性测试，
-> 尤其未经 Windows 上 `npx` 与路径分隔符链路验证）。
+> 尤其未经 Windows 上 `npx` 与路径分隔符链路验证）。注：v1.3.1 的 Windows 真机 T1–T5 已 PASS
+> （见上表与 [docs/windows-gate-v1.3.1.md](docs/windows-gate-v1.3.1.md)），但覆盖的是冒烟脚本的
+> 安装/生命周期/REST 链路，并不等于 `npx goal-graph …` 这条 CLI 分发路径已单独验证。
 
 用法、退出码、路径定位规则与冷启动实测口径见 **[docs/dsh-graph-guide.md](docs/dsh-graph-guide.md)**。
 
