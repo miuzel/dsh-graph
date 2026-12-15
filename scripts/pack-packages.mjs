@@ -263,6 +263,12 @@ export function assembledFiles(name) {
     .sort();
 }
 
+/** g-685：`assemblePackage` 回退分支写入的 README/INSTALL（只存在于 `docs/packages/<name>/` 的才算）。 */
+function docsPackageFiles(name) {
+  const docsDir = join(repoRoot, "docs", "packages", name);
+  return ["README.md", "INSTALL.md"].filter((f) => existsSync(join(docsDir, f)));
+}
+
 /**
  * g-666：`files` 白名单**从组装结果派生**（而不是手写）。
  *
@@ -281,22 +287,16 @@ function derivedFiles(name) {
     const rels = ["install.mjs", "bin/goal-graph-skills.mjs"];
     for (const skill of SKILL_SOURCES) for (const f of skill.files) rels.push(`skills/${skill.id}/${f.to}`);
     for (const skill of SKILL_SOURCES) rels.push(`skills/${skill.id}/SKILL.md`);
-    const docsDir = join(repoRoot, "docs", "packages", name);
-    const docs = ["README.md", "INSTALL.md"].filter((f) => existsSync(join(docsDir, f)));
-    return deriveFileEntries([...rels, "LICENSE", ...docs].sort());
+    return deriveFileEntries([...rels, "LICENSE", ...docsPackageFiles(name)].sort());
   }
   if (name === "goal-graph-mcp") {
     const mcpDir = join(repoRoot, "scripts", "mcp");
     const rels = walk(mcpDir).map((f) => `lib/${relative(mcpDir, f).split(sep).join("/")}`);
     rels.push("bin/goal-graph-mcp.mjs");
-    const docsDir = join(repoRoot, "docs", "packages", name);
-    const docs = ["README.md", "INSTALL.md"].filter((f) => existsSync(join(docsDir, f)));
-    return deriveFileEntries([...rels, "LICENSE", ...docs].sort());
+    return deriveFileEntries([...rels, "LICENSE", ...docsPackageFiles(name)].sort());
   }
   const { files } = filesForPackage(name);
-  const docsDir = join(repoRoot, "docs", "packages", name);
-  const docs = ["README.md", "INSTALL.md"].filter((f) => existsSync(join(docsDir, f)));
-  return deriveFileEntries([...files, "LICENSE", ...docs].sort());
+  return deriveFileEntries([...files, "LICENSE", ...docsPackageFiles(name)].sort());
 }
 
 /** 各包 package.json（唯一真源；生成物落 packages/<name>/package.json）。 */
@@ -535,19 +535,24 @@ export function assemblePackage(name) {
   } else {
     const { files, missing } = filesForPackage(name);
     copyDistFiles(pkgDir, files);
-    if (name === "dsh-graph") {
-      // 插件本体：README 用 host 的（用户面向），另附独立安装指南。
-      cpSync(join(repoRoot, "dsh-graph-host", "README.md"), join(pkgDir, "README.md"));
-    }
     if (missing.length > 0) {
       process.stderr.write(`⚠️ ${name}: 模块图中不存在的引用（已跳过）：${missing.join(", ")}\n`);
     }
   }
   // 每包一致的 README/INSTALL 由 docs/packages/ 真源复制（单一真源，不手写两份）。
+  // g-685：五包**一律**从这里取，`dsh-graph` 不再特殊复制 `dsh-graph-host/README.md`。
+  // 包内 README 会随 tarball 发布，任何「最新亮点 / 本版状态 / 版本字面量」都会随版本失活
+  // （g-684 事故：包内仍是 v1.3.0 的叙述）；叙述归 CHANGELOG 与 docs/platform-gate.md。
+  // 守卫：core/tests/g685-package-readme-guard.test.ts。`dist/README.md` 仍是 host README，与本处无关。
   const docsDir = join(repoRoot, "docs", "packages");
   for (const f of ["README.md", "INSTALL.md"]) {
     const src = join(docsDir, name, f);
-    if (existsSync(src)) cpSync(src, join(pkgDir, f));
+    if (!existsSync(src)) {
+      // 缺包内 README ⇒ npm 会退化成「无 README」的空白包页；拦在打包层，别等 npm 静默放行。
+      if (f === "README.md") throw new Error(`${name}: 缺少 docs/packages/${name}/README.md（包内 README 唯一真源）`);
+      continue;
+    }
+    cpSync(src, join(pkgDir, f));
   }
   // g-666：此刻 `packages/<name>/` 的文件集合已定稿 ⇒ 派生 files 白名单并落正式 manifest
   // （dsh 字段等发布形态也在这份里，layout: merged）。白名单与组装结果因此不可能脱节。
@@ -686,6 +691,69 @@ export function checkTarballAssets(pkgDirOut, name) {
   return problems;
 }
 
+/**
+ * g-685：包内 README 的「版本叙述」判定（**发布产物**层面的绝对门槛）。
+ *
+ * 为什么需要：README 会被 npm 无条件打进 tarball 并展示在包页上，但内容质量此前不在任何门禁
+ * 范围内 —— g-684 就是这样把「What's new (v1.3.0)」和「v1.3.0 的 Windows 实测记录」打进了 v1.3.1。
+ * 包内 README 只该回答「这是什么 / 怎么装 / 去哪看完整文档」；版本叙述归 CHANGELOG，
+ * 平台状态明细归 `docs/platform-gate.md`。
+ *
+ * 与 `core/tests/g685-package-readme-guard.test.ts` 的关系（**同源不同层**）：
+ *   守卫测试用的是更严的「组装目录 + 13 条误伤/负向对照」口径；这里是发布链上的绝对门槛，
+ *   **不复用测试 helper、不运行测试**，两者判定规则各自独立实现、互为兜底（测试文件不进 tarball，
+ *   也不能指望「发布前一定跑过测试」）。
+ *
+ * 豁免（避免误伤合法内容，实测四包短 README 里确有这几类）：
+ *   - 围栏代码块：`npm i -g goal-graph-cli@1.3.1` 这类安装命令，版本号是**安装参数的示例**；
+ *   - 依赖约束：JSON 里的 `"pkg": "^1.4.0"` 是**区间声明**，不是本包版本；
+ *   - URL 与 IPv4：`127.0.0.1:7801` 会被三段式 semver 正则命中（实测 goal-graph-service /
+ *     goal-graph-mcp 各 1 处），它是回环地址，不是版本号。
+ * 不做剥离的部分（保持简单）：行内 `` `1.3.1` `` 仍判红 —— 包内 README 本就不该出现本包版本字面量。
+ */
+const PACKAGE_README_BANNED_HEADINGS = [
+  "最新亮点",
+  "本版状态",
+  "What's new",
+  "Status for this release",
+  "Release highlights",
+];
+
+/** 剥离顺序敏感：先 URL（含 IPv4）→ 围栏代码块 → 依赖约束对。 */
+function stripPackageReadmeExempt(text) {
+  return text
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "") // URL（`http://127.0.0.1:7801` 整体消失）
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "") // 裸 IPv4（含可选端口）
+    .replace(/^\s*(```|~~~)[\s\S]*?^\s*\1.*$/gm, "") // 围栏代码块（安装命令示例）
+    .replace(/"[^"\n]+"\s*:\s*"[~^]?[0-9][^"\n]*"/g, ""); // 依赖约束 "pkg": "^1.4.0"
+}
+
+export function packageReadmeProblems(text) {
+  const problems = [];
+  const body = stripPackageReadmeExempt(text);
+  const semver = [...new Set((body.match(/\bv?\d+\.\d+\.\d+\b/g) ?? []))];
+  if (semver.length > 0) {
+    problems.push(`含版本号（叙述性版本字面量）：${semver.slice(0, 6).join(", ")}`);
+  }
+  const banned = PACKAGE_README_BANNED_HEADINGS.filter((h) => body.includes(h));
+  if (banned.length > 0) {
+    problems.push(`含叙述性章节：${banned.join(", ")}（叙述归 CHANGELOG，平台明细归 docs/platform-gate.md）`);
+  }
+  return problems;
+}
+
+/** g-685：`--check` 层判定 —— 组装目录里的包内 README 必须合规且存在。 */
+export function checkPackageReadmes(name) {
+  const problems = [];
+  const readme = join(PACKAGES, name, "README.md");
+  if (!existsSync(readme)) {
+    problems.push(`${name}: 包内缺 README.md（唯一真源 docs/packages/${name}/README.md）`);
+    return problems;
+  }
+  for (const p of packageReadmeProblems(readFileSync(readme, "utf8"))) problems.push(`${name} package/README.md: ${p}`);
+  return problems;
+}
+
 /** g-666：`--check` 的完整校验体（只读，不写盘）。返回问题清单，空即可通过。 */
 export function runChecks() {
   const problems = [];
@@ -704,6 +772,7 @@ export function runChecks() {
     if (m.name !== name) problems.push(`${name}: manifest name 为 ${m.name}`);
     problems.push(...checkAssetsCoveredByFiles(name));
     problems.push(...checkTarballAssets(join(repoRoot, "out"), name));
+    problems.push(...checkPackageReadmes(name));
   }
   return problems;
 }

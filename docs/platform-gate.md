@@ -523,7 +523,9 @@ evidence: suite=core/tests node --test passed=1379 failed=0 skipped=0 exit=0
 | Linux (WSL2) · **v0.20.2**（发布准备轮：候选包静态层 + H3 事实通道实证） | 2026-10-10 | linux/x64 | v26.7.0 | PASS | PASS | PASS | PASS | PASS | PASS | PASS | `exit=0`（转发件） | **PASS**（`platform-smoke-test.mjs --static-only .` = **通过 15 / 失败 0 / 告警 0**，含 H1–H6 全 PASS —— 其中 **H3 由隔离实例真派发事实判定**；`win-smoke-test.mjs --static-only . --h3-dispatch-json <facts>` = **通过 9 / 失败 0 / 告警 0**；转发执行件 `exit=0`；整套件自证闸门 2411/2411。**H3 的实例侧证据**：隔离实例装候选 `dist`（`link:`）→ 两轮独立真派发 `collector` / `executor-minimal` / `reviewer` 三条路径 → 真 `child_id` 落事实文件 → 磁盘侧独立核对命中（详见 §7.11 的 Linux 段）。**本行只对 Linux 具平台效力**，不替代 Windows 真机结论） | agent:g-476-att-001 |
 | Windows · **v0.23.0**（发布候选包真机门禁；含 g-505/g-506/g-507/g-561/g-610/g-612） | 2026-11-02 | win32/x64 | v24.21.0 | — | — | — | — | — | — | — | **22/0/0** | **PASS**（真机 T1–T5：通过 22 / 失败 0 / 告警 0；宿主 `@deepseek-ai/dsh@0.2.1-rc.5`，端口 3088；被测产物即发布包 `dsh-graph-0.23.0.tgz` sha256 `139a8ed07979d8dd83df879bd58d96dbcb74f26200bc465ea6bd76603f1855e8` 1677228 B）。**T3 看板文件系统生命周期 32/32 步全通过** + 失败路径判据全绿 + 跨进程 CAS 4 抢 1 + 32 步文案无平台错误码；**T1 台账层 67 项 / 命中 268 处 / 忽略 0 行**；**T1 派发可用层零硬编码 shell 名**；**H 系列组合探针 5/6 PASS（H3 需实例真派发显式跳过）**；**T5 REST 鉴权冒烟换票握手通过**。逐字报告见 §7.13 | 负责人（真机） |
 
-回填时请一并粘贴「可复制回传的报告」整段（执行件在结论后自动打印），并在 `README.md` 平台范围段落更新结论。
+回填时请一并粘贴「可复制回传的报告」整段（执行件在结论后自动打印），并在本页新增本节（`### 7.N v<版本>（日期，来源）`）记录结论。
+**不要再回填到 README**：自 g-685 起平台状态的明细只在**本页**，每个版本在 `CHANGELOG.md` 里各记一句结论
+（README 只保留指向本页的链接）——两处副本必然漂移，g-684 事故就是这么发生的。
 该报告块自 g-428 起额外含 **`覆盖=…`** 一行（台账项数/命中数/忽略处数 + T3 生命周期步数），
 它是「真机到底覆盖了什么」的对账依据 ⇒ **回填时必须连同这一行一起粘贴**；
 若该行缺失或台账显示 `忽略处数 > 0`，视为回填不完整（后者需在 §3.4.1 补登理由）。
@@ -1504,6 +1506,27 @@ harness 组合矩阵 | 平台=win32 | H1=PASS H2=PASS H3=SKIP(需真机/实例) 
 - **Linux / WSL2**：✅ **已实测通过**（commit `c4c62aa`）：全量自证门禁 `3332/3332 fail=0 skipped=0`；`node scripts/win-smoke-test.mjs --static-only .` 通过 8/8（台账 86 项 / 296 处命中未登记 0、忽略 0，H1/H2/H4/H5/H6 PASS）；DSH `0.2.2-rc.5` 浏览器端到端实机验证与 Claude Code 零配置 stdio MCP 实机验证通过。
 - **原生 macOS**：✅ **已实测通过**（2026-11-21，负责人原生 macOS 真机实测）：`dsh-graph-1.0.0.tgz` 实机安装通过；`node ./win-smoke-test.mjs --tarball ./dsh-graph-1.0.0.tgz`（T1–T5）与 `node ./scripts/platform-smoke-test.mjs --skip-build --tarball ./dsh-graph-1.0.0.tgz`（P1–P3 + T1–T5）均 PASS。**未覆盖边界**：本次 macOS 走 `--skip-build` 未执行依赖源码构建的 P4–P6 与 H3 派发，如实留痕。
 - **原生 Windows**：⚠️ **DSH Desktop 实机安装通过，T1–T5 脚本待补跑**（2026-11-21，负责人原生 Windows DSH Desktop 实机安装并基础体验通过，暂未发现严重 bug）；本版尚未在原生 Windows 执行 `win-smoke-test.mjs --tarball` 完整命令行脚本（本机 WSL2 调 `pwsh.exe` 撞 `UtilAcceptVsock:273 accept4 failed 110` 无法代跑；跨平台 T1 静态/台账 86 项 296 处已在 Linux 侧全绿；最近一次原生 Windows 完整 T1–T5 历史记录见 §7.13）。
+
+---
+
+### 7.15 v1.3.0（2026-12-15，承自 g-675 发布清单 → g-685 归位）
+
+> g-685 前，这一份结论同时写在根 `README.md` 与 `dsh-graph-host/README.md` 的平台状态表里；
+> 两份副本随版本漂移（`g-684` 事故：v1.3.1 的 README 表里挂着 v1.3.0 的 Windows 记录）。
+> 自 g-685 起**平台状态只记在本页**，README 只留指向本页的链接。原始报告：[windows-gate-v1.3.0.md](windows-gate-v1.3.0.md)。
+
+- **原生 Windows**：✅ **已实测通过**（原生 `win32/x64`，Node `v24.21.0`，2026-12-16 负责人复跑最终包）：T1–T5 通过 **21 / 失败 0 / 告警 1**，T3 生命周期 **32 步**（g-427 形态 8 步、每步盘面断言），harness 组合 **5/6**（H3 显式跳过：需真机/实例）。被测产物 `dsh-graph-1.3.0.tgz` sha256 `18ef92538044a76e498424310003748a47c45677131cac97e8cda2826189b53f`（2347678 B / 99 文件，与 `out/SHA256SUMS.txt` 一致）。唯一告警为 tarball 模式的 **T1 台账层未对账**（包内只有编译产物、无 `core/*.ts`，属设计而非缺陷），已由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 93 项 / 307 处）闭环。见 `docs/release-checklist-v1.3.0.md` §平台状态。
+- **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
+- **Linux / WSL2**：本版平台门禁未单独重跑；构建/打包/类型检查与全集门禁数字见 `docs/release-checklist-v1.3.0.md`（本页只记平台门禁口径，不重复登记发布清单数字）。
+
+### 7.16 v1.3.1（2026-12-16，承自 g-684 / g-687 发布清单 → g-685 归位）
+
+> 归位理由同 §7.15。原始报告：[windows-gate-v1.3.1.md](windows-gate-v1.3.1.md)。
+
+- **原生 Windows**：✅ **已实测通过**（原生 `win32/x64`，Node `v24.21.0`）：T1–T5 通过 **21 / 失败 0 / 告警 1**，T3 生命周期 **32 步**，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。被测产物 `dsh-graph-1.3.1.tgz` sha256 `6a161675d50a3ca2a44a99421cec2765b41eba58fbf1bb83d7f04c97c6fdc466`（2344124 B / 99 文件，与 `out/SHA256SUMS.txt` 一致）。唯一告警同为 tarball 模式 T1 台账层，已由仓库根 `--static-only .` 补跑 **8/0/0**（台账 93 项 / 307 处）闭环。
+- **原生 macOS**：⚠️ **本版未验证**：v1.3.1 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
+- **Linux / WSL2**：✅ 已实测（v1.3.1 候选树，worktree `.worktrees/g-684-att-03`）：构建、类型检查、打包三步与受影响套件全绿；**无参全集门禁的退出码与计数逐条登记在 `docs/release-checklist-v1.3.1.md`**，本页不复制。
+
 
 ---
 
