@@ -12,32 +12,40 @@
  *   平台状态明细归 `docs/platform-gate.md`（判据 3/4 的单一真源）。
  *
  * 断言面：
+ *  0. **前置：`dist/` 必须已存在**（att-002 的返工点）。此前每个用例开头都写
+ *     `if (!existsSync(DIST)) return;` ⇒ 无 `dist/` 时**五个用例全绿而只跑了自检用例**，
+ *     这是典型伪绿。现在缺 `dist/` 直接判红并给出构建命令（与 g312 的「dist 必须已构建」同一前提）：
+ *     拿不到真实产物就**不能**声称包内 README 合规。
  *  A. **五个包各自**的包内 README（真实组装产物 `packages/<name>/README.md`）合规：
  *     无三段式 semver 叙述、无「最新亮点 / What's new / 本版状态 / Status for this release / Release highlights」。
  *  B. **真源与产物同源**：`docs/packages/<name>/README.md` 与组装出的 `packages/<name>/README.md` 逐字相同，
- *     且包内 README **不是** `dsh-graph-host/README.md`（判据 1：`:540` 的 host README 特殊分支已删除）。
- *  C. **每个包的 README 都确实来自 `docs/packages/`**：负向证明「删掉 docs 真源则组装失败」——
- *     不再有「某个包用别的真源」这条缝。
+ *     且包内 README **不是** `dsh-graph-host/README.md`（判据 1：`dist/README.md` 源自它，与本处无关）。
+ *  C. **每个包的 README 都确实来自 `docs/packages/`**：在**一次性沙箱**里删掉 docs 真源，真实组装代码
+ *     必须 fail-closed。**不碰受版本控制的文件**（att-002 用原地 `renameSync` 把它挪到仓库根，进程被
+ *     kill 就留脏树、还与并发读 `docs/` 的测试竞态）；沙箱用完即删。
  *  D. **负向对照**（同一套判定函数，改坏必红）：
  *     ①混入版本字面量 ②`## 最新亮点` ③`**What's new (v1.3.0)**` ④表头 `| 平台 | 本版状态 |`
  *     ⑤表头 `| Platform | Status for this release |` ⑥`## Release highlights`；
  *     并**误伤对照**（合法内容必须保持绿）：安装命令代码块里的 `@1.3.1`、依赖约束 `"pkg": "^1.4.0"`、
- *     回环地址 `127.0.0.1:7801`、`Node.js ≥ 22`。
- *  E. **hermetic**：对照只改内存副本，末尾断言三份真实文件（docs 真源 / host README / 组装产物）逐字未变。
+ *     回环地址 `127.0.0.1:7801`、`Node.js ≥ 22`；
+ *     另有一条**端到端**对照：把事故原样的 README 注入沙箱真源，`assemblePackage` 组装出的包内 README
+ *     必须同样判红（证明判定函数接的确实是组装线路，而不是只对内存字符串有效）。
+ *  E. **hermetic**：对照只改内存副本 / 沙箱副本，末尾断言三份真实文件（docs 真源 / host README /
+ *     组装产物）逐字未变，且仓库内曾在 att-002 出现过的暂存文件 `g685-readme-stash.md` 不存在。
  *
  * 刻意不做：
  *  - **不把 `INSTALL.md` 纳入同一判定**：五份 INSTALL 的「实测输出（vX.Y.Z）」是安装自检的样例输出，
  *    性质与「最新亮点」不同，需另立更窄的规则（第一阶段 §6.5 / 待裁决项 D，本阶段不动）。
  *  - **不复用 `scripts/pack-packages.mjs` 的 `--check` 判定**：那是发布链上的**绝对门槛**（读组装目录，
- *    不跑测试），本守卫是**开发期**的严格口径（对真实产物 + 13 类对照）。两者各自实现、互为兜底 ——
+ *    不跑测试），本守卫是**开发期**的严格口径（对真实产物 + 对照）。两者各自实现、互为兜底 ——
  *    若复用同一函数，判据 6 就无法独立于发布脚本的改动而存在。
  *  - 不校验「亮点内容是否真在 CHANGELOG 里」：那是 `g371-changelog-guard` 的职责，重复会造第二套口径。
  *  - 不与 git tag 绑定（沿用 `g371` 既有取舍：测试可能在无 `.git` 的 dist/tarball 环境运行）。
  */
 
-import { test } from "node:test";
+import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -46,6 +54,8 @@ const repoRoot = join(import.meta.dirname, "../..");
 const DIST = join(repoRoot, "dist");
 const PACK_SCRIPT = join(repoRoot, "scripts", "pack-packages.mjs");
 const HOST_README = join(repoRoot, "dsh-graph-host", "README.md");
+/** att-002 的 G 守卫会把真源原地挪到这里；本守卫断言它**不存在**（脏树残留探测）。 */
+const LEGACY_STASH = join(repoRoot, "g685-readme-stash.md");
 
 const PACKAGE_NAMES = ["dsh-graph", "goal-graph-cli", "goal-graph-service", "goal-graph-skills", "goal-graph-mcp"];
 
@@ -86,26 +96,59 @@ function readmeProblems(text: string): string[] {
   return problems;
 }
 
-/** 懒加载打包脚本（它读 dist/；需要构建产物）。 */
-function packModule() {
-  if (!process.env.DSH_GRAPH_PACKAGES_DIR) {
-    process.env.DSH_GRAPH_PACKAGES_DIR = mkdtempSync(join(tmpdir(), "g685-pkg-"));
+const docsReadme = (name: string) => join(repoRoot, "docs", "packages", name, "README.md");
+
+/**
+ * 前置门禁：`dist/` 必须存在。**不是 `return`** —— 拿不到真实产物就没有任何证据说包内 README 合规。
+ * 与 g312（`dist-freshness-g312`）同一前提，只是那边查「新鲜度」，这边查「存在」。
+ */
+before(() => {
+  assert.ok(existsSync(DIST), `缺少 dist/：请先运行 bash scripts/build.sh（包内 README 守卫必须针对真实组装产物）`);
+  for (const name of PACKAGE_NAMES) {
+    assert.ok(existsSync(docsReadme(name)), `缺少 docs/packages/${name}/README.md（包内 README 唯一真源）`);
   }
-  return import(pathToFileURL(PACK_SCRIPT).href);
+});
+
+// =====================================================================================
+// 真实组装：一次装配，五个用例共用（避免「每个用例各自装配」的重复写盘）
+// =====================================================================================
+
+/** 真实组装根：`os.tmpdir()` 下的一次性目录，**跑完即删**（att-002 的 mkdtemp 从不清理）。 */
+let realRoot: string | null = null;
+let realPackagesDir: string | null = null;
+
+after(() => {
+  if (realRoot !== null) rmSync(realRoot, { recursive: true, force: true });
+});
+
+async function realPackModule() {
+  assert.ok(existsSync(DIST), "缺少 dist/（before 守卫应已拦下）");
+  if (realPackagesDir === null) {
+    realRoot = mkdtempSync(join(tmpdir(), "g685-pkg-"));
+    realPackagesDir = join(realRoot, "packages");
+    process.env.DSH_GRAPH_PACKAGES_DIR = realPackagesDir;
+  }
+  const mod = await import(pathToFileURL(PACK_SCRIPT).href);
+  assert.equal(mod.PACKAGE_NAMES.length, PACKAGE_NAMES.length, "包清单必须是这五个");
+  assert.deepEqual([...mod.PACKAGE_NAMES].sort(), [...PACKAGE_NAMES].sort(), "包清单必须是这五个");
+  // 幂等：已组装就直接复用（第二、三个用例不重复写盘）
+  for (const name of PACKAGE_NAMES) {
+    if (!existsSync(join(realPackagesDir, name, "README.md"))) mod.assemblePackage(name);
+  }
+  return mod;
 }
+
+const packedReadme = (name: string) => join(realPackagesDir as string, name, "README.md");
 
 // =====================================================================================
 // 判据 A：五个包各自的包内 README 合规（真实组装产物）
 // =====================================================================================
 
 test("g-685 A：五个包的包内 README 不含 semver 叙述与叙述性章节（真实组装产物）", async () => {
-  if (!existsSync(DIST)) return; // 需要构建产物；dist-freshness 守卫另行覆盖「必须已构建」
-  const mod = await packModule();
-  assert.deepEqual([...mod.PACKAGE_NAMES].sort(), [...PACKAGE_NAMES].sort(), "包清单必须是这五个");
+  await realPackModule();
   const seen: string[] = [];
   for (const name of PACKAGE_NAMES) {
-    const dir = mod.assemblePackage(name);
-    const readme = join(dir, "README.md");
+    const readme = packedReadme(name);
     assert.ok(existsSync(readme), `${name}: 组装产物缺 package/README.md（唯一真源 docs/packages/${name}/README.md）`);
     const text = readFileSync(readme, "utf8");
     assert.deepEqual(readmeProblems(text), [], `${name} 的包内 README 不合规`);
@@ -116,24 +159,25 @@ test("g-685 A：五个包的包内 README 不含 semver 叙述与叙述性章节
 });
 
 // =====================================================================================
-// 判据 B/C：真源唯一 —— 包内 README 逐字来自 docs/packages/，不再是 host README
+// 判据 B：真源唯一 —— 包内 README 逐字来自 docs/packages/，不再是 host README
 // =====================================================================================
 
 test("g-685 B：包内 README 与 docs/packages/<name>/README.md 逐字相同，且不等于 host README", async () => {
-  if (!existsSync(DIST)) return;
-  const mod = await packModule();
+  await realPackModule();
   const hostText = readFileSync(HOST_README, "utf8");
   for (const name of PACKAGE_NAMES) {
-    const source = join(repoRoot, "docs", "packages", name, "README.md");
-    assert.ok(existsSync(source), `缺唯一真源 docs/packages/${name}/README.md`);
-    const dir = mod.assemblePackage(name);
-    const packed = readFileSync(join(dir, "README.md"), "utf8");
-    assert.equal(packed, readFileSync(source, "utf8"), `${name}: 包内 README 必须逐字来自 docs/packages/${name}/README.md`);
+    assert.equal(
+      readFileSync(packedReadme(name), "utf8"),
+      readFileSync(docsReadme(name), "utf8"),
+      `${name}: 包内 README 必须逐字来自 docs/packages/${name}/README.md`,
+    );
   }
-  // 判据 1 的直接证据：dsh-graph 不再复制 host README（`:540` 特殊分支已删）
-  const dshGraphDir = mod.assemblePackage("dsh-graph");
-  const packed = readFileSync(join(dshGraphDir, "README.md"), "utf8");
-  assert.notEqual(packed, hostText, "dsh-graph 的包内 README 不得再是 dsh-graph-host/README.md 的拷贝");
+  // 判据 1 的直接证据：dsh-graph 不再复制 host README
+  assert.notEqual(
+    readFileSync(packedReadme("dsh-graph"), "utf8"),
+    hostText,
+    "dsh-graph 的包内 README 不得再是 dsh-graph-host/README.md 的拷贝",
+  );
   // 事故形态本身也必须不再存在于 host README（判据 3：README 里没有第二份会漂移的副本）。
   // 注意这里**只**判叙述性章节，**不**判 semver：host README 里的 `0.2.2-rc.5` / `0.3.0-rc.1`
   // 是宿主兼容范围的真实约束（engines.dsh），合法且必须保留；本判定的对象是「最新亮点 / 平台状态」
@@ -143,39 +187,80 @@ test("g-685 B：包内 README 与 docs/packages/<name>/README.md 逐字相同，
   }
 });
 
-test("g-685 C：README 真源缺失即组装失败（五包同构，无第二个真源）", async () => {
-  if (!existsSync(DIST)) return;
-  const mod = await packModule();
-  const { renameSync } = await import("node:fs");
-  const source = join(repoRoot, "docs", "packages", "dsh-graph", "README.md");
-  // 暂存必须与源**同一文件系统**（否则 rename 报 EXDEV）：放在 `dist/` 旁边而不是 os.tmpdir()
-  // （本仓库的 worktree 在 `/home`，`/tmp` 常是另一个挂载点）。用 `existsSync` 兜底，绝不留残骸。
-  const stash = join(repoRoot, "g685-readme-stash.md");
-  assert.equal(existsSync(stash), false, "暂存路径被占用（上次异常退出残留？）");
-  renameSync(source, stash);
+// =====================================================================================
+// 判据 C：沙箱注入（不碰受版本控制的文件）
+// =====================================================================================
+
+type Sandbox = {
+  mod: any;
+  root: string;
+  /** 沙箱里 `docs/packages/<name>/README.md` 的路径（注入用）。 */
+  docsReadme: (name: string) => string;
+};
+
+let sandbox: Sandbox | null = null;
+
+/**
+ * 造一个**与真实仓库同构的一次性组装沙箱**：`scripts/` + `docs/` + `dist/` + `LICENSE` 镜像，
+ * `node_modules` 以软链共享（与 g348 / g353 的构建沙箱同构，不写仓库）。
+ *
+ * 真实组装代码经 `DSH_GRAPH_PACK_ROOT` 指到沙箱 ⇒ 删/改沙箱里的 docs 真源，**真实**的
+ * `assemblePackage` 就会看到变化，而 `docs/packages/...`（受版本控制）一个字节都不动。
+ */
+async function sandboxModule(): Promise<Sandbox> {
+  if (sandbox !== null) return sandbox;
+  // 沙箱根先建，并把**组装根**交给 mkdtemp：`os.tmpdir()` 在必要时会被指到仓库内 `tmp/`，
+  // 在那里建 `gxxx-*` 残留会踩 AGENTS.md §3 的干净沙箱红线；落在自己的根里则随根一起删。
+  const root = mkdtempSync(join(tmpdir(), "g685-sandbox-"));
+  const repo = join(root, "repo");
+  cpSync(join(repoRoot, "scripts"), join(repo, "scripts"), { recursive: true });
+  cpSync(join(repoRoot, "docs", "packages"), join(repo, "docs", "packages"), { recursive: true });
+  cpSync(DIST, join(repo, "dist"), { recursive: true });
+  mkdirSync(join(repo, "dsh-graph-host"), { recursive: true });
+  cpSync(join(repoRoot, "dsh-graph-host", "LICENSE"), join(repo, "dsh-graph-host", "LICENSE"));
+  cpSync(join(repoRoot, "dsh-graph-host", "package.json"), join(repo, "dsh-graph-host", "package.json"));
+  symlinkSync(join(repoRoot, "node_modules"), join(repo, "node_modules"), "dir");
+  assert.equal(existsSync(join(repo, "docs", "packages", "dsh-graph", "README.md")), true, "沙箱镜像缺 docs 真源");
+
+  process.env.DSH_GRAPH_PACK_ROOT = repo;
+  process.env.DSH_GRAPH_PACKAGES_DIR = join(root, "packages");
+  const mod = await import(pathToFileURL(join(repo, "scripts", "pack-packages.mjs")).href);
+  sandbox = { mod, root, docsReadme: (name: string) => join(repo, "docs", "packages", name, "README.md") };
+  return sandbox;
+}
+
+test("g-685 C：README 真源缺失即组装失败（沙箱注入，不碰受版本控制的文件）", async () => {
+  const sb = await sandboxModule();
+  const source = sb.docsReadme("dsh-graph");
+  const original = readFileSync(source, "utf8");
+  assert.equal(existsSync(LEGACY_STASH), false, "仓库里残留 g685-readme-stash.md（att-002 的原地 rename 遗留？）");
   try {
+    // 只在**沙箱副本**里删真源：真实 assemblePackage 必须 fail-closed
+    rmSync(source);
     assert.throws(
-      () => mod.assemblePackage("dsh-graph"),
+      () => sb.mod.assemblePackage("dsh-graph"),
       /缺少 docs\/packages\/dsh-graph\/README\.md/,
       "删除 docs 真源后组装必须 fail-closed（否则 npm 会静默产出无 README 的空白包页）",
     );
   } finally {
-    renameSync(stash, source);
+    writeFileSync(source, original); // 还原沙箱副本，后续用例仍可用
   }
-  assert.equal(existsSync(source), true, "负向对照后必须恢复真源");
-  assert.equal(existsSync(stash), false, "负向对照后不得留下暂存文件");
+  assert.equal(existsSync(source), true, "负向对照后必须还原沙箱副本");
+  // 受版本控制的真源在整段对照里逐字未变（这才是「不碰受控文件」的可执行证据）
+  assert.equal(readFileSync(docsReadme("dsh-graph"), "utf8"), original, "负向对照污染了 docs 真源（受版本控制）");
+  assert.equal(existsSync(LEGACY_STASH), false, "负向对照不得在仓库根留下暂存文件");
 });
 
 // =====================================================================================
-// 判据 D/E：负向对照（改坏必红）+ 误伤对照（合法内容必绿）+ hermetic
+// 判据 D/E：负向对照（改坏必红）+ 误伤对照（合法内容必绿）+ 端到端 + hermetic
 // =====================================================================================
 
 test("g-685 D：版本字面量/叙述性章节必红；安装命令、依赖约束、回环地址、Node 下限不误伤", async () => {
-  if (!existsSync(DIST)) return;
-  const mod = await packModule();
-  mod.assemblePackage("dsh-graph");
+  await realPackModule();
   const hostBefore = readFileSync(HOST_README, "utf8");
-  const green = readFileSync(join(mod.assemblePackage("dsh-graph"), "README.md"), "utf8");
+  const docsBefore = readFileSync(docsReadme("dsh-graph"), "utf8");
+  const packedBefore = readFileSync(packedReadme("dsh-graph"), "utf8");
+  const green = packedBefore;
   assert.deepEqual(readmeProblems(green), [], "基线副本本身必须合规（否则下面的对照没有意义）");
 
   const expectRed = (mutant: string, needle: string, why: string) => {
@@ -208,9 +293,41 @@ test("g-685 D：版本字面量/叙述性章节必红；安装命令、依赖约
   }
 
   // hermetic：三份真实文件逐字未变
-  assert.equal(readFileSync(join(repoRoot, "docs", "packages", "dsh-graph", "README.md"), "utf8"), green, "对照污染了 docs 真源");
+  assert.equal(readFileSync(docsReadme("dsh-graph"), "utf8"), docsBefore, "对照污染了 docs 真源");
   assert.equal(readFileSync(HOST_README, "utf8"), hostBefore, "对照污染了 host README");
-  assert.equal(readFileSync(join(mod.assemblePackage("dsh-graph"), "README.md"), "utf8"), green, "对照污染了组装产物");
+  assert.equal(readFileSync(packedReadme("dsh-graph"), "utf8"), packedBefore, "对照污染了组装产物");
+});
+
+test("g-685 D2（端到端）：把事故原样的 README 注入沙箱真源，组装出的包内 README 同样判红", async () => {
+  const sb = await sandboxModule();
+  const source = sb.docsReadme("goal-graph-mcp");
+  const original = readFileSync(source, "utf8");
+  const incident = [
+    "# goal-graph-mcp",
+    "",
+    "**What's new (v1.3.0)**",
+    "",
+    "- 卡片快捷按钮（已被 g-678 删除）",
+    "",
+    "| 平台 | 本版状态 |",
+    "|---|---|",
+    "| Windows | ✅ v1.3.0 实测 |",
+    "",
+  ].join("\n");
+  try {
+    writeFileSync(source, incident);
+    const dir = sb.mod.assemblePackage("goal-graph-mcp");
+    // 先证明注入确实走到了组装线路（写盘内容 == 注入内容），再证明它被判红
+    assert.equal(readFileSync(join(dir, "README.md"), "utf8"), incident, "注入未生效：组装产物不是注入的 README");
+    const problems = readmeProblems(readFileSync(join(dir, "README.md"), "utf8"));
+    assert.ok(problems.some((p) => p === "heading:What's new"), `端到端必须点名 heading:What's new，实得 ${JSON.stringify(problems)}`);
+    assert.ok(problems.some((p) => p === "heading:本版状态"), `端到端必须点名 heading:本版状态，实得 ${JSON.stringify(problems)}`);
+    assert.ok(problems.some((p) => p.startsWith("semver:v1.3.0")), `端到端必须点名 semver:v1.3.0，实得 ${JSON.stringify(problems)}`);
+  } finally {
+    writeFileSync(source, original);
+  }
+  // 受控真源与真实产物都不受影响
+  assert.equal(readFileSync(docsReadme("goal-graph-mcp"), "utf8"), original, "端到端对照污染了 docs 真源（受版本控制）");
 });
 
 // 保底：SEMVER 常量确实能命中三段式（防止上面的正则在改动后变成永不命中的死代码）

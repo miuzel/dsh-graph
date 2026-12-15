@@ -63,10 +63,9 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 
 > `npx --package goal-graph-cli goal-graph …` 是**不预先安装**的写法（临时拉包后执行其 `bin` 条目）；
 > 已装进 `devDependencies` 时直接用 `npx goal-graph …` 或 `./node_modules/.bin/goal-graph …`。
-> 本 CLI 的实测平台为 **Linux / WSL2**；**Windows / macOS 未验证**（未做真机兼容性测试，
-> 尤其未经 Windows 上 `npx` 与路径分隔符链路验证）。注：v1.3.1 的 Windows 真机 T1–T5 已 PASS
-> （见上表与 [docs/windows-gate-v1.3.1.md](docs/windows-gate-v1.3.1.md)），但覆盖的是冒烟脚本的
-> 安装/生命周期/REST 链路，并不等于 `npx goal-graph …` 这条 CLI 分发路径已单独验证。
+> **限制说明**：CLI 的 `npx` 分发路径（尤其 Windows 上的 `npx` 与路径分隔符链路）**未单独验证**；
+> 冒烟脚本覆盖的安装 / 生命周期 / REST 链路与它不是同一件事。各版本、各平台的实测结论一律以
+> **[docs/platform-gate.md](docs/platform-gate.md)** 为唯一真源，本文不复述。
 
 用法、退出码、路径定位规则与冷启动实测口径见 **[docs/dsh-graph-guide.md](docs/dsh-graph-guide.md)**。
 

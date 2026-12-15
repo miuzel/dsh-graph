@@ -51,7 +51,18 @@ import {
 } from "node:fs";
 import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 
-const repoRoot = join(import.meta.dirname, "..");
+/**
+ * 仓库根：默认本脚本所在目录的上一层。
+ *
+ * g-685：测试经 `DSH_GRAPH_PACK_ROOT` 把「仓库根」改指到**一次性沙箱**（模块已加载后再给它喂
+ * 变异副本：删掉 docs 真源 / 换成带版本叙述的 README），从而对**真实组装代码**做负向对照，
+ * 而**不需要**去改名或删改任何受版本控制的文件（att-002 的原地 `renameSync` 既会在进程被杀时
+ * 留下脏树，也与并发读 `docs/` 的测试竞态）。仓库根必须显式解析为绝对路径，否则后续
+ * `import()` 会把它当裸包名解析。
+ */
+const repoRoot = process.env.DSH_GRAPH_PACK_ROOT
+  ? resolve(process.env.DSH_GRAPH_PACK_ROOT)
+  : join(import.meta.dirname, "..");
 const DIST = join(repoRoot, "dist");
 /** 组装根：默认仓库内 `packages/`（已 gitignore）。测试经 `DSH_GRAPH_PACKAGES_DIR` 改指到
  *  os.tmpdir() 私有副本，避免「只读断言」顺手污染工作树（g-631 评审注记 1）。 */
