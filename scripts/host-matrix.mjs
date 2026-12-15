@@ -42,10 +42,11 @@ const USAGE =
 /**
  * **TMPDIR 前置条件自检**：`TMPDIR` 必须解析到仓库 `tmp/` 内（判据 2）。
  *
- * 历史：上一版为了「非工作区」用例组，把 `TMPDIR` 指到仓库**之外**——那与项目规范（临时文件统一放
- * 仓库根 `tmp/`）和本目标判据 2 自相矛盾。返工后不再需要这个例外：那组用例的沙箱改为
- * 「仓库 tmp/ 内 + 祖先链干净」（`_clean-sandbox.ts`），Git 边界由入口**显式注入**。
- * 因此现在只有一条前置：**全部临时产物都在仓库 tmp/ 内**。
+ * 注意范围：这里约束的是**矩阵自己**的临时产物（DSH_HOME / npm 缓存），它们必须留在仓库 `tmp/` 内。
+ * 「非工作区」用例组的干净沙箱是另一回事：g-681 方案 B2 起，那组沙箱根改到**仓库外**
+ * `<os.tmpdir()>/dsh-graph-clean-sandbox/`（理由见 `docs/test-redline-cleanup-plan.md` §10），
+ * 但矩阵不跑那组用例，因此不影响本前置。Git 边界由入口**显式注入**。
+ * 所以矩阵只有一条前置：**本脚本的临时产物都在仓库 tmp/ 内**。
  */
 function preflightTmpdir() {
   const result = P.requireInsideRepoTmp(resolve(process.env.TMPDIR ?? tmpdir()), "TMPDIR");
@@ -158,8 +159,8 @@ for (const profile of profiles) {
   }
 
   // ③ 每个 profile 的私有 DSH_HOME / TMPDIR / npm 缓存都固定在仓库 tmp/ 内（判据 2）。
-  // 「非工作区」用例组不再依赖 TMPDIR 在仓库外：它们用 `_clean-sandbox.ts`（tmp/ 内 + 祖先链干净），
-  // Git 边界由 run-tests.mjs 显式注入（见该文件头 ③ 与 docs/host-test-environment.md §7.2）。
+  // 「非工作区」用例组的干净沙箱自 g-681 方案 B2 起在仓库外 `<os.tmpdir()>/dsh-graph-clean-sandbox/`
+  // （见 docs/test-redline-cleanup-plan.md §10）；矩阵不跑那组用例，故本前置只约束矩阵自己的产物。
   const homeDir = join(repoRoot, "tmp", "host-matrix", profile);
   mkdirSync(join(homeDir, "dsh-home"), { recursive: true });
   mkdirSync(join(homeDir, "npm-cache"), { recursive: true });

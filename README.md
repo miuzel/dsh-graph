@@ -15,11 +15,11 @@
   <a href="https://github.com/miuzel/dsh-graph/blob/main/dsh-graph-host/package.json"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.3.1--0-2f6feb?style=flat-square" alt="DSH host range"></a>
 </p>
 
-**当前版本 v1.3.0** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 57 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
+**当前版本 v1.3.1** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 57 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
 
-**最新亮点（v1.3.0）**
+**最新亮点（v1.3.1）**
 
-- **看板纸条：在 UI 里给主管留待办**：目标卡片新增「📝 定义/润色」「🚀 执行/派发」快捷交互；纸条写入不打断当前回合、永不自动执行，由主管认领（todo → doing）并回执结论（接受/暂缓/拒绝 + 说明）。支持人工作废（含已判拒与已回收的遗留条目）、完成后归档、「已作废」泳道默认折叠；没有绑定主管接收方时照常写入并提示到 TUI 提醒；stdio MCP 自启内嵌 Web 共享权威后即可认领/回执同一张纸条。
+- **看板更干净：撤掉重复入口**：目标卡片泳道上的「📝 定义/润色」「🚀 执行/派发」两枚快捷按钮已移除——同样的操作 DSH 原生界面已经承担，入口保留在卡片弹窗与抽屉里；纸条面板的「手动新建纸条」表单也已删除，想给主管留待办直接对话即可。纸条核心能力（待办、认领与回执、作废、归档、「已作废」折叠泳道）全部保留。
 - **子代理管辖自有工具**：新增 `graph_list_subagents` 列出真实子会话 ID、短名、运行态与看板归属，`graph_message_subagent` 给可继续的直接子代理发消息（可唤醒空闲子代理）；修复 Agent Teams 开启时采集子代理定位与卡片回填的失败。
 - **跟上 DSH 0.3.0 宿主**：声明范围 `>=0.2.2-rc.5 <0.3.1-0`，修复 0.3.0 上可续轮子代理派发探针的失效；`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测通过，`0.3.0` 正式版尚未发布。
 - **发布包补齐看板静态资源**：`goal-graph-cli` 与 `goal-graph-service` 的发布包带上 `lib/` 与 `diagrams/`，安装后本地 Web 看板不再资源 404，并补上打包自检。
@@ -31,9 +31,12 @@
 
 | 平台 | 本版状态 |
 |------|----------|
-| Linux / WSL2 | ✅ 已实测通过（本版门禁结论见 [docs/release-checklist-v1.3.0.md](docs/release-checklist-v1.3.0.md)；全集含 6 条已裁定的 worktree 祖先链红线，详见清单） |
-| macOS | ⚠️ **本版未验证**：v1.3.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](docs/platform-gate.md)） |
-| 原生 Windows | ✅ **已实测通过（2026-12-16）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。tarball 模式 T1 台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 93 项/307 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](docs/windows-gate-v1.3.0.md) |
+| Linux / WSL2 | ✅ 已实测通过（v1.3.1 候选树：构建、类型检查、打包三步与受影响套件全绿；无参全集门禁的退出码与计数见下方注） |
+| macOS | ⚠️ **本版未验证**：v1.3.1 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](docs/platform-gate.md)） |
+| 原生 Windows | ✅ **已实测通过**（原生 `win32/x64`，Node `v24.21.0`）：T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 32 步，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。唯一告警为 tarball 模式的 T1 台账层未对账，已由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 93 项 / 307 处）闭环。被测产物 `sha256:6a161675…`；记录见 [docs/windows-gate-v1.3.1.md](docs/windows-gate-v1.3.1.md)。[上一版 v1.3.0 的实测记录](docs/windows-gate-v1.3.0.md)（同样 Node `v24.21.0` 下 T1–T5 **PASS 21/0/1**，T3 生命周期 32 步）归属于 **v1.3.0**，为历史留档 |
+
+> **全集门禁注**：Linux/WSL2 行指的是 v1.3.1 候选树上的实测；无参全集门禁的退出码与计数在本版发布清单 `docs/release-checklist-v1.3.1.md` 中逐条登记。
+
 
 三平台共用同一安装包。已知限制：① macOS 默认文件系统 APFS 大小写不敏感——仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上**经显式传入且含符号链接**的工作区路径（如位于 `/tmp`、`/var` 之下）会被拒绝并报 `graph root symlink is not allowed`，由 `process.cwd()` 推导的路径不受影响。
 
@@ -77,7 +80,9 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 > `npx --package goal-graph-cli goal-graph …` 是**不预先安装**的写法（临时拉包后执行其 `bin` 条目）；
 > 已装进 `devDependencies` 时直接用 `npx goal-graph …` 或 `./node_modules/.bin/goal-graph …`。
 > 本 CLI 的实测平台为 **Linux / WSL2**；**Windows / macOS 未验证**（未做真机兼容性测试，
-> 尤其未经 Windows 上 `npx` 与路径分隔符链路验证）。
+> 尤其未经 Windows 上 `npx` 与路径分隔符链路验证）。注：v1.3.1 的 Windows 真机 T1–T5 已 PASS
+> （见上表与 [docs/windows-gate-v1.3.1.md](docs/windows-gate-v1.3.1.md)），但覆盖的是冒烟脚本的
+> 安装/生命周期/REST 链路，并不等于 `npx goal-graph …` 这条 CLI 分发路径已单独验证。
 
 用法、退出码、路径定位规则与冷启动实测口径见 **[docs/dsh-graph-guide.md](docs/dsh-graph-guide.md)**。
 

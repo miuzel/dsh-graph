@@ -857,10 +857,11 @@ test("g-317 判据4：Git 统计口径 —— numstat HEAD（含暂存）+ 未�
     assert.equal(withIgnore!.untracked_files, 0, "被 .gitignore 忽略的文件不计入未跟踪");
 
     // 非 git 目录 ⇒ null（不当作错误）。
-    // g-647：沙箱改为「仓库 tmp/ 内 + 祖先链干净」（判据 2），但**这一条断言在仓库内不成立**：
-    // `git rev-parse --is-inside-work-tree` 对工作树内任何路径恒为 true（git 的定义，不是本项目的边界）。
-    // 因此该断言被明确登记为**环境红线**（见 docs/host-test-environment.md §7.2）：
-    // 在「全部临时产物都在仓库 tmp/ 内」的前提下它必然红，判据 5 据此如实裁定为未达成，不伪装。
+    // 【已消解，勿再当红线读】g-647 时期这条曾在仓库 tmp/ 内必然为红（工作树内任何路径 `git rev-parse
+    // --is-inside-work-tree` 恒为 true），被登记为「环境红线」。
+    // g-681 方案 B2（负责人 2026-12-16 裁决）把沙箱改到**仓库外** `<realpath(os.tmpdir())>/dsh-graph-clean-sandbox`，
+    // 仓库外目录天然不在 Git 工作树内，断言**原样真跑真绿**（skipped=0，未 skip、未削弱）。
+    // 详见 docs/test-redline-cleanup-plan.md §10（取代 docs/host-test-environment.md §7.2 的旧红线裁定）。
     const outside = makeOutsideSandbox("g317-nogit-repo");
     try {
       assert.equal(collectGitChanges(outside.dir), null, "非 git 目录必须返回 null");

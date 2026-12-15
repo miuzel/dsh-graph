@@ -392,19 +392,35 @@ test("g-637 ③ Human Gate 3 类与保留参数注入严格 fail-closed", async 
 });
 
 test("g-637 ④ 未初始化工作区照常启动且查询返回 E_NOT_INITIALIZED（零目录副作用）", async () => {
-  // 该用例要求「未初始化工作区」= 沿 cwd 向上找不到 .dsh-graph ⇒ 需要祖先链干净的沙箱（见 §7.2 红线）。
-  const dir = makeCleanSandbox("g637-uninit").dir;
-  const client = spawnMcp(SRC_BIN, ["--no-web"], { cwd: dir });
+  // 该用例要求「未初始化工作区」= 沿 cwd 向上找不到 .dsh-graph ⇒ 需要祖先链干净的沙箱。
+  // 【已消解】这曾是 docs/host-test-environment.md §7.2 登记的「环境红线」；g-681 方案 B2 把沙箱改到仓库外
+  // 后原样真跑真绿，详见 docs/test-redline-cleanup-plan.md §10。
+  const sandbox = makeCleanSandbox("g637-uninit");
+  const dir = sandbox.dir;
   try {
-    const initResp = await client.request({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
-    assert.equal(initResp.result.serverInfo.name, "goal-graph-local");
-    const callResp = await client.request({ id: 2, method: "tools/call", params: { name: "graph_list_goals", arguments: {} } });
-    assert.equal(callResp.result.isError, true);
-    assert.match(JSON.stringify(callResp.result.content), /E_NOT_INITIALIZED/);
-    assert.equal(existsSync(join(dir, ".dsh-graph")), false, "查询未初始化工作区不得创建 .dsh-graph/");
+    // spawnMcp 本身也可能**同步**抛错（找不到入口、参数非法等）—— 放在内层 try 之前就会漏掉外层 cleanup，
+    // 在 /tmp 留下一个空容器。故 client 的创建与关闭都在内层 try/finally 内，只向外传「client 句柄」。
+    let client: StdioClient | null = null;
+    try {
+      client = spawnMcp(SRC_BIN, ["--no-web"], { cwd: dir });
+      const initResp = await client.request({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
+      assert.equal(initResp.result.serverInfo.name, "goal-graph-local");
+      const callResp = await client.request({ id: 2, method: "tools/call", params: { name: "graph_list_goals", arguments: {} } });
+      assert.equal(callResp.result.isError, true);
+      assert.match(JSON.stringify(callResp.result.content), /E_NOT_INITIALIZED/);
+      assert.equal(existsSync(join(dir, ".dsh-graph")), false, "查询未初始化工作区不得创建 .dsh-graph/");
+    } finally {
+      // closeAndWait() reject 绝不能吞掉下面的 cleanup()，否则空容器留在 /tmp。
+      try {
+        await client?.closeAndWait();
+      } finally {
+        // 用夹具的 cleanup()（连同独占容器一起收掉），不要只删 dir 自己 —— 否则空容器会留在 /tmp。
+        sandbox.cleanup();
+      }
+    }
   } finally {
-    await client.closeAndWait();
-    rmSync(dir, { recursive: true, force: true });
+    // 兜底：任何未预料的路径（如上面的内层代码本身抛错）都不留容器；cleanup 幂等。
+    sandbox.cleanup();
   }
 });
 

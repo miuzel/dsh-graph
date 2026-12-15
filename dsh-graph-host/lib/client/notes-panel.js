@@ -240,18 +240,18 @@
       "notes.chip", "notes.chipTooltip", "notes.title", "notes.open", "notes.close",
       "notes.lane.todo", "notes.lane.doing", "notes.lane.done", "notes.lane.rejected",
       "notes.empty", "notes.unavailable", "notes.neverAuto",
-      "notes.receiver.bound", "notes.receiver.unbound", "notes.receiver.chipUnbound", "notes.createdOffline",
+      "notes.receiver.bound", "notes.receiver.unbound", "notes.receiver.chipUnbound",
       "notes.col.id", "notes.col.goal", "notes.col.action", "notes.col.intent", "notes.col.reason",
       "notes.col.created", "notes.col.step", "notes.col.claimedBy", "notes.col.receipt", "notes.col.rejectedReason",
       "notes.step.created", "notes.step.claimed", "notes.step.acked", "notes.step.rejected", "notes.step.gc_reclaimed",
       "notes.none", "notes.verdict.accepted", "notes.verdict.deferred", "notes.verdict.rejected",
-      "notes.create.title", "notes.create.goal", "notes.create.goalPlaceholder", "notes.create.action",
-      "notes.create.reason", "notes.create.reasonPlaceholder", "notes.create.intent", "notes.create.intentNone",
-      "notes.submit", "notes.submitting", "notes.created", "notes.failed", "notes.reasonRequired",
+      // g-678：「手动新建纸条」表单已删除 ⇒ `notes.create.*` 与提交态文案（submit/submitting/
+      // created/failed/reasonRequired）一并下线。`notes.create.intentNone` **保留**：纸条行仍用它
+      // 显示「非 polish/dispatch 的普通纸条」。
+      "notes.create.intentNone",
       "notes.refresh", "notes.intent.polish", "notes.intent.dispatch",
       "notes.ageSec", "notes.ageMin", "notes.ageHour", "notes.ageDay", "notes.unverified",
-      "quick.polish", "quick.polishTooltip", "quick.dispatch", "quick.dispatchTooltip",
-      "quick.polishReason", "quick.dispatchReason", "quick.failed",
+      // g-678：卡片泳道上的两枚快捷按钮已删除 ⇒ `quick.*` 整组下线。
       // g-667 追加（范围 B）：作废入口的每一句文案都必须 zh/en 双侧登记。
       "notes.archive.single", "notes.archive.singleTooltip", "notes.archive.all", "notes.archive.allTooltip",
       "notes.archive.count", "notes.archive.failed", "notes.archive.partial",
@@ -265,44 +265,6 @@
       "notes.revoked.expand", "notes.revoked.collapse",
       "notes.revoked.expandTooltip", "notes.revoked.collapseTooltip",
     ];
-
-    /** 快捷交互的意图白名单：只有这两个能经按钮写入（未知值一律不发）。 */
-    function noteIntentSpec(kind) {
-      if (kind === "polish") return { intent: "polish", action: "note", reasonKey: "quick.polishReason" };
-      if (kind === "dispatch") return { intent: "dispatch", action: "dispatch", reasonKey: "quick.dispatchReason" };
-      return null;
-    }
-
-    /**
-     * 写一张纸条（**唯一写入口**）：POST /api/dsh-graph/requests。
-     *
-     * 门禁口径全部落在服务端（权威形态 → 页面指纹 → 同源活跃接收方，先拦后写）；
-     * 客户端只负责把页面指纹与意图如实带过去，并把服务端拒绝原因**原样**显示出来。
-     */
-    async function postBoardNote(input) {
-      const body = {
-        action: input.action,
-        goal: input.goal ?? null,
-        reason: input.reason,
-        payload: input.intent ? { intent: input.intent } : {},
-        expected_root_fingerprint: input.fingerprint,
-      };
-      const res = await fetch(input.url, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data || data.ok !== true) {
-        const err = data?.reason || data?.code || data?.message || `HTTP ${res.status}`;
-        return { ok: false, error: String(err) };
-      }
-      // g-668：回带接收方可用性（插件侧 `supervisorBound` / 服务侧 `receiverBound`），
-      // 让「已写入」这句提示能如实区分「主管会收到」与「已存下、需人工提醒」。
-      const bound = data.receiverBound === true || data.supervisorBound === true;
-      return { ok: true, request: data.request ?? null, receiverBound: bound };
-    }
 
     /**
      * 归档已完成的纸条（g-667）：`POST /api/dsh-graph/requests/archive`（只作用 done/，服务端二次核验）。
@@ -354,21 +316,6 @@
         return { ok: false, error: String(err), revoked: [], skipped: [] };
       }
       return { ok: true, revoked: Array.isArray(data.revoked) ? data.revoked : [], skipped: Array.isArray(data.skipped) ? data.skipped : [] };
-    }
-
-    /** 看板载荷里的全部目标（版本/独立/backlog 三处，去重），供「新建纸条」下拉选择目标。 */
-    function allGoalsForNotes(board) {
-      const out = [];
-      const seen = new Set();
-      const push = (g) => {
-        if (!g || !g.id || seen.has(g.id)) return;
-        seen.add(g.id);
-        out.push({ id: g.id, title: g.title ?? g.id, status: g.status ?? null });
-      };
-      for (const v of board?.versions ?? []) for (const g of v.goals ?? []) push(g);
-      for (const g of board?.standalone ?? []) push(g);
-      for (const g of board?.backlog ?? []) push(g);
-      return out;
     }
 
     /** 单张纸条的一行（面板列表项）：id / 目标 / 动作 / 意图 / 理由 / 创建时间 + 进度与原因。 */
@@ -508,89 +455,14 @@
     }
 
     /**
-     * 新建纸条表单：目标 / 动作 / 理由（+ 可选意图）。目标取自看板现有目标（不可随意招造 ID）。
-     * 提交后由调用方刷新 board（服务端是唯一真源，不乐观插入本地条目）。
-     */
-    function NoteCreateForm(props) {
-      const { goals, fingerprint, url, onSubmit, busy: busyProp, disabledReason } = props;
-      const [goal, setGoal] = React.useState("");
-      const [action, setAction] = React.useState("note");
-      const [intent, setIntent] = React.useState("");
-      const [reason, setReason] = React.useState("");
-      const [note, setNote] = React.useState(null);
-      // ⚠️ 中等#2（g-667 返工）：表单自己维护「提交中」状态。
-      // 旧实现直接读入参 `busy`，但这个 prop 从未被置 true ⇒ 提交期间按钮仍可点、输入仍可改，
-      // 快速双击会发出两张纸条。本地 `submitting` 在 await 期间置 true，finally 复位。
-      const [submitting, setSubmitting] = React.useState(false);
-      const busy = !!submitting || !!busyProp;
-      const input = { ...S.promptInput, fontSize: 11, padding: "3px 6px" };
-      const submit = async () => {
-        if (busy) return;
-        const text = reason.trim();
-        if (!text) { setNote({ kind: "err", text: dgT("notes.reasonRequired") }); return; }
-        setNote(null);
-        setSubmitting(true);
-        try {
-          const r = await postBoardNote({ url, fingerprint, goal: goal || null, action, intent, reason: text });
-          if (r.ok) {
-            setReason("");
-            // g-668：无接收方时**不**说「已送达」，如实说「已存下 + 需到 TUI 提醒主管提取」。
-            setNote({ kind: "ok", text: r.receiverBound
-              ? dgT("notes.created", { id: r.request?.id ?? "" })
-              : dgT("notes.createdOffline", { id: r.request?.id ?? "" }) });
-            onSubmit?.(r);
-          } else {
-            setNote({ kind: "err", text: dgT("notes.failed", { err: r.error }) });
-          }
-        } finally {
-          setSubmitting(false);
-        }
-      };
-      return h("div", { className: "dg-note-create", "data-note-form": "1", style: { display: "flex", flexDirection: "column", gap: 4, padding: "8px 0", borderTop: "1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.25))" } },
-        h("div", { style: { fontWeight: 700, color: "var(--dsw-alias-label-primary, #e7e8ee)" } }, dgT("notes.create.title")),
-        h("label", { style: { fontSize: 11, opacity: .85 } }, dgT("notes.create.goal")),
-        h("select", {
-          className: "dg-note-goal-select", value: goal, disabled: busy,
-          onChange: (e) => setGoal(e.target.value), style: { ...input, flex: "none" },
-        },
-          h("option", { value: "" }, dgT("notes.create.goalPlaceholder")),
-          (goals ?? []).map((g) => h("option", { key: g.id, value: g.id }, `${g.id} · ${g.title ?? ""}`))),
-        h("label", { style: { fontSize: 11, opacity: .85 } }, dgT("notes.create.action")),
-        h("select", {
-          className: "dg-note-action-select", value: action, disabled: busy,
-          onChange: (e) => setAction(e.target.value), style: { ...input, flex: "none" },
-        },
-          ["note", "dispatch", "review", "nudge"].map((a) => h("option", { key: a, value: a }, a))),
-        h("label", { style: { fontSize: 11, opacity: .85 } }, dgT("notes.create.intent")),
-        h("select", {
-          className: "dg-note-intent-select", value: intent, disabled: busy,
-          onChange: (e) => setIntent(e.target.value), style: { ...input, flex: "none" },
-        },
-          h("option", { value: "" }, dgT("notes.create.intentNone")),
-          h("option", { value: "polish" }, dgT("notes.intent.polish")),
-          h("option", { value: "dispatch" }, dgT("notes.intent.dispatch"))),
-        h("label", { style: { fontSize: 11, opacity: .85 } }, dgT("notes.create.reason")),
-        h("textarea", {
-          className: "dg-note-reason-input", value: reason, disabled: busy, rows: 2,
-          placeholder: dgT("notes.create.reasonPlaceholder"),
-          onChange: (e) => setReason(e.target.value),
-          style: { ...input, flex: "none", resize: "vertical", fontFamily: "inherit" },
-        }),
-        h("div", { style: { display: "flex", gap: 6, alignItems: "center" } },
-          h("button", {
-            type: "button", className: "dg-btn dg-note-submit", disabled: busy || !!disabledReason,
-            onClick: submit, style: { ...S.btn, fontSize: 11, padding: "3px 10px", opacity: busy || disabledReason ? .5 : 1 },
-          }, dgT(busy ? "notes.submitting" : "notes.submit")),
-          disabledReason ? h("span", { style: { fontSize: 11, opacity: .75 } }, dgT(disabledReason)) : null),
-        note ? h("div", { className: "dg-note-form-note", style: { fontSize: 11, color: note.kind === "ok" ? "var(--dsw-alias-label-primary, #6ee7a0)" : "var(--dsw-alias-state-error-primary, #f08080)" } }, note.text) : null);
-    }
-
-    /**
-     * 纸条面板正文：三态分组 + 被拒组 + 新建表单。
-     * 数据全部来自 `board.notes`（服务端投影）；本组件**不写任何状态**，只发用户显式提交的纸条。
+     * 纸条面板正文：三态泳道 + 被拒泳道 + 已作废泳道（默认折叠）。
+     * 数据全部来自 `board.notes`（服务端投影）；本组件**不写任何状态**，只渲染服务端投影。
+     *
+     * g-678（负责人 2026-12-16 裁决 ②）：「手动新建纸条」表单（`NoteCreateForm`）**已删除** ——
+     * 用户可以直接跟主管说话，不需要在面板里再抄一遍目标/动作/理由。
      */
     function NotePanelBody(props) {
-      const { notes, goals, fingerprint, url, busy, onSubmit, disabledReason, onArchive, onRevoke, receiverBound } = props;
+      const { notes, onArchive, onRevoke, receiverBound } = props;
       const nowMs = Date.now();
       // g-673：已作废泳道默认折叠。展开状态是纯 UI 本地状态（不写事件、不改数据、不持久化）。
       // hook 必须在条件 return 之前调用，避免分支改变 hook 调用顺序。
@@ -651,8 +523,7 @@
                   ? h("div", { style: { display: "flex", flexDirection: "column", gap: 4 } }, items.map((n) => NoteRow(n, nowMs, onArchive, onRevoke)))
                   : h("div", { style: { fontSize: 11, opacity: .75 } }, dgT("notes.empty")))
               : null);
-        }),
-        h(NoteCreateForm, { goals, fingerprint, url, onSubmit, busy, disabledReason }));
+        }));
     }
 
     /**
@@ -662,24 +533,17 @@
      * 点击弹出面板（`dgOverlay`，与关照面板同一套 portal，脱离宿主 header 的 overflow:clip）。
      */
     function NoteStatusChip(props) {
-      const { notes, workspace, fingerprint, goals: goalsRaw, board, onChanged, onQuery, disabledReason, receiverBound } = props;
+      // g-678：`goals` / `busy` / `disabledReason` 只服务于**已删除**的手动新建表单（`NoteCreateForm`），
+      // 一并停止在此解构 —— 面板不再有「提交中 / 为何禁用」这两态。
+      const { notes, workspace, fingerprint, onChanged, onQuery, receiverBound } = props;
       const [open, setOpen] = React.useState(false);
-      const [busy, setBusy] = React.useState(false);
-      const [formErr, setFormErr] = React.useState(null);
       // 归档计数**不计入** chip 的「纸条 N」：它已移出待处理范围（只在不透明地提示「历史归档了多少」）。
       const counts = notes?.counts ?? { todo: 0, doing: 0, done: 0, rejected: 0, archived: 0 };
       const total = (counts.todo ?? 0) + (counts.doing ?? 0) + (counts.done ?? 0) + (counts.rejected ?? 0);
       const [archiveErr, setArchiveErr] = React.useState(null);
       const [revokeErr, setRevokeErr] = React.useState(null);
       const url = workspace ? `/api/dsh-graph/requests?workspace=${encodeURIComponent(workspace)}` : null;
-      // 目标清单可以由调用方直接给 board 载荷（插件内），也可以给已展开的数组（独立形态/测试）；
-      // 两者都只是**选择列表**，不是目标真源（真源仍是 board）。
-      const goals = Array.isArray(goalsRaw) ? goalsRaw : allGoalsForNotes(board ?? goalsRaw);
       if (!workspace) return null;
-      const submit = (result) => {
-        if (result?.ok) { onChanged?.(); return; }
-        setFormErr(result?.error ? dgT("notes.failed", { err: result.error }) : null);
-      };
       const archive = async (ids) => {
         if (!Array.isArray(ids) || !ids.length || !url) return;
         setArchiveErr(null);
@@ -745,69 +609,8 @@
                 type: "button", className: "dg-btn dg-notes-close", style: { ...S.btn, fontSize: 11, padding: "2px 8px" },
                 onClick: () => setOpen(false),
               }, dgT("notes.close"))),
-            formErr ? h("div", { style: { fontSize: 11, color: "var(--dsw-alias-state-error-primary, #f08080)" } }, formErr) : null,
             archiveErr ? h("div", { className: "dg-notes-archive-err", style: { fontSize: 11, color: "var(--dsw-alias-state-error-primary, #f08080)", marginBottom: 4 } }, archiveErr) : null,
             revokeErr ? h("div", { className: "dg-notes-revoke-err", style: { fontSize: 11, color: "var(--dsw-alias-state-error-primary, #f08080)", marginBottom: 4 } }, revokeErr) : null,
-            h(NotePanelBody, { notes, goals, fingerprint, url, busy, onSubmit: submit, disabledReason, onArchive: archive, onRevoke: revoke, receiverBound }))
-          : null);
-    }
-
-    /**
-     * 目标卡片上的快捷交互（📝 定义/润色 · 🚀 执行/派发）。
-     *
-     * **只写纸条，不直接执行任何事**：不派发子代理、不推进状态、不生成提示词。
-     * 需要页面指纹（服务端写门禁要求）；缺指纹时按钮禁用并如实说明原因，绝不静默失败。
-     */
-    function QuickNoteActions(props) {
-      // g-668（返工非阻塞#2）：**不**解构 `receiverBound` —— 该组件从不读它。写入后的文案一律取自
-      // `postBoardNote` 返回的 `POST` 响应体（服务端权威口径），页面挂载时 pin 的旧值不得参与。
-      const { goalId, workspace, fingerprint, onChanged } = props;
-      const [busy, setBusy] = React.useState(null);
-      const [note, setNote] = React.useState(null);
-      const url = workspace ? `/api/dsh-graph/requests?workspace=${encodeURIComponent(workspace)}` : null;
-      if (!url) return null;
-      // ⚠️ 中等#1（g-667 返工）：**不要**在挂载时调 `onChanged()`。
-      // 旧实现 `useEffect(() => onChanged?.(), [])` 让每张卡片各触发一次强制全量刷盘 —— 看板有 N 张
-      // 卡片就是 N 次并发 `load()`（每次都带 forceFresh）。而它当初存在的理由是「卡片自己取指纹」，
-      // 现在指纹已由看板层 `usePinnedRootFingerprint` **一次性 pin** 并下发（`props.fingerprint`），
-      // 卡片挂载无需任何刷新动作。写纸条成功后的刷新由 `send()` 里的显式 `onChanged()` 收口，
-      // 且同一 tick 内的多次调用由看板层的 `reloadNotes` 合并为一次。
-      const send = async (kind) => {
-        const spec = noteIntentSpec(kind);
-        if (!spec || busy) return;
-        setBusy(kind);
-        setNote(null);
-        const r = await postBoardNote({
-          url, fingerprint, goal: goalId, action: spec.action, intent: spec.intent, reason: dgT(spec.reasonKey),
-        });
-        if (r.ok) {
-          // g-668：无接收方时**不**给「已送达」的错觉，如实提示需人工到 TUI 提醒主管提取。
-          setNote({ kind: "ok", text: r.receiverBound
-            ? dgT("notes.created", { id: r.request?.id ?? "" })
-            : dgT("notes.createdOffline", { id: r.request?.id ?? "" }) });
-          onChanged?.();
-        } else {
-          setNote({ kind: "err", text: dgT("quick.failed", { err: r.error }) });
-        }
-        setBusy(null);
-      };
-      const disabled = !fingerprint;
-      const btn = (kind, labelKey, tipKey) => h("button", {
-        type: "button",
-        className: `dg-btn dg-quick dg-quick-${kind}`,
-        title: dgT(tipKey),
-        "aria-label": dgT(tipKey),
-        disabled: disabled || !!busy,
-        style: { ...S.btn, fontSize: 11, padding: "2px 8px", whiteSpace: "nowrap", flexShrink: 0, opacity: disabled || busy ? .5 : 1 },
-        onClick: (e) => { e.stopPropagation?.(); send(kind); },
-      }, dgT(labelKey));
-      // 卡片在泳道里很窄：容器必须**换行**（flex-wrap）且按钮 `white-space: nowrap`，
-      // 否则两个中文按钮会被逐字折行挤成一列（真实截图里见到的「定·义/润·色」竖排）。
-      return h("div", { className: "dg-quick-actions", style: { display: "flex", flexWrap: "wrap", gap: 4, alignItems: "center" } },
-        btn("polish", "quick.polish", "quick.polishTooltip"),
-        btn("dispatch", "quick.dispatch", "quick.dispatchTooltip"),
-        disabled ? h("span", { style: { fontSize: 10, opacity: .6 } }, dgT("notes.unavailable")) : null,
-        note
-          ? h("span", { className: "dg-quick-note", style: { fontSize: 10, wordBreak: "break-word", color: note.kind === "ok" ? "var(--dsw-alias-label-primary, #6ee7a0)" : "var(--dsw-alias-state-error-primary, #f08080)" } }, note.text)
+            h(NotePanelBody, { notes, onArchive: archive, onRevoke: revoke, receiverBound }))
           : null);
     }
