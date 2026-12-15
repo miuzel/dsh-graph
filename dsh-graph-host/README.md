@@ -40,7 +40,7 @@
 dsh plugin --profile <profile-name> add dsh-graph
 ```
 
-**当前版本**：v1.3.0。**环境要求**：Node.js ≥ 22（包内预编译 core 运行时）。宿主提供的核心包（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-settings`）以 `peerDependencies` + `peerDependenciesMeta.optional`（DSH 生态惯例）声明，由 DSH 宿主环境提供，安装不产生 peer 告警；`yaml` 为插件自带运行依赖（声明在 `dependencies` 中），避免产生重复的核心包实例。
+**当前版本**：v1.3.1。**环境要求**：Node.js ≥ 22（包内预编译 core 运行时）。宿主提供的核心包（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-settings`）以 `peerDependencies` + `peerDependenciesMeta.optional`（DSH 生态惯例）声明，由 DSH 宿主环境提供，安装不产生 peer 告警；`yaml` 为插件自带运行依赖（声明在 `dependencies` 中），避免产生重复的核心包实例。
 
 **宿主兼容范围**：以 `engines.dsh` 为真源，peer 同步声明 `>=0.2.2-rc.5 <0.3.1-0`；声明不等于逐版验证。`0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测；`0.2.2-rc.3` / `rc.4` 不再声明支持且 UNVERIFIED；其他 `0.2.3` alpha/rc/正式版均 UNVERIFIED。**`0.3.0` 全系（alpha/rc/正式版）并入声明区间**：`0.3.0-alpha.1` 实测为同一失效（F1，已修）、`0.3.0-rc.1` 与 `0.3.0-rc.2` 已修后复测通过；`0.3.0` 正式版**尚未发布** ⇒ **UNVERIFIED**。⚠️ **前提披露**：「覆盖 0.3.0 全系」是基于负责人判断「暂不会有 breaking 改动」的**声明**，**不是**逐版实测结论；`0.3.1` 及以后仍排除在区间外。`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围。alpha.2 / alpha.3 要求 Node `^24.22.3 || >=26.13.1`，本插件 Node 下限不变。逐项矩阵及实测状态见 [兼容调查](../docs/g642-compatibility-investigation.md) 与 [0.3.0-rc.2 实测](../docs/host-compat-0.3.0-rc.2.md)，历史移除清单见 [host-compat-v0.25.0.md](../docs/host-compat-v0.25.0.md)。**门禁证据范围**：实测宿主在 engines 存在时独立据此准入（含预发布解析）。**安装提示**：推荐经 DSH 官方插件安装器（`dsh plugin add`，plugin-manager 路径）安装，该路径已验证；宿主携带预发布 cordis（如 `4.2.0-alpha.2`）时直接用 `npm install` 可能因 npm 严格 peer 解析报 `ERESOLVE`，请改用官方安装器（勿以 `--legacy-peer-deps` 作为常规用法）。另保留历史调查：已核实的 `0.2.1-rc.5`、`0.2.2-alpha.3` 和 `0.2.2-rc.1` 实现优先 engines，在上述已核实的新实现中 peer 分支不会执行；`0.2.0-rc.2` 及更早则只读 peer。这些旧版记录均属历史且已不在支持范围，不推断门禁切换的首次引入版本。
 
@@ -48,15 +48,18 @@ dsh plugin --profile <profile-name> add dsh-graph
 
 | 平台 | 本版状态 |
 |------|----------|
-| Linux / WSL2 | ✅ 已实测通过（本版门禁结论见 [release-checklist-v1.3.0.md](../docs/release-checklist-v1.3.0.md)；全集含 6 条已裁定的 worktree 祖先链红线，详见清单） |
-| macOS | ⚠️ **本版未验证**：v1.3.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
-| 原生 Windows | ✅ **已实测通过（2026-12-16）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。tarball 模式 T1 台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 93 项/307 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](../docs/windows-gate-v1.3.0.md) |
+| Linux / WSL2 | ✅ 已实测通过（v1.3.1 候选树：构建、类型检查、打包三步与受影响套件全绿；无参全集门禁的退出码与计数见下方注） |
+| macOS | ⚠️ **本版未验证**：v1.3.1 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
+| 原生 Windows | ✅ **已实测通过**（原生 `win32/x64`，Node `v24.21.0`）：T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 32 步，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。唯一告警为 tarball 模式的 T1 台账层未对账，已由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 93 项 / 307 处）闭环。被测产物 `sha256:6a161675…`；记录见 [windows-gate-v1.3.1.md](../docs/windows-gate-v1.3.1.md)。[上一版 v1.3.0 的实测记录](../docs/windows-gate-v1.3.0.md)（同样 Node `v24.21.0` 下 T1–T5 **PASS 21/0/1**，T3 生命周期 32 步）归属于 **v1.3.0**，为历史留档 |
+
+> **全集门禁注**：Linux/WSL2 行指的是 v1.3.1 候选树上的实测；无参全集门禁的退出码与计数在本版发布清单 [release-checklist-v1.3.1.md](../docs/release-checklist-v1.3.1.md) 中逐条登记。
+
 
 三平台使用同一安装包。**已知限制**：① macOS 默认文件系统 APFS 大小写不敏感 —— 仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上若工作区路径**经显式传入且含符号链接**（如位于 `/tmp`、`/var` 之下），会被拒绝并报 `graph root symlink is not allowed`；由 `process.cwd()` 推导的路径不受影响。
 
-**最新亮点（v1.3.0）**
+**最新亮点（v1.3.1）**
 
-- **看板纸条：在 UI 里给主管留待办**：目标卡片新增「📝 定义/润色」「🚀 执行/派发」快捷交互；纸条写入不打断当前回合、永不自动执行，由主管认领并回执结论（接受/暂缓/拒绝 + 说明）。支持人工作废（含已判拒与已回收的遗留条目）、完成后归档、「已作废」泳道默认折叠；没有绑定主管接收方时照常写入并提示到 TUI 提醒；stdio MCP 自启内嵌 Web 共享权威后即可认领/回执同一张纸条。
+- **看板更干净：撤掉重复入口**：目标卡片泳道上的「📝 定义/润色」「🚀 执行/派发」两枚快捷按钮已移除——同样的操作 DSH 原生界面已经承担，入口保留在卡片弹窗与抽屉里；纸条面板的「手动新建纸条」表单也已删除，想给主管留待办直接对话即可。纸条核心能力（待办、认领与回执、作废、归档、「已作废」折叠泳道）全部保留。
 - **子代理管辖自有工具**：新增 `graph_list_subagents` 列出真实子会话 ID、短名、运行态与看板归属，`graph_message_subagent` 给可继续的直接子代理发消息（可唤醒空闲子代理）；修复 Agent Teams 开启时采集子代理定位与卡片回填的失败。
 - **跟上 DSH 0.3.0 宿主**：声明范围 `>=0.2.2-rc.5 <0.3.1-0`，修复 0.3.0 上可续轮子代理派发探针的失效；`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测通过，`0.3.0` 正式版尚未发布。
 - **发布包补齐看板静态资源**：`goal-graph-cli` 与 `goal-graph-service` 的发布包带上 `lib/` 与 `diagrams/`，安装后本地 Web 看板不再资源 404，并补上打包自检。
@@ -382,7 +385,7 @@ Install the plugin using the DSH CLI:
 dsh plugin --profile <profile-name> add dsh-graph
 ```
 
-**Current version**: v1.3.0. **Requirements**: Node.js ≥ 22 (includes the precompiled core runtime). Core packages provided by the DSH host (`@deepseek-ai/cordis`, `@deepseek-ai/schemastery`, `@deepseek-ai/dsh-settings`) are declared under `peerDependencies` with `peerDependenciesMeta.optional` (standard DSH ecosystem convention) and provided by the host runtime without peer warnings; `yaml` is retained in `dependencies` as a plugin-specific runtime dependency, preventing duplicate core package instances.
+**Current version**: v1.3.1. **Requirements**: Node.js ≥ 22 (includes the precompiled core runtime). Core packages provided by the DSH host (`@deepseek-ai/cordis`, `@deepseek-ai/schemastery`, `@deepseek-ai/dsh-settings`) are declared under `peerDependencies` with `peerDependenciesMeta.optional` (standard DSH ecosystem convention) and provided by the host runtime without peer warnings; `yaml` is retained in `dependencies` as a plugin-specific runtime dependency, preventing duplicate core package instances.
 
 **Host compatibility range**: `engines.dsh` is the source of truth; its settings peer declares the same `>=0.2.2-rc.5 <0.3.1-0`. Declaration is not verification. `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.3`, `0.3.0-rc.1` and `0.3.0-rc.2` are verified on-device; `0.2.2-rc.3` / `rc.4` are no longer supported and are UNVERIFIED; other `0.2.3` alpha/rc/stable builds are UNVERIFIED. **The whole `0.3.0` line (alpha/rc/stable) is inside the declared range**: `0.3.0-alpha.1` showed the same failure (F1, now fixed), and `0.3.0-rc.1` and `0.3.0-rc.2` were re-verified after the fix; the `0.3.0` stable release is **not published yet** ⇒ **UNVERIFIED**. ⚠️ **Stated premise**: covering the whole `0.3.0` line is a **declaration** based on the maintainer's judgement that no breaking change is expected — it is **not** a version-by-version verification. `0.3.1` and later remain outside the range. Older `0.1.x`, `0.2.0`, `0.2.1` hosts are no longer supported. Alpha.2 / alpha.3 need Node `^24.22.3 || >=26.13.1`. See the [compatibility investigation](../docs/g642-compatibility-investigation.md) and the [0.3.0-rc.2 report](../docs/host-compat-0.3.0-rc.2.md), plus the historical [removal list](../docs/host-compat-v0.25.0.md). **Gate evidence scope**: the inspected implementations use engines alone when present, with prerelease-aware parsing. **Install note**: install via the official DSH plugin manager (`dsh plugin add`) — that path is verified. On hosts carrying a **prerelease** cordis (e.g. `4.2.0-alpha.2`), a direct `npm install` may fail with `ERESOLVE` because npm's strict peer resolution does not match prereleases into caret ranges; use the official installer instead (do not treat `--legacy-peer-deps` as the recommended path). Historical evidence is retained: verified `0.2.1-rc.5`, `0.2.2-alpha.3` and `0.2.2-rc.1` implementations prefer engines; in those verified newer implementations the peer branch is never reached; `0.2.0-rc.2` and earlier read only peers. These older builds are historical and no longer supported; this does not guess the first version introducing that gate behavior.
 
@@ -390,15 +393,18 @@ dsh plugin --profile <profile-name> add dsh-graph
 
 | Platform | Status for this release |
 |----------|-------------------------|
-| Linux / WSL2 | ✅ Verified on-device (this release's gate report: [release-checklist-v1.3.0.md](../docs/release-checklist-v1.3.0.md); the full suite includes 6 adjudicated worktree ancestor-chain red lines, described in the checklist) |
-| macOS | ⚠️ **Unverified for this release**: `v1.3.0` has not run `win-smoke-test.mjs` / `platform-smoke-test.mjs` on native macOS (last macOS run: `v1.0.0`, 2026-11-21; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
-| Native Windows | ✅ **Verified on-device (2026-12-16)**: Node `v24.21.0`, `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**; T3 lifecycle 32 steps. The tarball-mode T1 ledger warning was closed by a repo-root `--static-only .` run: **PASS 8/0/0 (ledger 93 items / 307 hits)**. H3 real dispatch is explicitly skipped per gate rules, not counted as pass. See [Windows gate record](../docs/windows-gate-v1.3.0.md). |
+| Linux / WSL2 | ✅ Verified on-device (v1.3.1 candidate tree: build, type check, all three packaging steps and the affected suites are green; the no-arg full-suite gate's exit code and counts are recorded in the note below) |
+| macOS | ⚠️ **Unverified for this release**: `v1.3.1` has not run `win-smoke-test.mjs` / `platform-smoke-test.mjs` on native macOS (last macOS run: `v1.0.0`, 2026-11-21; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
+| Native Windows | ✅ **Verified on device** (native `win32/x64`, Node `v24.21.0`): T1–T5 **PASS — 21 passed / 0 failed / 1 warning**, T3 lifecycle 32 steps, harness matrix **5/6** (H3 explicitly skipped: needs a real device/instance). The single warning is the tarball-mode T1 ledger (OS call-site inventory) check, which cannot run inside a packed tarball; it was closed by re-running `win-smoke-test.mjs --static-only .` at the repo root — **8/0/0** (ledger: 93 items / 307 hits). Artifact under test: `sha256:6a161675…`; see [windows-gate-v1.3.1.md](../docs/windows-gate-v1.3.1.md). [The previous release `v1.3.0`'s on-device record](../docs/windows-gate-v1.3.0.md) (also T1–T5 **PASS 21/0/1** on Node `v24.21.0`, T3 lifecycle 32 steps) belongs to **v1.3.0** and is kept as history. |
+
+> **Full-suite gate note**: the Linux/WSL2 row reflects measurements on the `v1.3.1` candidate tree; the no-arg full-suite gate's exit code and counts are recorded in this release's checklist, `docs/release-checklist-v1.3.1.md`.
+
 
 All three platforms share the same package. **Known limitations**: (1) APFS, the macOS default, is case-insensitive — entries that differ only by case resolve to the **same entity**, so do not rely on case alone to distinguish goal ids or version lanes; (2) on macOS a workspace path that is **explicitly supplied and contains a symlink** (e.g. under `/tmp` or `/var`) is rejected with `graph root symlink is not allowed`; paths derived from `process.cwd()` are unaffected.
 
-**What's new (v1.3.0)**
+**What's new (v1.3.1)**
 
-- **Board request notes: leave a to-do for the supervisor from the UI**: goal cards gain quick actions "📝 Define/Polish" and "🚀 Execute/Dispatch". Writing a note never interrupts the current turn and never auto-executes; the supervisor claims it (todo → doing) and acknowledges the outcome (accepted / deferred / rejected + note). Notes can be manually revoked (including rejected and garbage-collected leftovers), archived on completion, and the "revoked" lane is collapsed by default. When no supervisor receiver is bound, notes are still written with a hint to notify the supervisor in the TUI; once stdio MCP starts its embedded Web board with shared authority, it can claim/ack the same notes.
+- **A cleaner board: redundant entry points removed**: the "📝 Define/Polish" and "🚀 Execute/Dispatch" quick-action buttons are gone from goal cards on the board — DSH's native UI already covers the same actions, and the entries stay in the card dialog and drawer; the "create note manually" form in the notes panel is removed too, so leaving a to-do for the supervisor is now just a conversation away. Every core note capability is kept: writing to-dos, claiming and acknowledging, manual revocation, the collapsed "revoked" lane, and archiving on completion.
 - **First-party subagent tools**: `graph_list_subagents` lists real child session IDs, short names, running state and board assignment; `graph_message_subagent` messages a continuable direct child (and wakes an idle child). Also fixes collection-subagent lookup and card write-back when Agent Teams is enabled.
 - **DSH 0.3.0 host support**: the declared range becomes `>=0.2.2-rc.5 <0.3.1-0` and the continuable-subagent dispatch probe failure on 0.3.0 is fixed; `0.3.0-rc.1` and `0.3.0-rc.2` are verified, while `0.3.0` stable is not published yet.
 - **Release packages include the board static assets**: the `goal-graph-cli` and `goal-graph-service` packages now ship `lib/` and `diagrams/`, so the local Web board no longer 404s after install, with packaging self-checks added.
