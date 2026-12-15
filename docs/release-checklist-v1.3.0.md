@@ -74,9 +74,11 @@
 - [x] `node --test core/tests/dist-freshness-g312.test.ts`：`tests 9 / pass 9 / fail 0`
 - [x] `node scripts/test-tier.mjs shakedown`：`tests 2827 / pass 2823 / fail 4`，4 条失败均为下文 §5 的已知 worktree 祖先链红线（`g316`、`g317`×2、`g637`），无新增红
 - [x] **无参全集门禁 `node scripts/run-tests.mjs`（everything）**：`tests 3703 / pass 3697 / fail 6 / skipped 0 / cancelled 0 / todo 0`，6 条**全部**为 §5 已知结构性红线（`g314`×2、`g316`、`g317`×2、`g637`），与 `v1.3.0-test @ f2a6334` 基线失败集合一致，无新增回归
-- [ ] **原生 Windows T1–T5：待负责人在原生 Windows 复跑最终 `dsh-graph-1.3.0.tgz`**
-      上一次在 `dsh-graph-1.3.0-alpha.tgz`（sha256 `7a3eca16…`，含主题修复）上：**静态 8/0/0 + 完整冒烟 21/0/1 PASS**。
-      bump 到 `1.3.0` 后 tarball 已变（本清单 §6），最终包结果尚未取得，**不得用 alpha 结果冒充最终包通过**；详见 [windows-gate-v1.3.0.md](windows-gate-v1.3.0.md)。
+- [ ] **原生 Windows T1–T5：待负责人复跑最终包（指纹 `18ef9253…`）**
+      2026-12-16 负责人已在 `954f7e11…` 包（`dsh-graph-1.3.0.tgz`，`win32/x64`，Node `v24.21.0`）上复跑 **PASS 21/0/1**；
+      唯一告警为 tarball 模式 T1 台账层未对账，已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 93 项 / 307 处 / 忽略 0）** 闭环。
+      随后 README 平台状态行按实由「待复跑」改为「已实测通过（2026-12-16）」，而 `README.md` 在 `dsh-graph` 包内 ⇒ 重新打包后 `dsh-graph-1.3.0.tgz` 指纹由 `954f7e11…` 变为 `18ef9253…`（**仅差 `package/README.md` 文本**，其余 4 包指纹不变）。
+      按产物对账口径，最终包须独立复跑一次；详见 [windows-gate-v1.3.0.md](windows-gate-v1.3.0.md)。
 - [ ] 原生 macOS 实机验证：**v1.3.0 未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21；README 已如实标注）
 
 ### 4.1 本版收敛门禁时修掉的真实缺陷与守卫处理
@@ -113,7 +115,7 @@
 
 | 包 | 判定 | 大小 (B) | 文件数 | sha256 |
 | --- | --- | --- | --- | --- |
-| `dsh-graph` | **发布** | 2347579 | 99 | `954f7e1189958cc9eb6381d981950eb183a31e7ea0ce4524a49e488016be4802` |
+| `dsh-graph` | **发布** | 2347678 | 99 | `18ef92538044a76e498424310003748a47c45677131cac97e8cda2826189b53f` |
 | `goal-graph-cli` | **发布** | 2253411 | 121 | `69b35ea376450fa8194ef628863bda7bb7a73946d8df799917ae940936595d50` |
 | `goal-graph-service` | **发布** | 2191594 | 111 | `1112edf4aefea2ddbec372fb45b711143533723bb8f3c5323834f2dd93c2ceab` |
 | `goal-graph-skills` | **发布** | 95089 | 14 | `126e3d7d70694817c6218ee9f37439a23c8e02e77bd6ef6636299843129f983f` |
@@ -135,7 +137,7 @@
 
 ## 8. 未验证项（如实）
 
-- **原生 Windows：本版最终 `1.3.0` tarball 尚未在原生 Windows 复跑**（上一次为 `1.3.0-alpha` 试用包：静态 8/0/0 + 完整冒烟 21/0/1 PASS）；待负责人在原生 Windows 复跑，见 [windows-gate-v1.3.0.md](windows-gate-v1.3.0.md)
+- 原生 Windows：`954f7e11…` 包已于 2026-12-16 由负责人复跑 **PASS 21/0/1**（`win32/x64`，Node `v24.21.0`），T1 台账告警经仓库根 `--static-only .` 补跑 **8/0/0 PASS** 闭环；随后 README 平台状态行更新使 `dsh-graph` 包指纹变为 `18ef9253…`（仅差 `package/README.md` 文本），最终包待负责人复跑，见 [windows-gate-v1.3.0.md](windows-gate-v1.3.0.md)
 - 原生 macOS：本版未跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`
 - H3 真实派发（Windows 门禁）：按门禁口径显式跳过，不计作通过
 - `g-672`（`request.archived` 的 `terminal(h)` 守卫加固）：明确留到下个版本

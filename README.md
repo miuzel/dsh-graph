@@ -33,7 +33,7 @@
 |------|----------|
 | Linux / WSL2 | ✅ 已实测通过（本版门禁结论见 [docs/release-checklist-v1.3.0.md](docs/release-checklist-v1.3.0.md)；全集含 6 条已裁定的 worktree 祖先链红线，详见清单） |
 | macOS | ⚠️ **本版未验证**：v1.3.0 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](docs/platform-gate.md)） |
-| 原生 Windows | ⚠️ **最终 1.3.0 发布包待复跑**：上一次在 1.3.0-alpha 试用包（含主题修复）上实测通过（静态 8/0/0 + 完整冒烟 21/0/1 PASS）；最终 1.3.0 tarball 尚未在原生 Windows 复跑，待负责人在原生 Windows 复跑。详见 [Windows 门禁记录](docs/windows-gate-v1.3.0.md) |
+| 原生 Windows | ✅ **已实测通过（2026-12-16）**：Node `v24.21.0` 下 `win-smoke-test.mjs` T1–T5 **PASS 21/0/1**；T3 生命周期 32 步。tarball 模式 T1 台账告警已由仓库根 `--static-only .` 补跑 **PASS 8/0/0（台账 93 项/307 处）** 闭环；H3 真实派发按门禁口径显式跳过，不计作通过。详见 [Windows 门禁记录](docs/windows-gate-v1.3.0.md) |
 
 三平台共用同一安装包。已知限制：① macOS 默认文件系统 APFS 大小写不敏感——仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上**经显式传入且含符号链接**的工作区路径（如位于 `/tmp`、`/var` 之下）会被拒绝并报 `graph root symlink is not allowed`，由 `process.cwd()` 推导的路径不受影响。
 

@@ -35,13 +35,13 @@
 
 - **平台真机门禁**：
   - **Linux / WSL2**：✅ 已实测。构建、类型检查、版本一致性、CHANGELOG/README/签名/产物新鲜度等受影响套件全绿（89/89）；全集 `tests 3703 / pass 3697 / fail 6`，6 条均为已裁定的 worktree 祖先链结构性红线（`g314`×2、`g316`、`g317`×2、`g637`），无新增回归；`shakedown` 基线 `tests 2827 / pass 2823 / fail 4`（同属已知红线）。详见 [release-checklist-v1.3.0.md](release-checklist-v1.3.0.md) §4–§5。
-  - **原生 Windows**：⚠️ **最终 1.3.0 发布包待负责人在原生 Windows 复跑**。上一次在 1.3.0-alpha 试用包（含主题修复）上实测通过（静态 8/0/0 + 完整冒烟 21/0/1 PASS）；bump 到 `1.3.0` 后 tarball 已变化，最终包结果尚未取得，本文不编造数字。详见 [Windows 门禁记录](windows-gate-v1.3.0.md)。
+  - **原生 Windows**：⚠️ **最终 1.3.0 发布包待负责人复跑**。2026-12-16 负责人已在 `954f7e11…` 包（`win32/x64`，Node `v24.21.0`）上复跑 **PASS 21/0/1**（T1 台账告警已由仓库根 `--static-only .` 补跑 8/0/0 闭环）；随后 README 平台状态行按实更新使 `dsh-graph` 包指纹变为 `18ef9253…`（仅差 `package/README.md` 文本），最终包结果尚未取得。详见 [Windows 门禁记录](windows-gate-v1.3.0.md)。
   - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](platform-gate.md)）。
 - **发布产物**：本版发布全部 **5 个包**（版本统一 `1.3.0`）。release 附件即下列 5 个 tarball + `SHA256SUMS.txt`：
 
   | 包 | 大小 (B) | 文件数 | sha256 |
   | --- | --- | --- | --- |
-  | `dsh-graph-1.3.0.tgz` | 2347579 | 99 | `954f7e1189958cc9eb6381d981950eb183a31e7ea0ce4524a49e488016be4802` |
+  | `dsh-graph-1.3.0.tgz` | 2347678 | 99 | `18ef92538044a76e498424310003748a47c45677131cac97e8cda2826189b53f` |
   | `goal-graph-cli-1.3.0.tgz` | 2253411 | 121 | `69b35ea376450fa8194ef628863bda7bb7a73946d8df799917ae940936595d50` |
   | `goal-graph-service-1.3.0.tgz` | 2191594 | 111 | `1112edf4aefea2ddbec372fb45b711143533723bb8f3c5323834f2dd93c2ceab` |
   | `goal-graph-skills-1.3.0.tgz` | 95089 | 14 | `126e3d7d70694817c6218ee9f37439a23c8e02e77bd6ef6636299843129f983f` |
