@@ -281,8 +281,8 @@ const assertAbsentControls = async (shape, opts) => {
   const quickOk = dom.quickActions === 0 && dom.quickPolish === 0 && dom.quickDispatch === 0 && dom.buttonsWithQuickText === 0;
   const formOk = opts.panelSelector ? (dom.hasPanel && dom.noteForm === 0 && dom.createCls === 0 && dom.selectInPanel === 0 && dom.textareaInPanel === 0) : true;
   cardsOk && quickOk
-    ? ok(`absent.quick.${shape}`, JSON.stringify({ cards: dom.cards, actions: dom.quickActions, polish: dom.quickPolish, dispatch: dom.quickDispatch, byText: dom.buttonsWithQuickText }))
-    : fail(`absent.quick.${shape}`, JSON.stringify(dom));
+    ? (opts.skipCard ? null : ok(`absent.quick.${shape}`, JSON.stringify({ cards: dom.cards, actions: dom.quickActions, polish: dom.quickPolish, dispatch: dom.quickDispatch, byText: dom.buttonsWithQuickText })))
+    : (opts.skipCard ? null : fail(`absent.quick.${shape}`, JSON.stringify(dom)));
   if (opts.panelSelector) {
     formOk
       ? ok(`absent.noteForm.${shape}`, JSON.stringify({ panel: dom.hasPanel, noteForm: dom.noteForm, createCls: dom.createCls, select: dom.selectInPanel, textarea: dom.textareaInPanel }))
@@ -317,6 +317,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll(".dg-card").length >= 2, null, { timeout: 20000 });
 
   // ── 判据①（宿主形态）：卡片泳道视图上没有两枚快捷按钮；面板里没有手动新建表单 ─────────
+  //   卡片侧只在面板打开前判一次；面板可见后再判一次（含表单侧），两次用不同标签避免重名。
   await assertAbsentControls("host", { cardSelector: ".dg-card" });
   // 打开纸条面板：宿主形态同样必须没有新建表单（面板可选显隐，故先点 chip 再断言）
   const hostChip = await page.evaluate(() => {
@@ -327,7 +328,7 @@ try {
   });
   if (hostChip) {
     await page.waitForSelector(".dg-notes-panel", { timeout: 8000 }).catch(() => {});
-    await assertAbsentControls("host", { cardSelector: ".dg-card", panelSelector: ".dg-notes-panel" });
+    await assertAbsentControls("host-panel-open", { cardSelector: ".dg-card", panelSelector: ".dg-notes-panel", skipCard: true });
     await page.evaluate(() => document.querySelector(".dg-notes-close")?.click()).catch(() => {});
     await page.waitForTimeout(200);
   } else {
@@ -421,7 +422,10 @@ try {
   servePage.on("pageerror", (e) => serveErrors.push(String(e)));
   servePage.on("dialog", (d) => d.dismiss().catch(() => {}));
   try {
-    await servePage.goto(`${serviceOrigin}${loginUrl.slice(loginUrl.indexOf("/", "http://".length))}`);
+    // 一次性票据已被 host 相位消费 ⇒ serve 相位必须**另发一张**（同一 stateDir、同一条真实路径），
+    // 否则会卡在「等同 #app 可见」上（票据消费失败 ⇒ 登录页不隐藏）。
+    const serveLoginUrl = issueBrowserLink(stateDir, Date.now()).replace("127.0.0.1", "localhost");
+    await servePage.goto(`${serviceOrigin}${serveLoginUrl.slice(serveLoginUrl.indexOf("/", "http://".length))}`);
     await servePage.waitForSelector("#app:not([hidden])", { timeout: 20000 });
     // 真实 standalone 页面：`/lib/standalone.js` 注入 standalone:true 后由 `#app` 承载看板
     await servePage.waitForSelector(".dg-kanban-root", { timeout: 20000 });
