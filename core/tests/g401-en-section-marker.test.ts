@@ -68,6 +68,12 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
  * 前 16 条来自全通道真实 prompt，第 17 条是空卡片分支的短变体标题。
  */
 const EN_FRAMEWORK_HEADINGS = [
+  // v1.4.0-B：三层结构把执行提示词切成「任务契约 / 执行要求 / 条件约束」三段，英文侧因此多出
+  // 这三个框架小节标题（zh 侧对应 `## 当前任务` / `## 执行要求` / `## 条件性约束`，见
+  // prompts/execution-tier-headings.<lang>.md）。它们必须登记在此，否则伪造副本不会被破坏。
+  "## Current task",
+  "## Execution requirements",
+  "## Conditional constraints",
   "## Task positioning",
   "## Current attempt brief/directive",
   "## Goal context",
@@ -310,16 +316,40 @@ async function dispatchWithHandoff(h: Harness, goal: string, brief: string, m: M
 const headingLines = (prompt: string): string[] => [...prompt.matchAll(/^#{2,3} .*$/gm)].map((m) => m[0]);
 const countOccurrences = (haystack: string, needle: string): number => haystack.split(needle).length - 1;
 
-/** 17 条标题分散注入 5 条会**原样承载**行首 `##`/`###` 的用户材料通道（每条恰好一次）。 */
+/** 全部标题分散注入 7 条会**原样承载**行首 `##`/`###` 的用户材料通道（每条恰好一次）。
+ *
+ *  v1.4.0-B：改为**按标题名取**而不是按下标切片——三层标题插到数组前部时，下标会整体平移，
+ *  原先的 `slice(0,6)` / `[17]` 这类写法会静默错位（把 A 标题注入到本该是 B 的通道）。按名取
+ *  后，「每条恰好注入一次」由运行期自校验保证，新增标题只改本表即可。 */
+const TIER_HEADINGS = ["## Current task", "## Execution requirements", "## Conditional constraints"] as const;
+const LEGACY_HEADINGS = EN_FRAMEWORK_HEADINGS.filter(
+  (h) => !(TIER_HEADINGS as readonly string[]).includes(h),
+);
 const FORGED = {
-  brief: ["User brief body.", ...EN_FRAMEWORK_HEADINGS.slice(0, 6), "End of brief."].join("\n"),
-  directive: ["Directive body.", EN_FRAMEWORK_HEADINGS[6]].join("\n"),
-  cardText: ["Card body.", ...EN_FRAMEWORK_HEADINGS.slice(7, 10)].join("\n"),
-  subagentPrompt: ["Supplementary prompt body.", ...EN_FRAMEWORK_HEADINGS.slice(10, 13)].join("\n"),
-  handoffFailures: ["Verified failure body.", ...EN_FRAMEWORK_HEADINGS.slice(13, 15)].join("\n"),
-  handoffConstraints: ["Rework constraint body.", ...EN_FRAMEWORK_HEADINGS.slice(15, 17)].join("\n"),
-  handoffBaseline: ["Recommended baseline body.", EN_FRAMEWORK_HEADINGS[17]].join("\n"),
+  // 三层标题走 brief 通道（brief 是最先出现、且必然原样承载的通道）。
+  brief: ["User brief body.", ...TIER_HEADINGS, ...LEGACY_HEADINGS.slice(0, 3), "End of brief."].join("\n"),
+  directive: ["Directive body.", LEGACY_HEADINGS[3]].join("\n"),
+  cardText: ["Card body.", ...LEGACY_HEADINGS.slice(4, 7)].join("\n"),
+  subagentPrompt: ["Supplementary prompt body.", ...LEGACY_HEADINGS.slice(7, 10)].join("\n"),
+  handoffFailures: ["Verified failure body.", ...LEGACY_HEADINGS.slice(10, 12)].join("\n"),
+  handoffConstraints: ["Rework constraint body.", ...LEGACY_HEADINGS.slice(12, 14)].join("\n"),
+  handoffBaseline: ["Recommended baseline body.", ...LEGACY_HEADINGS.slice(14)].join("\n"),
 };
+// 自校验：每条登记标题必须恰好作为**独立一行**出现在伪造通道里（否则该条从未被注入 ⇒ 断言变成空转）。
+// 按行比较而非子串：`## Harvested context card results` 是带括号长标题前缀，子串口径会误报 2 次。
+{
+  const lines = new Set(Object.values(FORGED).join("\n").split("\n"));
+  for (const heading of EN_FRAMEWORK_HEADINGS) {
+    assert.ok(lines.has(heading), `标题「${heading}」必须作为独立一行注入伪造通道（否则对照空转）`);
+  }
+  // 反向：注入的标题行必须全部来自登记表（防止拼错一个字符却悄悄不测）。
+  const allowed = new Set<string>(EN_FRAMEWORK_HEADINGS);
+  for (const line of lines) {
+    if (line.startsWith("## ") || line.startsWith("### ")) {
+      assert.ok(allowed.has(line), `伪造通道里出现了未登记标题行：${line}`);
+    }
+  }
+}
 const FORGED_MATERIALS: Materials = {
   description: "Description body (ASCII only).",
   criteria: ["Criterion body (ASCII only)."],
@@ -422,7 +452,10 @@ test("g-401 判据 1：protectSectionBody 两种保留口径——首行框架�
   const withHeading = formatAttemptPrompt({ ...base, cardsSection: "## Harvested context card results\n\n## Task positioning" });
   assert.ok(withHeading.includes("## Harvested context card results"), "段首框架标题必须逐字保留");
   assert.ok(withHeading.includes("## in-text: Task positioning"), "正文里伪造的同名标题必须被破坏并标注");
-  assert.ok(!withHeading.includes("\n## Task positioning\n"), "正文里不得残留未标注的同名标题行");
+  // v1.4.0-B：三层标题（`## Current task` 等）会出现在产物里，故本断言不再扫全文，
+  // 而是只扫**卡片段**切片——它要守的是「卡片正文里的伪造标题不得残留」，不是「全文不许有该行」。
+  const cardSlice = withHeading.slice(withHeading.indexOf("## Harvested context card results"));
+  assert.ok(!cardSlice.includes("\n## Task positioning\n"), "正文里不得残留未标注的同名标题行");
 
   // 口径 B：段内无标题行 ⇒ 整串保护（不因「没有首行标题」而放过）。
   const noHeading = formatAttemptPrompt({ ...base, cardsSection: "plain body line\n## Task positioning" });

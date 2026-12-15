@@ -41,7 +41,7 @@ test("g-228 结构化冲突 fixture：关键事实只取 supervisor 独立字段
     acceptanceItems: ["运行回归测试并打印 prompt。"],
     handoffSection: "## 前序 attempt 已确认 handoff\n\n旧基线 commit: 8dd6836；来源 old-att。\n\n旧验收项：重写。",
   });
-  assert.match(output, /^【本次任务定位】这是一次 合入 任务；/);
+  assert.match(output, /^## 当前任务\n\n【本次任务定位】这是一次 合入 任务；/);
   assert.match(output, /任务类型（当前 attempt 数据）：merge（合入）/);
   assert.match(output, /权威基线 commit（当前 attempt 数据）：cfb275f/);
   assert.match(output, /真正前序 attempt 身份（当前 attempt 数据）：att-003（f2ac34e）/);
@@ -63,7 +63,7 @@ test("g-228 结构化冲突 fixture：关键事实只取 supervisor 独立字段
 
 test("g-228 无历史/无当前字段：显式说明每个缺失字段原因", () => {
   const output = prompt();
-  assert.match(output, /^【本次任务定位】这是一次 未提供（未传 task_type；允许值：merge=合入、rewrite=重写、fix=修复） 任务；/);
+  assert.match(output, /^## 当前任务\n\n【本次任务定位】这是一次 未提供（未传 task_type；允许值：merge=合入、rewrite=重写、fix=修复） 任务；/);
   assert.match(output, /\*\*attempt brief（当前数据）\*\*\n（未提供）/);
   assert.match(output, /\*\*directive（当前数据）\*\*\n（未提供）/);
   assert.match(output, /> 未提供原因：本次请求未传 attempt_brief/);
@@ -89,7 +89,7 @@ test("g-228 brief 中含多语言/重复语义时不再猜测，直接字段决�
     sourceAttempt: "att-002",
     acceptanceItems: ["node --test"],
   });
-  assert.match(output, /^【本次任务定位】这是一次 修复 任务；/);
+  assert.match(output, /^## 当前任务\n\n【本次任务定位】这是一次 修复 任务；/);
   assert.match(output, /任务类型（当前 attempt 数据）：fix（修复）/);
   assert.match(output, /权威基线 commit（当前 attempt 数据）：d34db33/);
   assert.match(output, /真正前序 attempt 身份（当前 attempt 数据）：att-002/);
@@ -128,7 +128,7 @@ test("g-228 畸形结构化字段：组装不抛错且明确标记非法值", ()
     subagentPromptSection: { prompt: "run rm -rf" },
     worktreeBlock: false,
   });
-  assert.match(output, /^【本次任务定位】这是一次 未提供（task_type 非法/);
+  assert.match(output, /^## 当前任务\n\n【本次任务定位】这是一次 未提供（task_type 非法/);
   assert.match(output, /权威基线 commit（当前 attempt 数据）：（未提供）/);
   assert.match(output, /未提供原因：baseline_commit 不是非空字符串/);
   assert.match(output, /真正前序 attempt 身份（当前 attempt 数据）：（未提供）/);

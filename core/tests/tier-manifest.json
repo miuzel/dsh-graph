@@ -205,6 +205,7 @@
         "memory-limits-g339.test.ts",
         "memory.test.ts",
         "model-metadata.test.ts",
+        "execution-profile-g689.test.ts",
         "plugin.test.ts",
         "postpone-goal.test.ts",
         "prompt-discipline-g239.test.ts",

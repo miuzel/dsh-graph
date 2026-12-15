@@ -353,6 +353,36 @@ and `supervisor:<sessionId>` matching `project.yaml` `supervisor.session` are al
 
 ## Execution Rules
 
+### Execution-context three-tier structure and profile switching
+
+The prompt dispatched to an execution subagent is organized in three tiers, and the boundaries are marked explicitly in the artifact by three subheadings:
+
+| Tier | Subheading | Decided by | Content |
+|---|---|---|---|
+| Tier 1 | `## Current task` | this dispatch's task data | brief / goal description / criteria / coverage declaration |
+| Tier 2 | `## Execution requirements` | **the profile decides the density** | discipline body (isolation, criteria, tests, evidence, adjudication boundary, state transitions) |
+| Tier 3 | `## Conditional constraints` | **task features decide; the profile must not interfere** | only the conditional items actually triggered by this dispatch |
+
+Tier 3 is triggered by facts, and untriggered content **does not appear at all**:
+rework (a confirmed handoff exists), integration (`task_type=merge`), contract change (a core-surface goal, or the brief hits contract keywords),
+concurrency (the brief hits concurrency keywords), isolated worktree (an isolated tree was really created), non-isolated execution (shared workspace protection), owner supplementary instructions.
+
+**Three profiles** (they only change tier-2 density, never the tool surface or tier 3):
+
+| Profile | Use | Tier-2 shape |
+|---|---|---|
+| `minimal` | strong model + low risk | seven bullet points; details are left to the model following repo conventions |
+| `standard` | default | full discipline (criteria gate, tiered testing, evidence format, state transitions) |
+| `guided` | weak model / high risk | explicit steps, item-by-item self-check, boundary warnings |
+
+**How to switch** (highest priority first): `graph_start_attempt(execution_profile=...)` per-dispatch override > `executor.execution_profile` in `project.yaml` > global settings > built-in default (`standard`). Invalid values are always rejected (no guessing, no fallback to the nearest profile); an invalid project/global value is reported truthfully as `malformed` and falls back.
+The dispatch response carries `execution_profile` and `execution_profile_source`,
+so you can confirm which profile actually took effect.
+
+**Five non-negotiable items** must be complete under every profile - worktree isolation, criteria integrity, no test weakening, delivery evidence requirement, human adjudication boundary.
+"How it is said" may vary; "what is said" may not:
+if any profile is missing any item at render time, the dispatch is refused fail-closed.
+
 - **Self-report status (mandatory at round start + at key stages + a completed state at the end)**: the supervisor uses `graph_report_supervisor_status` to report the latest status **at the very beginning of each round**, overwriting stale status
   from the previous round (otherwise the board header shows an outdated status for too long); also update a sentence immediately
   when key stages change (dispatching execution, filling collection results, review conclusions, status transitions, waiting for

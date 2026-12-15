@@ -23,6 +23,15 @@
 - 需要隔离或构建时，派发应显式传 `worktree: true`。`isolated: false` 不等于隔离失败；结合 `worktree`、`worktree_reason` 和创建/复用字段判断，不得只看一个布尔值臆断。
 - 隔离派发后核验：`git worktree list` 命中该 attempt 路径；主树 `git status --porcelain` 无该 attempt 改动；主树 `dist/` mtime 未变。任一不符即按未隔离处理。
 
+### 执行提示词三层结构与 profile
+
+派发给执行子代理的提示词按三层组织，产物中以三个小标题标出边界，详见 `prompts/supervisor-guide.zh.md`「执行上下文三层结构与 profile 切换」：
+
+- 第一层 `## 当前任务`（brief / 判据 / 覆盖声明）、第二层 `## 执行要求`（纪律正文，**profile 决定密度**）、第三层 `## 条件性约束`（**任务特征决定**，未触发则不出现）。
+- 改纪律措辞只改 `prompts/execution-profile-discipline.<lang>.md` 的对应档位；改标题只改 `prompts/execution-tier-headings.<lang>.md`；改条件条目只改 `prompts/execution-conditional.<lang>.md`。三者都是 zh/en 双资产，受 `prompt-i18n-parity` 的行数/标题数/占位符/技术记号四重相等约束。
+- **五条不可裁剪项**（工作树隔离、判据完整性、不削弱测试、交付证据要求、人工裁决边界）在每个档位都必须完整存在；三档枚举与校验的唯一真源是 `core/ops.ts` 的 `EXECUTION_PROFILES` 与 `missingExecutionProfileCoreItems`。缺任一条时派发 fail-closed 拒绝——**不要**为通过测试而删掉某档的某条，也不要放宽该校验。
+- 切换：`graph_start_attempt(execution_profile=...)` > `project.yaml` 的 `executor.execution_profile` > 全局 settings > 默认 `standard`；非法值一律拒绝，不猜不兜底。
+
 ## 3. 测试分层：按改动选范围，不做机械全量
 
 **长程任务中禁止“改一点，全部测一遍”。** focused 是按需专题，不是比 shakedown 更小的一层；专题可与层级重叠。分层唯一真源是 `core/tests/tier-manifest.json`，语义与标签详见 `docs/test-tiers.md`。

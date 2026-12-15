@@ -272,6 +272,8 @@ isolatedTest("g-351 判据3：旧形态（settings 有 register、无 describe�
         subagentProvider: "", subagentModel: "", subagentMode: "", subagentReasoningEffort: "",
         subagentPrompt: "", promptLanguage: "follow", supervisorKeepAlive: "",
         supervisorCare: "", supervisorCareThresholdSeconds: "", supervisorCareRecheckSeconds: "",
+        // v1.4.0-B：执行上下文 profile 的全局默认（三态字符串，"" = 未配置 ⇒ 解析链下探）。
+        executionProfile: "",
       },
       "旧路径的 base 默认层不变",
     );

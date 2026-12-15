@@ -207,6 +207,17 @@ import {
   normalizeSubagentMode,
   SUBAGENT_MODE_PROMPTS,
   resolveSubagentMode,
+  // v1.4.0-B：执行上下文三层结构 + profile 插槽（三档预设）。
+  // 三档枚举/归一化/渲染/不可裁剪项校验的**唯一真源**在 core，host 只做装配与注入。
+  EXECUTION_PROFILES,
+  EXECUTION_PROFILE_SPECS,
+  DEFAULT_EXECUTION_PROFILE,
+  normalizeExecutionProfile,
+  resolveExecutionProfile,
+  renderExecutionDiscipline,
+  renderExecutionConditions,
+  executionTierHeadings,
+  missingExecutionProfileCoreItems,
   subagentSpawnErrorText,
   normalizeSubagentRole,
   toolFilterForRole,
@@ -583,6 +594,13 @@ const HELP_ASSET_REGISTRY = Object.freeze([
   { name: "discipline.zh.md", ownership: "public", category: "supervisor", relativePath: "prompts/discipline.zh.md" },
   { name: "executor-discipline.en.md", ownership: "public", category: "execution", relativePath: "prompts/executor-discipline.en.md" },
   { name: "executor-discipline.zh.md", ownership: "public", category: "execution", relativePath: "prompts/executor-discipline.zh.md" },
+  // v1.4.0-B：执行提示词三层结构的三个资产族（zh/en 对偶，各自单一源码副本）。
+  { name: "execution-profile-discipline.en.md", ownership: "public", category: "execution", relativePath: "prompts/execution-profile-discipline.en.md" },
+  { name: "execution-profile-discipline.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-profile-discipline.zh.md" },
+  { name: "execution-conditional.en.md", ownership: "public", category: "execution", relativePath: "prompts/execution-conditional.en.md" },
+  { name: "execution-conditional.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-conditional.zh.md" },
+  { name: "execution-tier-headings.en.md", ownership: "public", category: "execution", relativePath: "prompts/execution-tier-headings.en.md" },
+  { name: "execution-tier-headings.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-tier-headings.zh.md" },
   { name: "guide-hint.en.md", ownership: "public", category: "help", relativePath: "prompts/guide-hint.en.md" },
   { name: "guide-hint.zh.md", ownership: "public", category: "help", relativePath: "prompts/guide-hint.zh.md" },
   // g-496：GUI 提示词模板（9 类 × zh/en）—— **宿主专属层**所有权：这些正文绑定 DSH 会话
@@ -6242,6 +6260,13 @@ const GRAPH_SETTINGS_DEFAULTS = Object.freeze({
   supervisorCareThresholdSeconds: "",
   /** g-506：全局复查间隔（秒，字符串原值；"" = 未配置 ⇒ 300s）。 */
   supervisorCareRecheckSeconds: "",
+  /**
+   * v1.4.0-B：执行上下文 profile 的 **profile 级**全局默认（三态字符串："" = 未配置）。
+   * 只是解析链**最低**的一级：委派级 execution_profile > project.yaml > 本值 > 内置默认。
+   * 保留原始字符串（不在此归一），畸形值由 resolveExecutionProfile 标 malformed 并如实上报，
+   * 绝不悄悄归一成「未配置 ⇒ 默认档」。
+   */
+  executionProfile: "",
 });
 
 // ── g-454：宿主代次迁移缺口（旧 settings.yaml 的 `dsh-graph` 节进不了新条目 `dsh-graph-host`）──
@@ -6993,6 +7018,10 @@ const PROMPT_MARKER_REPLACEMENTS = {
   //  - 顺序：长的 `## Harvested context card results (...)` 在前，短的（空卡变体）在后，
   //    避免短模式抢先命中长标题行而给出不一致的标注。
   enFrameworkHeadings: [
+    // v1.4.0-B：三层结构的三段标题（与 prompts/execution-tier-headings.en.md 同源）。
+    [/## Current task/g, "## in-text: Current task"],
+    [/## Execution requirements/g, "## in-text: Execution requirements"],
+    [/## Conditional constraints/g, "## in-text: Conditional constraints"],
     [/## Task positioning/g, "## in-text: Task positioning"],
     [/## Current attempt brief\/directive/g, "## in-text: Current attempt brief/directive"],
     [/## Goal context/g, "## in-text: Goal context"],
@@ -7310,12 +7339,65 @@ function historicalPromptBlock(title, section) {
   ].join("\n");
 }
 
-function formatAttemptDiscipline({ goal, attempt, worktreeBlock, subagentPromptSection }) {
+/** v1.4.0-B：执行上下文**三层结构**的第三层——按**任务特征**触发（profile 不得干预）。
+ *
+ *  触发条件全部来自**真实派发事实**，不按名字猜：
+ *   · rework      ⇒ 本次派发带已确认 handoff（`historyNotice` 为『前序 attempt 已确认 handoff』）
+ *   · integration ⇒ `task_type === "merge"`
+ *   · contract    ⇒ 目标类型属于契约/核心面（improvement），或 brief 命中契约关键词
+ *   · concurrency ⇒ brief/判据命中并发关键词
+ *   · isolated    ⇒ 本次真的建了隔离树（`worktreeBlock` 非空且 `isWorktree`）
+ *   · shared      ⇒ 本次非隔离执行（且非 mode 豁免路径）
+ *   · owner       ⇒ 存在负责人补充指令（`subagentPromptSection` 非空）
+ *  返回闭集里的触发项，顺序固定（避免产物随判定顺序漂移）。 */
+function resolveExecutionConditions({ hasHandoff, taskType, goalType, isWorktree, hasWorktreeBlock, briefText, hasOwnerInstruction }) {
+  const exec = String(taskType ?? "").toLowerCase();
+  const brief_ = String(briefText ?? "");
+  const contractRe = /契约|兼容|schema|SCHEMA\.md|core\/schema|返回结构|配置键|提示词资产/i;
+  const concurrencyRe = /并发|竞态|race|状态机|CAS|锁|死锁|原子/i;
+  const active = [];
+  if (hasHandoff) active.push("rework");
+  if (exec === "merge") active.push("integration");
+  if (!active.includes("integration") && (String(goalType ?? "").toLowerCase() === "improvement" || contractRe.test(brief_))) active.push("contract");
+  if (concurrencyRe.test(brief_)) active.push("concurrency");
+  if (isWorktree === true && hasWorktreeBlock) active.push("isolated");
+  if (isWorktree !== true && hasWorktreeBlock) active.push("shared");
+  if (hasOwnerInstruction) active.push("owner");
+  return active;
+}
+
+/** v1.4.0-B：把纪律段组织成**三层**并显式标出边界（真实渲染路径，不是纸上结构）。
+ *
+ *  第一层 `## 当前任务`     = brief/判据/工作边界（内容由 `formatAttemptPrompt` 的 current/override 段提供，此处只放标题隔断）
+ *  第二层 `## 执行要求`     = **profile 决定密度**的纪律正文（`renderExecutionDiscipline`）
+ *  第三层 `## 条件性约束`   = **任务特征决定**的附加约束（`renderExecutionConditions`）；无触发则整段不出现
+ *
+ *  兼容性：标准档（默认）保留原 `## 通用执行纪律` 作为第二层的承载标题，
+ *  使 g-239 按「渲染产物中的稳定标记」测量纪律段的口径与阈值一字不动。 */
+function formatAttemptDiscipline({ goal, attempt, worktreeBlock, subagentPromptSection, executionProfile, executionConditions }) {
   // g-496：本段「标题 + 空行 + 前言」的措辞唯一真源 = `prompts/attempt-instructions.zh.md`
   //（disciplineHeading / disciplinePreface 两个短语片段）；代码不再留第二份副本。
   const instructions = attemptInstructionsPhrases("zh");
+  const tiers = executionTierHeadings("zh");
+  const profile = normalizeExecutionProfile(executionProfile) ?? DEFAULT_EXECUTION_PROFILE;
+  const goalValue = promptText(goal) || ATTEMPT_PROMPT_MISSING;
+  const attemptValue = promptText(attempt) || ATTEMPT_PROMPT_MISSING;
+  // 第二层：profile 决定密度。正文真源 = `prompts/execution-profile-discipline.zh.md`。
+  const disciplineBody = renderExecutionDiscipline(profile, { goal: goalValue, attempt: attemptValue }, "zh");
+  // 不可裁剪项 fail-closed：任一档若因资产被改坏而丢掉五条中的任一条，**拒绝派发**而不是悄悄降级。
+  // 校验面 = **整段第二层产物**（纪律正文 + 注入的 worktree/无隔离说明块）：隔离这一条在既有实现里
+  // 由 `prompts/worktree.*.md` / `no-isolation.*.md` 承载，只查纪律正文会把它误判为缺失。
+  // 校验面 = **纪律正文本身**：每一档都必须在自己的正文里自带五条，不得依赖可选的注入块
+  // （否则 worktreeBlock 缺省的直接调用方会被守卫误杀，且 minimal 档可借此「省掉隔离」）。
+  const missingCore = missingExecutionProfileCoreItems(disciplineBody);
+  if (missingCore.length > 0) {
+    throw new GraphError(`执行纪律 profile=${profile} 缺少不可裁剪项：${missingCore.join("/")}（拒绝派发）`);
+  }
   const lines = [
-    instructions.disciplineHeading,
+    tiers.tier2,
+    "",
+    // 标准档沿用原承载标题，保证既有纪律段测量口径与阈值不变；其它档用 profile 名标注。
+    profile === "standard" ? instructions.disciplineHeading : `${instructions.disciplineHeading}（profile: ${profile}）`,
     "",
     instructions.disciplinePreface,
   ];
@@ -7326,24 +7408,18 @@ function formatAttemptDiscipline({ goal, attempt, worktreeBlock, subagentPromptS
   }
   const worktree = promptText(worktreeBlock);
   if (worktree) lines.push("", protectPromptMarkers(worktree));
-  const goalValue = promptText(goal) || ATTEMPT_PROMPT_MISSING;
-  const attemptValue = promptText(attempt) || ATTEMPT_PROMPT_MISSING;
-  // g-496：纪律条目正文（看板协同块 + 分级规则 + 证据形式）唯一真源 = `prompts/executor-discipline.zh.md`，
-  // 本次只保留「标题 / 空行 / 前言」三行结构脚手架 —— 载荷注入位点落在资产**首行之前**（zh 口径：
-  // 前言之后、看板块之前），与搬迁前逐字节同位；动态 id 由模板 `{goal}`/`{attempt}` 占位符回填。
-  // 正文仍逐行过反伪装（保护强度不因搬迁减弱）。
-  // ⚠️ 后续再向纪律段新增内容，仍须在 core/tests/prompt-discipline-g239.test.ts 登记增量或做等量删减
-  //（该测试按**渲染产物**中的稳定标记剔除，与正文存放位置无关）；四个收缩阈值一律未动。
-  lines.push(
-    "",
-    ...fillExecutorDisciplineTemplate(executorDisciplineTemplate("zh"), { goal: goalValue, attempt: attemptValue })
-      .map((line) => protectPromptMarkers(line)),
-  );
+  lines.push("", ...disciplineBody.split("\n").map((line) => protectPromptMarkers(line)));
+
+  // 第三层：条件性约束。只在**有触发**时出现，未触发的内容根本不进产物。
+  const conditions = renderExecutionConditions(Array.isArray(executionConditions) ? executionConditions : [], "zh");
+  if (conditions) {
+    lines.push("", tiers.tier3, "", ...conditions.split("\n").map((line) => protectPromptMarkers(line)));
+  }
   return lines.join("\n");
 }
 
 /** English counterpart of the execution prompt. User-provided brief/context remains verbatim. */
-function formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock } = {}) {
+function formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary } = {}) {
   // g-400：本渲染器即英文派发路径 ⇒ 本函数内**每一处** protectPromptMarkers 调用都必须显式传 "en"，
   // 使反伪装替换串走零汉字的英文表（回归守卫：core/tests/g400-marker-guard-i18n.test.ts）。
   const missing = "(not provided)";
@@ -7392,34 +7468,53 @@ function formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, brie
     fillPhrase(instructions.overrideSourceAttempt, { sourceAttemptFact: compact(sourceAttempt) }),
     fillPhrase(instructions.overrideAcceptance, { acceptanceFact: items }),
   ].join("\n");
+  const enProfile = normalizeExecutionProfile(executionProfile) ?? DEFAULT_EXECUTION_PROFILE;
+  const enTiers = executionTierHeadings("en");
+  // v1.4.0-B: tier 2 body is profile-driven (single source `prompts/execution-profile-discipline.en.md`).
+  // The five non-negotiable items are enforced fail-closed exactly as on the zh path.
+  const enDisciplineBody = renderExecutionDiscipline(enProfile, {
+    goal: promptText(goal) || missing,
+    attempt: promptText(attempt) || missing,
+  }, "en");
+  // Same broadened scope as the zh path: the injected worktree / no-isolation block carries the isolation item.
+  const enMissingCore = missingExecutionProfileCoreItems(enDisciplineBody);
+  if (enMissingCore.length > 0) {
+    throw new GraphError(`discipline profile=${enProfile} is missing non-negotiable items: ${enMissingCore.join("/")} (dispatch refused)`);
+  }
+  // v1.4.0-B: tier 3 conditions are decided by task features only (never by the profile).
+  const enConds = Array.isArray(executionConditions) ? executionConditions : resolveExecutionConditions({
+    hasHandoff: Boolean(promptText(handoffSection)),
+    taskType,
+    goalType: undefined,
+    isWorktree,
+    hasWorktreeBlock: Boolean(promptText(worktreeBlock)),
+    briefText: [promptText(attemptBrief), promptText(directive), promptText(targetContext)].filter(Boolean).join("\n"),
+    hasOwnerInstruction: Boolean(promptText(ownerSupplementary)),
+  });
+  const enConditionText = renderExecutionConditions(enConds, "en");
   const discipline = [
-    instructions.disciplineHeading,
+    enTiers.tier2,
+    "",
+    // Keep the original heading for the default profile so the g-239 discipline-slice measurement
+    // (stable rendered markers) keeps its exact thresholds; other profiles annotate their density.
+    enProfile === "standard" ? instructions.disciplineHeading : `${instructions.disciplineHeading} (profile: ${enProfile})`,
     // g-496: this single preamble line is the EN counterpart of the zh 前言 — the **structure scaffolding**
     // that keeps the injected payloads at the END of this section (below). It is fed from the
     // `disciplinePreface` phrase of `prompts/attempt-instructions.en.md`, so the wording has exactly one source.
     instructions.disciplinePreface,
-    // g-496: the discipline template body (board coordination + tier rules + evidence form) has a single
-    // source: `prompts/executor-discipline.en.md`, held in lockstep with the Chinese asset by
-    // core/tests/prompt-i18n-parity.test.ts (line count / `##` headings / placeholder multiset /
-    // technical-token set) — which is exactly why the English asset carries its own board block.
-    // Only the heading / blank line / preamble scaffolding stays here, so the injected payloads below
-    // keep their byte position at the END of this section. Keep both assets CJK-free: this render path
-    // asserts the whole prompt contains no CJK. Still a registered g-239 increment
-    // (DISCIPLINE_INCREMENT_MARKERS — subtracted from the **rendered** discipline slice, so relocating
-    // the literal does not change the measurement).
-    ...fillExecutorDisciplineTemplate(executorDisciplineTemplate("en"), {
-      goal: promptText(goal) || missing,
-      attempt: promptText(attempt) || missing,
-    }).map((line) => protectPromptMarkers(line, "en")),
+    // Keep both assets CJK-free: this render path asserts the whole prompt contains no CJK.
+    ...enDisciplineBody.split("\n").map((line) => protectPromptMarkers(line, "en")),
     promptText(subagentPromptSection) ? protectSectionBody(subagentPromptSection, "en") : "",
     promptText(modeStrategySection) ? protectSectionBody(modeStrategySection, "en") : "",
     promptText(worktreeBlock) ? protectSectionBody(worktreeBlock, "en") : "",
+    enConditionText ? [enTiers.tier3, "", ...enConditionText.split("\n").map((line) => protectPromptMarkers(line, "en"))].join("\n") : "",
   ].filter(Boolean).join("\n");
   // g-374 F6：交回报文骨架 = 注入文本的**尾注**（单一真源 core/ops.ts；剥离本块后其余字节与基线全同）。
   // g-401：目标背景段的两个框架标题（`## Goal description` / `## Quality criteria`）必须逐字保留 ⇒
   // 走 protectSectionBody 的显式保留清单；该段正文在派发点已反伪装（幂等），此处逐行保护对直接
   // 调用方同样生效（现有 5 条契约标记的保护强度不因 g-401 减弱）。
-  return [position, current, targetContext ? "## Goal context\n" + protectSectionBody(targetContext, "en", EN_TARGET_CONTEXT_HEADINGS) : "", override, ...history, discipline, "If a prompt contains a historical handoff and a current brief, execute only the current brief.", formatAttemptReportSkeleton("en")].filter(Boolean).join("\n\n");
+  // v1.4.0-B: tier-1 heading announces the current-task contract block (the brief / criteria / boundary payloads above).
+  return [enTiers.tier1, position, current, targetContext ? "## Goal context\n" + protectSectionBody(targetContext, "en", EN_TARGET_CONTEXT_HEADINGS) : "", override, ...history, discipline, "If a prompt contains a historical handoff and a current brief, execute only the current brief.", formatAttemptReportSkeleton("en")].filter(Boolean).join("\n\n");
 }
 
 /** 统一组装 supervisor 执行 attempt prompt，避免两处派发顺序漂移。 */
@@ -7441,9 +7536,16 @@ export function formatAttemptPrompt({
   modeStrategySection,
   worktreeBlock,
   promptLanguage = "zh",
+  // v1.4.0-B：执行上下文 profile（三档，决定第二层密度）与第三层条件特征（由任务特征决定）。
+  // 两者都**可选**：不传时 profile 回落默认档、条件按传入的 worktree/brief 事实自行判定，
+  // 保证既有直接调用方（测试、其它渲染入口）不因新增参数而失效。
+  executionProfile,
+  executionConditions,
+  isWorktree,
+  ownerSupplementary,
 } = {}) {
   if (normalizePromptLanguage(promptLanguage) === "en") {
-    return formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock });
+    return formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary });
   }
   const brief = promptText(attemptBrief);
   const currentDirective = promptText(directive);
@@ -7503,10 +7605,25 @@ export function formatAttemptPrompt({
   const handoffBlock = historicalPromptBlock("## 历史 handoff", handoff);
   if (handoffBlock) history.push(handoffBlock);
   history.push(historicalPromptBlock("## 历史卡片", cards));
-  const discipline = formatAttemptDiscipline({ goal, attempt, worktreeBlock, subagentPromptSection });
+  // v1.4.0-B：第三层条件特征——由**任务特征**决定；未显式传入时按本次真实 dispatch 事实判定。
+  const conds = Array.isArray(executionConditions) ? executionConditions : resolveExecutionConditions({
+    hasHandoff: Boolean(handoff),
+    taskType,
+    goalType: undefined,
+    isWorktree,
+    hasWorktreeBlock: Boolean(promptText(worktreeBlock)),
+    briefText: [brief, currentDirective, context].filter(Boolean).join("\n"),
+    hasOwnerInstruction: Boolean(promptText(ownerSupplementary)),
+  });
+  const discipline = formatAttemptDiscipline({
+    goal, attempt, worktreeBlock, subagentPromptSection,
+    executionProfile, executionConditions: conds,
+  });
   const structuredStateInstruction = instructions.structuredState;
   // g-374 F6：交回报文骨架 = 注入文本的**尾注**（单一真源 core/ops.ts；剥离本块后其余字节与基线全同）。
-  return [positioning, current.join("\n"), modeStrategySection, override, ...history, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
+  // v1.4.0-B：三层边界标注——第一层 `## 当前任务` 冠于定位段之前；第二/三层由 formatAttemptDiscipline 标注。
+  const tiers = executionTierHeadings("zh");
+  return [tiers.tier1, positioning, current.join("\n"), modeStrategySection, override, ...history, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
     .filter((section) => section && section.trim())
     .join("\n\n");
 }
@@ -7941,6 +8058,8 @@ export function apply(ctx, config) {
         supervisorCare: typeof v.supervisorCare === "string" ? v.supervisorCare : "",
         supervisorCareThresholdSeconds: typeof v.supervisorCareThresholdSeconds === "string" ? v.supervisorCareThresholdSeconds : "",
         supervisorCareRecheckSeconds: typeof v.supervisorCareRecheckSeconds === "string" ? v.supervisorCareRecheckSeconds : "",
+        // v1.4.0-B：同上，保留原始字符串；非法值由 resolveExecutionProfile 标 malformed。
+        executionProfile: typeof v.executionProfile === "string" ? v.executionProfile : "",
       };
     } catch {
       return { ...GRAPH_SETTINGS_DEFAULTS };
@@ -8952,6 +9071,7 @@ export function apply(ctx, config) {
     worktree,
     force = false,
     child_id,
+    execution_profile,
   }) => {
     if (!goal) throw new GraphError("missing goal");
     // g-613：可选 `child_id` —— 复用**空闲**专家子代理承接本目标。
@@ -8971,6 +9091,13 @@ export function apply(ctx, config) {
     if (mode !== undefined && mode !== null && mode !== "") {
       if (typeof mode !== "string" || !normalizeSubagentMode(mode)) {
         throw new GraphError(`mode 只允许 ${SUBAGENT_MODES.join("/")}`);
+      }
+    }
+    // v1.4.0-B：profile 的**委派级**插槽。非法值在这里就抛（零副作用、早于建树/迁移/建 attempt），
+    // 不做「猜一个最近档位」的兜底——三档是显式契约。
+    if (execution_profile !== undefined && execution_profile !== null && execution_profile !== "") {
+      if (!normalizeExecutionProfile(execution_profile)) {
+        throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}`);
       }
     }
 
@@ -9076,6 +9203,15 @@ export function apply(ctx, config) {
     const effRoute = (effProvider || effModel) ? `${effProvider ?? "继承"}/${effModel ?? "继承"}` : null;
     const effModeRes = resolveSubagentMode(mode, projectExec.mode, globalSettings.subagentMode, promptLanguage, executorToolCap);
 
+    // 5b. v1.4.0-B：执行上下文 profile（**只影响第二层密度**，不影响工具面与第三层）。
+    //     优先级：委派级 execution_profile > project.yaml 的 executor.execution_profile > 全局 settings > 默认。
+    //     与 mode 各自独立——mode 管工具面，profile 管纪律密度，二者不互相推导。
+    const effProfileRes = resolveExecutionProfile({
+      override: execution_profile,
+      project: projectExec.execution_profile,
+      global: globalSettings.executionProfile,
+    });
+
     // 6. 统一校验 subagent 可续轮能力（`continuable === true` 或 `prepareContinuable`，见 probeContinuableProvider）
     //    （g-241 判据 4：禁止回退虚构 spawn）
     const subagents = ctx.get?.("subagents");
@@ -9107,6 +9243,8 @@ export function apply(ctx, config) {
     const isolationDecision = resolveWorktreeIsolationDecision(gType, worktree, cleanliness);
     const isWorktree = !reuseChildId && isolationDecision.isolate;
     const worktreeBlock = resolveWorktreeGuide(gType, isWorktree, promptLanguage);
+    // v1.4.0-B：负责人**真正**下达的补充指令（不含默认的批量豁免块），供第三层条件判定使用。
+    let ownerSupplementary = null;
     const subagentPromptSection = (() => {
       // g-333：单一消费者（结构化三态 + 遗留回落 + 全局回落），见 resolveSubagentPrompt。
       // g-390：**小节标题是插件内置文本**，按 promptLanguage 本地化；正文 p 是用户材料，逐字不动。
@@ -9150,6 +9288,9 @@ export function apply(ctx, config) {
         return decision.inject ? decision.exemption : null;
       })();
       const p = resolveSubagentPrompt(root, globalSettings.subagentPrompt, teamsContract, minorBatchExemption);
+      // v1.4.0-B：第三层「负责人补充指令」的判定依据 = **真正的负责人补充提示词**，不含默认开启的
+      // 小改动批量豁免（那段是引擎默认注入的，每个派发都有，不代表负责人额外下达了什么）。
+      ownerSupplementary = resolveSubagentPrompt(root, globalSettings.subagentPrompt, null, null);
       return p ? [isEnPrompt ? "## dsh-graph subagent supplementary prompt (profile global / workspace override)" : "## dsh-graph 子代理补充提示词（profile 全局 / workspace 覆盖）", "", p].join("\n") : null;
     })();
     // g-390：模式标题 + 模式策略片段按 promptLanguage 本地化（片段语言由 resolveSubagentMode 的第 4 参传入）。
@@ -9255,6 +9396,19 @@ export function apply(ctx, config) {
         modeStrategySection,
         worktreeBlock,
         promptLanguage,
+        // v1.4.0-B：第二层密度由 profile 决定；第三层条件由**真实派发事实**决定（不传则渲染器自行判定，
+        // 这里显式传入以便把 goal.type 与 isWorktree 一并纳入判定，避免只在 brief 文本里猜）。
+        executionProfile: effProfileRes.profile,
+        isWorktree,
+        executionConditions: resolveExecutionConditions({
+          hasHandoff: Boolean(promptText(handoffsSection)),
+          taskType: task_type,
+          goalType: gType,
+          isWorktree,
+          hasWorktreeBlock: Boolean(promptText(worktreeBlock)),
+          briefText: [resolvedBrief.brief, currentDirective, targetContext].filter(Boolean).join("\n"),
+          hasOwnerInstruction: Boolean(promptText(ownerSupplementary)),
+        }),
       });
       const promptHash = createHash("sha256").update(prompt).digest("hex").slice(0, 16);
 
@@ -9356,6 +9510,9 @@ export function apply(ctx, config) {
         model_route: effRoute,
         mode: effModeRes.mode,
         mode_source: effModeRes.source,
+        // v1.4.0-B：profile 生效档位与来源（白名单构造——不在此登记主管就看不到当前档位）。
+        execution_profile: effProfileRes.profile,
+        execution_profile_source: effProfileRes.source,
         injected_cards: injectedCards,
         injected_handoffs: injectedHandoffRefs,
         worktree: wtResult.worktree,
@@ -9434,6 +9591,9 @@ export function apply(ctx, config) {
           model_route: effRoute,
           mode: effModeRes.mode,
           mode_source: effModeRes.source,
+          // v1.4.0-B：profile 生效档位与来源（白名单构造——不在此登记主管就看不到当前档位）。
+          execution_profile: effProfileRes.profile,
+          execution_profile_source: effProfileRes.source,
           injected_cards: injectedCards,
           injected_handoffs: injectedHandoffRefs,
           worktree: wtResult.worktree,
@@ -9490,6 +9650,9 @@ export function apply(ctx, config) {
           model_route: effRoute,
           mode: effModeRes.mode,
           mode_source: effModeRes.source,
+          // v1.4.0-B：profile 生效档位与来源（白名单构造——不在此登记主管就看不到当前档位）。
+          execution_profile: effProfileRes.profile,
+          execution_profile_source: effProfileRes.source,
           injected_cards: injectedCards,
           injected_handoffs: injectedHandoffRefs,
           worktree: wtResult.worktree,
@@ -9513,6 +9676,9 @@ export function apply(ctx, config) {
         model_route: effRoute,
         mode: effModeRes.mode,
         mode_source: effModeRes.source,
+        // v1.4.0-B：profile 生效档位与来源（白名单构造——不在此登记主管就看不到当前档位）。
+        execution_profile: effProfileRes.profile,
+        execution_profile_source: effProfileRes.source,
         injected_cards: injectedCards,
         injected_handoffs: injectedHandoffRefs,
         worktree: wtResult.worktree,
@@ -10738,7 +10904,7 @@ export function apply(ctx, config) {
       def: {
         name: "graph_start_attempt",
         description: sT("tool.graph_start_attempt"),
-        parameters: params({ goal: str, card: str, executor: str, provider: str, model: str, reasoning_effort: str, mode: str, worktree: { type: "boolean" }, attempt_brief: str, task_type: ATTEMPT_TASK_TYPE_SCHEMA, baseline_commit: ATTEMPT_OPTIONAL_STRING_SCHEMA, source_attempt: ATTEMPT_OPTIONAL_STRING_SCHEMA, acceptance_items: ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA, child_id: ATTEMPT_REUSE_CHILD_ID_SCHEMA }, ["goal"]),
+        parameters: params({ goal: str, card: str, executor: str, provider: str, model: str, reasoning_effort: str, mode: str, execution_profile: { type: "string", enum: [...EXECUTION_PROFILES] }, worktree: { type: "boolean" }, attempt_brief: str, task_type: ATTEMPT_TASK_TYPE_SCHEMA, baseline_commit: ATTEMPT_OPTIONAL_STRING_SCHEMA, source_attempt: ATTEMPT_OPTIONAL_STRING_SCHEMA, acceptance_items: ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA, child_id: ATTEMPT_REUSE_CHILD_ID_SCHEMA }, ["goal"]),
       },
       run: async (a, ex) => {
         // 校验 attempt_brief 类型（g-150 review 问题 4）
@@ -10764,6 +10930,12 @@ export function apply(ctx, config) {
         }
         if (a.child_id !== undefined && a.child_id !== null && a.card !== undefined && a.card !== null) {
           throw new GraphError("显式 child_id 仅用于承接目标执行；收集任务（card）请不传 child_id 以新建收集子代理");
+        }
+        // v1.4.0-B：execution_profile 类型与闭集校验（零副作用，早于任何目录/分支/attempt 写入）。
+        if (a.execution_profile !== undefined && a.execution_profile !== null && a.execution_profile !== "") {
+          if (typeof a.execution_profile !== "string" || !normalizeExecutionProfile(a.execution_profile)) {
+            throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}`);
+          }
         }
         const executor = a.executor ?? actorOf(ex);
         const r = rootFor(ex);
@@ -10859,6 +11031,8 @@ export function apply(ctx, config) {
           mode: a.mode,
           worktree: a.worktree,
           child_id: a.child_id,
+          // v1.4.0-B：委派级 profile 覆盖（未传 ⇒ 解析链继续下探 project.yaml / 全局 / 默认）。
+          execution_profile: a.execution_profile,
         });
         const result = {
           attempt: execRes.attempt,
@@ -10867,6 +11041,9 @@ export function apply(ctx, config) {
           injected_handoffs: execRes.injected_handoffs,
           mode: execRes.mode,
           mode_source: execRes.mode_source,
+          // v1.4.0-B：profile 生效档位与来源（工具入口白名单构造，不登记主管就看不到）。
+          execution_profile: execRes.execution_profile,
+          execution_profile_source: execRes.execution_profile_source,
           worktree: execRes.worktree,
           // g-406：本层是**白名单构造**——凡不在此显式登记的字段都会在工具响应里消失，
           // 主管就无从判定隔离（事故里只看到 worktree:false，看不出「策略豁免」还是「建树失败」）。
@@ -13015,6 +13192,8 @@ export function apply(ctx, config) {
             model_route: execRes.model_route,
             mode: execRes.mode,
             mode_source: execRes.mode_source,
+            execution_profile: execRes.execution_profile,
+            execution_profile_source: execRes.execution_profile_source,
             injected_cards: execRes.injected_cards,
             injected_handoffs: execRes.injected_handoffs,
             worktree: execRes.worktree,

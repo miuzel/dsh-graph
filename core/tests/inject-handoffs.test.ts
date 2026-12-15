@@ -452,7 +452,7 @@ test("g-228：graph_start_attempt 使用 supervisor 独立关键字段，不从 
       acceptance_items: ["node --test"],
     }, execCtx(ws));
     assert.equal(result.child_id, "child-g150");
-    assert.match(captured.prompt!, /^【本次任务定位】这是一次 合入 任务；/);
+    assert.match(captured.prompt!, /^## 当前任务\n\n【本次任务定位】这是一次 合入 任务；/);
     assert.match(captured.prompt!, /任务类型（当前 attempt 数据）：merge（合入）/);
     assert.ok(captured.prompt!.includes(`权威基线 commit（当前 attempt 数据）：${baseline}`));
     assert.match(captured.prompt!, /真正前序 attempt 身份（当前 attempt 数据）：att-002（候选）/);
@@ -540,7 +540,7 @@ test("g-228：start-execution 端点透传 supervisor 独立关键字段", async
     await p;
     assert.equal(res._code, 200);
     assert.equal(res._body.ok, true);
-    assert.match(captured.prompt!, /^【本次任务定位】这是一次 修复 任务；/);
+    assert.match(captured.prompt!, /^## 当前任务\n\n【本次任务定位】这是一次 修复 任务；/);
     assert.match(captured.prompt!, /任务类型（当前 attempt 数据）：fix（修复）/);
     assert.ok(captured.prompt!.includes(`权威基线 commit（当前 attempt 数据）：${baseline}`));
     assert.match(captured.prompt!, /真正前序 attempt 身份（当前 attempt 数据）：att-007（候选）/);
