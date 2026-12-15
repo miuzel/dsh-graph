@@ -1,17 +1,19 @@
-/** g-507 结构守卫：**生产注册路径不可能留下裸业务路由** + 基线 67 条清单不漂移。
+/** g-507 结构守卫：**生产注册路径不可能留下裸业务路由** + 基线 70 条清单不漂移。
  *
  * A 层用「真实注册入口」证明行为；本套件用**源码结构**证明「未来新增路由也不会绕开门禁」：
  *   · webServer 上只允许一次 `register(...)`，且其参数必须是唯一的 prefix 命名空间入口（dispatchRequest）；
  *   · 取消 provider 的一条路由定义都在命名空间内（越界 ⇒ `buildRouteTable` 抛错 ⇒ 不注册）；
  *   · 业务 handler 只能出现在 `httpRoutes()` 定义数组里，入口之外没有第二条 `webServer.register` 通路；
- *   · 基线 67 条（65 exact + 2 prefix；g-650 att-003 增加关照能力自检路由）在**实现里**可被枚举，
+ *   · 基线 70 条（66 exact + 4 prefix；g-650 att-003 增加关照能力自检；g-661 增加纸条写入/诊断入口；
+ *     g-667 增加纸条归档 / 作废两条 prefix；
+ *     g-667 增加纸条归档 prefix 路由）在**实现里**可被枚举，
  *     且与 A 层清单逐条一致。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { API_NAMESPACE, DESIGN_DIAGRAM_ROUTE, HELP_ASSET_ROUTE, HELP_CATALOG_ROUTE, buildRouteTable, lookupRoute, getRegisteredRoutes } from "../../dist/index.js";
+import { API_NAMESPACE, DESIGN_DIAGRAM_ROUTE, HELP_ASSET_ROUTE, HELP_CATALOG_ROUTE, REQUESTS_ARCHIVE_ROUTE, REQUESTS_REVOKE_ROUTE, REQUESTS_ROUTE, buildRouteTable, lookupRoute, getRegisteredRoutes } from "../../dist/index.js";
 import { existsSync } from "node:fs";
 import { assertEndpointsDefined, assertSameRouteSet, createRegisterStub, ownerConnectionStub } from "./_http-auth-harness.ts";
 import { assertSingleProtectedEntry as assertSingleProtectedEntryShared } from "./_http-auth-harness.ts";
@@ -95,9 +97,15 @@ test("g-507 S4：业务路由集合来自**真实注册快照**，且与命名�
   bootPlugin();
   const registered = getRegisteredRoutes();
   assert.ok(registered, "必须能从真实注册获得路由快照");
-  assert.equal(registered!.length, 67, `真实业务路由必须恰为 67 条（实得 ${registered!.length}）`);
+  assert.equal(registered!.length, 70, `真实业务路由必须恰为 70 条（实得 ${registered!.length}）`);
   const prefixes = registered!.filter((r) => r.kind === "prefix").map((r) => r.path).sort();
-  assert.deepEqual(prefixes, [DESIGN_DIAGRAM_ROUTE, HELP_ASSET_ROUTE].sort(), "只有两条有意 prefix（图 / 帮助资产）");
+  // g-667：纸条归档是第三条有意 prefix。它必须**独立**于 `REQUESTS_ROUTE`（后者是 exact），
+  // 否则 `/requests/<任意子路径>` 会被 prefix 匹配进 gateway.write/snapshot。
+  assert.deepEqual(prefixes, [DESIGN_DIAGRAM_ROUTE, HELP_ASSET_ROUTE, REQUESTS_ARCHIVE_ROUTE, REQUESTS_REVOKE_ROUTE].sort(), "只有四条有意 prefix（图 / 帮助资产 / 纸条归档 / 纸条作废）");
+  assert.equal(REQUESTS_ARCHIVE_ROUTE, `${REQUESTS_ROUTE}/archive`);
+  // g-667 追加（范围 B）：作废与归档同形，同样必须是**独立** prefix。
+  assert.equal(REQUESTS_REVOKE_ROUTE, `${REQUESTS_ROUTE}/revoke`, "作废路由必须与归档同形（集合端点之下）");
+  assert.equal(registered!.find((r) => r.path === REQUESTS_ROUTE)?.kind, "exact", "REQUESTS_ROUTE 必须仍是 exact（绝不许改成 prefix）");
   assert.equal(DESIGN_DIAGRAM_ROUTE, `${API_NAMESPACE}/diagram`);
   assert.equal(HELP_ASSET_ROUTE, `${API_NAMESPACE}/help/asset`);
   assert.equal(HELP_CATALOG_ROUTE, `${API_NAMESPACE}/help/catalog`);
@@ -138,12 +146,12 @@ test("g-507 S4：业务路由集合来自**真实注册快照**，且与命名�
 
 test("g-507 S4b：往返对账 —— 单行新增一条路由 / 删掉一条受测路由都必须判红", async () => {
   // 对被洗白的两类变化做**真实判红**证明（不是靠源码文本计数）：
-  // ① 单行新增（源码里就是一行 `{ path: "…", handler: … }`）⇒ 快照 68 条 ⇒ 对账断言失败；
+  // ① 单行新增（源码里就是一行 `{ path: "…", handler: … }`）⇒ 快照 +1 条 ⇒ 对账断言失败；
   // ② 删掉一条受测业务路由 ⇒ 该端点 lookupRoute 未命中 ⇒ 逐端点断言失败。
   bootPlugin();
   const baseline = getRegisteredRoutes()!;
   const withExtra = [...baseline, { path: `${API_NAMESPACE}/__extra_probe__`, kind: "exact" }];
-  assert.equal(withExtra.length, 68);
+  assert.equal(withExtra.length, baseline.length + 1, "变异体恰比基线多一条（与基线数量解耦）");
   assert.throws(
     () => assertSameRouteSet(withExtra, baseline),
     /路由集合漂移/,

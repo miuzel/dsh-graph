@@ -239,9 +239,9 @@ not passing `card` is fully valid, does not indicate missing context, does not i
 2. After dispatching a **collection subagent**, **immediately** use `graph_bind_collect_card(goal, card, child_id[, parent_session_id])`
    to bind the child_id to the card: card → collecting, write `child_id`/`parent_session_id`,
    and record a `card.collecting` event (events first)—**not binding it is a process violation**.
-   The authoritative source for `parent_session_id` is the subagent session file header (the `parentSession` field);
-   the tool defaults to the current session id (the supervisor session in a supervisor dispatch), so when it differs or when binding a historical subagent, **explicitly
-   pass the value found by reverse lookup**. **Do not infer it from workspace + time**;
+   A subagent display name (such as `agent-1`) is accepted, but only the verified UUID is stored.
+   `parent_session_id` defaults to the current session id and must still match it when explicit. The host verifies
+   `parentSession` and the workspace. **Do not infer ownership from workspace + time**; if verification fails, use `graph_start_attempt(goal, card)`;
 3. Fill back the subagent's output: `graph_fill_card` writes the full text plus a one-sentence `summary` → filled;
    **summary should be ≤100 characters or so** (the board's subcards are collapsed to two lines by default; overlong text is truncated with an ellipsis)—details
    go into the full `text`; do not cram a long document into summary; important material may use `graph_review_card` → reviewed.
@@ -441,6 +441,25 @@ and `supervisor:<sessionId>` matching `project.yaml` `supervisor.session` are al
   and never fall back to the literal “spawn”;
 - **The dsh web service must be restarted for host plugin code changes to take effect**: the running service process holds an in-memory snapshot of plugins loaded at startup;
   before verifying tool visibility, first confirm that the service has been restarted.
+
+## Board notes and `intent` (polish / dispatch)
+
+The board UI buttons "📝 Define/Polish" and "🚀 Execute/Dispatch" **only write one note**; they do nothing
+directly. The note carries its intent in `target.payload.intent`; you poll it at turn end and **decide**.
+
+- `intent="polish"`: asks you to **start a definition polish** for that goal (definition/polish semantics of
+  `graph_start_attempt`, or rewrite the goal description). Design first, then implement, per the criteria.
+- `intent="dispatch"`: asks you to **dispatch an execution subagent** (like `graph_start_attempt`; worktree,
+  baseline, criteria). **No `intent`**: an ordinary note; judge it from `reason`; it implies no action.
+- **`intent` is a request, not a command**: you still decide whether and how to act; a decline must say why.
+
+Hard boundaries (never loosened by `intent`):
+
+- Notes are **never auto-executed** — you must handle them explicitly after keeping the turn; no background
+  auto-dispatch;
+- `intent` **cannot reach** `graph_resolve_accept` / `graph_transition(to="delivered")` — those stay a Human
+  Gate for the owner or your normal adjudication flow;
+- When done, still send `graph_ack_request` (accept / defer / reject + reason); reasons show on the board.
 
 ## Tool Quick Reference
 

@@ -4,8 +4,10 @@
  * 设计约束（单一真源，绝不另立第二套工具表或安全门禁）：
  * - 直接复用 `core/service/mcp.ts` 的 `handleMcpJsonRpcText` / `dispatchRpc`：与 HTTP `/mcp`
  *   共用 100% 同一工具注册表、参数校验、保留参数拒绝与 Human Gate fail-closed 拦截。
- * - **默认写模式**：stdio 属本机当前工作区直连，默认 `writeMode = { enabled: true }`（42 工具：
- *   11 只读 + 31 执行类写工具，actor 固定 `mcp:local-service`）；传 `--read-only` 切回 11 只读工具。
+ * - **默认写模式**：stdio 属本机当前工作区直连，默认 `writeMode = { enabled: true }`（自启内嵌 Web
+ *   且共享权威成立时 44 工具：11 只读 + 31 执行类写工具 + 2 个纸条工具，actor 固定
+ *   `mcp:local-service`；复用他人进程 Web 或 `--no-web` 时无共享权威，保持 fail-closed 为 42 工具）。
+ *   传 `--read-only` 时只读面为 12 工具（含 `graph_pending_requests`），无共享权威时仍为 11 只读工具。
  * - **Human Gate 严格 fail-closed**：`graph_resolve_accept` /
  *   `graph_start_attempt` 永不注册（`-32601`）；`graph_transition → delivered` 永远 `E_FORBIDDEN`；
  *   客户端传入保留参数（`actor/owner/human/approval/allowWrite/writeMode/mode` 等）永远被拒。
@@ -29,6 +31,7 @@ import { locateGraphRoot, LocateError } from "../cli/locate.ts";
 import { assertSeparatedRoots, ServiceConfigError } from "./config.ts";
 import { CredentialError, ensurePrivateDir, TOKEN_FILE_NAME, writePrivateFile } from "./credentials.ts";
 import { handleMcpJsonRpcText, type McpContext } from "./mcp.ts";
+import { unavailableChannel, type RequestChannel } from "./requests.ts";
 import { ALLOWED_BIND_HOST } from "./policy.ts";
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE, resolveStateDir } from "./serve.ts";
 import { startService, type RunningService } from "./server.ts";
@@ -402,6 +405,8 @@ export async function runMcpCommand(argv: readonly string[], io: RunMcpIo = {}):
 
   let webHandle: WorkspaceWebHandle | null = null;
   let execWorkspace = join(resolved.workspace, ".goal-graph-stdio-exec");
+  // g-670：默认 fail-closed；只有本进程自启的内嵌 Web（started pid=<self>）才可能提供共享权威。
+  let requestChannel: RequestChannel = unavailableChannel("stdio_no_shared_authority");
   if (!args.noWeb) {
     try {
       webHandle = await ensureWorkspaceWebService({
@@ -416,6 +421,20 @@ export async function runMcpCommand(argv: readonly string[], io: RunMcpIo = {}):
         `[goal-graph mcp] web=${webHandle.runtime.origin}/ tokenPath=${webHandle.runtime.tokenPath} ` +
           `mode=${args.readOnly ? "read-only" : "write"} (${action})\n`,
       );
+      // g-670：仅当内嵌 Web 由**本进程**启动（started pid=<self>）且其通道确实是共享权威时才接入。
+      // 复用他人进程（reused pid=<other>）时 `service` 不存在且内存权威分属两进程 ⇒ 绝不凭
+      // `webHandle 存在` 推断共享权威成立；未初始化看板（通道 unavailable）同样保持 fail-closed。
+      const embedded = webHandle.service?.requestChannel;
+      const selfStarted =
+        !webHandle.reused && webHandle.owned && webHandle.runtime.pid === process.pid;
+      if (
+        selfStarted &&
+        embedded &&
+        embedded.shape === "shared" &&
+        embedded.canonicalGraphRoot === canonicalizeForStateHash(resolved.graphRoot)
+      ) {
+        requestChannel = embedded;
+      }
     } catch (e: any) {
       // 安全边界错误（根分离失败 / 凭据权限过宽 / 显式 --state-dir 失败）必须 fail-closed；
       // 仅当默认 HOME/XDG 状态目录只读或不可建时降级继续提供 stdio MCP，并在 stderr 如实告警。
@@ -433,9 +452,14 @@ export async function runMcpCommand(argv: readonly string[], io: RunMcpIo = {}):
     graphRoot: resolved.graphRoot,
     executionWorkspace: execWorkspace,
     authenticate: () => true,
-    // 默认开启执行类写工具（42 工具）；仅显式 --read-only 切回只读（11 工具）。
+    // 默认开启执行类写工具（自启内嵌 Web 共享权威时 44 工具，否则 42）；--read-only 切只读（12 / 11 工具）。
     writeMode: Object.freeze({ enabled: !args.readOnly }),
     webOrigin: webHandle?.runtime.origin,
+    // g-660 / g-670：纯 stdio 形态没有与独立看板共享的内存权威（设计 §5.2 形态 ③）时显式表达
+    // 「不可用」而不是省略：两个纸条工具都**不注册**（能力真裁剪），直接调用经 `executeRequestTool`
+    // 也会返回 E_FORBIDDEN / request_authority_unavailable。只有本进程自启内嵌 Web 的共享通道
+    // 才被接入（同进程、同内存权威）；复用他人进程（`reused pid=`）或 `--no-web` 仍保持不可用。
+    requestChannel,
   };
 
   const handleLine = (rawLine: string): void => {

@@ -500,10 +500,10 @@ function chokepointProblems(file: string): string[] {
   if (assertInside("subagents.interrupt(", /subagents\.interrupt\s*\(/g, helpers.interrupt) !== 1) {
     problems.push(`${label}：interrupt helper 内的 interrupt( 调用应恰为 1 处`);
   }
-  // 使用点登记：8 个功能面 + helper 自身
+  // 使用点登记：9 个功能面（含 g-641 的采集归属核验）+ helper 自身
   const ownershipMentions = [...code.matchAll(/\bownershipProbeOf\s*\(/g)].length;
-  if (ownershipMentions !== 9) {
-    problems.push(`${label}：ownershipProbeOf 提及应恰为 9（1 声明 + 8 使用点），实得 ${ownershipMentions}`);
+  if (ownershipMentions !== 10) {
+    problems.push(`${label}：ownershipProbeOf 提及应恰为 10（1 声明 + 9 使用点），实得 ${ownershipMentions}`);
   }
   const interruptMentions = [...code.matchAll(/\binterruptChildCompat\s*\(/g)].length;
   // g-650 att-003：第 4 处提及是 `measureIntervention` —— 它是**实测辅助函数**，生产调用面只有
@@ -515,8 +515,8 @@ function chokepointProblems(file: string): string[] {
     problems.push(`${label}：interruptChildCompat 提及应恰为 5（1 声明 + 3 收敛点 + 实测辅助 1，仅由显式自检调用），实得 ${interruptMentions}`);
   }
   const catalogMentions = [...code.matchAll(/\breadChildCatalogCompat\s*\(/g)].length;
-  if (catalogMentions !== 2) {
-    problems.push(`${label}：readChildCatalogCompat 提及应恰为 2（1 声明 + 1 孤儿判定点），实得 ${catalogMentions}`);
+  if (catalogMentions !== 3) {
+    problems.push(`${label}：readChildCatalogCompat 提及应恰为 3（声明 + 孤儿判定 + g-486 直系目录），实得 ${catalogMentions}`);
   }
   return problems;
 }

@@ -259,3 +259,17 @@ test("g646 负向对照：回退成就地 h(\"div\") 直接渲染时，门户/po
   await t.open();
   assert.equal(t.portals.length, 0, "回退后不再门户渲染（即会被宿主 overflow:clip 裁剪 ⇒ 原始缺陷复现）");
 });
+
+test("g646 追加：关照面板背景走 DSH 主题变量回退链（浅色主题下不得落回硬编码深色）", async () => {
+  const zh = loadI18n();
+  const t = makeHarness({ zh, status: status() });
+  await t.open();
+  const style = t.portals[t.portals.length - 1].node.props.style;
+  const bg = String(style.background);
+  assert.equal(
+    bg,
+    "var(--dsw-alias-bg-elevated, var(--dsw-alias-bg-layer-1, #262626))",
+    `背景回退链必须在 --dsw-alias-bg-elevated 未定义时落到 DSH 两套主题都有的 bg-layer-1（实得 ${bg}）`,
+  );
+  assert.notEqual(bg, "var(--dsw-alias-bg-elevated, #262626)", "旧写法在浅色主题下直落 #262626（深色）");
+});

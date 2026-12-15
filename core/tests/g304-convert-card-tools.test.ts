@@ -77,7 +77,7 @@ test("graph_convert_card_to_shared：collecting 状态拒绝", async () => {
   const { goal } = await call("graph_create_goal", { title: "g304-3", version: "v-t" });
   await call("graph_set_criteria", { goal, criteria: ["ok"] });
   const { card } = await call("graph_add_card", { goal, title: "收集中的卡", scope: "goal" });
-  await call("graph_bind_collect_card", { goal, card, child_id: "child-collect" });
+  bindCardChild(root, goal, card, { childId: "child-collect", actor: "test" });
   await assert.rejects(
     () => call("graph_convert_card_to_shared", { goal, card }),
     /正在收集中/,

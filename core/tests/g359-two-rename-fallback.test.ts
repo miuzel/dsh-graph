@@ -90,7 +90,12 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-635: web-routes.js + offline React shim lib/standalone.js + extracted lib/client.css (+3).
 // g-636: isolated one-time bootstrap mailbox and system-browser launcher (+2).
 // v1.2.0: core/domain/proof.js（g-643 完成证明抽取）+ prompts/minor-batch-verification.{zh,en}.md（g-649 小改动批量验证）(+3) ⇒ 117 + 3 = 120。
-const DIST_FILE_COUNT = 120;
+// g-659: shared paper-note core compiles to dist/core/requests.js (+1) ⇒ 120 + 1 = 121.
+// g-660: paper-note service wiring compiles to dist/core/service/requests.js +
+//        dist/core/service/request-tools.js + dist/core/cli/request-hook.js (+3) ⇒ 121 + 3 = 124.
+// g-661: DSH-side request polling policy compiles to dist/core/request-poller.js (+1) ⇒ 124.
+// g-667: board note projection compiles to dist/core/board-notes.js (+1) ⇒ 125 + 1 = 126.
+const DIST_FILE_COUNT = 126;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）
@@ -249,6 +254,7 @@ test("g-359 判据 3：退化发布路径（无 mv --exchange 时两次 rename�
     );
     const normalManifest = treeManifest(distDir);
     const normalFiles = listFilesRel(distDir);
+    assert.ok(normalFiles.includes("core/requests.js"), "compiled g659 core module missing");
     for (const name of ['bootstrap', 'browser']) assert.ok(normalFiles.includes(`core/service/${name}.js`), `compiled g636 module missing: ${name}`);
     for (const name of ["model", "machine"]) {
       assert.ok(normalFiles.includes(`core/domain/${name}.js`), `compiled domain module missing: ${name}`);

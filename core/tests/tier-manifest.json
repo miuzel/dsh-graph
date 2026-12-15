@@ -8,6 +8,10 @@
       "include": [],
       "files": [
         "amend-goal.test.ts",
+        "requests-g659.test.ts",
+        "requests-g661-poller.test.ts",
+        "requests-g661-authority.test.ts",
+        "requests-g661-plugin.test.ts",
         "archive.test.ts",
         "attempt-prompt.test.ts",
         "bind-collect-card.test.ts",
@@ -23,6 +27,7 @@
         "dispatch-execution-service.test.ts",
         "evidence-summary-g312.test.ts",
         "execution-admission-g237.test.ts",
+        "g486-subagent-control.test.ts",
         "g207-integration.test.ts",
         "g212-adversarial.test.ts",
         "g215-model-catalog-compat.test.ts",
@@ -226,7 +231,16 @@
         "worktree.test.ts",
         "g643-completion-proof.test.ts",
         "g646-care-panel-overlay.test.ts",
-        "g643-version-consistency.test.ts"
+        "g643-version-consistency.test.ts",
+        "g660-board-request-service.test.ts",
+        "g667-note-intents.test.ts",
+        "g668-no-receiver-write.test.ts",
+        "g668-att-002-stdio-embedded-web.test.ts",
+        "g670-stdio-embedded-request-tools.test.ts",
+        "g667-note-revoke.test.ts",
+        "g671-rejected-revoke.test.ts",
+        "g674-rejected-gc-revoke.test.ts",
+        "g667-revoke-service-http.test.ts"
       ]
     },
     "integration": {
@@ -292,7 +306,10 @@
         "prompt-newline-escape-g331.test.ts",
         "root.test.ts",
         "g650-care-capabilities.test.ts",
-        "g651-care-panel-config.test.ts"
+        "g651-care-panel-config.test.ts",
+        "requests-g661-real-host.test.ts",
+        "g667-plugin-archive-http.test.ts",
+        "g667-plugin-revoke-http.test.ts"
       ]
     },
     "full": {
@@ -307,7 +324,8 @@
         "g428-win-os-ledger.test.ts",
         "g613-reuse-idle-child-real-host.test.ts",
         "g613-reuse-idle-child.test.ts",
-        "g618-care-wake-compact.test.ts"
+        "g618-care-wake-compact.test.ts",
+        "g667-note-archive.test.ts"
       ]
     }
   },
@@ -472,6 +490,28 @@
             "g628-real-cold-child.test.ts": "冷启动子代理真实宿主版；慢，归 focused/reuse-baseline 与按需运行。"
           }
         }
+      },
+      "requests-notes": {
+        "description": "看板纸条（request notes）通道：核心层契约 + DSH 插件侧轮询/投递/门禁。为 g-659/g-661 而建；防「纸条被静默丢弃、未验证来源被当成主管指令、running 期间被打断、重启后旧纸条复活」的复发。",
+        "files": [
+          "requests-g659.test.ts",
+          "requests-g661-poller.test.ts",
+          "requests-g661-authority.test.ts",
+          "requests-g661-plugin.test.ts",
+          "requests-g661-real-host.test.ts"
+        ]
+      },
+      "note-intents": {
+        "description": "g-667 纸条快捷交互专题：三态投影/拒绝原因/主管 statusline 事件流数据源/事件流坏行健壮性/只读与 delivered 负向边界/客户端 statusline 挂载与 i18n 双语对称。为「UI 快捷交互接了没接上主管」与「事件流一行坏数据就整块消失」两类回归而建。",
+        "files": [
+          "g667-note-intents.test.ts",
+          "g667-note-archive.test.ts",
+          "g667-note-revoke.test.ts",
+          "g671-rejected-revoke.test.ts",
+        "g674-rejected-gc-revoke.test.ts",
+          "g667-revoke-service-http.test.ts",
+          "g667-plugin-revoke-http.test.ts"
+        ]
       }
     }
   },
@@ -503,6 +543,13 @@
         "files": [
           "g627-host-compat.mut.ts"
         ]
+      },
+      "g667-revoke": {
+        "class": "validation-mutation",
+        "description": "g-667 追加（范围 B）作废通道负向对照：把 foldOnly 分流 / 权威路径分流 / 归档拒绝面 / 作废验签 / doing 多重确认步数逐条改坏后，g667-note-revoke.test.ts 必红（M1/M2/M4/M5/M6 关把；M3 recover 终态分支实测无黑盒差异，如实登记存活）。入口 scripts/g667-revoke-mutation-check.mjs。",
+        "files": [
+          "g667-revoke.mut.ts"
+        ]
       }
     }
   },
@@ -523,7 +570,15 @@
         "g623-service.test.ts",
         "g632-write-mode-and-custom-root.test.ts",
         "g637-stdio-mcp-autostart.test.ts",
-        "g650-care-capabilities.test.ts"
+        "g650-care-capabilities.test.ts",
+        "g660-board-request-service.test.ts",
+        "g667-note-archive.test.ts",
+        "g667-plugin-archive-http.test.ts",
+        "g667-note-revoke.test.ts",
+        "g671-rejected-revoke.test.ts",
+        "g674-rejected-gc-revoke.test.ts",
+        "g667-revoke-service-http.test.ts",
+        "g667-plugin-revoke-http.test.ts"
       ]
     },
     "isolation": {
@@ -581,7 +636,8 @@
         "g612-d2-old-outcome-multitarget.test.ts",
         "g618-care-wake-compact.test.ts",
         "g628-resumed-care-effects.test.ts",
-        "g630-events-index.test.ts"
+        "g630-events-index.test.ts",
+        "g667-note-archive.test.ts"
       ]
     }
   },

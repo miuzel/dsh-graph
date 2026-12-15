@@ -19,6 +19,7 @@ import {
   createGoal,
   createSharedCard,
   addSharedCardRef,
+  bindCardChild,
   referenceCount,
   sharedCards,
   loadGoal,
@@ -166,7 +167,7 @@ test("g-369 判据4：detach 移除引用、refCount 递减、零引用后卡仍
 
   // collecting 拒绝：先重新挂载，再绑定收集子代理
   await call("graph_attach_shared_card", { goal, card }, sup);
-  await call("graph_bind_collect_card", { goal, card, child_id: "child-collect" }, sup);
+  bindCardChild(root, goal, card, { childId: "child-collect", actor: "test" });
   assert.equal(loadGoal(cardFile).meta.status, "collecting");
   const eventsBefore = readEvents(root).length;
   const refsBefore = goalCardIds(root, goal);

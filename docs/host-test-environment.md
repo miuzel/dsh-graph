@@ -5,7 +5,7 @@
 
 ## 1. 三个明确 profile（不是「本机当前全局」）
 
-插件声明支持 `>=0.2.2-rc.5 <0.2.4-0`（真源：`dsh-graph-host/package.json` 的 `engines.dsh`）。声明区间内
+插件声明支持 `>=0.2.2-rc.5 <0.3.1-0`（真源：`dsh-graph-host/package.json` 的 `engines.dsh`；g-664 起上界由 `<0.2.4-0` 抬升，覆盖 `0.3.0` 全系，其中 `0.3.0-rc.1` 已实测，`0.3.0-rc.2`/正式版 UNVERIFIED）。声明区间内
 需要真实宿主覆盖的是三个 profile，写在 `core/tests/_host-profiles.ts` 的 `HOST_PROFILES`（唯一真源）：
 
 | profile | 说明 | 工具执行能力包 |

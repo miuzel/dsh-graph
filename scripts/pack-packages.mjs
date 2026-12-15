@@ -183,6 +183,49 @@ function walk(dir) {
   return out;
 }
 
+/**
+ * g-666：把「文件相对路径集合」折叠成 npm `files` 白名单的**目录前缀**集合。
+ *
+ * 为什么需要它：npm 的 `files` 是**白名单**，`npm pack` 按它过滤 —— 白名单没写的路径即使
+ * 已经躺在包目录里也会被静默丢弃。g-666 的真实故障正是如此：`assets` 声明了 `lib/` 与
+ * `diagrams/` 并**确实组装进了** `packages/<pkg>/`，但手写的 `files` 白名单漏了这两项，
+ * 于是 tarball 里 `package/lib/`、`package/diagrams/` 目录根本不存在，已安装的 CLI/SERVICE
+ * 的 Web 看板 `/lib/*.js` 全 404。手写白名单与组装逻辑必然随演进漂移，且漂移后果是
+ * 「装了却跑不起来」，故改为**从组装结果派生**。
+ *
+ * 规则：对每个文件的顶层目录（`a/b/c.js` → `a/`；顶层文件 `LICENSE` → `LICENSE`）去重，
+ * 只保留「目录项」与「顶层文件项」，保证覆盖全部已组装文件且不产生空条目。
+ */
+export function deriveFileEntries(files) {
+  const dirs = new Set();
+  const topFiles = new Set();
+  for (const rel of files) {
+    const parts = rel.split("/");
+    if (parts.length === 1) topFiles.add(parts[0]);
+    else dirs.add(parts[0] + "/");
+  }
+  const sortKey = (s) => s;
+  return [...dirs].sort(sortKey).concat([...topFiles].sort(sortKey));
+}
+
+/**
+ * g-666：判定某个已组装文件是否被 `files` 白名单覆盖。
+ *
+ * npm 语义下白名单项可以是目录（`lib/`、`lib`）或文件（`README.md`）。这里只做**保守**判定：
+ * 目录前缀命中或逐字相等即视为覆盖；未命中即「声明了却没进 tarball」的候选缺陷。
+ */
+export function isCoveredByFiles(rel, files) {
+  const want = rel.split("/");
+  for (const entry of files) {
+    const e = entry.replace(/^\.\//, "").replace(/\/+$/, "");
+    if (e === "") continue;
+    const ep = e.split("/");
+    if (ep.length === want.length && ep.every((seg, i) => seg === want[i])) return true;
+    if (ep.length < want.length && ep.every((seg, i) => seg === want[i])) return true;
+  }
+  return false;
+}
+
 const LICENSE = readFileSync(join(repoRoot, "dsh-graph-host", "LICENSE"), "utf8");
 const REPO = HOST_PKG.repository;
 
@@ -207,6 +250,55 @@ function baseManifest(name, description, extra = {}) {
   };
 }
 
+/**
+ * 组装后的包内文件（相对包根的正斜杠路径），**排除** `package.json`（npm 总是包含它）。
+ * 未组装过（目录不存在）时返回 `null`，让调用方决定是报错还是退回静态白名单。
+ */
+export function assembledFiles(name) {
+  const pkgDir = join(PACKAGES, name);
+  if (!existsSync(pkgDir)) return null;
+  return walk(pkgDir)
+    .map((f) => relative(pkgDir, f).split(sep).join("/"))
+    .filter((rel) => rel !== "package.json")
+    .sort();
+}
+
+/**
+ * g-666：`files` 白名单**从组装结果派生**（而不是手写）。
+ *
+ * 优先读**组装后的真实目录**（`packages/<name>/`）：这是唯一无争议的真源。
+ * 包目录不存在时（测试用 `DSH_GRAPH_PACKAGES_DIR` 指向空临时目录、或首次组装前的自省调用），
+ * 退回「按组装规则推算的期望文件集」`filesForPackage(name)` + 固定会写入的
+ * LICENSE / README.md / INSTALL.md —— 它与 `assemblePackage` 的写入逻辑同源，仍然**不是**
+ * 手写的资产白名单，因此不会重现 g-666 的漂移。真正写盘时 `assemblePackage` 总会先落文件、
+ * 再以真实目录派生，故落盘的 manifest 始终来自真实组装结果。
+ */
+function derivedFiles(name) {
+  const assembled = assembledFiles(name);
+  if (assembled !== null) return deriveFileEntries(assembled);
+  // skills / mcp 两个包的文件由代码生成（不来自 dist 闭包），回退时按生成规则显式列出。
+  if (name === "goal-graph-skills") {
+    const rels = ["install.mjs", "bin/goal-graph-skills.mjs"];
+    for (const skill of SKILL_SOURCES) for (const f of skill.files) rels.push(`skills/${skill.id}/${f.to}`);
+    for (const skill of SKILL_SOURCES) rels.push(`skills/${skill.id}/SKILL.md`);
+    const docsDir = join(repoRoot, "docs", "packages", name);
+    const docs = ["README.md", "INSTALL.md"].filter((f) => existsSync(join(docsDir, f)));
+    return deriveFileEntries([...rels, "LICENSE", ...docs].sort());
+  }
+  if (name === "goal-graph-mcp") {
+    const mcpDir = join(repoRoot, "scripts", "mcp");
+    const rels = walk(mcpDir).map((f) => `lib/${relative(mcpDir, f).split(sep).join("/")}`);
+    rels.push("bin/goal-graph-mcp.mjs");
+    const docsDir = join(repoRoot, "docs", "packages", name);
+    const docs = ["README.md", "INSTALL.md"].filter((f) => existsSync(join(docsDir, f)));
+    return deriveFileEntries([...rels, "LICENSE", ...docs].sort());
+  }
+  const { files } = filesForPackage(name);
+  const docsDir = join(repoRoot, "docs", "packages", name);
+  const docs = ["README.md", "INSTALL.md"].filter((f) => existsSync(join(docsDir, f)));
+  return deriveFileEntries([...files, "LICENSE", ...docs].sort());
+}
+
 /** 各包 package.json（唯一真源；生成物落 packages/<name>/package.json）。 */
 export function manifestFor(name) {
   const common = { author: HOST_PKG.author };
@@ -219,6 +311,9 @@ export function manifestFor(name) {
           {
             icon: "icon.svg",
             main: "index.js",
+            // g-666：此包此前**没有** files 字段（npm 于是按 .npmignore/默认规则全收），资产
+            // 恰好没丢；但仍显式派生，使「声明与组装脱节」对五个包一视同仁地不可能发生。
+            files: derivedFiles("dsh-graph"),
             exports: {
               ".": "./index.js",
               "./client": "./lib/client.js",
@@ -254,7 +349,8 @@ export function manifestFor(name) {
         {
           bin: { "goal-graph": "./bin/goal-graph.mjs" },
           exports: { ".": "./core/cli/main.js", "./package.json": "./package.json" },
-          files: ["bin/", "core/", "prompts/", "README.md", "INSTALL.md", "LICENSE"],
+          // g-666：从组装结果派生（含 lib/ 与 diagrams/），不再手写白名单。
+          files: derivedFiles("goal-graph-cli"),
           keywords: ["goal-graph", "cli", "goals", "kanban"],
           ...common,
           engines: { node: NODE_RANGE },
@@ -273,7 +369,8 @@ export function manifestFor(name) {
             "./mcp": "./core/service/mcp.js",
             "./package.json": "./package.json",
           },
-          files: ["core/", "prompts/", "README.md", "INSTALL.md", "LICENSE"],
+          // g-666：同上，从组装结果派生。
+          files: derivedFiles("goal-graph-service"),
           keywords: ["goal-graph", "service", "mcp", "web"],
           ...common,
           ...hostEngineFields(),
@@ -288,7 +385,7 @@ export function manifestFor(name) {
           main: "./install.mjs",
           bin: { "goal-graph-skills": "./bin/goal-graph-skills.mjs" },
           exports: { ".": "./install.mjs", "./package.json": "./package.json" },
-          files: ["skills/", "install.mjs", "bin/", "README.md", "INSTALL.md", "LICENSE"],
+          files: derivedFiles("goal-graph-skills"),
           keywords: ["goal-graph", "skills", "agent"],
           ...common,
           engines: { node: NODE_RANGE },
@@ -302,7 +399,7 @@ export function manifestFor(name) {
           main: "./lib/index.mjs",
           bin: { "goal-graph-mcp": "./bin/goal-graph-mcp.mjs" },
           exports: { ".": "./lib/index.mjs", "./package.json": "./package.json" },
-          files: ["lib/", "bin/", "README.md", "INSTALL.md", "LICENSE"],
+          files: derivedFiles("goal-graph-mcp"),
           keywords: ["goal-graph", "mcp", "claude-code", "codex", "opencode"],
           ...common,
           engines: { node: NODE_RANGE },
@@ -426,8 +523,9 @@ export function assemblePackage(name) {
   const pkgDir = join(PACKAGES, name);
   rmSync(pkgDir, { recursive: true, force: true });
   ensureDir(pkgDir);
-  const manifest = manifestFor(name);
-  writeFileSync(join(pkgDir, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
+  // g-666：先放一个**占位** manifest（内容组装需要它存在，但 files 此刻还无从派生），
+  // 等全部文件落盘后，再用「从组装结果派生 files」的正式 manifest 覆盖它。
+  writeFileSync(join(pkgDir, "package.json"), "{}\n");
   writeFileSync(join(pkgDir, "LICENSE"), LICENSE);
 
   if (name === "goal-graph-skills") {
@@ -440,8 +538,6 @@ export function assemblePackage(name) {
     if (name === "dsh-graph") {
       // 插件本体：README 用 host 的（用户面向），另附独立安装指南。
       cpSync(join(repoRoot, "dsh-graph-host", "README.md"), join(pkgDir, "README.md"));
-      // dsh 字段已在 manifest 内写入发布形态（layout: merged）。
-      writePluginManifest(pkgDir, manifest);
     }
     if (missing.length > 0) {
       process.stderr.write(`⚠️ ${name}: 模块图中不存在的引用（已跳过）：${missing.join(", ")}\n`);
@@ -453,6 +549,9 @@ export function assemblePackage(name) {
     const src = join(docsDir, name, f);
     if (existsSync(src)) cpSync(src, join(pkgDir, f));
   }
+  // g-666：此刻 `packages/<name>/` 的文件集合已定稿 ⇒ 派生 files 白名单并落正式 manifest
+  // （dsh 字段等发布形态也在这份里，layout: merged）。白名单与组装结果因此不可能脱节。
+  writePluginManifest(pkgDir, manifestFor(name));
   return pkgDir;
 }
 
@@ -461,6 +560,152 @@ export function assembleAll() {
   const out = [];
   for (const name of PACKAGE_NAMES) out.push(assemblePackage(name));
   return out;
+}
+
+/** 携带静态资源的包（g-666 判据 4：这三个包必须逐个做真实安装验证）。 */
+export const ASSET_PACKAGES = Object.freeze(["dsh-graph", "goal-graph-cli", "goal-graph-service"]);
+
+/**
+ * 各包 tarball 内**必须**存在的 Web 静态资源（缺任一个 ⇒ `/lib/*` 404 ⇒ 永远停在登录页）。
+ *
+ * 为什么按包区分而不是一刀切「三个都要求三项」：
+ *   `core/service/web-app.ts` 的 `standaloneAsset()` 是 `serve` 自带 Web 看板的读取者，而
+ *   `serve` 只由 `goal-graph-service`（及其内含它的 `goal-graph-cli`）驱动 ⇒ 这两个包**必须**
+ *   带齐 `client.js` / `client.css` / `standalone.js`。
+ *   `dsh-graph` 是 DSH 宿主插件：看板 UI 由**宿主**渲染，它只需要 `lib/client.js` 供宿主加载，
+ *   故其 `assets` 本就不含 `client.css` / `standalone.js` —— 对它的正确校验是「声明的都已进
+ *   tarball」，而不是「强行要求三项」，否则会逼出一个与设计不符的假失败。
+ */
+export const REQUIRED_WEB_ASSETS = Object.freeze({
+  "dsh-graph": Object.freeze(["package/lib/client.js"]),
+  "goal-graph-cli": Object.freeze([
+    "package/lib/client.js",
+    "package/lib/client.css",
+    "package/lib/standalone.js",
+  ]),
+  "goal-graph-service": Object.freeze([
+    "package/lib/client.js",
+    "package/lib/client.css",
+    "package/lib/standalone.js",
+  ]),
+});
+
+/**
+ * g-666 校验 A：`assets` 声明了某路径，但 manifest `files` 白名单未覆盖 ⇒ 判红。
+ *
+ * 只校验「组装目录里**真实存在**的已组装文件」——确实被组装进来却进不了 tarball，这正是
+ * g-666 的原发缺陷形态。返回问题清单（空数组即通过）。
+ */
+export function checkAssetsCoveredByFiles(name) {
+  const pkgDir = join(PACKAGES, name);
+  const problems = [];
+  if (!existsSync(join(pkgDir, "package.json"))) {
+    problems.push(`${name}: 未组装（缺 packages/${name}/package.json）`);
+    return problems;
+  }
+  const manifest = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+  const files = Array.isArray(manifest.files) ? manifest.files : null;
+  if (files === null) {
+    // 无 files 字段 = npm 按默认规则全收，不存在「白名单漏项」问题；但仍要求显式声明，
+    // 否则五个包的守卫口径不一致（g-666 起一律派生，不允许残留手写/缺失形态）。
+    problems.push(`${name}: manifest 缺少 files 白名单（g-666 要求从组装结果派生并显式写入）`);
+    return problems;
+  }
+  const spec = packageEntries()[name];
+  const declared = Array.isArray(spec?.assets) ? spec.assets : [];
+  const assembled = assembledFiles(name) ?? [];
+  for (const asset of declared) {
+    const abs = join(DIST, asset);
+    if (!existsSync(abs)) continue; // 未构建出的资产不算本类问题
+    const rels = statSync(abs).isDirectory()
+      ? walk(abs).map((f) => relative(DIST, f).split(sep).join("/"))
+      : [asset];
+    for (const rel of rels) {
+      // 只对**确实组装进包目录**的文件判定；否则那是「组装阶段就没带上」，由 A′ 另行判定。
+      if (!assembled.includes(rel)) {
+        problems.push(`${name}: assets 声明 ${asset}（${rel}）但未组装进 packages/${name}/`);
+        continue;
+      }
+      if (!isCoveredByFiles(rel, files)) {
+        problems.push(`${name}: assets 声明 ${rel}，但 manifest files 白名单未覆盖 ⇒ npm pack 会丢弃它`);
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * g-666 校验 B：tarball 里缺少某资产 ⇒ 判红。
+ *
+ * 这是**端到端**判定：不看声明、不看白名单，直接读 `out/` 内真实的 .tgz 成员表。
+ * 三个含静态资源的包必须含 `package/lib/{client.js,client.css,standalone.js}` 与非空
+ * `package/diagrams/`；且 tarball 文件数必须等于组装后的文件数（含 package.json）。
+ */
+export function checkTarballAssets(pkgDirOut, name) {
+  const problems = [];
+  const outDir = pkgDirOut;
+  const prefix = `${name}-`;
+  const candidates = existsSync(outDir)
+    ? readdirSync(outDir).filter((f) => f.startsWith(prefix) && f.endsWith(".tgz"))
+    : [];
+  if (candidates.length === 0) {
+    problems.push(`${name}: out/ 内没有 tarball（请先运行 node scripts/pack-packages.mjs --tarballs）`);
+    return problems;
+  }
+  const tgz = join(outDir, candidates.sort().pop());
+  const r = spawnSync("tar", ["-tzf", tgz], { encoding: "utf8", maxBuffer: 1 << 26 });
+  if (r.status !== 0) {
+    problems.push(`${name}: 无法读取 tarball 成员表 ${candidates.join(",")}：${r.stderr}`);
+    return problems;
+  }
+  const entries = r.stdout.split("\n").filter((l) => l.length > 0);
+  const files = entries.filter((e) => !e.endsWith("/"));
+  // npm 的 .tgz 成员恒以 package/ 为根。
+  const filesInPkg = files.map((e) => (e.startsWith("package/") ? e : `package/${e}`));
+  if (ASSET_PACKAGES.includes(name)) {
+    for (const want of REQUIRED_WEB_ASSETS[name] ?? []) {
+      if (!filesInPkg.includes(want)) problems.push(`${name}: tarball 缺少 ${want}`);
+    }
+    const diagrams = filesInPkg.filter((e) => e.startsWith("package/diagrams/"));
+    if (diagrams.length === 0) problems.push(`${name}: tarball 内 package/diagrams/ 为空或不存在`);
+  }
+  // 文件数对账：组装后（含 package.json）应逐个进 tarball。
+  const assembled = assembledFiles(name);
+  if (assembled !== null) {
+    const assembledCount = assembled.length + 1; // + package.json
+    if (filesInPkg.length !== assembledCount) {
+      problems.push(
+        `${name}: tarball 文件数 ${filesInPkg.length} ≠ 组装后 ${assembledCount}（相差 ${assembledCount - filesInPkg.length}）`,
+      );
+    }
+    const missing = assembled.filter((rel) => !filesInPkg.includes(`package/${rel}`));
+    if (missing.length > 0) {
+      problems.push(`${name}: tarball 缺少已组装的 ${missing.length} 个文件：${missing.slice(0, 8).join(", ")}`);
+    }
+  }
+  return problems;
+}
+
+/** g-666：`--check` 的完整校验体（只读，不写盘）。返回问题清单，空即可通过。 */
+export function runChecks() {
+  const problems = [];
+  if (!existsSync(PACKAGES)) {
+    problems.push(`未组装：${relative(repoRoot, PACKAGES)} 不存在（请先运行 node scripts/pack-packages.mjs）`);
+    return problems;
+  }
+  for (const name of PACKAGE_NAMES) {
+    const manifestPath = join(PACKAGES, name, "package.json");
+    if (!existsSync(manifestPath)) {
+      problems.push(`${name}: 未组装（缺 package.json）`);
+      continue;
+    }
+    const m = JSON.parse(readFileSync(manifestPath, "utf8"));
+    if (m.version !== VERSION) problems.push(`${name} 版本不一致：${m.version} != ${VERSION}`);
+    if (m.name !== name) problems.push(`${name}: manifest name 为 ${m.name}`);
+    problems.push(...checkAssetsCoveredByFiles(name));
+    problems.push(...checkTarballAssets(join(repoRoot, "out"), name));
+  }
+  return problems;
 }
 
 /** 计算 tarball：npm pack --dry-run 拿文件清单，再真实 pack。 */
@@ -500,14 +745,18 @@ if (isMain) {
     console.error("❌ 缺少 dist/：请先运行 bash scripts/build.sh（本脚本只读 dist/，不构建）");
     process.exit(1);
   }
-  // --check：只校验包集合与版本自洽，不落盘。
+  // --check：只校验、不落盘（g-666 起含「assets↔files 覆盖」与「tarball 缺资产」两类判红）。
   if (checkOnly) {
-    for (const name of PACKAGE_NAMES) {
-      const m = manifestFor(name);
-      if (m.version !== VERSION) throw new Error(`${name} 版本不一致：${m.version} != ${VERSION}`);
-      if (name !== "goal-graph-skills" && name !== "goal-graph-mcp") filesForPackage(name);
+    const problems = runChecks();
+    if (problems.length > 0) {
+      console.error(`❌ 校验失败：${problems.length} 项问题`);
+      for (const p of problems) console.error(`  - ${p}`);
+      process.exit(1);
     }
-    console.log(`✅ 校验通过：${PACKAGE_NAMES.length} 个包，版本统一 ${VERSION}`);
+    console.log(
+      `✅ 校验通过：${PACKAGE_NAMES.length} 个包，版本统一 ${VERSION}；` +
+        `assets↔files 覆盖与 tarball 资产（${ASSET_PACKAGES.join(" / ")}）全部就位`,
+    );
     process.exit(0);
   }
   const dirs = assembleAll();

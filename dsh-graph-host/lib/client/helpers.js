@@ -142,6 +142,9 @@
         display: "flex", alignItems: "center", gap: 10, marginBottom: 8,
         padding: "4px 10px", border: "1px solid rgba(58,166,117,.45)",
         borderRadius: 6, background: "var(--dsw-alias-bg-module-platform, rgba(30,31,36,.92))", fontSize: 12,
+        // g-667：独立看板（goal-graph serve）没有宿主主题变量 ⇒ 必须给出可读回退色，
+        // 否则主管 statusline 的文本会继承深色而落在深色底上（实测「黑字黑底」）。
+        color: "var(--dsw-alias-label-primary, #e7e8ee)",
       },
       recordItem: {
         marginTop: 3, padding: "3px 6px", borderRadius: 4,

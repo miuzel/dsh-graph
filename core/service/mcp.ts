@@ -27,6 +27,12 @@ import {
   isWriteModeCommand,
   type WriteCommand,
 } from "./write-commands.ts";
+import {
+  REQUEST_TOOL_NAMES,
+  executeRequestTool,
+  requestToolDescriptors,
+  type RequestChannel,
+} from "./request-tools.ts";
 
 /** 本服务实现的 MCP 协议版本（单一版本 + 完全向后兼容的默认口径）。 */
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
@@ -69,7 +75,23 @@ export function registeredCommands(opts?: { writeMode?: { enabled?: boolean } | 
 /** 全部已注册工具名（只读 + 按需写）。关闭写模式时**恰为**只读名单。 */
 export function registeredToolNames(opts?: { writeMode?: { enabled?: boolean } | boolean } | null): readonly string[] {
   const writes = registeredCommands(opts);
-  return [...READ_ONLY_COMMANDS.map((c) => c.name), ...writes.map((c) => c.name)];
+  const base = [...READ_ONLY_COMMANDS.map((c) => c.name), ...writes.map((c) => c.name)];
+  const requestTools = requestToolsFor(opts);
+  return [...base, ...requestTools.map((t) => t.name)];
+}
+
+/**
+ * g-660：纸条工具的实际注册面（**独立于**只读/写白名单，按通道形态 × 写模式裁剪）。
+ *
+ * ① 未注入 `requestChannel`（既有调用方）⇒ **空数组**：工具表与 g-623/g-632/g-637 逐项一致；
+ * ② 纯 `stdio` 形态（`shape: "unavailable"`）⇒ **空数组**：纸条通道不可用 ⇒ 能力真裁剪；
+ * ③ 共享权威 + 写模式关闭 ⇒ 只有 `graph_pending_requests`（1 个只读工具）；
+ * ④ 共享权威 + 写模式开启 ⇒ 三个工具（1 只读 + 2 写，**硬上限 3**）。
+ */
+function requestToolsFor(opts?: { writeMode?: { enabled?: boolean } | boolean; requestChannel?: RequestChannel } | null): any[] {
+  const channel = opts?.requestChannel;
+  if (!channel) return [];
+  return requestToolDescriptors({ allowWrite: isWriteModeEnabled(opts), channel });
 }
 
 /** `tools/list` 的工具描述（**从已注册集合派生**；写模式关闭时不可能出现写工具）。 */
@@ -103,6 +125,8 @@ export function listToolDescriptors(opts?: { writeMode?: { enabled?: boolean } |
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     });
   }
+  // g-660：纸条工具追加在末尾（未注入通道时为空 ⇒ 与既有工具表逐项一致）。
+  descriptors.push(...requestToolsFor(opts));
   return descriptors;
 }
 
@@ -125,8 +149,15 @@ function schemaForType(type: string): Record<string, any> {
  * 工具名 ⇒ 已注册命令判定（名字一一对应，杜绝别名）。
  * 写模式关闭时写工具名**根本不注册**（与 g-623 逐项一致）；开启后只认 `WRITE_MODE_COMMANDS` 白名单。
  */
-export function isRegisteredTool(name: unknown, opts?: { writeMode?: { enabled?: boolean } | boolean } | null): boolean {
+export function isRegisteredTool(
+  name: unknown,
+  opts?: { writeMode?: { enabled?: boolean } | boolean; requestChannel?: RequestChannel } | null,
+): boolean {
   if (READ_ONLY_COMMANDS.some((c) => c.name === name)) return true;
+  if (typeof name === "string" && REQUEST_TOOL_NAMES.includes(name as any)) {
+    const channel = opts?.requestChannel;
+    return !!channel && requestToolDescriptors({ allowWrite: isWriteModeEnabled(opts), channel }).some((t: any) => t.name === name);
+  }
   return isWriteModeEnabled(opts) && isWriteModeCommand(name);
 }
 
@@ -172,6 +203,13 @@ export interface McpContext extends ServiceContext {
   writeMode?: { enabled: boolean };
   /** 可选：当前工作区已自动启动/复用的本地 Web 看板基址（如 `http://127.0.0.1:43210`），仅写入 initialize 提示，不含秘密。 */
   webOrigin?: string;
+  /**
+   * g-660：纸条通道能力（共享权威 / 不可用）。**缺省**时不注册任何纸条工具
+   * （既有调用方 100% 保持原行为：只读 11 / 写模式 42）。
+   */
+  requestChannel?: RequestChannel;
+  /** g-660：调用方本地计算的 root 指纹（来自 `X-Goal-Graph-Root-Fp` 请求头；可缺省）。 */
+  callerRootFp?: string | null;
 }
 
 function rpcOk(id: JsonRpcId, result: unknown): JsonRpcResponse {
@@ -211,11 +249,18 @@ export function dispatchRpc(ctx: McpContext, msg: any): JsonRpcResponse | null {
             `但人工裁决（graph_resolve_accept、transition→delivered）与主管身份/执行派发仍 fail-closed。`
           : "只读看板服务：仅注册只读查询工具；写/执行/人工审批命令未注册。";
         const webNote = ctx.webOrigin ? ` 当前工作区本地看板：${ctx.webOrigin}/` : "";
+        // g-660：纸条通道的固化指纹在 initialize 中公开，供人工核对「客户端本地算的指纹对不对」
+        // （只暴露公开指纹与权威 id，绝不含 secret）。
+        const requestNote = ctx.requestChannel?.shape === "shared"
+          ? ` 纸条通道：graphRoot=${ctx.requestChannel.canonicalGraphRoot} `
+            + `root_fingerprint=${ctx.requestChannel.rootFingerprint} authority=${ctx.requestChannel.authorityId}；`
+            + "所有纸条工具都需携带 X-Goal-Graph-Root-Fp（须由客户端本地独立计算）。"
+          : "";
         return rpcOk(id, {
           protocolVersion: version,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: SERVER_NAME, version: CONTRACT_VERSION },
-          instructions: `${baseInstructions}${webNote}`,
+          instructions: `${baseInstructions}${webNote}${requestNote}`,
         });
       }
       case "notifications/initialized":
@@ -231,6 +276,21 @@ export function dispatchRpc(ctx: McpContext, msg: any): JsonRpcResponse | null {
         if (typeof name !== "string" || name === "") {
           return rpcErr(id, RPC_ERROR.INVALID_PARAMS, "tools/call 需要非空 name");
         }
+        // g-660：**纯 stdio 等「无共享权威」形态必须先于注册判定拦截**。
+        // 否则 `!isRegisteredTool` 会抢先返回 -32601 / E_UNKNOWN_COMMAND 的泛化文案，
+        // 调用方永远看不到「纸条通道不可用 + 怎么修」的引导（判据 7 要求的显式报错）。
+        if (REQUEST_TOOL_NAMES.includes(name as any) && ctx.requestChannel?.shape === "unavailable") {
+          // 未初始化看板沿用 g-623 的 `E_NOT_INITIALIZED`（「没初始化」≠「形态不支持」）。
+          const unavailable = ctx.requestChannel.reason === "E_NOT_INITIALIZED";
+          const code = unavailable ? "E_NOT_INITIALIZED" : "E_FORBIDDEN";
+          const reason = unavailable ? "E_NOT_INITIALIZED" : "request_authority_unavailable";
+          const payload = { ok: false, code, reason, tool: name, message: ctx.requestChannel.message };
+          return rpcOk(id, {
+            content: [{ type: "text", text: JSON.stringify(payload) }],
+            structuredContent: payload,
+            isError: true,
+          });
+        }
         if (!isRegisteredTool(name, ctx)) {
           // 未注册 ⇒ 明确拒绝；**未触碰 store**。三种情形给出可读原因（都仍是 E_UNKNOWN_COMMAND）：
           // ① 写模式关闭 ② 写模式下仍保留给人工/主管的工具 ③ 完全未实现的名字（与 g-623 逐字一致）。
@@ -245,9 +305,11 @@ export function dispatchRpc(ctx: McpContext, msg: any): JsonRpcResponse | null {
           }
         }
         try {
-          const value = isWriteModeCommand(name)
-            ? executeWriteCommand(ctx, name, args)
-            : executeReadOnlyCommand({ graphRoot: ctx.graphRoot, executionWorkspace: ctx.executionWorkspace }, name, args);
+          const value = REQUEST_TOOL_NAMES.includes(name as any) && ctx.requestChannel
+            ? executeRequestTool(name, ctx.requestChannel, requestArgs(ctx, name, args))
+            : isWriteModeCommand(name)
+              ? executeWriteCommand(ctx, name, args)
+              : executeReadOnlyCommand({ graphRoot: ctx.graphRoot, executionWorkspace: ctx.executionWorkspace }, name, args);
           return rpcOk(id, {
             content: [{ type: "text", text: JSON.stringify(value) }],
             structuredContent: toStructuredContent(value),
@@ -345,6 +407,23 @@ export function unregisteredToolReason(name: unknown, opts?: { writeMode?: { ena
   const gate = HUMAN_GATE_TOOLS[tool];
   if (gate) return `写模式下仍 fail-closed（${tool}）：${gate}`;
   return `未注册的工具（不在写模式白名单内）：${tool}`;
+}
+
+/**
+ * g-660：纸条工具参数整形 —— 把**请求头**携带的本地指纹注入为 `expected_root_fp`。
+ *
+ * 请求头优先于工具入参（§9.2 第 2 点路径①）：原生 HTTP MCP 客户端可每次请求附带头，
+ * 比让模型记得填参数更可靠；同时两者都支持（无 hooks 宿主只能填参数）。
+ * 若两者都缺，`executeRequestTool` 会 fail-closed（`missing_root_fingerprint`）。
+ */
+function requestArgs(ctx: McpContext, name: string, args: Record<string, any>): Record<string, unknown> {
+  const header = typeof ctx.callerRootFp === "string" ? ctx.callerRootFp.trim() : "";
+  const out: Record<string, unknown> = { ...args };
+  if (header !== "") out.expected_root_fp = header;
+  else if (typeof args.expected_root_fp === "string") out.expected_root_fp = args.expected_root_fp.trim();
+  // `op`/`id` 等按工具白名单保留（其余未声明键由各工具自身忽略，与既有只读路径同口径）。
+  void name;
+  return out;
 }
 
 /**

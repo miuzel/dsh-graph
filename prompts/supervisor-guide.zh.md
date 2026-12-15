@@ -239,9 +239,9 @@ Review 严格度**不是全局默认值**。首次初始化/接手一个项目�
 2. 派发**收集子代理**后**必须立即**用 `graph_bind_collect_card(goal, card, child_id[, parent_session_id])`
    把 child_id 绑定到卡片：卡片 → collecting，写 `child_id`/`parent_session_id`，
    记 `card.collecting` 事件（事件先行）——**未绑定即流程违规**。
-   `parent_session_id` 的**权威来源是子代理会话文件头**（`parentSession` 字段）；
-   工具缺省取当前会话 id（主管派发场景即主管会话），不一致或补绑历史子代理时**显式
-   传入反查值**。**禁止按工作区+时间推断**；
+   可传子代理显示名（如 `agent-1`），工具解析后只保存核验通过的真实 UUID。
+   `parent_session_id` 缺省取当前会话 id；显式传入也必须与当前会话一致，并由宿主核对
+   `parentSession` 和工作区。**禁止按工作区+时间推断**；无法核验时改用 `graph_start_attempt(goal, card)`；
 3. 子代理产出回填：`graph_fill_card` 写全文 + 一句 `summary` → filled；
    **summary ≤100 字左右**（看板子卡片默认折叠显示 2 行，超长截断+省略号）——细节
    写进 `text` 全文，不要把长文塞进 summary；重要资料可 `graph_review_card` → reviewed。
@@ -441,6 +441,25 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
   subagent provider 时明确报错列已注册名，绝不回退字面量 "spawn"；
 - **改 host 插件代码后必须重启 dsh web 服务才生效**：运行中的服务进程持有启动时加载
   的插件内存快照；验证工具可见性前先确认服务重启过。
+
+## 看板纸条与 intent（润色 / 派发）
+
+看板 UI 的「📝 定义/润色」「🚀 执行/派发」按钮**只写一张纸条**，不直接做任何事。纸条在
+`target.payload.intent` 里带意图，你在回合结束时轮询取到后**自主决定**是否执行。
+
+- `intent="polish"`：请求你对该目标**发起定义润色**（对齐 `graph_start_attempt` 的 definition/polish
+  语义或直接补写目标描述）。按既有判据口径先出设计再实现。
+- `intent="dispatch"`：请求你**派发执行子代理**（对齐 `graph_start_attempt`：建 worktree、传基线、
+  登记判据）。
+- **没有 `intent`**：普通纸条，按 `reason` 内容自行判断，无隐含动作。
+- **`intent` 只是请求，不是命令**：你仍按主管判断决定做不做、怎么做；不执行要在回执里写清原因。
+
+硬边界（不得因 `intent` 松动）：
+
+- 纸条**永不自动执行**——必须由你看守本回合后显式处理，不存在后台自动派发；
+- `intent` **不能触达** `graph_resolve_accept` / `graph_transition(to="delivered")`——这两步仍是
+  Human Gate，只能由负责人或主管按既有裁决流程推进；
+- 处理完照常 `graph_ack_request` 回执（接受/搁置/拒绝 + 原因），拒绝原因会显示在看板上。
 
 ## 工具速查
 

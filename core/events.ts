@@ -62,11 +62,55 @@ export function appendEvent(
   return rec;
 }
 
+/**
+ * 读取事件流（**坏行跳过**，不抛错）。g-667：此前任何一行非法 JSON 都直接 throw，调用方
+ * （`boardPayload`、`readSupervisorStatus*`、纸条历史）只能整体降级为空 —— 一行坏数据就会让
+ * 主管状态栏与纸条面板整块消失。现口径（与纸条设计 §10 的「坏行/截断末行」一致）：
+ *
+ *   · 非 JSON 行、缺 `event|actor` 的行 ⇒ **跳过**（附行号写 stderr 诊断，不落事件、不写盘）；
+ *   · 末行是不完整 JSON（进程被杀/磁盘满时写了一半）⇒ 同样跳过，不当作致命错误；
+ *   · 文件不存在 ⇒ 空数组；**空文件** ⇒ 空数组；文件为非法 UTF-8 ⇒ 按替换字符解码后逐行处理。
+ *
+ * 跳过计数只供诊断（`readEventsSkipped()`），绝不冒充事件或写入磁盘。
+ */
+const readEventsSkippedLines = new Map<string, number>();
+
+/** 上次 `readEvents` 跳过（坏行 + 不完整末行）的行数；测试与诊断用，无副作用。 */
+export function readEventsSkipped(root: string): number {
+  return readEventsSkippedLines.get(root) ?? 0;
+}
+
+/**
+ * 事件流是否**存在不可解析的行**（坏行 / 被截断的末行）。`readEvents` 不再为此抛错，调用方可以：
+ *   · 普通读取路径（看板投影、状态栏、纸条历史）⇒ 继续用已解析的事件（一次脏数据不该让整块消失）；
+ *   · **需要 fail-closed 的判定**（care 调度、状态机派生、执行派发）⇒ 发现脏数据就按「事件流不可信」
+ *     处理（例如不投递巡检、不推进 revision）。
+ * 判定与 `readEvents` 共用同一份解析（`readEventsSkipped`），不存在第二套口径。
+ */
+export function readEventsCorrupted(root: string): boolean {
+  try {
+    readEvents(root);
+  } catch {
+    return true;
+  }
+  return readEventsSkipped(root) > 0;
+}
+
 export function readEvents(root: string): GraphEvent[] {
   const file = join(root, "events.jsonl");
+  readEventsSkippedLines.delete(root);
   if (!existsSync(file)) return [];
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    // 读失败（权限/竞态）不得把调用方打成 500：按「暂无事件」处理，诊断留在 stderr。
+    try { process.stderr.write(`[events] events.jsonl unreadable: ${file}\n`); } catch { /* 忽略 */ }
+    return [];
+  }
   const out: GraphEvent[] = [];
-  const lines = readFileSync(file, "utf8").split("\n");
+  let skipped = 0;
+  const lines = text.split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
@@ -74,13 +118,20 @@ export function readEvents(root: string): GraphEvent[] {
     try {
       rec = JSON.parse(line);
     } catch {
-      throw new Error(`events.jsonl 第 ${i + 1} 行不是合法 JSON`);
+      skipped += 1;
+      try { process.stderr.write(`[events] skip malformed line ${i + 1}: ${file}\n`); } catch { /* 忽略 */ }
+      continue;
     }
-    if (!rec.event || !rec.actor) {
-      throw new Error(`events.jsonl 第 ${i + 1} 行缺少 event/actor 字段`);
+    if (!rec || typeof rec !== "object" || !rec.event || !rec.actor) {
+      skipped += 1;
+      try { process.stderr.write(`[events] skip line ${i + 1} without event/actor: ${file}\n`); } catch { /* 忽略 */ }
+      continue;
     }
+    // `details` 归一为对象（历史手写事件可能省略该键）：下游一律 `?.` 读，此处只为形态稳定。
+    if (!rec.details || typeof rec.details !== "object" || Array.isArray(rec.details)) rec.details = {};
     out.push(rec);
   }
+  if (skipped) readEventsSkippedLines.set(root, skipped);
   return out;
 }
 

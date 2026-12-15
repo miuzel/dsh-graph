@@ -11,7 +11,7 @@
  * ③ **token 绝不进配置**：所有插件配置文件里**不得**出现看起来像真实 token 的字面量；必须只写
  *    各宿主的原生变量引用（Claude `${VAR}` / Codex `bearer_token_env_var` / OpenCode `{env:VAR}`）。
  * ④ **技能正文不引用 MCP 未提供的工具**：外部宿主版技能正文里出现的每个 `graph_*` 工具名，
- *    都必须真实存在于「只读 11 + 写模式 31 = 42」的可达集合内；Human Gate 工具只允许以
+ *    都必须真实存在于「只读 11 + 写模式 31 + 纸条 2 = 44」的可达集合内；Human Gate 工具只允许以
  *    「不可用」的口径出现（不得写成可调用示例）。
  * ⑤ **技能正文与 MCP 能力一致**：正文必须明确「默认只读」「`--allow-write` 才可写」
  *    与「Human Gate 不可达」，且只读/写模式的工具名集合与 core 真源逐项一致。
@@ -64,6 +64,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative as legacyRelative, resolve as legacyResolve, sep as legacySep } from "node:path";
 
 import { READ_ONLY_COMMAND_NAMES } from "../service/queries.ts";
+import { REQUEST_TOOL_NAMES } from "../service/request-tools.ts";
 // ⑨：**只**引用 service 真源 —— 本守卫不复制任何路径语义（att-007 起连布尔判定也一并委托）
 import { ServiceConfigError, assertSeparatedRoots } from "../service/config.ts";
 import {
@@ -76,7 +77,7 @@ const repoRoot = join(import.meta.dirname, "../..");
 const pluginsRoot = join(repoRoot, "plugins");
 const HOSTS = ["claude-code", "codex", "opencode"] as const;
 
-const REACHABLE = new Set<string>([...READ_ONLY_COMMAND_NAMES, ...WRITE_MODE_COMMAND_NAMES]);
+const REACHABLE = new Set<string>([...READ_ONLY_COMMAND_NAMES, ...WRITE_MODE_COMMAND_NAMES, ...REQUEST_TOOL_NAMES]);
 const GATE_NAMES = Object.keys(HUMAN_GATE_TOOLS);
 
 function read(rel: string): string {
@@ -290,7 +291,7 @@ test("g-633 ③ 插件配置采用零配置 stdio，无 token 字面量、无硬
 
 // ── ④ 技能正文只引用 MCP 真实提供的工具 ───────────────────────────────────────
 
-test("g-633 ④ 技能正文引用的每个工具都真实可达（只读∪写模式），不引用 Human Gate 工具", () => {
+test("g-633 ④ 技能正文引用的每个工具都真实可达（只读∪写模式∪纸条），不引用 Human Gate 工具", () => {
   const problems: string[] = [];
   for (const host of HOSTS) for (const skill of ["goal-graph", "goal-graph-supervisor"]) {
     const rel = `plugins/${host}/skills/${skill}/SKILL.md`;
@@ -364,7 +365,7 @@ test("g-633 ④c 负向对照：把 Human Gate 写成可调用形态、或引用
 
 // ── ⑤ 正文与能力一致性（模式口径） ────────────────────────────────────────────
 
-test("g-633 ⑤ 三份技能正文口径一致：stdio 默认 42 工具、--read-only/serve 只读 11 工具、Human Gate 不可达", () => {
+test("g-633 ⑤ 三份技能正文口径一致：stdio 自启共享权威 44 工具 / 只读 12、复用或 --no-web 为 42 / 11、Human Gate 不可达", () => {
   const texts = HOSTS.map((h) => read(`plugins/${h}/skills/goal-graph/SKILL.md`));
   // 三份必须是同一份外部宿主版（内容逐字节一致，避免三处漂移出第二真源）
   for (let i = 1; i < texts.length; i += 1) {
@@ -375,7 +376,18 @@ test("g-633 ⑤ 三份技能正文口径一致：stdio 默认 42 工具、--read
     );
   }
   const t = texts[0];
-  for (const pat of [/goal-graph mcp/, /--read-only/, /11\b.*工具|工具.*11\b|\|\s*\*\*11\*\*/, /42\b/, /--allow-write/, /人工裁决/]) {
+  for (const pat of [
+    /goal-graph mcp/,
+    /--read-only/,
+    /--no-web/,
+    /自启内嵌 Web/,
+    /44\b/,
+    /12\b/,
+    /42\b/,
+    /11\b/,
+    /--allow-write/,
+    /人工裁决/,
+  ]) {
     assert.match(t, pat, `技能正文缺少必要口径：${pat}`);
   }
 });
@@ -567,6 +579,12 @@ interface UnverifiedAnchor {
    * 这类**同义的未证实表述**反而判红 —— 守卫既漏放了真肯定断言，又误伤了诚实的否定式改写。
    * 本版改为**必须命中 `UNVERIFIED_SEMANTICS` 这一族未证实语义**（白名单是「未证实」这一侧，
    * 不是「肯定式」那一侧）：近义否定被系统性收录，而不是一个个往正则里补。
+   *
+   * g-662：新增一条**真实存在**的未验证结论「OpenCode 原生子代理是否被剥离 MCP 工具」。
+   * 它与 ② 是不同结论（②=主会话能否走到 tools/call；③=子代理是否持有工具），
+   * 故按设计**必须**新增登记项、不得并入 ② —— 并入会让该结论在文档里凭空消失。
+   * 同时把三条负向对照（N2 / E3 / F3）里硬编码的「2」改为从本表派生，
+   * 避免登记表增长时把**演示前提**与**登记条数**耦合在一起。
    */
   readonly evidencePattern: RegExp;
 }
@@ -643,6 +661,17 @@ export const REQUIRED_UNVERIFIED_ANCHORS: readonly UnverifiedAnchor[] = [
     anchor: "工具调用链路",
     rowPattern: /会话内|tools\/call/,
     // 证据列必须仍在说「走不到 / 不可用 / 未走到」
+    evidencePattern: UNVERIFIED_SEMANTICS,
+  },
+  {
+    // g-662 登记：OpenCode 原生子代理的 MCP 工具裁剪同样卡在「无在线 LLM 上游」。
+    // 与 ② 是**两条不同结论**（②是主会话能否走到 tools/call，本条是子代理是否被剥工具），
+    // 不得合并成一行 —— 合并会让「子代理裁剪」这条结论在文档里消失。
+    id: "opencode-subagent-mcp-pruning",
+    topNumber: "③",
+    topPattern: /子代理/,
+    anchor: "子代理",
+    rowPattern: /子代理/,
     evidencePattern: UNVERIFIED_SEMANTICS,
   },
 ];
@@ -1003,13 +1032,13 @@ test("g-633 ⑧b-N2 负向对照：只在顶部新增一条未验证项、§8 �
   // L2 漏放：旧版根本不看顶部声明
   const doc = read("plugins/opencode/INSTALL.md").replace(
     /(> \*\*未验证项（与 §8 表格逐项相同）\*\*[^\n]*\n)/,
-    "$1> ③ 另有一项未验证：Windows 上未测试。\n",
+    "$1> ⑨ 另有一项未验证：Windows 上未测试。\n",
   );
   assert.notEqual(doc, read("plugins/opencode/INSTALL.md"), "负向对照必须真的改到了文档");
   // 旧口径（完全不审视顶部声明）此时判绿 —— 这就是漏放面：
   const section8b = doc.split("## 8.")[1] ?? "";
   const oldStyleRows = section8b.split("\n").filter((l) => l.trim().startsWith("|") && /❌/.test(l));
-  assert.equal(oldStyleRows.length, 2, "旧口径只看 §8 ⇒ 顶部多出的未验证项完全不可见");
+  assert.equal(oldStyleRows.length, REQUIRED_UNVERIFIED_ANCHORS.length, "旧口径只看 §8 ⇒ 顶部多出的未验证项完全不可见");
   const problems = auditOpenCodeVerification(doc);
   assert.notDeepEqual(problems, [], "顶部新增未验证项而 §8 未动必须判红");
   assert.ok(
@@ -1055,8 +1084,8 @@ test("g-633 ⑧b-E3 负向对照：§8 区内插入非表格行的未验证标�
   const { tableRows } = splitDoc(doc);
   assert.equal(
     tableRows.filter((r) => UNVERIFIED_MARK.test(r)).length,
-    2,
-    "表格行未验证数仍是 2（注入的是非表格行）⇒ 只数表格行的口径看不见新增项",
+    REQUIRED_UNVERIFIED_ANCHORS.length,
+    "表格行未验证数不变（注入的是非表格行）⇒ 只数表格行的口径看不见新增项",
   );
 
   // ② 再断言**新口径必红**
@@ -1082,8 +1111,8 @@ test("g-633 ⑧b-F3 负向对照：§8 两条未验行整体替换（数量守�
 
   // ① 先演示**旧口径确实漏放**：数量守恒 2→2 ⇒ 计数比对判绿
   const legacy = legacyAuditCountOnly(doc2);
-  assert.equal(legacy.topCount, 2, "顶部未验证项数仍为 2");
-  assert.equal(legacy.tableCount, 2, "表格未验证行数仍为 2");
+  assert.equal(legacy.topCount, REQUIRED_UNVERIFIED_ANCHORS.length, "顶部未验证项数不变（计数口径仍守恒）");
+  assert.equal(legacy.tableCount, REQUIRED_UNVERIFIED_ANCHORS.length, "表格未验证行数不变（计数持平）");
   assert.equal(legacy.pass, true, "旧口径（自称集合比对、实为计数比对）此时判绿 ⇒ 这就是逃逸面");
 
   // ② 再断言**新口径必红**（数量守恒但内容已换）

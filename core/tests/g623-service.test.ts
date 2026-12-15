@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { startService } from "../service/server.ts";
 import { parseServeArgs, initService, serviceStatus, uninstallService } from "../service/serve.ts";
 import { READ_ONLY_COMMANDS, executeReadOnlyCommand, queryBoard, queryGoal } from "../service/queries.ts";
+import { REQUEST_READONLY_TOOL_NAMES } from "../service/request-tools.ts";
 import { isLoopbackAddress, validateBindHost, ALLOWED_BIND_HOST } from "../service/policy.ts";
 import { generateSecret, isWellFormedSecret, CredentialStore, MIN_TOKEN_BITS, TOKEN_FILE_NAME } from "../service/credentials.ts";
 import { assertSeparatedRoots, ServiceConfigError, isGraphInitialized } from "../service/config.ts";
@@ -286,7 +287,11 @@ test("g-623 判据6：白名单只读命令逐项可用（MCP tools/list 与本�
     const list = await call("tools/list");
     assert.equal(list.status, 200);
     const names = (list.json.result.tools as any[]).map((t) => t.name).sort();
-    assert.deepEqual(names, [...READ_ONLY_COMMANDS.map((c) => c.name)].sort(), "tools/list 必须与白名单逐项相同");
+    // g-660：共享权威形态下额外注册一个只读纸条工具（graph_pending_requests）。
+    // 剥掉它之后必须与 g-623 只读白名单**逐项相同** —— 只读看板面不因纸条接入而膨胀。
+    const nonRequest = names.filter((n) => !(REQUEST_READONLY_TOOL_NAMES as readonly string[]).includes(n));
+    assert.deepEqual(nonRequest, [...READ_ONLY_COMMANDS.map((c) => c.name)].sort(), "tools/list 必须与白名单逐项相同（纸条工具单列）");
+    assert.deepEqual(names.filter((n) => (REQUEST_READONLY_TOOL_NAMES as readonly string[]).includes(n)), [...REQUEST_READONLY_TOOL_NAMES]);
     for (const tool of list.json.result.tools) {
       assert.equal(tool.annotations?.readOnlyHint, true, `${tool.name} 必须声明 readOnlyHint`);
     }

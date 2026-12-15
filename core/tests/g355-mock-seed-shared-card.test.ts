@@ -21,11 +21,9 @@
  *     ⇒ 必须非 0 退出且 stderr 报 `<goal>/cards/shared-*.md` 的 ENOENT。
  *     判别力由 B 钉住：把 A 的修复撤掉，B 的断言面立刻翻转为红。
  *
- * 环境前提：mock 沙箱不得位于 `/home/` 或 `/workspace/` 下 —— seed 自带的脱敏自检会
- * （正确地）拒绝把 mock 数据落在真实工作区路径下；这属环境前提，不是本目标的断言面。
- * g-363 补：该前提不再依赖 `os.tmpdir()` 碰巧在仓库外 —— 沙箱根由 `seedSafeTempBase()`
- * 显式挑选（仓库外且不含敏感字样），`os.tmpdir()` 被设为仓库内 `tmp/` 时套件依然绿，
- * 且断言面（exit 0 / 共享池定位 / 计数）一字未改。
+ * 落点（负责人 2026-12-15 裁决）：**沙箱与镜像一律落在本项目仓库的 `tmp/`**（`tempRoot()`），
+ * 不再挑系统临时目录 —— 受限沙箱只保证 `<仓库>/tmp/` 可写。断言面（exit 0 / 共享池定位 /
+ * 计数）一字未改。
  */
 
 import { test } from "node:test";
@@ -55,30 +53,45 @@ const VERSION_SLUG = "v1.4";
 const SEED_SENSITIVE = ["session-", "/home/", "/workspace/", "~/.dsh", "api_key", "token"];
 
 /**
- * g-363：选一个满足本套件**环境前提**的临时根 —— 仓库之外，且路径不含 seed 脱敏自检的敏感字样。
+ * 本套件的临时根：**本项目仓库内的 `tmp/`**（负责人 2026-12-15 裁决）。
  *
- * 为什么需要：`os.tmpdir()` 可能被设为仓库内 `tmp/`（AGENTS.md 要求临时文件写仓库 `tmp/`），
- * 此时 mock 数据里内嵌的绝对路径（`<仓库>/...`）会命中 seed 的脱敏自检（该自检**正确地**
- * 拒绝真实工作区路径）⇒ 套件红，但红的是环境前提而非本目标的断言面。
- * 这里把该前提从「碰巧成立」变成「按构造成立」：断言面（exit 0 / 共享池 / 计数）一律未改。
+ * 为什么不再挑「仓库外的系统临时目录」：受限沙箱只保证 `<仓库>/tmp/` 可写，系统 `/tmp` 下
+ * 既不可写、也无法让镜像里的 `core/*.ts` 正常解析（实测负向用例在 `/tmp` 镜像里
+ * `ERR_MODULE_NOT_FOUND`）—— 那是**环境**红，不是断言面红。故统一落在 `<仓库>/tmp/`
+ * （已被 .gitignore 忽略，用例结束即删，与仓库其它测试的临时目录纪律一致）。
+ *
+ * 脱敏自检不受影响：seed 的敏感字样自检作用在 **mock 数据里内嵌的路径**上，而 mock 数据根
+ * 由调用方显式给出（本套件用 `mockRoot` 参数），与沙箱/镜像落点解耦。
  */
-function seedSafeTempBase(): string {
+function tempRoot(): string {
+  const base = join(REPO, "tmp");
+  mkdirSync(base, { recursive: true });
+  return base;
+}
+
+/**
+ * **mock 数据根**：与沙箱/镜像落点解耦的一处可写位置，且路径不含 seed 脱敏自检的敏感字样。
+ *
+ * 为什么要解耦：裁决要求沙箱/镜像落在本项目 `tmp/`，但 mock 数据里内嵌的是**绝对路径**，
+ * 而本仓库路径含 `/home/`、`/workspace/` ⇒ seed 的脱敏自检（正确地）判红。
+ * 该自检是产品行为，不得放宽；只能让**数据**落在不含敏感字样的位置。
+ * 候选顺序：显式覆盖 ⇒ 系统临时目录；均不可用时返回仓库 `tmp/`（届时自检会如实报红，
+ * 不会被静默吞掉）。
+ */
+function mockDataRoot(): string {
   const repoPrefix = `${resolve(REPO)}/`;
-  const candidates = [process.env.DSH_G355_OUTSIDE_TMP, "/tmp", process.env.TEMP, process.env.TMP, tmpdir()];
-  for (const raw of candidates) {
+  for (const raw of [process.env.DSH_G355_OUTSIDE_TMP, "/tmp", process.env.TEMP, process.env.TMP, tmpdir()]) {
     if (!raw) continue;
     const base = resolve(raw);
-    if (`${base}/`.startsWith(repoPrefix)) continue; // 仓库内
-    if (SEED_SENSITIVE.some((s) => `${base}/`.includes(s))) continue; // 会触发 seed 脱敏自检
+    if (`${base}/`.startsWith(repoPrefix)) continue;
+    if (SEED_SENSITIVE.some((x) => `${base}/`.includes(x))) continue;
     try {
       const probe = mkdtempSync(join(base, "g355-probe-"));
       rmSync(probe, { recursive: true, force: true });
       return base;
-    } catch {
-      // 不可写 → 试下一个候选
-    }
+    } catch { /* 不可写 ⇒ 试下一个 */ }
   }
-  return tmpdir();
+  return tempRoot();
 }
 
 /** 解析 seed 写出的 `--- <JSON> ---` frontmatter（与 seed 的 readGoalDoc 同构）。 */
@@ -120,8 +133,12 @@ function linkDependencies(mirrorRoot: string): boolean {
 const T = { timeout: 300_000 };
 
 test("g-355 A：seed 端到端跑通，收集卡落在共享池（不再 ENOENT）", T, () => {
-  const sandbox = mkdtempSync(join(seedSafeTempBase(), "g355-seed-"));
-  const mockRoot = join(sandbox, "mock-demo");
+  const sandbox = mkdtempSync(join(tempRoot(), "g355-seed-"));
+  // 落点自证（负责人 2026-12-15 裁决）：沙箱必须在**本项目** `tmp/` 下，不得漂回系统临时目录。
+  assert.ok(sandbox.startsWith(join(REPO, "tmp") + sep), `沙箱必须落在本项目 tmp/（实得 ${sandbox}）`);
+  // 沙箱在本项目 tmp/（裁决）；**mock 数据**另落 `mockDataRoot()`（不含敏感字样）——
+  // 否则数据里内嵌的仓库绝对路径会命中 seed 脱敏自检（那是产品行为，不放宽）。
+  const mockRoot = join(mkdtempSync(join(mockDataRoot(), "g355-mock-")), "mock-demo");
   try {
     const r = runSeed(SEED, mockRoot);
     const stderr = r.stderr ?? "";
@@ -182,7 +199,9 @@ test("g-355 A：seed 端到端跑通，收集卡落在共享池（不再 ENOENT�
 });
 
 test("g-355 B 负向对照：卡片定位回退到 goal 自有目录 ⇒ seed 必红", T, () => {
-  const sandbox = mkdtempSync(join(seedSafeTempBase(), "g355-neg-"));
+  const sandbox = mkdtempSync(join(tempRoot(), "g355-neg-"));
+  // 落点自证同上：镜像也必须在本项目 `tmp/` 下（裁决要求，也为修掉「/tmp 镜像导入不了源码」）。
+  assert.ok(sandbox.startsWith(join(REPO, "tmp") + sep), `镜像沙箱必须落在本项目 tmp/（实得 ${sandbox}）`);
   const mirror = join(sandbox, "mirror");
   try {
     // 锚点化回退：每个锚点必须恰好命中一次（锚点漂移即抛错，不静默变成永真）
@@ -210,6 +229,13 @@ test("g-355 B 负向对照：卡片定位回退到 goal 自有目录 ⇒ seed �
       recursive: true,
       filter: (src) => !src.includes(`${sep}tests${sep}`) && (statSync(src).isDirectory() || src.endsWith(".ts")),
     });
+    // g-667：`core/requests.ts` 现在经 `./service/credentials.ts` 取签发密钥生成器（相对导入）。
+    // 镜像必须一并复制 `core/service/*.ts`，否则镜像里的 requests.ts 在 import 期就
+    // ERR_MODULE_NOT_FOUND ⇒ 负向断言的错误签名（ENOENT）被掩盖。只补依赖，不放宽裁决。
+    cpSync(join(REPO, "core", "service"), join(mirror, "core", "service"), {
+      recursive: true,
+      filter: (src) => !src.includes(`${sep}tests${sep}`) && (statSync(src).isDirectory() || src.endsWith(".ts")),
+    });
     // g-496：core 现在会在**模块加载期**读取提示词正文资产（`attempt-report-skeleton.<lang>.md` 等），
     // 按模块位置解析 ⇒ 本镜像的 `core/ops.ts` 走源形态 `../prompts/`（**公共层**，位于 core 同级）。
     // 必须把 prompts 一并复制，否则 seed 会在 import 期 fail-closed 抛错（错误签名变成
@@ -217,7 +243,9 @@ test("g-355 B 负向对照：卡片定位回退到 goal 自有目录 ⇒ seed �
     cpSync(join(REPO, "prompts"), join(mirror, "prompts"), { recursive: true });
     assert.ok(linkDependencies(mirror), "未找到 node_modules，无法在 tmp 镜像里解析 yaml 等依赖");
 
-    const r = runSeed(join(mirror, "scripts", "dsh-graph-mock-seed.mjs"), join(sandbox, "mock-broken"));
+    // 同 A：镜像在项目 tmp/（裁决），mock 数据另落不含敏感字样的位置。
+    const brokenRoot = join(mkdtempSync(join(mockDataRoot(), "g355-brok-")), "mock-broken");
+    const r = runSeed(join(mirror, "scripts", "dsh-graph-mock-seed.mjs"), brokenRoot);
     assert.notEqual(r.status, 0, "回退到旧布局后 seed 必须失败");
     assert.match(r.stderr ?? "", /ENOENT/);
     assert.match(r.stderr ?? "", /cards[/\\]shared-/, "必须报出 goal 自有 cards/ 下的共享卡路径");

@@ -39,7 +39,7 @@ test("全部 graph_* 工具在 mock ctx 下可执行且输出无损 JSON", async
     },
   };
   apply(ctx as any, { root });
-  assert.equal(registered.length, 53); // 全量 53 个 graph_* 工具（g-374 新增 graph_write_results/graph_refresh_results；g-380 新增 graph_set_relation；g-436 新增 graph_start_review）
+  assert.equal(registered.length, 57); // 全量 57 个 graph_* 工具（g-661 新增 graph_claim_request/graph_ack_request）（g-374 新增 graph_write_results/graph_refresh_results；g-380 新增 graph_set_relation；g-436 新增 graph_start_review）
 
   const byName = new Map(registered.map((d) => [d.name, d]));
   const exec = { agent: undefined, signal: new AbortController().signal };
@@ -53,8 +53,8 @@ test("全部 graph_* 工具在 mock ctx 下可执行且输出无损 JSON", async
   await call("graph_set_criteria", { goal, criteria: ["通过"] });
   // g-137：带 version 的目标初始状态已是 planning，无需再迁移
   const { card } = await call("graph_add_card", { goal, title: "c", kind: "text", scope: "goal" });
-  // g-119：graph_bind_collect_card 绑定收集子代理（无会话上下文 → parent_session_id 缺省 null）
-  await call("graph_bind_collect_card", { goal, card, child_id: "child-t" });
+  // 无宿主会话上下文时不得建立绑定；成功输出在 bind-collect-card.test.ts 验证。
+  await assert.rejects(() => call("graph_bind_collect_card", { goal, card, child_id: "child-t" }), /graph_start_attempt/);
   await call("graph_fill_card", { goal, card, text: "内容" });
   await call("graph_review_card", { goal, card });
   // g-304：graph_convert_card_to_shared / graph_convert_card_to_owned 工具封装

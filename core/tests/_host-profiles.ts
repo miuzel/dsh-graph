@@ -22,7 +22,7 @@ import { join, resolve, sep } from "node:path";
 
 /**
  * 声明支持的宿主 profile（与 `dsh-graph-host/package.json` 的 `engines.dsh` =
- * `>=0.2.2-rc.5 <0.2.4-0` 一一对应；`g466`/`g627` 守卫该区间，本表**不得**超出它）。
+ * `>=0.2.2-rc.5 <0.3.1-0` 一一对应；`g466`/`g627` 守卫该区间，本表**不得**超出它）。
  *
  * 顺序有语义：第一个是「参考栈」——`scripts/run-tests.mjs` 全集默认用它（见 docs/host-test-environment.md）。
  * 三个 profile 都必须能跑真实宿主专题；矩阵**不**把完整全集乘三。
@@ -133,7 +133,7 @@ export function selectHostProfile(explicit?: string, env: NodeJS.ProcessEnv = pr
   if (!isHostProfile(name)) {
     throw new HostProfileError(
       `未知宿主 profile：${JSON.stringify(name)}；必须是 ${HOST_PROFILES.map((p) => `"${p}"`).join(" / ")} 之一`
-      + `（声明区间 = dsh-graph-host/package.json 的 engines.dsh）。本表不扩大到 0.2.4 及以上。`,
+      + `（声明区间 = dsh-graph-host/package.json 的 engines.dsh）。本表只列已实测宿主，不扩大到 0.3.1 线及以上。`,
     );
   }
   return name;

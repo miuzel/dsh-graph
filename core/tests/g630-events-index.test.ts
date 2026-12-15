@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readEvents, appendEvent, nowIso } from "../events.ts";
+import { readEvents, readEventsSkipped, appendEvent, nowIso } from "../events.ts";
 import {
   EVENTS_INDEX_VERSION,
   eventsIndexPath,
@@ -150,7 +150,11 @@ test("g-630 判据 5：目标文件枚举/读取只有一份实现，ops 转调 
   // 事件流：索引模块必须经 core readEvents 做权威校验，不得自建第二套「整档解析」。
   const idxSrc = readFileSync(join(repoRoot, "core", "cli", "events-index.ts"), "utf8");
   assert.match(idxSrc, /from "\.\.\/events\.ts"/, "索引模块必须复用 core events.ts");
-  assert.match(idxSrc, /export function fullScanAndIndex[\s\S]*?readEvents\(root\)/, "全量校验必须调用 core readEvents");
+  // g-667：core `readEvents` 改为坏行跳过（不再抛错），故 status 的**判红**（准确行号）落在
+  // 本模块的 fullScanAndIndex 内；但它仍必须与 core 共用同一行骨架（parseEventLine 与
+  // readEvents 逐条对账），不得另立一套「整档解析」。
+  assert.match(idxSrc, /export function fullScanAndIndex[\s\S]*?parseEventLine\(/, "全量校验必须复用单一的行判定骨架");
+  assert.match(idxSrc, /readEventsSkipped\(root\)/, "全量校验必须与 core readEvents 的解析结果对账");
   // diagnostics 不得再自行逐行解析事件（旧 summarizeEventsFast 已删除）。
   const diagSrc = readFileSync(join(repoRoot, "core", "cli", "diagnostics.ts"), "utf8");
   assert.ok(!diagSrc.includes("summarizeEventsFast"), "旧的全量逐行快路径必须已删除（不得留第二套）");
@@ -408,8 +412,12 @@ test("g-630 判据 2：事件流损坏（非法 JSON / 缺 event·actor）必须
     assert.equal(got.eventCount, 0, "损坏时不得给出条数（绝不静默返回部分聚合）");
     assert.ok(got.problems.length > 0, "损坏必须进入 problems（status 非零退出）");
     assert.match(got.problems[0], /第 5 行不是合法 JSON/, `必须报出准确行号，实际：${got.problems[0]}`);
-    // 与 core 的报错逐字一致（语义只有一份）
-    assert.throws(() => readEvents(sb.root), /第 5 行不是合法 JSON/, "core 必须报同一行号");
+    // g-667 口径修正：core `readEvents` 改为**坏行跳过**（不再抛错），但**不静默吞掉**——
+    // 跳过计数必须点名该行；而 status 侧的判红（准确行号）由 events-index 的本函数产出。
+    // 10 条合法事件 + 1 个坏字段的「合法 JSON 行」，但那是坏样本的**镜像**；真实形态是 10 条好 + 1 条坏 = 第 5 行被换掉
+    assert.equal(readFileSync(join(sb.root, "events.jsonl"), "utf8").split("\n").map((l) => l.trim()).filter(Boolean).length, 10, "前置：共 10 行非空");
+    assert.equal(readEvents(sb.root).length, 9, "坏行跳过：其余 9 条照常返回");
+    assert.equal(readEventsSkipped(sb.root), 1, "坏行必须计入跳过计数（不静默吞掉）");
   } finally {
     cacheByRoot.delete(sb.root);
     sb.cleanup();
@@ -860,7 +868,11 @@ console.log(JSON.stringify(r));`;
     assert.equal(got.eventCount, 0, "回退时不得给出任何条数（绝不返回错误聚合）");
     assert.match(String(got.warning), /短读/, `必须点名「短读」，实际：${got.warning}`);
     // 同刻 core 确实看到被截断的内容（证明上面的回退是必要的，不是空转）。
-    assert.throws(() => readEvents(sb.root), /不是合法 JSON/, "前置：截断后 core 必须判红");
+    // 口径：被截掉的 200B 可能整行落在行边界上（core 读到 59 条、跳过 0 行），也可能切在行中间
+    // （core 少读一条且多跳过 1 行）。两者都必须满足「读到的条数 + 跳过行数 == 原始条数」。
+    const truncEvents = readEvents(sb.root);
+    assert.ok(truncEvents.length < 60, `前置：截断后 core 不可能读到全部 60 条，实际 ${truncEvents.length}`);
+    assert.equal(truncEvents.length + readEventsSkipped(sb.root), 60, "前置：读到的条数 + 跳过行数 == 原始条数（不静默吞掉）");
 
     // ② 反向变异：把「短读校验」改回旧行为（忽略返回值 ⇒ 零填充混入）⇒ 必须变红。
     //    旧代码 = `readSync(fd, tail, 0, tailLen, tailStart)` **读一次、不看返回值** ⇒ 等价变异是

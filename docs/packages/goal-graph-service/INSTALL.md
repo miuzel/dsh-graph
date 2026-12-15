@@ -1,6 +1,22 @@
 # goal-graph-service 安装指南
 
-goal-graph 本地服务模块：提供零配置 stdio MCP（`goal-graph mcp`，按工作区以 `127.0.0.1:0` 自动起/复用本地 Web 看板，默认 38 读写工具、`--read-only` 11 只读工具）与显式 HTTP 服务（`goal-graph serve`，同一进程提供 Web App `/`、Web API `/api/…` 与 localhost MCP `POST /mcp`，默认只读、按需 `--allow-write`）。
+goal-graph 本地服务模块：提供零配置 stdio MCP（`goal-graph mcp`，按工作区以 `127.0.0.1:0` 自动起/复用本地 Web 看板；默认自启内嵌 Web 共享权威时 44 工具、`--read-only` 12 工具；复用他人 Web 或 `--no-web` 时无共享权威，保持 42 / 11 工具）与显式 HTTP 服务（`goal-graph serve`，同一进程提供 Web App `/`、Web API `/api/…` 与 localhost MCP `POST /mcp`，默认只读 12 工具、按需 `--allow-write` 44 工具）。
+
+### 工具面（三种形态，数量不同，别混用）
+
+| 形态 | 启动方式 | 只读工具 | 默认（写模式）工具 |
+|---|---|---|---|
+| ① 零配置 stdio | `goal-graph mcp` | `--read-only` ⇒ **12**（自启内嵌 Web 共享权威；复用他人 Web / `--no-web` 为 **11**） | **44**（11 只读 + 31 写 + 2 纸条；复用他人 Web / `--no-web` 为 **42**） |
+| ② 显式 HTTP 服务 | `goal-graph serve` | **12**（只读为默认） | `--allow-write` ⇒ **44** |
+
+> ③ DSH 插件宿主内部的工具面是 **57**，属 `dsh-graph` 插件，**不在本包范围**。
+> ① 在默认自启同进程内嵌 Web（`started pid=<self>`）时与 `serve` 一样具备共享权威，纸条工具（`graph_pending_requests` / `graph_request_action`）可用；
+> 复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 时无共享权威，保持 fail-closed（不注册纸条工具，仅 42 / 11 工具）。
+
+### 本包自带 Web 看板的静态资源
+
+`lib/client.js`、`lib/client.css`、`lib/standalone.js` 与 `diagrams/` 全部打进 tarball。
+装好后 `serve` 的根页面 `/` 会引用它们；若 `/lib/standalone.js` 返回 404，页面会永远停在登录页。
 
 **自包含**：所需的 core 运行时与提示词资产都在 tarball 内，不依赖其他包。
 
@@ -9,7 +25,7 @@ goal-graph 本地服务模块：提供零配置 stdio MCP（`goal-graph mcp`，�
 | 项 | 要求 | 说明 |
 |---|---|---|
 | Node.js | ≥ 22 | `node -v` 自查 |
-| DeepSeek Harness | `>=0.2.2-rc.5 <0.2.4-0` | 与 `engines.dsh` / peer 逐字一致 |
+| DeepSeek Harness | `>=0.2.2-rc.5 <0.3.1-0` | 与 `engines.dsh` / peer 逐字一致 |
 | 一个已初始化的看板 | `.dsh-graph/` 含 `events.jsonl` | 服务**不会**自动 init/claim 看板 |
 | 回环地址 | 仅 `127.0.0.1` | 拒绝 `0.0.0.0` / `::` / LAN / 主机名 |
 
@@ -53,13 +69,14 @@ curl -s -X POST http://127.0.0.1:7801/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
 ```
 
-实测输出（v1.0.0）：
+实测输出（v1.3.0-alpha）：
 
 ```
 启动横幅：goal-graph 本地只读服务已启动：http://127.0.0.1:7801
 MCP initialize → {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18",
-  "serverInfo":{"name":"goal-graph-local","version":"1.0-draft.1"} ...}}
-tools/list → 11 个只读工具（graph_board、graph_list_goals、graph_query_goal …）
+  "serverInfo":{"name":"goal-graph-local","version":"<版本>"} ...}}
+tools/list → 12 个只读工具（graph_board、graph_list_goals、graph_query_goal … + 纸条取件工具）
+serve --allow-write 时 tools/list → 44 个工具
 无 token / 错 token → HTTP 401
 ```
 
@@ -80,7 +97,8 @@ npm uninstall -g goal-graph-service
 node -p "require('goal-graph-service/package.json').engines"
 ```
 
-要求 DSH `>=0.2.2-rc.5 <0.2.4-0`。超出上限（≥ 0.2.4-0）本包未经适配。
+要求 DSH `>=0.2.2-rc.5 <0.3.1-0`。超出上限（≥ `0.3.1-0`，含 `0.3.1-alpha.1` 这类预发布）本包未经适配。
+区间覆盖 `0.3.0` 全系（`0.3.0-rc.1` 已实测）；`0.3.0-rc.2` 与 `0.3.0` 正式版尚未发布 ⇒ **UNVERIFIED**。
 
 ### 5.2 端口占用
 

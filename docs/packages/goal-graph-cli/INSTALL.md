@@ -1,6 +1,18 @@
 # goal-graph-cli 安装指南
 
-goal-graph 命令行：`info` / `status` / `goal list|show` / `version` / `sync` / `claim` / `submit` / `serve` / `mcp`。
+goal-graph 命令行：`info` / `status` / `goal list|show` / `version` / `sync` / `claim` / `submit` / `open` / `serve` / `mcp`
+（另有 `root-fingerprint` / `request-hook-poll` 两个给宿主 hook 用的子命令，`goal-graph help` 可看全量）。
+
+### 工具面（三种形态，数量不同，别混用）
+
+| 形态 | 启动方式 | 只读工具 | 默认（写模式）工具 |
+|---|---|---|---|
+| ① 零配置 stdio | `goal-graph mcp` | `--read-only` ⇒ **12**（自启内嵌 Web 共享权威；复用他人 Web / `--no-web` 为 **11**） | **44**（11 只读 + 31 写 + 2 纸条；复用他人 Web / `--no-web` 为 **42**） |
+| ② 显式 HTTP 服务 | `goal-graph serve` | **12**（只读为默认） | `--allow-write` ⇒ **44** |
+
+> ③ DSH 插件宿主内部的工具面是 **57**，那是 `dsh-graph` 插件的事，**不在本包范围**。
+> ① 在默认自启**同进程**内嵌 Web（`started pid=<self>`）时与其共享内存权威，纸条工具（`graph_pending_requests` / `graph_request_action`）可用；
+> 复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 时无共享权威，保持 fail-closed（不注册纸条工具，仅 42 / 11 工具）。
 
 **自包含**：本包把所需的全部 core 运行时与提示词资产都打进了 tarball，**不依赖** `dsh-graph` 插件本体
 或其他包。只装它就能直接操作看板，或为 Claude Code / Codex / OpenCode 提供零配置 stdio MCP（`goal-graph mcp`）。
@@ -34,7 +46,7 @@ npx goal-graph version          # 或 ./node_modules/.bin/goal-graph version
 在**含 `.dsh-graph/` 的项目根**执行：
 
 ```bash
-# ① 版本（期望：goal-graph 1.0.0 (node v…)）
+# ① 版本（期望：goal-graph <版本> (node v…)，版本号与本包 package.json 一致）
 goal-graph version
 
 # ② 环境自检（期望：initialized: yes 与若干「可读」行）
@@ -43,14 +55,14 @@ goal-graph info
 # ③ 看板只读状态（期望：JSON，含目标数/事件数）
 goal-graph status --json
 
-# ④ 零配置 stdio MCP 自检（期望：单行合法 JSON-RPC，默认 38 个工具；加 --read-only 为 11 个）
+# ④ 零配置 stdio MCP 自检（--no-web 时 42 个工具；默认自启内嵌 Web 共享权威为 44 个；加 --read-only 为 12/11 个）
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-web
 ```
 
-实测输出（v1.0.0，节选）：
+实测输出（v1.3.0-alpha，节选）：
 
 ```
-goal-graph 1.0.0 (node v26.7.0)
+goal-graph 1.3.0-alpha (node v26.7.0)
 node:            v26.7.0
 graph root:      /path/to/project/.dsh-graph
 workspace:       /path/to/project（mode=main-tree）
@@ -81,7 +93,9 @@ node -v                            # 必须 ≥ v22
 node -p "require('goal-graph-cli/package.json').engines"
 ```
 
-若你同时装了 DSH 插件本体（`dsh-graph`），两者版本号应一致（均为 `1.0.0`），以便命令语义与看板格式对齐。
+若你同时装了 DSH 插件本体（`dsh-graph`），两者版本号应一致（同一版本号，用
+`node -p "require('goal-graph-cli/package.json').version"` 与插件处同样的查询核对），
+以便命令语义与看板格式对齐。
 
 ### 5.2 端口占用
 

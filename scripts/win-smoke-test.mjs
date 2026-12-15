@@ -635,6 +635,11 @@ const OS_SITE_ROWS = [
    "ws:T3.attachments_store_delete"],
   // ---- g-630：`core/cli/` 纳入台账扫描面后补齐的**既有**调用点（此前因「只扫 core/*.ts 顶层」而漏账）。
   // 这些不是新代码引入的问题，是扫描面缺口暴露出来的真实盲区；逐项如实登记，不留「未登记即判红」豁免。
+  // g-667：纸条只读投影的缓存键归一（root → realpath）。失败即回退字面 resolve，
+  // 不因 symlink / 不可达抛错；无写路径，仅用于内存 Map 的键。
+  ["core/board-notes.ts", "realpathSync", 1, ["canonicalKey"],
+   "纸条投影缓存键的 root 归一（try/catch 兜底回退 resolve，无写路径）",
+   "ws:T3.validate"],
   ["core/cli/claim.ts", "lockFile", 1, ["readExistingLocks"],
    "claim 只读列出既有锁文件（向导：认领前提示并发在途）；只读探测、不获取/不释放",
    "ws:T3.tx_lock_reclaim"],
@@ -665,6 +670,13 @@ const OS_SITE_ROWS = [
   ["core/cli/sync.ts", "statSync", 3, ["readTarget", "nearestExistingDir"],
    "目标文件存在性 / 最近存在祖先目录探测（只读，用于原子写的落点判定）",
    "exempt:只读探测，无写入语义"],
+  // ---- g-660 新增：纸条通道 hook 轮询的本地诊断日志落点（**只写 stderr + 可选日志**，不碰 requests/）
+  ["core/cli/request-hook.ts", "homedirTmpdir", 1, ["hookLogPath"],
+   "hook 诊断日志落点：$GOAL_GRAPH_REQUEST_HOOK_LOG → $XDG_RUNTIME_DIR → ~/.cache/goal-graph（Windows 下 os.homedir 走 %USERPROFILE%）",
+   "exempt:纯路径解析（不创建、不写入）；目录创建由同文件的 mkdirSync 单独登记"],
+  ["core/cli/request-hook.ts", "mkdirSync", 1, ["runRequestHookPollCommand"],
+   "诊断日志父目录创建（幂等；仅在 --log 生效时，失败被吞掉且不影响 stderr 诊断与退出码）",
+   "exempt:用户缓存目录下的诊断日志，与看板写入无关；失败静默降级只丢日志不影响判据"],
   // ---- g-630 新增：事件流增量索引（用户缓存目录下的纯缓存；不写 .dsh-graph）
   ["core/cli/events-index.ts", "homedirTmpdir", 1, ["cacheDir"],
    "索引落点解析：$DSH_GRAPH_CACHE_HOME → $XDG_CACHE_HOME → ~/.cache（Windows 为 %LOCALAPPDATA% 语义由 os.homedir 决定）",
@@ -749,6 +761,18 @@ const OS_SITE_ROWS = [
   ["core/platform.ts", "unlinkSync", 1, ["replaceFileAtomic"],
    "备份文件清理",
    "pg:P4.b"],
+  ["core/requests.ts", "posixConstants", 1, ["boundedText"],
+   "有界纸条读：O_NOFOLLOW 可用时阻断最终路径符号链接；Windows 无该旗标时使用 lstat 普通文件检查与 fd fstat 复核",
+   "pg:P4.b"],
+  ["core/requests.ts", "crlf", 1, ["render"],
+   "纸条派生展示的 CRLF/CR → LF 纯字符串归一；平台无关，不改变签发串",
+   "exempt:无平台分叉；纸条格式专项覆盖，不新增 Windows 专用探针"],
+  ["core/requests.ts", "processLiveness", 1, ["conflict"],
+   "权威租约探测：process.kill(pid, 0) 的 ESRCH 才确认 PID 已消失；Windows EPERM 不回收，其它不可确认错误须等待心跳宽限期",
+   "ws:T3.tx_lock_reclaim"],
+  ["core/requests.ts", "atomicWrite", 4, ["conflict"],
+   "权威租约及纸条凭证经 atomicWrite 临时文件替换，承袭 Windows 目标占用/替换风险；扫描按外层顶层函数归属计数",
+   "pg:P4.b"],
   ["core/root.ts", "pathSep", 1, ["checkIgnoreArgv"],
    "root 相对路径 / 归一",
    "ws:T3.init_create,ws:T3.validate"],
@@ -821,9 +845,9 @@ const OS_SITE_ROWS = [
   ["dsh-graph-host/index.js", "mkdirSync", 1, ["apply"],
    "attempts 目录创建",
    "ws:T3.attempts_dir_present"],
-  ["dsh-graph-host/index.js", "realpathSync", 6, ["resolveSchemastery", "discoverAttemptWorktrees", "apply"],
-   "workspace canonical key / worktree 真实路径；复用 child 时归一实际 cwd 与 Git common dir，校验仓库归属",
-   "exempt:宿主 workspace 归一由 T4/T5 间接覆盖；复用 child cwd 校验需宿主工作目录服务及 git，见 core/tests/g474-child-reuse.test.ts；软链拒绝见 pg:P2"],
+   ["dsh-graph-host/index.js", "realpathSync", 7, ["resolveSchemastery", "discoverAttemptWorktrees", "apply"],
+    "workspace canonical key / worktree 真实路径；复用 child 校验仓库归属，采集绑定核对父子会话真实 cwd",
+    "exempt:宿主 workspace 归一由 T4/T5 间接覆盖；复用见 core/tests/g474-child-reuse.test.ts；采集绑定见 core/tests/bind-collect-card.test.ts；软链拒绝见 pg:P2"],
   ["dsh-graph-host/index.js", "statSync", 4, ["apply"],
    "文件 mtime 探测（REST 载荷）；复用 child 时校验实际 cwd 为目录",
    "exempt:只读探测；REST 读路径由 T5 覆盖，复用 child cwd 校验需宿主工作目录服务及 git，见 core/tests/g474-child-reuse.test.ts"],
@@ -1455,6 +1479,17 @@ export const DSH_TOOL_PLUGIN_REGISTRY = Object.freeze([
   // DSH 0.2.3-alpha.3 组合新增：模型面向工具 session_send_message（源码 `name:` 一处可核）。
   // 不在 `toolFilterForRole` 的角色白名单里 ⇒ 登记为非目标。
   ["@deepseek-ai/dsh-tool-session-control", null, "会话控制工具（session_send_message），不在角色白名单"],
+  // g-665 att-002（负责人 Windows 真机实测 H1/H2 判红暴露）：rc.1/rc.2 的 `dsh-client-ui-exec-host` 组合
+  // 都声明了 `@deepseek-ai/dsh-tool-exec-host`，此前台账漏登记 ⇒ 组合声明未登记即判红（守卫正确行为）。
+  // 它不是「模型面向工具的直接注册方」，登记为非目标（源码 `lib/index.js` apply() 可核）：
+  //   - 默认 `style: switch` + `allowHostSwitch: false`（`Config` 默认值，见 `allowHostSwitch: z.boolean().default(false)`）
+  //     ⇒ `if (config.allowHostSwitch) ctx.tools.register(listHostTool(...))` 不成立，且随即 `if (!config.allowHostSwitch) break;`
+  //     ⇒ **不注册任何模型面向工具**；`client-ui-exec-host/cordis.patch.yml:3` 明写「keeps allowHostSwitch at its default, false」。
+  //   - 只有打开 `allowHostSwitch` 才注册 `list_host` / `change_host`（同 README 表格与源码两处 `ctx.tools.register`）。
+  //   - `style: parameter` / `style: prefix` 是给既有工具加宿主参数/加前缀副本，不新增独立工具名。
+  // 该包 description 只是「Lets the model switch the host …」，不含任何具体工具名 ⇒ 填 `null` + 非目标理由才过
+  // `auditToolRegistry` 的 description 佐证口径（与 executor-native / executor-ptc 同理）。
+  ["@deepseek-ai/dsh-tool-exec-host", null, "执行宿主动态切换（rc.1 起即有）：默认 style=switch + allowHostSwitch=false ⇒ 不注册模型面向工具；开启 allowHostSwitch 才注册 list_host / change_host"],
 ]);
 
 /** `@deepseek-ai/dsh-tool-x/sub/path` → `@deepseek-ai/dsh-tool-x`（台账按包名比对）。 */
