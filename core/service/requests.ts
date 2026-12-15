@@ -345,6 +345,22 @@ export function assertArchiveAdmissible(channel: RequestChannel, pageRootFp: unk
   assertChannelAndFingerprint(channel, pageRootFp, "归档纸条");
 }
 
+/**
+ * g-667 追加（范围 B）：作废前门禁 —— 与归档**同一张门禁表**（通道可用 + 页面指纹），
+ * 额外**不**要求在线接收方。
+ *
+ * 为什么与归档完全同口径：作废是把在途纸条移出 `todo/`/`doing/` 的**本地维护操作**，
+ * 不是「给主管写信」。若沿用 `assertWriteAdmissible` 的接收方语义，就会在「主管不在线」
+ * 这个恰恰最需要清理 `doing/` 卡死纸条的时刻把入口关掉。
+ *
+ * 保留的安全边界不变：① 必须有共享权威（否则无人签发 `request.revoked`，审计链断裂）；
+ * ② 页面指纹必须一致（防错根误废）；③ `core/requests.ts` 内仍强制「只作用 todo/doing」，
+ * 已结单 / 已归档 / 未验签过的一律拒绝。**本函数零副作用。**
+ */
+export function assertRevokeAdmissible(channel: RequestChannel, pageRootFp: unknown): void {
+  assertChannelAndFingerprint(channel, pageRootFp, "作废纸条");
+}
+
 /** `RequestError` ⇒ `ServiceError`（保持稳定 `ServiceErrorCode` 与 HTTP 语义）。 */
 export function toServiceError(error: unknown): unknown {
   if (error instanceof ServiceError) return error;
@@ -442,6 +458,8 @@ export const REQUEST_EVENT_NAMES = Object.freeze([
   "request.consume_denied",
   "request.cleaned",
   "request.gc_reclaimed",
+  "request.archived",
+  "request.revoked",
 ] as const);
 
 /** 脱敏诊断（可安全写入响应/审计行；**不含**任何密钥）。 */

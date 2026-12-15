@@ -48,6 +48,7 @@ import { assertSeparatedRoots } from "./config.ts";
 import {
   ReceiverRegistry,
   assertArchiveAdmissible,
+  assertRevokeAdmissible,
   assertWriteAdmissible,
   noteConsumeDenied,
   openServiceRequestChannel,
@@ -58,7 +59,7 @@ import {
 } from "./requests.ts";
 import { HTTP_MCP_CONSUMER, REQUEST_TOOL_NAMES, isRequestToolRegistered } from "./request-tools.ts";
 import { RequestError } from "../requests.ts";
-import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority } from "../board-notes.ts";
+import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revokeBoardNotes } from "../board-notes.ts";
 
 /** Web 会话 Cookie 名（HttpOnly + SameSite=Strict；本地 HTTP 下不设 Secure，避免 http:// 被拒收）。 */
 export const WEB_SESSION_COOKIE = "dsh_graph_web";
@@ -926,6 +927,45 @@ async function handleWebRequestRoute(
         ids,
         "human:web",
         typeof body?.reason === "string" ? body.reason : "manual_archive",
+      );
+      jsonResponse(res, out.unavailable ? 409 : 200, { ok: !out.unavailable, code: out.unavailable ?? undefined, ...out });
+      return;
+    }
+    // ── g-667 追加（范围 B）：作废在途纸条（todo/ doing/ → requests/revoked/，原件保留 + request.revoked）──
+    // 与归档**同一形状**：路径段 `/revoke`（批量 ids 取自体）或 `/revoke/<id>`（单条），
+    // 门禁 `assertRevokeAdmissible`（通道可用 + 页面指纹，不要求在线接收方）。
+    // 只认 human:web 会话（调用方 handleApi 已强制）；**只作用 todo/doing**；绝不自动、绝无定时器。
+    if (method === "POST" && (url.pathname === "/api/dsh-graph/requests/revoke" || url.pathname.startsWith("/api/dsh-graph/requests/revoke/"))) {
+      if (channel.shape !== "shared") {
+        const uninit = channel.reason === "E_NOT_INITIALIZED";
+        jsonResponse(res, 409, { ok: false, code: uninit ? "E_NOT_INITIALIZED" : "E_FORBIDDEN", reason: uninit ? "E_NOT_INITIALIZED" : "request_authority_unavailable", message: channel.message });
+        return;
+      }
+      let body: any;
+      try { body = JSON.parse((await readBodyCapped(req)) || "{}"); } catch {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", message: "请求体不是合法 JSON" });
+        return;
+      }
+      const pageFp = body?.expected_root_fingerprint ?? headerValue(req.headers as any, "x-goal-graph-root-fp");
+      assertRevokeAdmissible(channel, pageFp);
+      const revokedSeg = url.pathname.startsWith("/api/dsh-graph/requests/revoke/")
+        ? decodeIdSegment(url.pathname.slice("/api/dsh-graph/requests/revoke/".length))
+        : { id: "" };
+      if ("error" in revokedSeg) {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", reason: revokedSeg.error, message: "作废路径中的纸条 id 不是合法的百分号编码" });
+        return;
+      }
+      const single = revokedSeg.id;
+      const ids = single ? [single] : (Array.isArray(body?.ids) ? body.ids.map((x: unknown) => String(x)) : []);
+      if (!ids.length) {
+        jsonResponse(res, 400, { ok: false, code: "E_INPUT", reason: "ids_required", message: "作废需要 ids 数组（或 /api/dsh-graph/requests/revoke/<id>）" });
+        return;
+      }
+      const out = revokeBoardNotes(
+        (channel as any).canonicalGraphRoot,
+        ids,
+        "human:web",
+        typeof body?.reason === "string" ? body.reason : "manual_revoke",
       );
       jsonResponse(res, out.unavailable ? 409 : 200, { ok: !out.unavailable, code: out.unavailable ?? undefined, ...out });
       return;

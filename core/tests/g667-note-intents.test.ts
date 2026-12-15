@@ -114,7 +114,7 @@ test("g-667 ①③ 纸条三态投影：真实纸条按事件流正确归类，�
     rmHeartbeats(ws.graphRoot); // 收掉本次 seed 实例的心跳（运行期文件，不是投影数据）
     const notes = readBoardNotes(ws.graphRoot);
     assert.equal(notes.unavailable, null, `通道必须可用：${notes.unavailable}`);
-    assert.deepEqual({ ...notes.counts, archived: undefined }, { todo: 2, doing: 1, done: 1, rejected: 0, archived: undefined }, `三态计数：${JSON.stringify(notes.counts)}`);
+    assert.deepEqual({ ...notes.counts, archived: undefined, revoked: undefined }, { todo: 2, doing: 1, done: 1, rejected: 0, archived: undefined, revoked: undefined }, `三态计数：${JSON.stringify(notes.counts)}`);
 
     const todo = notes.todo.find((n) => n.id === seeded.created.id);
     assert.ok(todo, "第一条必须在排队组");

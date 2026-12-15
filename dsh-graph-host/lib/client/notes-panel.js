@@ -44,6 +44,21 @@
     }
 
     /**
+     * g-667 追加（范围 B）：纸条集合 url ⇒ **作废** url（与 `dgArchiveNotesUrl` 逐字同形）。
+     *
+     * 非预期形状返回 null（调用方禁用入口），绝不回落到「拼在 query 后面」那种错误路由 ——
+     * 那正是 g-667 上一轮归档按钮的实际缺陷（点归档反而新建了一张纸条）。
+     */
+    function dgRevokeNotesUrl(collectionUrl) {
+      if (typeof collectionUrl !== "string") return null;
+      const q = collectionUrl.indexOf("?");
+      const pathname = q === -1 ? collectionUrl : collectionUrl.slice(0, q);
+      const search = q === -1 ? "" : collectionUrl.slice(q);
+      if (!pathname.endsWith("/requests")) return null;
+      return `${pathname}/revoke${search}`;
+    }
+
+    /**
      * ⚠️ BLOCKER#2（g-667 返工）：**不再**在页面本地算根指纹。
      *
      * 旧实现把 `sha256(workspace 字符串)` 当作页面根指纹，但服务端权威哈希的是
@@ -164,12 +179,34 @@
       return String(text ?? "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
     }
 
-    /** 三态分组顺序（与 core `readBoardNotes` 的字段名一致）。 */
-    const NOTE_LANES = ["todo", "doing", "done", "rejected"];
+    /** 三态分组顺序（与 core `readBoardNotes` 的字段名一致）。
+     *  g-667 追加：`revoked` 是**只读历史桶**（作废原件在 requests/revoked/），不是操作泳道，
+     *  但必须显示 —— 否则用户会以为「作废 = 纸条丢了」。 */
+    const NOTE_LANES = ["todo", "doing", "done", "rejected", "revoked"];
+
+    /**
+     * g-667 追加（范围 B）：各泳道作废所需的**确认步数**。
+     *
+     * 负责人裁定：「删除 doing 的条需要多重确认，让用户自己决定」。
+     *   · `todo/`：单次确认（写错/发不出去的纸条，撤回风险低）；
+     *   · `doing/`：**至少二次确认**（已被领用 ⇒ 作废会强行中断主管正在进行的工作）。
+     * 步数在这里是唯一真源，UI 的按钮文案与「第 n 步，共 N 步」都从它派生，绝不另写一个常数。
+     */
+    const NOTE_REVOKE_STEPS = { todo: 1, doing: 2 };
+
+    /** 该泳道是否提供作废入口（只有在途泳道：todo / doing）。归档泳道 done 与历史桶一律不给。 */
+    function noteRevokeStepsFor(lane) {
+      const n = NOTE_REVOKE_STEPS[lane];
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    }
 
     /** 把 core 下发的 notes 投影归一成「可渲染」的最小事（缺字段一律显示为 —，绝不猜测）。 */
     function noteLaneLabelKey(lane) {
-      return lane === "rejected" ? "notes.lane.rejected" : lane === "doing" ? "notes.lane.doing" : lane === "done" ? "notes.lane.done" : "notes.lane.todo";
+      if (lane === "rejected") return "notes.lane.rejected";
+      if (lane === "revoked") return "notes.lane.revoked";
+      if (lane === "doing") return "notes.lane.doing";
+      if (lane === "done") return "notes.lane.done";
+      return "notes.lane.todo";
     }
 
     /** 相对时间（「3 分钟前」的本地化片段）；非法时间给 null（由调用方显示 —）。 */
@@ -215,6 +252,15 @@
       "notes.ageSec", "notes.ageMin", "notes.ageHour", "notes.ageDay", "notes.unverified",
       "quick.polish", "quick.polishTooltip", "quick.dispatch", "quick.dispatchTooltip",
       "quick.polishReason", "quick.dispatchReason", "quick.failed",
+      // g-667 追加（范围 B）：作废入口的每一句文案都必须 zh/en 双侧登记。
+      "notes.archive.single", "notes.archive.singleTooltip", "notes.archive.all", "notes.archive.allTooltip",
+      "notes.archive.count", "notes.archive.failed", "notes.archive.partial",
+      "notes.revoke.single", "notes.revoke.singleTooltip", "notes.revoke.todoTitle", "notes.revoke.todoBody",
+      "notes.revoke.doingTitle", "notes.revoke.doingRisk", "notes.revoke.claimedByUnknown",
+      "notes.revoke.step", "notes.revoke.confirm", "notes.revoke.final", "notes.revoke.cancel",
+      "notes.revoke.failed", "notes.revoke.partial", "notes.revoke.auditHint",
+      "notes.lane.revoked", "notes.step.revoked", "notes.revoke.count",
+      "notes.revoke.by", "notes.revoke.reason", "notes.revoke.from",
     ];
 
     /** 快捷交互的意图白名单：只有这两个能经按钮写入（未知值一律不发）。 */
@@ -282,6 +328,31 @@
       return { ok: true, archived: Array.isArray(data.archived) ? data.archived : [], skipped: Array.isArray(data.skipped) ? data.skipped : [] };
     }
 
+    /**
+     * g-667 追加（范围 B）：作废在途纸条：`POST /api/dsh-graph/requests/revoke`。
+     *
+     * 门禁与归档完全同形（必须带 `expected_root_fingerprint`；路径段 `/revoke` 不得拼进 query）。
+     * **多步确认在调用方**（`NoteRevokeControl`）：本函数只负责「真正发那一次请求」——
+     * 它被调用时用户已经走完全部确认步骤，所以这里绝不重复确认、也不做乐观更新。
+     * 返回 `{ ok, revoked[], skipped[] }`，部分失败如实上报（服务端会用 `not_in_flight` 等稳定原因码说明）。
+     */
+    async function postRevokeNotes(input) {
+      const revokeUrl = dgRevokeNotesUrl(input.url);
+      if (!revokeUrl) return { ok: false, error: "revoke_url_unavailable", revoked: [], skipped: [] };
+      const res = await fetch(revokeUrl, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ids: Array.isArray(input.ids) ? input.ids : [], reason: input.reason ?? "manual_revoke", expected_root_fingerprint: input.fingerprint }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.ok !== true) {
+        const err = data?.reason || data?.code || data?.message || `HTTP ${res.status}`;
+        return { ok: false, error: String(err), revoked: [], skipped: [] };
+      }
+      return { ok: true, revoked: Array.isArray(data.revoked) ? data.revoked : [], skipped: Array.isArray(data.skipped) ? data.skipped : [] };
+    }
+
     /** 看板载荷里的全部目标（版本/独立/backlog 三处，去重），供「新建纸条」下拉选择目标。 */
     function allGoalsForNotes(board) {
       const out = [];
@@ -298,22 +369,99 @@
     }
 
     /** 单张纸条的一行（面板列表项）：id / 目标 / 动作 / 意图 / 理由 / 创建时间 + 进度与原因。 */
-    /** 每张纸条的操作按钮（归档等）。**独立组件**：`NoteRow` 是被普通函数直接调用渲染的元素工厂，
-     * 在其中直接闭包调用父级 handler 在部分构建路径下会丢失上下文（实测「点击无反应、不发请求」）；
-     * 交给 React 渲染成独立元素，props 传递与 onClick 委托都走标准路径。 */
-    function NoteRowActions(props) {
-      const { note, onArchive } = props;
-      if (!onArchive || note.lane !== "done") return null;
-      return h("div", { className: "dg-note-actions", style: { display: "flex", gap: 6 } },
-        h("button", {
-          type: "button", className: "dg-btn dg-note-archive", "data-note-archive": note.id,
-          style: { ...S.btn, fontSize: 11, padding: "1px 7px", whiteSpace: "nowrap" },
-          title: dgT("notes.archive.singleTooltip"),
-          onClick: () => onArchive([note.id]),
-        }, dgT("notes.archive.single")));
+    /**
+     * g-667 追加（范围 B）：**作废**入口 —— 带多步确认的内联控制条。
+     *
+     * 为什么单独成一个组件而不是在 `NoteRow` 里就地写：
+     *   ① 步进状态（`stepping`）必须**逐行**独立，放在行工厂里会被普通函数调用共享/丢失；
+     *   ② `NoteRow` 是被普通函数直接调用渲染的元素工厂，闭包调父级 handler 在部分构建路径下会
+     *      丢上下文（g-667 实测过「点击无反应、不发请求」）；交给 React 渲染成独立元素才稳。
+     *
+     * 多步确认的**判定口径**（负责人：「删除 doing 的条需要多重确认，让用户自己决定」）：
+     *   · `todo/`：`total = 1` ⇒ 点一次即执行（写错/发不出去的纸条，撤回风险低）；
+     *   · `doing/`：`total = 2` ⇒ **第一次点击只把 `stepping` 从 0 推到 1**，界面上出现
+     *     「该纸条已被 <actor> 领用，作废将强行中断」的风险说明与「第 n 步，共 N 步」，
+     *     请求**不会发出**；只有第二次点击（`stepping >= total`）才真正 POST `/revoke`。
+     * 步数不写死：`stepCount` 由调用方按泳道给出（`noteRevokeStepsFor`），文案里的 n/N 由它派生，
+     * 因此「几步」这件事只有一处真源，UI 文案与执行条件不可能漂移。
+     */
+    function NoteRevokeControl(props) {
+      const { note, stepCount, onSubmit } = props;
+      const [stepping, setStepping] = React.useState(0);
+      const [busy, setBusy] = React.useState(false);
+      const total = Number.isFinite(stepCount) && stepCount > 0 ? stepCount : 0;
+      if (!total) return null;
+      const claimed = note.claimed_by;
+      const actor = claimed?.actor || dgT("notes.revoke.claimedByUnknown");
+      const next = stepping + 1;
+      // 只剩最后一步 ⇒ 这次点击就会执行；否则只是「推进确认步骤」。
+      const willExecute = next >= total;
+      const cancel = () => { if (!busy) setStepping(0); };
+      const click = async () => {
+        if (busy) return;
+        if (!willExecute) { setStepping(next); return; }
+        setBusy(true);
+        try { await onSubmit?.(note); } finally { setBusy(false); setStepping(0); }
+      };
+      // 确认中的风险说明：doing 的文案必须点名**谁**领用的、并说明「强行中断」的后果。
+      const explain = stepping === 0 ? null : [
+        h("div", { className: "dg-note-revoke-risk", "data-revoke-risk": note.lane, key: "risk",
+          style: { color: "var(--dsw-alias-state-error-primary, #f08080)", whiteSpace: "pre-wrap" } },
+          note.lane === "doing"
+            ? dgT("notes.revoke.doingRisk", { actor: `${actor} · session=${claimed?.session_id || dgT("notes.none")}` })
+            : dgT("notes.revoke.todoBody")),
+        h("div", { className: "dg-note-revoke-step", "data-revoke-step": String(stepping), "data-revoke-total": String(total), key: "step" },
+          dgT("notes.revoke.step", { n: stepping, total })),
+        h("div", { className: "dg-note-revoke-audit", key: "audit", style: { opacity: .8 } }, dgT("notes.revoke.auditHint")),
+      ];
+      return h("div", { className: "dg-note-revoke", "data-note-revoke": note.id, "data-revoke-lane": note.lane,
+        "data-revoke-stepping": String(stepping), style: { display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", fontSize: 11 } },
+        stepping === 0
+          ? h("button", {
+              type: "button", className: "dg-btn dg-note-revoke-start", "data-note-revoke-start": note.id,
+              style: { ...S.btn, fontSize: 11, padding: "1px 7px", whiteSpace: "nowrap" },
+              title: dgT("notes.revoke.singleTooltip"),
+              onClick: click,
+            }, dgT("notes.revoke.single"))
+          : h("button", {
+              type: "button", className: "dg-btn dg-note-revoke-confirm", "data-note-revoke-confirm": note.id,
+              disabled: busy,
+              style: { ...S.btn, fontSize: 11, padding: "1px 7px", whiteSpace: "nowrap", color: "var(--dsw-alias-state-error-primary, #f08080)", opacity: busy ? .5 : 1 },
+              onClick: click,
+            }, dgT(willExecute ? "notes.revoke.final" : "notes.revoke.confirm", { n: next })),
+        stepping === 0 ? null : h("button", {
+          type: "button", className: "dg-btn dg-note-revoke-cancel", "data-note-revoke-cancel": note.id,
+          disabled: busy, style: { ...S.btn, fontSize: 11, padding: "1px 7px", whiteSpace: "nowrap" },
+          onClick: cancel,
+        }, dgT("notes.revoke.cancel")),
+        explain ? h("div", { style: { flexBasis: "100%", display: "flex", flexDirection: "column", gap: 2 } }, explain) : null);
     }
 
-    function NoteRow(note, nowMs, onArchive) {
+    /** 每张纸条的操作按钮（归档 / 作废）。**独立组件**：`NoteRow` 是被普通函数直接调用渲染的元素工厂，
+     * 在其中直接闭包调用父级 handler 在部分构建路径下会丢失上下文（实测「点击无反应、不发请求」）；
+     * 交给 React 渲染成独立元素，props 传递与 onClick 委托都走标准路径。
+     *
+     * g-667 追加（范围 B）：作废入口只在**在途泳道**（todo / doing）出现；`done/` 仍只给归档 ——
+     * 已结单的纸条由归档通道处理，作废通道碰不到它（审计底线：已 delivered 目标的回执不得被作废删除）。 */
+    function NoteRowActions(props) {
+      const { note, onArchive, onRevoke } = props;
+      const canArchive = !!onArchive && note.lane === "done";
+      const revokeSteps = onRevoke ? noteRevokeStepsFor(note.lane) : 0;
+      if (!canArchive && !revokeSteps) return null;
+      return h("div", { className: "dg-note-actions", style: { display: "flex", flexDirection: "column", gap: 4 } },
+        canArchive
+          ? h("div", { style: { display: "flex", gap: 6 } },
+              h("button", {
+                type: "button", className: "dg-btn dg-note-archive", "data-note-archive": note.id,
+                style: { ...S.btn, fontSize: 11, padding: "1px 7px", whiteSpace: "nowrap" },
+                title: dgT("notes.archive.singleTooltip"),
+                onClick: () => onArchive([note.id]),
+              }, dgT("notes.archive.single")))
+          : null,
+        revokeSteps ? h(NoteRevokeControl, { key: `revoke-${note.id}`, note, stepCount: revokeSteps, onSubmit: onRevoke }) : null);
+    }
+
+    function NoteRow(note, nowMs, onArchive, onRevoke) {
       const meta = { ...S.meta, fontSize: 11, color: "var(--dsw-alias-label-secondary, #d5d8e0)" };
       const stepText = dgT(`notes.step.${note.step ?? "created"}`);
       const claimedBy = note.claimed_by
@@ -343,9 +491,17 @@
           ? h("div", { className: "dg-note-rejection", style: { ...meta, color: "var(--dsw-alias-state-error-primary, #f08080)" } },
               `${dgT("notes.col.rejectedReason")}: ${note.rejection.reason} (${note.rejection.event})`)
           : null,
+        // g-667 追加：作废**不是**拒绝 —— 必须把「谁、为什么、从哪个泳道作废」显示出来，
+        // 否则用户只看到一个「已作废」徽标，无法判断是不是自己想要的结果（判据 5：不得静默消失）。
+        note.revocation
+          ? h("div", { className: "dg-note-revocation", "data-note-revocation": note.id,
+              style: { ...meta, color: "var(--dsw-alias-state-warning-primary, #e8c06a)" } },
+              `${dgT("notes.revoke.by")}: ${note.revocation.by || dgT("notes.none")} · ${dgT("notes.revoke.reason")}: ${note.revocation.reason || dgT("notes.none")} · ${dgT("notes.revoke.from")}: ${note.revocation.from || dgT("notes.none")} · ${note.revocation.at}`,
+              h("div", { style: { opacity: .8 } }, dgT("notes.revoke.auditHint")))
+          : null,
         // g-667：只有**已完成**（已结单/被判拒）的纸条才有归档入口。未完成的不提供按钮 —— 服务端也会拒绝，
         // 这里不给「点了才知道不行」的死路。归档 = 移到 requests/archive/<YYYY-MM>/ 并写 request.archived。
-        h(NoteRowActions, { key: `actions-${note.id}`, note, onArchive }));
+        h(NoteRowActions, { key: `actions-${note.id}`, note, onArchive, onRevoke }));
     }
 
     /**
@@ -431,7 +587,7 @@
      * 数据全部来自 `board.notes`（服务端投影）；本组件**不写任何状态**，只发用户显式提交的纸条。
      */
     function NotePanelBody(props) {
-      const { notes, goals, fingerprint, url, busy, onSubmit, disabledReason, onArchive, receiverBound } = props;
+      const { notes, goals, fingerprint, url, busy, onSubmit, disabledReason, onArchive, onRevoke, receiverBound } = props;
       const nowMs = Date.now();
       if (!notes || notes.unavailable) {
         return h("div", { className: "dg-notes-unavailable", style: { fontSize: 12, opacity: .85 } },
@@ -451,6 +607,10 @@
         // 已归档计数（来自事件流，不扫磁盘）：说明「归档只移出列表与验签范围，原件保留在 requests/archive/」。
         h("div", { className: "dg-notes-archived-count", style: { fontSize: 11, opacity: .8 } },
           `${dgT("notes.archive.count")}: ${Number(notes?.counts?.archived ?? 0)}`),
+        // g-667 追加（范围 B）：**已作废计数**必须常显 —— 作废后纸条离开 todo/doing 是正确行为，
+        // 但若 UI 上完全没有痕迹，用户会以为「纸条丢了」。计数 + 下方「已作废」只读桶共同给出答案。
+        h("div", { className: "dg-notes-revoked-count", "data-notes-revoked-count": String(Number(notes?.counts?.revoked ?? 0)), style: { fontSize: 11, opacity: .8 } },
+          `${dgT("notes.revoke.count")}: ${Number(notes?.counts?.revoked ?? 0)}`),
         NOTE_LANES.map((lane) => {
           const items = Array.isArray(notes[lane]) ? notes[lane] : [];
           const completedIds = items.filter((n) => n.lane === "done").map((n) => n.id);
@@ -467,7 +627,7 @@
                   }, dgT("notes.archive.all"))
                 : null),
             items.length
-              ? h("div", { style: { display: "flex", flexDirection: "column", gap: 4 } }, items.map((n) => NoteRow(n, nowMs, onArchive)))
+              ? h("div", { style: { display: "flex", flexDirection: "column", gap: 4 } }, items.map((n) => NoteRow(n, nowMs, onArchive, onRevoke)))
               : h("div", { style: { fontSize: 11, opacity: .75 } }, dgT("notes.empty")));
         }),
         h(NoteCreateForm, { goals, fingerprint, url, onSubmit, busy, disabledReason }));
@@ -488,6 +648,7 @@
       const counts = notes?.counts ?? { todo: 0, doing: 0, done: 0, rejected: 0, archived: 0 };
       const total = (counts.todo ?? 0) + (counts.doing ?? 0) + (counts.done ?? 0) + (counts.rejected ?? 0);
       const [archiveErr, setArchiveErr] = React.useState(null);
+      const [revokeErr, setRevokeErr] = React.useState(null);
       const url = workspace ? `/api/dsh-graph/requests?workspace=${encodeURIComponent(workspace)}` : null;
       // 目标清单可以由调用方直接给 board 载荷（插件内），也可以给已展开的数组（独立形态/测试）；
       // 两者都只是**选择列表**，不是目标真源（真源仍是 board）。
@@ -506,6 +667,23 @@
           setArchiveErr(dgT("notes.archive.partial", { n: String(out.skipped.length), why: out.skipped.map((x) => `${x.id}:${x.reason}`).join(", ") }));
         }
         if (out.archived.length) onChanged?.();
+      };
+      /**
+       * g-667 追加（范围 B）：作废一张纸条。
+       *
+       * **只有**走完全部确认步骤的 `NoteRevokeControl` 才会调到这里（确认逻辑在组件内，
+       * 本函数不做二次确认、也不替用户决定步数）。失败与部分失败一律如实显示服务端原因码
+       * （`not_in_flight` / `already_revoked` / `invalid_format` …），绝不改写成「成功」。
+       */
+      const revoke = async (note) => {
+        if (!note?.id || !url) return;
+        setRevokeErr(null);
+        const out = await postRevokeNotes({ url, ids: [note.id], reason: `manual_revoke_${note.lane ?? "todo"}`, fingerprint });
+        if (!out.ok) { setRevokeErr(dgT("notes.revoke.failed", { err: out.error })); return; }
+        if (out.skipped.length) {
+          setRevokeErr(dgT("notes.revoke.partial", { n: String(out.skipped.length), why: out.skipped.map((x) => `${x.id}:${x.reason}`).join(", ") }));
+        }
+        if (out.revoked.length) onChanged?.();
       };
       const chipStyle = {
         display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap",
@@ -547,7 +725,8 @@
               }, dgT("notes.close"))),
             formErr ? h("div", { style: { fontSize: 11, color: "var(--dsw-alias-state-error-primary, #f08080)" } }, formErr) : null,
             archiveErr ? h("div", { className: "dg-notes-archive-err", style: { fontSize: 11, color: "var(--dsw-alias-state-error-primary, #f08080)", marginBottom: 4 } }, archiveErr) : null,
-            h(NotePanelBody, { notes, goals, fingerprint, url, busy, onSubmit: submit, disabledReason, onArchive: archive, receiverBound }))
+            revokeErr ? h("div", { className: "dg-notes-revoke-err", style: { fontSize: 11, color: "var(--dsw-alias-state-error-primary, #f08080)", marginBottom: 4 } }, revokeErr) : null,
+            h(NotePanelBody, { notes, goals, fingerprint, url, busy, onSubmit: submit, disabledReason, onArchive: archive, onRevoke: revoke, receiverBound }))
           : null);
     }
 

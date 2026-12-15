@@ -114,6 +114,45 @@ export function archiveBoardNotes(root: string, ids: string[], actor: string, re
   return { archived, skipped, unavailable: null };
 }
 
+/**
+ * g-667 追加（负责人 2026-12-15，范围 B）：**作废**在途纸条（`todo/` / `doing/` → `requests/revoked/`）。
+ *
+ * 与 `archiveBoardNotes` 同一形态：唯一实现是共享权威的 `revokeRequest`（验签/移动原件/事件都在
+ * `core/requests.ts`），本函数只做「批量 + 逐条如实回报 + 缓存失效」。
+ *
+ * 与归档的两点差别，都是本条需求的核心：
+ *   · **作废进不了 `done/`**（`revokeRequest` 只作用于 todo/doing，已结单/已归档一律 `not_in_flight`）；
+ *   · **多步确认在 UI 层**（`doing/` 至少二次确认并写明「该纸条已被 <actor> 领用，作废将强行中断」）；
+ *     服务端仍是权威：哪怕 UI 被绕过，作废也只能作用于在途纸条，**绝不自动、绝不批量隐式**。
+ */
+export function revokeBoardNotes(root: string, ids: string[], actor: string, reason = "manual_revoke"): {
+  revoked: string[];
+  skipped: Array<{ id: string; reason: string }>;
+  unavailable: string | null;
+} {
+  if (!existsSync(join(root, "events.jsonl"))) return { revoked: [], skipped: [], unavailable: "E_NOT_INITIALIZED" };
+  const key = canonicalKey(root);
+  const mgr = managerFor(key);
+  // 作废是**写**操作：必须有通道登记过的权威（投影自己绝不造权威，见 `adoptChannelAuthority`）。
+  if (!mgr.authority) return { revoked: [], skipped: [], unavailable: "request_authority_unavailable" };
+  const fp = requestRootFingerprint(root);
+  const revoked: string[] = [];
+  const skipped: Array<{ id: string; reason: string }> = [];
+  for (const raw of Array.isArray(ids) ? ids : []) {
+    const id = typeof raw === "string" ? raw.trim() : "";
+    if (!id) continue;
+    try {
+      const out = mgr.authority.revokeRequest(id, actor, fp, reason) as { revoked: boolean; reason?: string };
+      if (out.revoked) revoked.push(id);
+      else skipped.push({ id, reason: out.reason ?? "not_revoked" });
+    } catch (error) {
+      skipped.push({ id, reason: error instanceof RequestError ? (error.reason ?? error.code) : "storage_unavailable" });
+    }
+  }
+  projections.delete(key); // 目录集合变了 ⇒ 强制全量重算，杜绝旧缓存冒充新状态
+  return { revoked, skipped, unavailable: null };
+}
+
 /** 停机/卸载时清掉该 root 的登记与缓存（幂等；未知 root 静默忽略）。
  *  **不关闭**权威本身 —— 生命周期归通道所有者（`releaseChannelAuthority` 只解登记）。 */
 export function closeBoardNotes(root: string): void {
@@ -129,7 +168,18 @@ export function boardNotesManagerCount(): number {
 }
 
 /** 三态（与 `core/requests.ts` 的 `todo/doing/done` 目录一一对应）。 */
-export type NoteLane = "todo" | "doing" | "done";
+/**
+ * 纸条所在的**泳道**（= 它在看板上被展示的那一组）。
+ *
+ * g-667 追加：`revoked` 是**只读历史桶**（原件在 `requests/revoked/`）。它不是操作泳道 ——
+ * 但它必须是 `note.lane` 的取值之一，因为客户端按 `note.lane` 决定「给不给作废入口」；
+ * 若这里仍报「原泳道 doing」，UI 就会在**已作废**的卡片上继续给作废按钮（实测到的缺陷）。
+ * 原泳道信息另行保留在 `revocation.from`，不丢。
+ */
+export type NoteLane = "todo" | "doing" | "done" | "revoked";
+
+/** 磁盘上真实存在的三态目录（`revoked/` 是作废原件的存放处，**不是**参与扫描的泳道）。 */
+export type DiskLane = "todo" | "doing" | "done";
 
 /**
  * 一张纸条在看板上的投影。
@@ -142,7 +192,7 @@ export interface BoardNote {
   /** 归类泳道：排队 / 已被领用 / 已结单。 */
   lane: NoteLane;
   /** 处理进度（事件流折叠）。 */
-  step: "created" | "claimed" | "acked" | "rejected" | "gc_reclaimed";
+  step: "created" | "claimed" | "acked" | "rejected" | "gc_reclaimed" | "revoked";
   created_at: string | null;
   /** 创建事件的 ts（与 created_at 可能略有差异：前者是落事件时刻，后者写进签名正文）。 */
   created_ts: string | null;
@@ -158,6 +208,8 @@ export interface BoardNote {
   receipt: { verdict: string; note: string; actor: string; session_id: string; at: string } | null;
   /** 被拒 / 被回收：原因 + 发生时刻（`request.rejected` / `request.gc_reclaimed`）。 */
   rejection: { reason: string; at: string; event: string } | null;
+  /** g-667 追加：被作废（`request.revoked`）—— 作废者、理由、原泳道；非作废纸条为 null。 */
+  revocation: { by: string; reason: string; from: string; at: string } | null;
   /** 最近一次状态变化时刻。 */
   updated_at: string | null;
 }
@@ -170,8 +222,15 @@ export interface BoardNotes {
   done: BoardNote[];
   /** 被拒且已离开三态目录的纸条（仍在 todo/ 的拒绝会出现在 `todo` 里，`step = "rejected"`）。 */
   rejected: BoardNote[];
+  /**
+   * g-667 追加：已作废的纸条（原件在 `requests/revoked/`）。
+   *
+   * 为什么不静默消失：作废后纸条离开 todo/doing 是**正确的**，但用户若在 UI 上完全看不到它，
+   * 会以为「纸条丢了」。故单列一个只读桶（含作废者/理由/原泳道），面板显示「已作废 N 条」并可展开。
+   */
+  revoked: BoardNote[];
   /** 计数（供状态栏徽标，不必遍历三组）。 */
-  counts: { todo: number; doing: number; done: number; rejected: number; archived: number };
+  counts: { todo: number; doing: number; done: number; rejected: number; archived: number; revoked: number };
   /**
    * 已归档纸条的 id（**只从事件流推导，不扫磁盘**）。归档后这些纸条不再进三态列表、不再验签，
    * 面板只显示 `counts.archived`；本字段供「单条归档」后的幂等回执与测试断言。
@@ -181,8 +240,9 @@ export interface BoardNotes {
   diagnostics: Record<string, number>;
 }
 
-const LANES: readonly NoteLane[] = ["todo", "doing", "done"];
-const EVENT_KINDS = ["request.created", "request.claimed", "request.acked", "request.rejected", "request.gc_reclaimed", "request.archived", "request.cleaned"] as const;
+/* 磁盘泳道只这三个（`revoked` 不是目录：作废原件落在 `requests/revoked/`，按事件流归类）。 */
+const LANES: readonly DiskLane[] = ["todo", "doing", "done"];
+const EVENT_KINDS = ["request.created", "request.claimed", "request.acked", "request.rejected", "request.gc_reclaimed", "request.archived", "request.cleaned", "request.revoked"] as const;
 
 type Fold = {
   id: string;
@@ -195,6 +255,8 @@ type Fold = {
   cleaned?: GraphEvent;
   /** g-667：已归档（`request.archived`）。归档后不再进三态列表、不再验签。 */
   archived?: GraphEvent;
+  /** g-667 追加（范围 B）：已作废（`request.revoked`）。终态；原件保留在 `requests/revoked/`。 */
+  revoked?: GraphEvent;
   /** 记事件顺序里的最后一条（终态判定用它，而不是按时间猜测）。 */
   last?: GraphEvent;
 };
@@ -217,6 +279,9 @@ function foldEvents(events: GraphEvent[]): Map<string, Fold> {
       // 旧实现漏登记 kinds ⇒ 被清理的纸条保留「最后一条已知状态」⇒ 在 foldOnly 里**误归回 todo**
       // （或按其旧目录留在 done）。与 `gc` 共用同一终态字段，保证两条投影路径同源同序。
       case "request.cleaned": if (!f.acked) f.gc = event; break;
+      // g-667 追加（范围 B）：作废同属终态，与核心 `terminal()` 逐字对齐（`core/requests.ts#history`）。
+      // 单列字段（不是复用 `gc`）是因为作废**保留原件**、需要在 UI 上说明「谁、为什么、从哪作废」。
+      case "request.revoked": if (!f.acked && !f.rejected && !f.gc) f.revoked = event; break;
       // g-667：归档是终态之后的显式清理（原件已移入 requests/archive/）⇒ 只标记不改变终态语义。
       case "request.archived": f.archived = event; break;
     }
@@ -225,7 +290,7 @@ function foldEvents(events: GraphEvent[]): Map<string, Fold> {
   return byId;
 }
 
-function laneFiles(root: string, lane: NoteLane): string[] {
+function laneFiles(root: string, lane: DiskLane): string[] {
   const dir = join(root, "requests", lane);
   if (!existsSync(dir)) return [];
   try {
@@ -242,11 +307,12 @@ function project(id: string, lane: NoteLane, fold: Fold | undefined): BoardNote 
   const acked = e(fold?.acked);
   const rejected = e(fold?.rejected);
   const gc = e(fold?.gc);
+  const revoked = e(fold?.revoked);
   const details = (created?.details ?? {}) as Record<string, any>;
   const target = (details.target ?? {}) as Record<string, any>;
   const src = (details.source ?? null) as BoardNote["source"];
   const intentRaw = target?.payload?.intent;
-  const step: BoardNote["step"] = acked ? "acked" : gc ? "gc_reclaimed" : rejected ? "rejected" : claimed ? "claimed" : "created";
+  const step: BoardNote["step"] = acked ? "acked" : revoked ? "revoked" : gc ? "gc_reclaimed" : rejected ? "rejected" : claimed ? "claimed" : "created";
   const lastTs = fold?.last?.ts ?? created?.ts ?? null;
   return {
     id,
@@ -281,13 +347,20 @@ function project(id: string, lane: NoteLane, fold: Fold | undefined): BoardNote 
       at: (rejected ?? gc)!.ts,
       event: (rejected ?? gc)!.event,
     } : null,
+    // g-667 追加：作废**不是**拒绝——它带独立的 by/reason/from 三元组（用户要知道「谁、为什么、从哪」）。
+    revocation: revoked ? {
+      by: String(revoked.details?.revoked_by ?? ""),
+      reason: String(revoked.details?.reason ?? ""),
+      from: String(revoked.details?.from ?? ""),
+      at: revoked.ts,
+    } : null,
     updated_at: lastTs,
   };
 }
 
 const EMPTY: BoardNotes = {
-  unavailable: null, todo: [], doing: [], done: [], rejected: [],
-  counts: { todo: 0, doing: 0, done: 0, rejected: 0, archived: 0 }, diagnostics: {}, archived_ids: [],
+  unavailable: null, todo: [], doing: [], done: [], rejected: [], revoked: [],
+  counts: { todo: 0, doing: 0, done: 0, rejected: 0, archived: 0, revoked: 0 }, diagnostics: {}, archived_ids: [],
 };
 
 /**
@@ -338,18 +411,25 @@ function laneSignature(root: string): string {
 function foldOnly(root: string, key: string, eventsSig: string, laneIds: string): BoardNotes {
   try {
     const folds = foldEvents(readEvents(root));
-    const lanes: Record<NoteLane, BoardNote[]> = { todo: [], doing: [], done: [] };
-    const present = new Map<string, NoteLane>();
+    // `present` 只装**磁盘上真实存在**的泳道（todo/doing/done）；`revoked` 不是目录，故类型上用
+    // `DiskLane` 而不是 `NoteLane`（否则会诱导出「磁盘上有个 revoked 目录」的误解）。
+    const present = new Map<string, DiskLane>();
     for (const lane of LANES) for (const id of laneFiles(root, lane)) if (!present.has(id)) present.set(id, lane);
     const todo: BoardNote[] = [];
     const doing: BoardNote[] = [];
     const done: BoardNote[] = [];
     const rejected: BoardNote[] = [];
+    const revoked: BoardNote[] = [];
     for (const [id, f] of folds) {
       if (!f.created) continue; // 无 created 事件的文件不是纸条（与带权威路径同一判据）
       const note = project(id, present.get(id) ?? "todo", f);
       // 已归档的纸条**不**出现在三态里（它已移出 done/，也不再参与验签）。
       if (f.archived) continue;
+      // g-667 追加（范围 B）：已作废的纸条**不**出现在三态里 —— 它已移出 todo/doing，原件在
+      // `requests/revoked/`。必须与带权威路径**逐字同序**地先分流到 `revoked`，否则 `request.revoked`
+      // 之后 `f.last.event` 不匹配任何终态分支 ⇒ 落到末尾 `todo.push(...)` 把**已作废**的纸条
+      // 重新归回 todo（g-667 在 `archived` 上犯过的同一类缺陷）。
+      if (f.revoked) { revoked.push(project(id, "revoked", f)); continue; }
       // ⚠️ BLOCKER#3（g-667 返工）：三态归类必须与带权威路径**逐字同序**。
       // 旧实现直接用 `note.lane`（= 磁盘目录或 todo 兜底）+ 无条件 `rejected.push(note)`：
       //   · `cleaned`/`gc_reclaimed` 落在磁盘目录上 ⇒ 被误归回 todo；
@@ -371,11 +451,11 @@ function foldOnly(root: string, key: string, eventsSig: string, laneIds: string)
     }
     const archivedIds = [...folds.values()].filter((f) => f.archived).map((f) => f.id).sort();
     const byCreated = (a: BoardNote, b: BoardNote) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""));
-    todo.sort(byCreated); doing.sort(byCreated); done.sort(byCreated); rejected.sort(byCreated);
+    todo.sort(byCreated); doing.sort(byCreated); done.sort(byCreated); rejected.sort(byCreated); revoked.sort(byCreated);
     const value: BoardNotes = {
       unavailable: null,
-      todo, doing, done, rejected,
-      counts: { todo: todo.length, doing: doing.length, done: done.length, rejected: rejected.length, archived: archivedIds.length },
+      todo, doing, done, rejected, revoked,
+      counts: { todo: todo.length, doing: doing.length, done: done.length, rejected: rejected.length, archived: archivedIds.length, revoked: revoked.length },
       diagnostics: {},
       archived_ids: archivedIds,
     };
@@ -433,6 +513,7 @@ export function readBoardNotes(root: string, opts: { fresh?: boolean } = {}): Bo
     const doing: BoardNote[] = [];
     const done: BoardNote[] = [];
     const rejected: BoardNote[] = [];
+    const revoked: BoardNote[] = [];
     for (const [id, f] of folds) {
       const last = f.last?.event;
       if (!last) continue;
@@ -441,6 +522,10 @@ export function readBoardNotes(root: string, opts: { fresh?: boolean } = {}): Bo
       // 是 `archived`（不匹配任何终态分支），而 `present` 里已无该 id ⇒ 会落到末尾
       // `todo.push(...)` 把**已归档**的纸条重新归回 todo（旧缺陷）。
       if (f.archived) continue;
+      // g-667 追加（范围 B）：已作废的纸条**不**出现在三态里 —— 与 `foldOnly` 的同一判据逐字一致。
+      // 缺这一行时 `request.revoked` 之后 `f.last.event` 不匹配任何终态分支，而 `present` 里已无该 id
+      // ⇒ 落到末尾 `todo.push(...)` 把**已作废**的纸条重新归回 todo（`archived` 上犯过的同一类缺陷）。
+      if (f.revoked) { revoked.push(project(id, "revoked", f)); continue; }
       // g-667 返工 BLOCKER#3：`request.cleaned` 与 `gc_reclaimed` 同为终态，必须走同一分支，
       // 否则被清理的纸条会按磁盘目录「归回 todo」（旧缺陷）。
       if (last === "request.rejected" || last === "request.gc_reclaimed" || last === "request.cleaned") {
@@ -459,11 +544,11 @@ export function readBoardNotes(root: string, opts: { fresh?: boolean } = {}): Bo
     // 这正是「归档后扫描开销下降」的直接来源；面板只显示计数与本轮归档的条数。
     const archivedIds = [...folds.values()].filter((f) => f.archived).map((f) => f.id).sort();
     const byCreated = (a: BoardNote, b: BoardNote) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""));
-    todo.sort(byCreated); doing.sort(byCreated); done.sort(byCreated); rejected.sort(byCreated);
+    todo.sort(byCreated); doing.sort(byCreated); done.sort(byCreated); rejected.sort(byCreated); revoked.sort(byCreated);
     const value: BoardNotes = {
       unavailable: null,
-      todo, doing, done, rejected,
-      counts: { todo: todo.length, doing: doing.length, done: done.length, rejected: rejected.length, archived: archivedIds.length },
+      todo, doing, done, rejected, revoked,
+      counts: { todo: todo.length, doing: doing.length, done: done.length, rejected: rejected.length, archived: archivedIds.length, revoked: revoked.length },
       diagnostics: verified.diagnostics ?? {},
       archived_ids: archivedIds,
     };
