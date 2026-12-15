@@ -261,7 +261,10 @@ export class RequestAuthority {
         case "request.revoked":
           // g-671：已判拒但文件仍物理留在 todo/doing 的纸条允许人工作废 ⇒ 拒后作废是合法终态，
           // 必须让 revoked 成为最后事件（否则重复作废会回落到 not_in_flight，且终态投影失灵）。
-          if (terminal(h) || h.acked) continue;
+          // g-674：被拒 / 已被回收（gc_reclaimed）的纸条同样允许作废（含无文件的纯事件终态），
+          // 故 revoked 可覆盖 rejected / gc_reclaimed；但 acked、已归档、cleaned、已 revoked
+          // 仍不允许被覆盖（与 revokeRequest 的拒绝面保持一致）。
+          if (h.acked || h.revoked || h.archived || h.last.event === "request.cleaned") continue;
           h.revoked = event; break;
         // g-667：归档是**终态之后**的显式清理，记进 last 以便幂等判定；不改变 created/acked 的语义。
         // 归档之后可能再作废（「作废可删除已 delivered 目标的相关记录」的审计底线正是靠这里的先后次序守住）。
@@ -574,16 +577,42 @@ export class RequestAuthority {
       const h = this.#history().get(id);
       if (!h?.created) return { revoked: false as const, reason: "not_found" };
       if (h.revoked) return { revoked: false as const, reason: "already_revoked" };
-      if (terminal(h)) return { revoked: false as const, reason: conflict(h) ?? "terminal" };
+      // 已归档（含已判拒后归档）不由作废通道接管；cleaned 仍是终态拒绝（先于 acked 判定，
+      // 保持既有原因码 already_reclaimed_or_cleaned；非 acked 的 cleaned 也不得误放行）。
+      if (h.archived || h.last.event === "request.archived") return { revoked: false as const, reason: "not_in_flight" };
+      if (h.last.event === "request.cleaned") return { revoked: false as const, reason: conflict(h) ?? "terminal" };
       // 已结单 ⇒ 不在在途泳道，不由此通道处理（done/ 的清理归归档通道）。
       // g-671：已判拒（request.rejected）不再直接拒绝 —— 重启判拒遗留的文件仍物理留在 todo/doing，
-      // 人工作废必须能清理它；是否真在泳道由下面的物理位置判定，文件已移走/不存在仍拒绝。
+      // 人工作废必须能清理它；是否真在泳道由下面的物理位置判定。
       if (h.acked) return { revoked: false as const, reason: "not_in_flight" };
       // 目录只当**物理位置**用：状态归事件流，文件在哪个泳道决定「从哪移走」。
       const inTodo = !!stat(this.#path("todo", id));
       const inDoing = !!stat(this.#path("doing", id));
       const from: "todo" | "doing" | null = inDoing ? "doing" : inTodo ? "todo" : null;
-      if (!from) return { revoked: false as const, reason: "not_in_flight" };
+      // g-674：被拒 / 已被回收（gc_reclaimed，且未 acked）是纯事件终态来源 —— 原件可能已被 GC 移除。
+      const eventSource: "rejected" | "gc_reclaimed" | null =
+        h.last.event === "request.rejected" ? "rejected"
+        : h.last.event === "request.gc_reclaimed" ? "gc_reclaimed" : null;
+      if (!from) {
+        // 同类目录里若仍有原件（异常残留）⇒ 仍按「不在在途泳道」拒绝，避免事件与原件状态撕裂。
+        if (stat(this.#path("done", id))) return { revoked: false as const, reason: "not_in_flight" };
+        if (!eventSource) return { revoked: false as const, reason: "not_in_flight" };
+        // 无文件可移：只追加审计事件（不移动任何文件、不写 revoked_to），如实标注未验签原因。
+        const createdAuthority = h.created.details.authority;
+        const originalAuthorityId = matches(createdAuthority?.id, AUTH_ID) ? createdAuthority.id : "unknown";
+        const originalAuthorityKind = kind(createdAuthority?.kind) ? createdAuthority.kind : undefined;
+        this.#event("revoked", id, {
+          reason: String(reason).slice(0, 200), from: eventSource, revoked_by: String(actor).slice(0, 200),
+          verified: false, verify_reason: "file_missing",
+          authority_id: originalAuthorityId,
+          ...(originalAuthorityKind ? { authority_kind: originalAuthorityKind } : {}),
+          ...(h.claimed ? {
+            claimed_by_actor: String(h.claimed.details.claimed_by_actor ?? ""),
+            claimed_by_session: String(h.claimed.details.claimed_by_session ?? ""),
+          } : {}),
+        }, actor);
+        return { revoked: true as const, from: eventSource };
+      }
       // g-669：验签不通过分两类 ——
       //  · 外部/已停权威或篡改（REVOCABLE_UNVERIFIED_REASONS）⇒ 人工作废仍可执行，但如实标注；
       //  · 文件缺失/格式非法/根目录异常等真错误 ⇒ 仍然拒绝（零副作用）。

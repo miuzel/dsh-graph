@@ -121,9 +121,12 @@ export function archiveBoardNotes(root: string, ids: string[], actor: string, re
  * `core/requests.ts`），本函数只做「批量 + 逐条如实回报 + 缓存失效」。
  *
  * 与归档的两点差别，都是本条需求的核心：
- *   · **作废进不了 `done/`**（`revokeRequest` 只作用于 todo/doing，已结单/已归档一律 `not_in_flight`）；
+ *   · **作废进不了 `done/`**（已结单/已归档一律 `not_in_flight`）；g-671/g-674 起，已判拒
+ *     （`request.rejected`）与已被回收（`request.gc_reclaimed`，未 acked）的纸条也允许作废：
+ *     有原件（仍在 todo/doing）则移入 `requests/revoked/`，原件已被 GC 移除时只追加
+ *     `request.revoked` 纯事件终态；
  *   · **多步确认在 UI 层**（`doing/` 至少二次确认并写明「该纸条已被 <actor> 领用，作废将强行中断」）；
- *     服务端仍是权威：哪怕 UI 被绕过，作废也只能作用于在途纸条，**绝不自动、绝不批量隐式**。
+ *     服务端仍是权威：哪怕 UI 被绕过，作废也只能作用于上述纸条，**绝不自动、绝不批量隐式**。
  */
 export function revokeBoardNotes(root: string, ids: string[], actor: string, reason = "manual_revoke"): {
   revoked: string[];
@@ -283,7 +286,11 @@ function foldEvents(events: GraphEvent[]): Map<string, Fold> {
       // 单列字段（不是复用 `gc`）是因为作废**保留原件**、需要在 UI 上说明「谁、为什么、从哪作废」。
       // g-671：已判拒但仍在 todo/doing 的纸条人工作废后，revoked 是合法终态（不得因先有 rejected 被忽略，
       // 否则看板不会把它从排队中移走，也会把它归回 rejected/todo）。
-      case "request.revoked": if (!f.acked && !f.gc) f.revoked = event; break;
+      // g-674：被拒 / 已被回收（gc_reclaimed）的纸条作废后，revoked 必须能覆盖 rejected / gc 成为终态；
+      // 但 acked、已归档、cleaned 与已 revoked 仍不允许被覆盖（与 core/requests.ts#history 同口径）。
+      case "request.revoked":
+        if (!f.acked && !f.archived && !f.revoked && f.last?.event !== "request.cleaned") f.revoked = event;
+        break;
       // g-667：归档是终态之后的显式清理（原件已移入 requests/archive/）⇒ 只标记不改变终态语义。
       case "request.archived": f.archived = event; break;
     }
