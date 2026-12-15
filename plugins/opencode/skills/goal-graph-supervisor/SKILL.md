@@ -7,7 +7,7 @@ description: OpenCode 外部主管模式；仅当用户明确要求接管主管�
 
 ## 接管边界
 
-**仅在人明确要求接管主管时**调用 `graph_claim_supervisor`，不得因为读取本技能、查询目标或恢复会话而自动抢占。先用 `graph_board`、`graph_query_goal`、`graph_query_criteria` 了解现状，确认写模式可用。MCP 默认写模式 42 工具，只有 11 工具时是只读模式，不能接管。
+**仅在人明确要求接管主管时**调用 `graph_claim_supervisor`，不得因为读取本技能、查询目标或恢复会话而自动抢占。先用 `graph_board`、`graph_query_goal`、`graph_query_criteria` 了解现状，确认写模式可用。MCP 默认写模式 44 工具（自启内嵌 Web 共享权威；复用他人 Web 或 `--no-web` 为 42），只有只读工具（共享权威 12 / 无共享权威 11）时是只读模式，不能接管。
 接管记录由服务端以外部非 human 身份（如 `mcp:local-service`）写入 project.yaml，并返回/更新 HANDOFF.md；旧交接归档。不得用 actor、owner、human、approval、mode 等请求参数伪造身份或提权。
 
 ## 主管纪律与执行

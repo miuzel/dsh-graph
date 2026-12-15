@@ -1,16 +1,17 @@
 # goal-graph-service 安装指南
 
-goal-graph 本地服务模块：提供零配置 stdio MCP（`goal-graph mcp`，按工作区以 `127.0.0.1:0` 自动起/复用本地 Web 看板，默认 42 工具、`--read-only` 11 只读工具）与显式 HTTP 服务（`goal-graph serve`，同一进程提供 Web App `/`、Web API `/api/…` 与 localhost MCP `POST /mcp`，默认只读 12 工具、按需 `--allow-write` 44 工具）。
+goal-graph 本地服务模块：提供零配置 stdio MCP（`goal-graph mcp`，按工作区以 `127.0.0.1:0` 自动起/复用本地 Web 看板；默认自启内嵌 Web 共享权威时 44 工具、`--read-only` 12 工具；复用他人 Web 或 `--no-web` 时无共享权威，保持 42 / 11 工具）与显式 HTTP 服务（`goal-graph serve`，同一进程提供 Web App `/`、Web API `/api/…` 与 localhost MCP `POST /mcp`，默认只读 12 工具、按需 `--allow-write` 44 工具）。
 
 ### 工具面（三种形态，数量不同，别混用）
 
 | 形态 | 启动方式 | 只读工具 | 默认（写模式）工具 |
 |---|---|---|---|
-| ① 零配置 stdio | `goal-graph mcp` | `--read-only` ⇒ **11** | **42**（11 只读 + 31 写） |
+| ① 零配置 stdio | `goal-graph mcp` | `--read-only` ⇒ **12**（自启内嵌 Web 共享权威；复用他人 Web / `--no-web` 为 **11**） | **44**（11 只读 + 31 写 + 2 纸条；复用他人 Web / `--no-web` 为 **42**） |
 | ② 显式 HTTP 服务 | `goal-graph serve` | **12**（只读为默认） | `--allow-write` ⇒ **44** |
 
 > ③ DSH 插件宿主内部的工具面是 **57**，属 `dsh-graph` 插件，**不在本包范围**。
-> ② 比 ① 多的是「纸条」通道工具：`serve` 与独立看板共享内存权威，纯 stdio 形态没有共享权威。
+> ① 在默认自启同进程内嵌 Web（`started pid=<self>`）时与 `serve` 一样具备共享权威，纸条工具（`graph_pending_requests` / `graph_request_action`）可用；
+> 复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 时无共享权威，保持 fail-closed（不注册纸条工具，仅 42 / 11 工具）。
 
 ### 本包自带 Web 看板的静态资源
 

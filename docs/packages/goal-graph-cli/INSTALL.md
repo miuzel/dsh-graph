@@ -7,11 +7,12 @@ goal-graph 命令行：`info` / `status` / `goal list|show` / `version` / `sync`
 
 | 形态 | 启动方式 | 只读工具 | 默认（写模式）工具 |
 |---|---|---|---|
-| ① 零配置 stdio | `goal-graph mcp` | `--read-only` ⇒ **11** | **42**（11 只读 + 31 写） |
+| ① 零配置 stdio | `goal-graph mcp` | `--read-only` ⇒ **12**（自启内嵌 Web 共享权威；复用他人 Web / `--no-web` 为 **11**） | **44**（11 只读 + 31 写 + 2 纸条；复用他人 Web / `--no-web` 为 **42**） |
 | ② 显式 HTTP 服务 | `goal-graph serve` | **12**（只读为默认） | `--allow-write` ⇒ **44** |
 
 > ③ DSH 插件宿主内部的工具面是 **57**，那是 `dsh-graph` 插件的事，**不在本包范围**。
-> ② 比 ① 多的是「纸条」通道工具（`serve` 与独立看板共享内存权威，stdio 形态没有共享权威）。
+> ① 在默认自启**同进程**内嵌 Web（`started pid=<self>`）时与其共享内存权威，纸条工具（`graph_pending_requests` / `graph_request_action`）可用；
+> 复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 时无共享权威，保持 fail-closed（不注册纸条工具，仅 42 / 11 工具）。
 
 **自包含**：本包把所需的全部 core 运行时与提示词资产都打进了 tarball，**不依赖** `dsh-graph` 插件本体
 或其他包。只装它就能直接操作看板，或为 Claude Code / Codex / OpenCode 提供零配置 stdio MCP（`goal-graph mcp`）。
@@ -54,7 +55,7 @@ goal-graph info
 # ③ 看板只读状态（期望：JSON，含目标数/事件数）
 goal-graph status --json
 
-# ④ 零配置 stdio MCP 自检（期望：单行合法 JSON-RPC；默认 42 个工具，加 --read-only 为 11 个）
+# ④ 零配置 stdio MCP 自检（--no-web 时 42 个工具；默认自启内嵌 Web 共享权威为 44 个；加 --read-only 为 12/11 个）
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-web
 ```
 

@@ -11,7 +11,7 @@
  * ③ **token 绝不进配置**：所有插件配置文件里**不得**出现看起来像真实 token 的字面量；必须只写
  *    各宿主的原生变量引用（Claude `${VAR}` / Codex `bearer_token_env_var` / OpenCode `{env:VAR}`）。
  * ④ **技能正文不引用 MCP 未提供的工具**：外部宿主版技能正文里出现的每个 `graph_*` 工具名，
- *    都必须真实存在于「只读 11 + 写模式 31 = 42」的可达集合内；Human Gate 工具只允许以
+ *    都必须真实存在于「只读 11 + 写模式 31 + 纸条 2 = 44」的可达集合内；Human Gate 工具只允许以
  *    「不可用」的口径出现（不得写成可调用示例）。
  * ⑤ **技能正文与 MCP 能力一致**：正文必须明确「默认只读」「`--allow-write` 才可写」
  *    与「Human Gate 不可达」，且只读/写模式的工具名集合与 core 真源逐项一致。
@@ -64,6 +64,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative as legacyRelative, resolve as legacyResolve, sep as legacySep } from "node:path";
 
 import { READ_ONLY_COMMAND_NAMES } from "../service/queries.ts";
+import { REQUEST_TOOL_NAMES } from "../service/request-tools.ts";
 // ⑨：**只**引用 service 真源 —— 本守卫不复制任何路径语义（att-007 起连布尔判定也一并委托）
 import { ServiceConfigError, assertSeparatedRoots } from "../service/config.ts";
 import {
@@ -76,7 +77,7 @@ const repoRoot = join(import.meta.dirname, "../..");
 const pluginsRoot = join(repoRoot, "plugins");
 const HOSTS = ["claude-code", "codex", "opencode"] as const;
 
-const REACHABLE = new Set<string>([...READ_ONLY_COMMAND_NAMES, ...WRITE_MODE_COMMAND_NAMES]);
+const REACHABLE = new Set<string>([...READ_ONLY_COMMAND_NAMES, ...WRITE_MODE_COMMAND_NAMES, ...REQUEST_TOOL_NAMES]);
 const GATE_NAMES = Object.keys(HUMAN_GATE_TOOLS);
 
 function read(rel: string): string {
@@ -290,7 +291,7 @@ test("g-633 ③ 插件配置采用零配置 stdio，无 token 字面量、无硬
 
 // ── ④ 技能正文只引用 MCP 真实提供的工具 ───────────────────────────────────────
 
-test("g-633 ④ 技能正文引用的每个工具都真实可达（只读∪写模式），不引用 Human Gate 工具", () => {
+test("g-633 ④ 技能正文引用的每个工具都真实可达（只读∪写模式∪纸条），不引用 Human Gate 工具", () => {
   const problems: string[] = [];
   for (const host of HOSTS) for (const skill of ["goal-graph", "goal-graph-supervisor"]) {
     const rel = `plugins/${host}/skills/${skill}/SKILL.md`;
@@ -364,7 +365,7 @@ test("g-633 ④c 负向对照：把 Human Gate 写成可调用形态、或引用
 
 // ── ⑤ 正文与能力一致性（模式口径） ────────────────────────────────────────────
 
-test("g-633 ⑤ 三份技能正文口径一致：stdio 默认 42 工具、--read-only/serve 只读 11 工具、Human Gate 不可达", () => {
+test("g-633 ⑤ 三份技能正文口径一致：stdio 自启共享权威 44 工具 / 只读 12、复用或 --no-web 为 42 / 11、Human Gate 不可达", () => {
   const texts = HOSTS.map((h) => read(`plugins/${h}/skills/goal-graph/SKILL.md`));
   // 三份必须是同一份外部宿主版（内容逐字节一致，避免三处漂移出第二真源）
   for (let i = 1; i < texts.length; i += 1) {
@@ -375,7 +376,18 @@ test("g-633 ⑤ 三份技能正文口径一致：stdio 默认 42 工具、--read
     );
   }
   const t = texts[0];
-  for (const pat of [/goal-graph mcp/, /--read-only/, /11\b.*工具|工具.*11\b|\|\s*\*\*11\*\*/, /42\b/, /--allow-write/, /人工裁决/]) {
+  for (const pat of [
+    /goal-graph mcp/,
+    /--read-only/,
+    /--no-web/,
+    /自启内嵌 Web/,
+    /44\b/,
+    /12\b/,
+    /42\b/,
+    /11\b/,
+    /--allow-write/,
+    /人工裁决/,
+  ]) {
     assert.match(t, pat, `技能正文缺少必要口径：${pat}`);
   }
 });
