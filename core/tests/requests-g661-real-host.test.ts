@@ -99,22 +99,28 @@ test("criterion 9/1（真实接线）：主管 running 期间零投递，回合�
   await until(() => transcriptOf(h).includes(requestId), "回合结束后投递");
 });
 
-test("criterion 5/6（真实接线）：写入前门禁——无已登记主管时拒绝写入并提示先认领", async (t) => {
+// g-668（负责人裁定）：纸条是持久化投递载体，无主管在线 ≠ 丢失，只是延迟送达 ⇒ **照写**，
+// 并以 `supervisorBound: false` 让 UI 提示「已存下、需到 TUI 提醒主管提取」。
+test("g-668 criterion 5/6（真实接线·插件侧）：无已登记主管 ⇒ **照写落盘** 并回报 supervisorBound=false", async (t) => {
   const h = await makeRealHost();
   t.after(() => h.shutdown());
   const gateway = getRequestGateway()!;
 
-  // 抹掉主管登记 ⇒ 写入前门禁必须 fail-closed（不落无人查收的孤儿纸条）。
+  // 抹掉主管登记 ⇒ 不再是拒绝条件，而是「无接收方」提示口径。
   fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: null\n");
-  const denied = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "无主管时不应落盘", expected_root_fingerprint: gateway.snapshot(h.ws).rootFingerprint });
-  assert.equal(denied.ok, false, "无主管 ⇒ 拒绝写入");
-  assert.equal(denied.status, 409);
-  assert.equal(denied.reason, "supervisor_not_bound");
-  assert.match(String(denied.message), /认领主管/, "必须给「先认领主管」的可读指引");
-  // 绝不落盘：todo/ 里没有新文件。
+  const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "无主管时也要存下", expected_root_fingerprint: gateway.snapshot(h.ws).rootFingerprint });
+  assert.equal(written.ok, true, `无主管不得再拒绝写入：${JSON.stringify(written)}`);
+  assert.equal(written.status, 201);
+  assert.equal(written.supervisorBound, false, "必须如实回报无在线主管（供 UI 提示人工提醒）");
+  // 真实落盘 todo/ 且补 request.created。
   const todo = join(h.root, "requests", "todo");
   const files = fs.existsSync(todo) ? fs.readdirSync(todo) : [];
-  assert.equal(files.length, 0, "门禁拒绝时绝不留孤儿纸条");
+  assert.equal(files.length, 1, `纸条必须真实落盘 todo/：${JSON.stringify(files)}`);
+  assert.ok(files[0].startsWith(String(written.request.id)));
+  // 只读诊断（HTTP GET 的**唯一**数据来源）同样如实报 supervisorBound=false，且仍给根指纹。
+  const diag = gateway.snapshot(h.ws);
+  assert.equal(diag.ok, true);
+  assert.equal(diag.supervisorBound, false);
 });
 
 test("criterion 2/6（真实接线）：非主管会话领用/结单被拒；主管可行", async (t) => {
@@ -190,18 +196,20 @@ test("BLOCK#3：缺 expected_root_fingerprint ⇒ 拒绝写入（不回退成恒
   assert.equal(denied.reason, "expected_root_fingerprint_required");
 });
 
-test("BLOCK#3：陈旧主管（登记在册但 Agent 不活跃）⇒ 拒绝写入", async (t) => {
+// g-668：陈旧主管不再是拒绝条件，但**仍不得**被当成「在线接收方」—— 否则 UI 会误报已送达。
+test("BLOCK#3 / g-668：陈旧主管（登记在册但 Agent 不活跃）⇒ 照写但 supervisorBound=false", async (t) => {
   const h = await makeRealHost();
   t.after(() => h.shutdown());
   const gateway = getRequestGateway()!;
   const fp = gateway.snapshot(h.ws).rootFingerprint;
   // 主管会话改成 registry 里不存在的 id ⇒ 静态 project.yaml 有值但无 live Agent。
   fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-stale-supervisor\n");
-  const denied = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "陈旧主管不应放行", expected_root_fingerprint: fp });
-  assert.equal(denied.ok, false, "陈旧主管必须被拒（不能只读 project.yaml 静态字符串）");
-  assert.equal(denied.reason, "supervisor_not_bound");
+  const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "陈旧主管下也要存下", expected_root_fingerprint: fp });
+  assert.equal(written.ok, true, `陈旧主管不得再拒绝写入：${JSON.stringify(written)}`);
+  assert.equal(written.supervisorBound, false, "陈旧主管绝不能被当成在线接收方（不能只读 project.yaml 静态字符串）");
+  assert.equal(gateway.snapshot(h.ws).supervisorBound, false, "诊断口径同样必须如实为 false");
   const todo = join(h.root, "requests", "todo");
-  assert.equal(fs.existsSync(todo) ? fs.readdirSync(todo).length : 0, 0, "门禁拒绝时零落盘");
+  assert.equal(fs.existsSync(todo) ? fs.readdirSync(todo).length : 0, 1, "纸条照常落盘");
 });
 
 test("BLOCK#1：卸载后 gateway 为 null，残留引用一律 503 且不懒建权威", async (t) => {
@@ -324,4 +332,98 @@ test("g-667 返工 BLOCKER#2：插件侧根指纹对 canonicalGraphRoot 取值�
   // 反证：对 workspace 本身取哈希**不等于**权威值 —— 这正是被删除的本地算法错在哪。
   assert.notEqual(requestRootFingerprint(h.ws), coreFp,
     "对 workspace 取哈希与权威指纹不同（旧实现本地复算必然 409）");
+});
+
+// ══════════════════════════════════════════════════════════════════════════════════
+// g-668 返工 BLOCKER#1：**插件侧 HTTP GET** 的 `supervisorBound` 两态。
+//
+// 缺陷（上一轮实测）：`gateway.snapshot()` 只回 `rootFingerprint`，`supervisorBound` 被写进了
+// 另一个**没有路由调用**的 `gateway.fingerprint()` ⇒ `GET /api/dsh-graph/requests` 恒回 false、
+// `POST` 恒回 true，同一刻两个相反答案 ⇒ 主管明明在线，看板却常驻「无在线接收方，需提醒主管提取」。
+//
+// 为什么这些用例必须走**真实 HTTP**：旧测试只断言了 `gateway.fingerprint()`（非 HTTP 路径）的
+// false 分支，缺陷正是从这条缝里溜过去的。这里一律经 `h.http.request()` 打到插件真实注册的
+// `GET /api/dsh-graph/requests`（真实 WebServer + 真实人工 Cookie），并同时用 POST 做交叉对账。
+// ══════════════════════════════════════════════════════════════════════════════════
+const requestsUrl = (h: any) => `/api/dsh-graph/requests?workspace=${encodeURIComponent(h.ws)}`;
+
+/** 经**真实插件 HTTP** 取只读诊断（等价的唯一入口，测试绝不自造响应）。 */
+const getRequestStatus = async (h: any, cookie: string) => {
+  const r = await h.http.request("GET", requestsUrl(h), { cookie });
+  return { status: r.status, body: r.body };
+};
+
+test("g-668 BLOCKER#1（插件侧 HTTP GET）：活体主管在线 ⇒ GET 与 POST 都报 supervisorBound=true", async (t) => {
+  const h = await makeRealHost({ http: true });
+  t.after(() => h.shutdown());
+  const cookie = await h.http.mintOwnerCookie();
+
+  // 真实主管在线：makeRealHost 把 parent 真实会话登记进 project.yaml，且该 Agent 真实存在。
+  const get1 = await getRequestStatus(h, cookie);
+  assert.equal(get1.status, 200, `GET 必须 200：${JSON.stringify(get1.body)}`);
+  assert.equal(get1.body?.ok, true);
+  assert.equal(get1.body?.supervisorBound, true,
+    `活体主管在线时 GET 必须报 true（缺陷形态：恒 false）—— 实得 ${JSON.stringify(get1.body)}`);
+  assert.match(String(get1.body?.rootFingerprint), /^[a-f0-9]{16}$/, "GET 必须同时给出页面根指纹");
+
+  // 同一刻 POST 必须给出**相同**答案（缺陷形态：GET=false 而 POST=true，自相矛盾）。
+  const post = await h.http.request("POST", requestsUrl(h), { cookie },
+    { action: "note", reason: "两态交叉对账", expected_root_fingerprint: get1.body.rootFingerprint });
+  assert.equal(post.status, 201, `无接收方/有接收方都要照写：${JSON.stringify(post.body)}`);
+  assert.equal(post.body?.supervisorBound, get1.body?.supervisorBound,
+    "GET 与 POST 对同一刻接收方状态的结论必须一致（BLOCKER#1 的直接回归）");
+  assert.equal(post.body?.supervisorBound, true);
+});
+
+test("g-668 BLOCKER#1（插件侧 HTTP GET）：无主管登记 ⇒ GET 与 POST 都报 false，且纸条照写落盘", async (t) => {
+  const h = await makeRealHost({ http: true });
+  t.after(() => h.shutdown());
+  const cookie = await h.http.mintOwnerCookie();
+  // 真实指纹先取到，再抹掉登记（GET 本身不依赖主管，仅用来拿指纹）。
+  const fp = (await getRequestStatus(h, cookie)).body.rootFingerprint;
+  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: null\n");
+
+  const get2 = await getRequestStatus(h, cookie);
+  assert.equal(get2.status, 200);
+  assert.equal(get2.body?.supervisorBound, false, "无主管登记时 GET 必须如实报 false（UI 据此提示人工提醒）");
+  const post = await h.http.request("POST", requestsUrl(h), { cookie },
+    { action: "note", reason: "无主管也照写", expected_root_fingerprint: fp });
+  assert.equal(post.status, 201, "无接收方不得再被拒写");
+  assert.equal(post.body?.supervisorBound, false);
+  assert.equal(post.body?.supervisorBound, get2.body?.supervisorBound, "GET 与 POST 必须一致");
+  const todo = join(h.root, "requests", "todo");
+  assert.equal(fs.existsSync(todo) ? fs.readdirSync(todo).length : 0, 1, "纸条必须真实落盘 todo/");
+});
+
+test("g-668 BLOCKER#1（插件侧 HTTP GET）：陈旧主管（登记在册但 Agent 不活跃）⇒ GET 报 false（不误报已送达）", async (t) => {
+  const h = await makeRealHost({ http: true });
+  t.after(() => h.shutdown());
+  const cookie = await h.http.mintOwnerCookie();
+  const fp = (await getRequestStatus(h, cookie)).body.rootFingerprint;
+  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-stale-supervisor\n");
+
+  const get3 = await getRequestStatus(h, cookie);
+  assert.equal(get3.status, 200);
+  assert.equal(get3.body?.supervisorBound, false,
+    "project.yaml 有静态字符串但无 live Agent ⇒ 绝不能被当成在线接收方");
+  const post = await h.http.request("POST", requestsUrl(h), { cookie },
+    { action: "note", reason: "陈旧主管也照写", expected_root_fingerprint: fp });
+  assert.equal(post.status, 201, "陈旧主管同样不是拒写条件");
+  assert.equal(post.body?.supervisorBound, false);
+  assert.equal(post.body?.supervisorBound, get3.body?.supervisorBound, "GET 与 POST 必须一致");
+});
+
+test("g-668 BLOCKER#1：插件侧不再有第二份只读诊断副本（snapshot 是唯一来源，fingerprint() 死代码已删）", async (t) => {
+  const h = await makeRealHost();
+  t.after(() => h.shutdown());
+  const gateway: any = getRequestGateway();
+  assert.ok(gateway, "真实 apply 后必须有网关");
+  assert.equal(typeof gateway.snapshot, "function");
+  assert.equal(gateway.fingerprint, undefined,
+    "`fingerprint()` 必须已删除：它曾与 snapshot() 各算一遍 supervisorBound（HTTP GET 走 snapshot 却不带该字段）");
+  // snapshot 必须自包含两个字段（GET handler 只透传，不再自己拼判定）。
+  const snap = gateway.snapshot(h.ws);
+  assert.equal(snap.ok, true);
+  assert.match(String(snap.rootFingerprint), /^[a-f0-9]{16}$/);
+  assert.equal(typeof snap.supervisorBound, "boolean", "snapshot 必须自带 supervisorBound（缺陷：缺字段 ⇒ GET 恒 false）");
 });

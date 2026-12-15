@@ -51,6 +51,7 @@ import {
   assertWriteAdmissible,
   noteConsumeDenied,
   openServiceRequestChannel,
+  receiverAvailability,
   sessionKeyFor,
   toServiceError,
   type RequestChannel,
@@ -840,11 +841,14 @@ async function handleApi(
  *   ② `/api/*` 更早处**拒绝任何 Bearer**（MCP token 不会被升格为人类审批权）；
  *   ③ 非 GET 已过 peer/Origin 同源校验。
  *
- * 门禁顺序（判据 4，**先拦后写**，全部在写 `events.jsonl` 与落盘 `todo/` 之前）：
+ * 门禁顺序（**g-668：只拦真错误**，全部在写 `events.jsonl` 与落盘 `todo/` 之前）：
  *   ① 权威形态（不可用 ⇒ 409 `request_authority_unavailable`）；
  *   ② 页面标签指纹（缺失/非法 ⇒ 400；不符 ⇒ 409 `root_fingerprint_mismatch`）；
- *   ③ 同源活跃接收方存在性（缺失 ⇒ 409 `receiver_not_bound`）；
- *   ④ 只有前三步全部通过，才调用 `core/requests.ts` 签发（其内部事件先行 + 原子落盘）。
+ *   ③ 通过即调用 `core/requests.ts` 签发（其内部事件先行 + 原子落盘）。
+ *
+ * **「无在线接收方」不再是拒绝条件**（g-668，负责人 2026-12-15 裁定）：纸条是持久化投递载体，
+ * 没有接收方只是**延迟送达**，用户可到 TUI 提醒主管从 `.dsh-graph` 提取。接收方可用性改由
+ * `GET /api/dsh-graph/requests` 的 `receiverBound` 字段如实下发，UI 据此提示「已存下、需人工提醒」。
  *
  * `DELETE` 只允许发起方清理自己的 `done/` 凭证（`core/requests.ts` 内校验
  * `caller === request.source`），不接受任意删除。
@@ -876,7 +880,16 @@ async function handleWebRequestRoute(
         });
         return;
       }
-      jsonResponse(res, 200, { ok: true, rootFingerprint: channel.rootFingerprint, authorityId: channel.authorityId });
+      // g-668：`receiverBound` 供 UI 区分「已实时送达」与「已存下、需到 TUI 提醒主管提取」。
+      // 它是**提示口径**（`receivers` 租约内是否对同一 root 说过话），**不是**写入门禁。
+      const receivers = receiverAvailability(channel);
+      jsonResponse(res, 200, {
+        ok: true,
+        rootFingerprint: channel.rootFingerprint,
+        authorityId: channel.authorityId,
+        receiverBound: receivers.bound,
+        receiverChannels: receivers.channels,
+      });
       return;
     }
     // ── g-667：归档已完成的纸条（done/ → requests/archive/<YYYY-MM>/，保留原件 + request.archived 审计事件）──
@@ -892,9 +905,7 @@ async function handleWebRequestRoute(
         jsonResponse(res, 400, { ok: false, code: "E_INPUT", message: "请求体不是合法 JSON" });
         return;
       }
-      // g-667 返工 BLOCKER#5：归档是**本地维护操作**，只验通道可用 + 页面指纹，
-      // **不**要求在线 MCP/hook 接收方（`assertWriteAdmissible` 的第三项）。
-      // 否则无主管在线时无法清理 done/ 历史纸条 —— 而那正是最该清理的时机。
+      // 归档是**本地维护操作**，只验通道可用 + 页面指纹（g-668 起写纸条与此同口径）。
       const pageFp = body?.expected_root_fingerprint ?? headerValue(req.headers as any, "x-goal-graph-root-fp");
       assertArchiveAdmissible(channel, pageFp);
       const archivedSeg = url.pathname.startsWith("/api/dsh-graph/requests/archive/")
@@ -956,6 +967,9 @@ async function handleWebRequestRoute(
         session_id: "unknown",
         verified: false,
         auth_basis: "web-session-cookie",
+        // g-668：如实回报接收方可用性 —— 无接收方时前端据此提示「已存下、需人工提醒主管提取」，
+        // 绝不让用户误以为已实时送达。写入本身**不**受此字段影响。
+        receiverBound: receiverAvailability(channel).bound,
       });
       return;
     }

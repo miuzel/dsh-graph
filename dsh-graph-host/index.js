@@ -12506,6 +12506,8 @@ export function apply(ctx, config) {
               ok: true, rootFingerprint: snap.rootFingerprint,
               pendingCount: state?.lastScanPending ?? 0, lastScanAt: state?.lastScanAt ?? null,
               lastOutcome: state?.lastOutcome ?? null,
+              // g-668：接收方可用性（**提示口径**，非写入门禁），供 UI 区分两种提示。
+              supervisorBound: snap.supervisorBound === true,
             });
           }
           return json(res, 405, { ok: false, error: "method not allowed" });
@@ -13737,6 +13739,32 @@ export function apply(ctx, config) {
           const langNow = () => {
             try { return readGraphSettings().promptLanguage === "en" ? "en" : "zh"; } catch { return "zh"; }
           };
+          /**
+           * g-668（返工 BLOCKER#1）：**唯一**的「本 root 是否有活体主管」核验。
+           *
+           * 缺陷教训：上一版把这段判定分别写在 `write()`（`live && checkRequestWriteGate`）与
+           * `fingerprint()`（`registered ? Boolean(supervisorAgentOf(...))`）里，而 HTTP `GET` 走的
+           * `snapshot()` 根本不带这个字段 ⇒ 同一刻 `GET` 回 `supervisorBound:false`、`POST` 回
+           * `true`，看板常驻「无在线接收方」的错误警告。只要存在第二份副本就会再次漂移，
+           * 因此 write / GET（snapshot）/ archive 诊断**一律**调用本函数，绝不各写一遍。
+           *
+           * 口径（保守，宁可报「无接收方」也不误报「已实时送达」）：
+           *   ① 登记的 `project.yaml supervisor.session` 必须解析到本 root 的 live Agent
+           *      （`supervisorAgentOf` 双重校验身份 + 工作区），只有静态字符串 ⇒ false；
+           *   ② Agent 必须存在且**不是 running**：主管正在回合中时插件按设计**零投递**
+           *      （g-661 判据 4），此时并没有「实时送达」，不得向 UI 报 true。
+           * 只读：不写盘、不唤醒、不懒建轮询器状态。
+           */
+          const supervisorLiveness = (root) => {
+            let registered = null;
+            try { registered = readSupervisorSession(root); } catch { registered = null; }
+            if (!registered) return { registered: null, agent: null, bound: false };
+            const agent = supervisorAgentOf(root, registered);
+            if (!agent) return { registered, agent: null, bound: false };
+            return { registered, agent, bound: agent.status !== "running" };
+          };
+          /** 本 root 的活体主管是否**此刻**真能收到实时投递（供 UI 提示口径，非写入门禁）。 */
+          const supervisorBoundOf = (root) => supervisorLiveness(root).bound === true;
           requestRuntime = createRequestPoller({
             authorityOf: (root) => {
               const auth = authorityFor(root);
@@ -13847,13 +13875,17 @@ export function apply(ctx, config) {
             /** 只读：通道是否已卸载（测试/诊断用）。 */
             get closed() { return closed; },
             /**
-             * 写纸条：§9.2 写入前门禁（fail-closed）→ createRequest → markDirty。
+             * 写纸条：写入前门禁 → createRequest → markDirty。
              *
-             * BLOCK#3 两处缺陷的修正：
-             *   ① 门禁不再只读 `project.yaml` 静态字符串——必须经 `supervisorAgentOf` 核验该主管
-             *      **确实活跃**且其 workspace 归一化到本 `r.root`，否则按「无主管」拒绝（409）；
-             *   ② `expected_root_fingerprint` **必须显式提供**（缺失即 400 fail-closed），绝不回退成
-             *      `auth.rootFingerprint` 把校验退化成恒等式。
+             * 门禁只拦**真错误**：
+             *   ① `expected_root_fingerprint` **必须显式提供**（缺失即 400 fail-closed），
+             *      绝不回退成 `auth.rootFingerprint` 把校验退化成恒等式；
+             *   ② 权威可用（未初始化看板 ⇒ 409）。
+             *
+             * **g-668 口径变更**（负责人 2026-12-15 裁定）：纸条是持久化投递载体，没有主管在线
+             * ≠ 丢失，只是延迟送达（可到 TUI 提醒主管提取）⇒ **不再** 409 `supervisor_not_bound`，
+             * 而是照写并回 `supervisorBound: false` 让 UI 提示「已存下、需人工提醒」。登记主管的
+             * 活跃性核验仍保留，但只用于这个提示口径。
              */
             write(workspace, body) {
               const closedGate = ensureOpen();
@@ -13867,15 +13899,17 @@ export function apply(ctx, config) {
               }
               const auth = authorityFor(r.root);
               if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
-              // ① 活跃性核验：登记的 session 必须真能解析到「本 root 的 live Agent」。
-              let registered = null;
-              try { registered = readSupervisorSession(r.root); } catch { registered = null; }
-              const live = registered ? supervisorAgentOf(r.root, registered) : null;
+              // 活跃性核验（**仅用于提示口径**，不再决定放行）：登记的 session 须真能解析到本 root
+              // 的 live Agent —— 与 HTTP GET 走**同一** `supervisorLiveness`（BLOCKER#1 教训：
+              // 两处各写一遍就会漂移；不能让 POST 说 true、同时 GET 说 false）。
+              const { registered: liveSid, bound: liveBound } = supervisorLiveness(r.root);
+              // 主管 running ⇒ 插件按设计零投递 ⇒ 不向其「登记」投递摘要；传 null 只影响提示口径。
+              const deliverableSid = liveSid && liveBound ? liveSid : null;
               const gate = checkRequestWriteGate({
                 authorityFingerprint: auth.rootFingerprint,
                 expectedRootFingerprint: expectedFp,
-                // 主管不活跃 ⇒ 传 null ⇒ 门禁按 supervisor_not_bound 拒绝（陈旧主管绝不放行）。
-                supervisorSession: live ? registered : null,
+                // 主管不活跃（陈旧/未认领/正在回合中）⇒ 传 null ⇒ 只影响 supervisorBound 提示，不影响放行。
+                supervisorSession: deliverableSid,
                 lang: langNow(),
               });
               if (!gate.ok) return { ok: false, status: 409, code: gate.code, reason: gate.reason, message: gate.message };
@@ -13892,27 +13926,17 @@ export function apply(ctx, config) {
                 // 同进程零延迟唤醒（仍受防抖与冷却约束）。liveStatus 已由真实 agent/status 事件
                 // 维护（未布防的 root 会先经 armRootFor 在事件里补布防），此处无须再同步。
                 try { requestRuntime?.markDirty(r.root); } catch { /* 唤醒失败不影响已落盘 */ }
-                return { ok: true, status: 201, request: created };
+                // g-668：如实回报接收方可用性，供 UI 区分「已送达主管」与「已存下、需人工提醒」。
+                // 值取自与 GET 相同的 `supervisorLiveness`（`gate.supervisorBound` 只作为与门禁口径
+                // 一致性的独立交叉断言，两者不一致即说明又出现了第二份判定副本）。
+                return { ok: true, status: 201, request: created, supervisorBound: liveBound && gate.supervisorBound === true };
               } catch (e) { return asResult(e); }
             },
-            /**
-             * g-667：供看板前端**只读**取「当前页面根指纹」——快捷按钮（📝/🚀）与「新建纸条」表单
-             * 必须带 `expected_root_fingerprint`，而插件形态没有其它只读诊断端点能拿到它
-             * （g-660 起 `GET /api/dsh-graph/requests` 只承载写/删）。
-             *
-             * 边界：**只回授权 id + 本 root 的指纹**，不返回任何纸条内容、不写盘、不唤醒。
-             * 门禁与写入口同源：`requireRoot(workspace)` 解析不到的 workspace 一律拒绝（fail-closed），
-             * 绝不为未知 workspace 现造权威。
-             */
-            fingerprint(workspace) {
-              const closedGate = ensureOpen();
-              if (closedGate) return closedGate;
-              const r = requireRoot(workspace);
-              if (r.error) return r.error;
-              const auth = authorityFor(r.root);
-              if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
-              return { ok: true, status: 200, rootFingerprint: auth.rootFingerprint, authorityId: auth.id };
-            },
+            // g-668（返工 BLOCKER#2）：**`fingerprint()` 已删除**。
+            // 它曾是 g-667 的「页面根指纹」只读方法，但与 `snapshot()` 是同一件事的第二份实现：
+            // `snapshot()` 被 HTTP GET 调用却没有 `supervisorBound`，而 `fingerprint()` 算了该字段
+            // 却**没有任何路由调用**（死代码）⇒ GET 恒回 false、POST 恒回 true，同一刻两个答案。
+            // 现在只保留 `snapshot()` 一个只读入口（含根指纹 + 接收方可用性），GET 直接用它。
             /**
              * g-667（返工 BLOCKER#2）：**归档已完成纸条**的唯一执行入口（`done/` → `requests/archive/<YYYY-MM>/`）。
              *
@@ -14017,7 +14041,16 @@ export function apply(ctx, config) {
                 return { ok: out.acked === true, status: out.acked ? 200 : 409, ...out };
               } catch (e) { return asResult(e); }
             },
-            /** 供路由层做只读诊断（已卸载 ⇒ 503）。 */
+            /**
+             * g-667：供看板前端**只读**取「当前页面根指纹 + 接收方可用性」——快捷按钮（📝/🚀）与
+             * 「新建纸条」表单必须带 `expected_root_fingerprint`，UI 还要按接收方两态选提示文案。
+             * HTTP `GET /api/dsh-graph/requests` 是它的**唯一**调用方（g-668 返工 BLOCKER#2 起
+             * 不再有同义的 `fingerprint()` 副本：有第二份副本就一定会再漂移）。
+             *
+             * 边界：**只回授权 id + 指纹 + 布尔提示位**，不返回任何纸条内容、不写盘、不唤醒。
+             * 门禁与写入口同源：`requireRoot(workspace)` 解析不到的 workspace 一律拒绝（fail-closed），
+             * 绝不为未知 workspace 现造权威。已卸载 ⇒ 503。
+             */
             snapshot(workspace) {
               const closedGate = ensureOpen();
               if (closedGate) return closedGate;
@@ -14025,7 +14058,9 @@ export function apply(ctx, config) {
               if (r.error) return r.error;
               const auth = authorityFor(r.root);
               if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
-              return { ok: true, status: 200, rootFingerprint: auth.rootFingerprint };
+              // g-668：`supervisorBound` 供 UI 区分「主管在线收得到」与「已存下、需人工提醒主管提取」。
+              // **不**影响写入放行，且与 `write()` 共用同一 `supervisorLiveness`（BLOCKER#1 的直接修法）。
+              return { ok: true, status: 200, rootFingerprint: auth.rootFingerprint, authorityId: auth.id, supervisorBound: supervisorBoundOf(r.root) };
             },
           };
           // ② 先构造、后发布；disposer 捕获的就是这个引用（不再依赖赋值前的 null）。

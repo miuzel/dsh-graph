@@ -414,7 +414,11 @@ test("g-667 ④⑨ 客户端真源与 statusline 挂载：chip 在 SupervisorBar
   // 反面证据（返工前）：`sha256(workspace)` 与权威 `sha256(realpath(<ws>/.dsh-graph))` 恒不一致
   // ⇒ 插件形态 409 root_fingerprint_mismatch；独立形态 workspace 标识 "standalone" 非常规路径
   // ⇒ 恒 null ⇒ 按钮永久禁用、表单/归档恒 400 missing_root_fingerprint。浏览器也没有 realpath。
-  assert.match(kanbanSrc, /usePinnedRootFingerprint\(/, "页签必须从只读接口 pin 权威根指纹");
+  // g-668（返工非阻塞#1）：pin 入口收敛为**单个** `usePinnedRequestStatus`（一次 GET 同时拿到
+  // 根指纹与接收方可用性）。旧的 `usePinnedRootFingerprint` / `usePinnedReceiverBound` 两个 hook
+  // 各自 fetch 同一个 URL ⇒ 挂载发两次相同请求，已删除且不得回归。
+  assert.match(kanbanSrc, /usePinnedRequestStatus\(/, "页签必须从只读接口 pin 权威根指纹");
+  assert.doesNotMatch(kanbanSrc, /usePinnedRootFingerprint\(|usePinnedReceiverBound\(/, "不得回归为两个各自 fetch 的 pin hook");
   assert.match(panelSrc, /async function dgPinRootFingerprint\(/, "pin 入口必须存在且走只读 GET");
   assert.match(panelSrc, /rootFingerprint/, "pin 必须读取服务端只读接口下发的 rootFingerprint");
   // 本地哈希那条错路必须已经彻底移除（函数与调用都不许留，避免再次被误用）。

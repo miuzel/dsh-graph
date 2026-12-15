@@ -298,10 +298,28 @@ const token = `hmac-sha256:${tokenHex}`;
 |---|---|---|---|
 | **① 独立服务 HTTP 形态**：常驻 `goal-graph serve --allow-write`（`core/service/serve.ts:272`、`core/service/server.ts:185`），外部 MCP 客户端按 `scripts/mcp/index.mjs:8`（发包对应 `packages/goal-graph-mcp/lib/index.mjs`）生成的 `--transport http` 配置连入该 `serve`，浏览器访问同一 `serve` 进程的 Web 看板（`core/service/server.ts:5-6`） | **是**（Web API 与 `/mcp` 同进程共享 `RequestAuthority`） | **✅ 成立** | 满足 §9.2 写入前同源接收方门禁后，看板写纸条、HTTP MCP 会话写/消费纸条、hook 凭 Bearer 向同一 `serve` 索取已校验列表，全链路成立 |
 | **② DSH 插件多会话形态**：多个 DSH 会话运行在同一 DSH 插件实例下（`dsh-graph-host/index.js`） | **是**（插件实例内存天然在同进程各会话间共享） | **✅ 成立（无需 `serve`）** | 不依赖 `goal-graph serve`，与 `docs/g622-local-web-mcp-design.md:11`「新服务不是 DSH 的前置依赖」一致 |
-| **③ 纯 `stdio` MCP + 独立 `goal-graph serve` 看板**（或 `goal-graph mcp` 复用了另一 `pid` 的自动 Web 服务，`core/service/stdio-mcp.ts:414` `reused pid=...`） | **否**（`stdio` MCP 子进程与独立 `serve`/外部 Web 进程内存隔离，无共享 secret） | **❌ 不可用（fail-closed）** | **在写入前与查询前均必须如实报错并说明原因，禁止静默落盘、禁止静默丢弃或降级为无校验读取**（见下方错误文案） |
+| **③ 纯 `stdio` MCP + 独立 `goal-graph serve` 看板**（或 `goal-graph mcp` 复用了另一 `pid` 的自动 Web 服务，`core/service/stdio-mcp.ts:414` `reused pid=...`） | **否**（`stdio` MCP 子进程与独立 `serve`/外部 Web 进程内存隔离，无共享 secret） | **✅ 可用（g-668 起改为「照写 + 提示」）** | **写入不再以「有无在线接收方」为拒绝条件**：纸条是持久化投递载体，照常落盘 `requests/todo/` 并补 `request.created`；只读接口如实下发 `receiverBound`，UI 提示「已存下，但当前没有在线接收方——请到 TUI 提醒主管提取」。查询侧仍保持 fail-closed（无共享权威时不返回伪空列表） |
 | **④ DSH 插件与 `goal-graph serve` 同时运行于同一 `graphRoot`**（或两个同类型独立进程并存） | **否**（各自独立内存 secret、各自维护存活租约） | **隔离运行，不跨权威流通** | 各自只消费本 `authority.id` 签发的纸条；遇到其他仍存活权威的纸条记为 `skipped_live_foreign_authority` 跳过，**严禁仅因实例号不同或年龄超时而删除对方纸条**（见 §11.2） |
 
-> **对 `goal-graph mcp`（`stdio`）自启内嵌 Web 的补充说明**：`core/service/stdio-mcp.ts:407-418` 在单会话首次启动且未传 `--no-web` 时可能在本进程内启动临时 Web（`started pid=${process.pid}`），但第二个会话进入同工作区时会 `reused pid=<他人>` 形成跨进程分裂，且进程随首个 stdio 会话退出即销毁。因此本设计明确规定：**外部 TUI 宿主使用纸条通道的标准成立形态是显式启动 `goal-graph serve --allow-write` 并用 `--transport http` 配置连接同一 `serve`**；纯 `stdio` 形态默认将纸条接口置为不可用并显式报错，避免出现「第一个窗口偶尔能用、第二个窗口神秘失效」的非确定性行为。
+> **对 `goal-graph mcp`（`stdio`）自启内嵌 Web 的补充说明（g-668 修订）**：`core/service/stdio-mcp.ts` 在单会话首次启动且未传 `--no-web` 时会在本进程内启动临时 Web（`started pid=${process.pid}`），第二个会话进入同工作区时则 `reused pid=<他人>`。早期设计据此把「纯 `stdio` 形态」整体置为不可用，理由是跨进程的内存隔离会导致「第一个窗口偶尔能用、第二个窗口神秘失效」的**非确定性**行为。
+>
+> **该论证在 g-668 被负责人裁定推翻**，因为它把这个非确定性误当成了「必须拒写」的代价：
+> 1. **纸条是持久化投递载体，不是需要实时握手的消息队列。** 没有接收方 ≠ 丢失，只是延迟送达；而延迟送达是用户**可感知、可补救**的（到 TUI 说一声，让主管自己从 `.dsh-graph` 目录提取）。
+> 2. 拒写的代价远大于延迟送达：用户点「定义/润色」「执行/派发」只看到一句 `receiver_not_bound`，纸条连存都没存下，**没有任何可补救的东西**。这正是负责人 2026-12-15 在 `goal-graph mcp` 自启内嵌 Web 场景实际遇到的缺陷。
+>
+> 因此现口径为：**无在线接收方时照写**（落盘 `todo/` + `request.created`），接收方可用性经只读接口 `receiverBound` 下发供 UI 提示；`hook` / `http-mcp` 的登记、租约、解绑**全部保留**，但只用于选择提示文案，**不再作为写入拒绝条件**。
+>
+> **仍然保留的拒绝（真错误）**：无共享权威（看板未初始化 / 纯查询形态）⇒ `request_authority_unavailable`；页面指纹缺失 ⇒ `400 missing_root_fingerprint`；指纹不符 ⇒ `409 root_fingerprint_mismatch`。
+>
+> **插件侧（`dsh-graph-host`）只读诊断的唯一性（g-668 返工 BLOCKER#1）**：`GET /api/dsh-graph/requests` 的
+> `supervisorBound` 只由 `gateway.snapshot(workspace)` 提供，而 `snapshot()` 与 `POST` 的写入口共用**同一**
+> `supervisorLiveness(root)` 核验（登记的 `supervisor.session` 必须解析到本 root 的 live Agent，且该 Agent
+> 不在 `running`）。上一版把同一判定分别写在 `write()` 与另一个**无路由调用**的 `fingerprint()` 里，而 GET 走的
+> `snapshot()` 根本没算这个字段 ⇒ GET 恒 `false`、POST 恒 `true`，同一刻给出相反答案，看板在主管真实在线时
+> 仍常驻「无在线接收方」。该 `fingerprint()` 副本现已删除；任何「再写一份同样的判定」都会立即被
+> `core/tests/requests-g661-real-host.test.ts` 的**真实 HTTP 双态**用例（GET 与 POST 交叉对账）打出红。
+>
+> ⚠️ 自启内嵌 Web 的「临时性」缺陷**依然存在且未被本目标修复**：该 Web 随首个 stdio 会话退出即销毁，跨进程 `reused` 时两边的内存权威仍互相独立。因此**生产推荐形态仍是** `goal-graph serve --allow-write` + `--transport http`（§5.2 形态 ①）；内嵌 Web 只是「单会话临时看板」的便利形态。
 
 **纯 `stdio` / 无共享权威时的显式拒绝文案（拟议）**：
 
@@ -380,7 +398,7 @@ TUI 宿主的 hook 脚本**绝不持有 HMAC secret、绝不直接读 `.dsh-grap
 | URL query 携带 token（指向纸条端点或 `/mcp` 纸条工具） | `401` | `E_FORBIDDEN` / `mcp_query_token_forbidden` | `MCP 端点不接受 URL query 凭据参数` | 除调用既有 `noteReject("mcp_query_token_forbidden")`（`core/service/server.ts:201-205`）外，**向 `events.jsonl` 追加 `request.consume_denied`**（`reason: "mcp_query_token_forbidden"`, `endpoint`, `token_present: true`，零 token 脱敏 + 10 秒滑动窗口限频并附 `suppressed_count`）；不触碰纸条文件 |
 | 省略 `expected_root_fp` 或格式非法 | `400` | `E_INPUT` / `missing_root_fingerprint` | `缺少必填参数 expected_root_fp：调用方必须基于当前工作区独立计算 16 位规范化 graphRoot 指纹` | stderr 诊断日志 |
 | `expected_root_fp` 与权威不符 | `409` | `E_INPUT` / `root_fingerprint_mismatch` | `graphRoot 不一致：调用方指纹 <exp>，当前权威指纹 <act>（<canonicalGraphRoot>），拒绝读/写纸条` | stderr 诊断日志（绝不返回空待办列表） |
-| 写入前未检测到同源活跃接收方（如纯 `stdio` 或未连入本权威） | `409` | `E_FORBIDDEN` / `receiver_not_bound` | `写入被拒：未检测到接入当前 serve 权威且同 graphRoot（指纹 <act>）的 HTTP MCP / hook 接收方；纯 stdio 形态下纸条不可达，请将外部宿主切换至 --transport http 连接本服务后重试` | stderr 诊断日志，不写事件、不落盘 |
+| ~~写入前未检测到同源活跃接收方~~ | ~~`409` / `receiver_not_bound`~~ | **g-668 已移除**：不再拒写 | 改为 **200 + 照常落盘**，响应体与只读诊断带 `receiverBound: false`；UI 提示「纸条会存下来，但当前没有在线接收方——请到 TUI 里提醒主管从 `.dsh-graph` 目录提取纸条」 | 照常写 `request.created`；接收方可用性只做提示，不落事件 |
 | 单个纸条 HMAC 不匹配 / 哈希或时间前缀篡改 | （该条过滤，其余合法项返回 `200`） | 内部原因：`token_mismatch` / `hash_mismatch` / `timestamp_prefix_mismatch` | stderr：`[requests] reject id=<id> reason=<reason> authority=<aid> current=<cid>` | 事件流按 `request_id` 去重写一次 `request.rejected` |
 | DSH 插件内非主管会话调用消费/领用/结单 | `403`（或插件工具拒绝） | `E_FORBIDDEN` / `supervisor_session_mismatch` | `消费被拒：仅当前主管会话（supervisor.session=<expected>）可领用或回写纸条，当前会话为 <actual>` | 事件流写入 `request.consume_denied`（含 `request_id`、`caller_session`、`expected_supervisor`） |
 
@@ -664,9 +682,10 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
    }
    ```
 3. **双阶段人工兜底（与 §9.2 写入前门禁及 `ReceiverRegistry` 严格衔接，零语义脱节）**：
-   - **阶段一 —— 写入前门禁拦截（无有效同源接收方绑定 / 纯 `stdio` / HTTP MCP 会话已断开或超时过期）**：
-     - 触发 §9.2 写入前门禁 fail-closed 返回 HTTP `409`（`code: "E_FORBIDDEN"`, `reason: "receiver_not_bound"`），**纸条绝不落盘成无人消费的孤儿文件**；
-     - 看板**立即**展示连接诊断（当前 `root_fingerprint`、`ReceiverRegistry` 最近活跃状态）并提供**一键复制绑定短句**（例如：`请先在 TUI 宿主调用一次 graph_pending_requests 建立同源 HTTP MCP 绑定，或确认已使用 --transport http 连接当前 serve 后再重新提交`）。
+   - **阶段一 —— 写入时的接收方提示（无有效同源接收方绑定 / 纯 `stdio` / HTTP MCP 会话已断开或超时过期 / 无已登记主管）**：
+     - **g-668 起不拦截**：纸条照常落盘 `requests/todo/` 并补 `request.created`，接口返回 `200` 且带 `receiverBound: false`；
+     - 看板**立即**在纸条 chip 与面板上如实提示「纸条会存下来，但当前没有在线接收方——请到 TUI 里提醒主管从 `.dsh-graph` 目录提取纸条」，并提供连接诊断（当前 `root_fingerprint`、`ReceiverRegistry` 最近活跃状态）；
+     - 理由见 §5.2：「没有接收方」只是延迟送达，用户可补救；把它做成拒写会让用户连纸条都存不下。
    - **阶段二 —— 写入后等待兜底（无 hooks，但原生 HTTP MCP 客户端已建立有效同源长空闲会话绑定，纸条已成功落盘 `todo/`）**：
      - 浏览器看板绝不假装「已送达执行」，而是在纸条落盘 `todo/` 后真实展示状态流转与等待时长（如：`已投递至 todo/ · 等待主管查收（已等待 1m 20s）`）；
      - 当该纸条停留 `todo/` 超过 **60 秒**仍未被领入 `doing/`（无 hooks 且主管尚未再次调用任何 `graph_*` 工具）时，看板弹出明确提示条，说明原因（「当前宿主未启用 hooks 或主管尚未轮询」）并提供**一键复制唤起短句**（如：`请调用 graph_pending_requests 查收我刚在看板提交的待办纸条`）以及连接诊断入口。
@@ -711,13 +730,14 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
        - **匹配且 Bearer 合法** ⇒ 在内存 `ReceiverRegistry` 中按通道分类登记/续期同源活跃接收方记录：
          - **`channel: "hook"`（hook 心跳租约）**：由周期/回合 hook 刷新，短 TTL（默认 **`120s`**），快速检测 hook 停摆或跨目录失配；
          - **`channel: "http-mcp"`（无 hook HTTP MCP 会话绑定）**：在 `initialize` 或任意常规 `tools/call`（以及轻量 `ping`）通过 Bearer + `client_root_fp` 校验后登记并续租，绑定会话标识（`Mcp-Session-Id` 或连接句柄），采用**长空闲会话 TTL（默认 `30 分钟` / `1800s`，可配置）**；会话显式关闭、连接断开或 `serve` 重启时立即失效。此机制确保无 hooks 的原生 HTTP MCP 宿主在正常对话空闲期（超过 120s 但仍保持会话绑定）不会被写入前门禁误拒，从而平滑衔接 §8.3 阶段二的「落盘后 60s 人工唤起提示」兜底。
-3. **写入前可达性与同源门禁（前置到看板/接口接受写纸条之前 —— 核心门禁）**：
+3. **写入前可达性与同源门禁（前置到看板/接口接受写纸条之前 —— 只拦真错误）**：
    - 当 Web 看板调用 `POST /api/dsh-graph/requests`（或任何写纸条入口）时，**在写 `events.jsonl` 与落盘 `todo/` 之前**强制按序校验：
      1. **权威形态校验**：当前进程为纯 `stdio` 形态（非共享权威）⇒ 直接拒绝（`E_FORBIDDEN` / `request_authority_unavailable`）；
-     2. **页面标签防串项目校验**：校验看板请求携带的 `expected_root_fingerprint === authority.rootFingerprint`（防止后台重启并切到另一项目端口后旧标签页误投）；
-     3. **同源活跃接收方存在性校验（证明读方已接入同一权威且同 root）**：
-        - **独立 `serve` 形态**：查询内存 `ReceiverRegistry`，必须存在至少一条**未过期**且 `client_root_fp === authority.rootFingerprint` 的活跃接收方记录（来自连入本 `serve` 的 `channel: "http-mcp"` 长空闲会话绑定或 `channel: "hook"` 120s 心跳租约）；若不存在（例如外部 TUI 仍跑纯 `stdio`、连到了另一个端口、会话已断开/超 30 分钟过期或 `root` 不匹配被 409 拒掉）⇒ **立即拒绝写入（HTTP `409`，`code: "E_FORBIDDEN"`, `reason: "receiver_not_bound"`）**，**绝不落盘永远无人消费的纸条**，看板同步按 §8.3 阶段一立即展示诊断与一键复制绑定短句；
-        - **DSH 插件形态**：校验当前插件进程内存在与本 `root_fingerprint` 绑定的活跃主管会话（`readSupervisorSession(root)` 非空且属于本 `canonicalGraphRoot`），否则直接拒绝写入并提示先在目标工作区认领主管。
+     2. **页面标签防串项目校验**：校验看板请求携带的 `expected_root_fingerprint === authority.rootFingerprint`（防止后台重启并切到另一项目端口后旧标签页误投）。缺失/非法 ⇒ `400 missing_root_fingerprint`；不符 ⇒ `409 root_fingerprint_mismatch`。**这两项是真错误，绝不因放宽接收方口径而一并移除。**
+   - **g-668：原第 3 项「同源活跃接收方存在性」已从门禁降级为提示口径**（负责人 2026-12-15 裁定）：
+     - **独立 `serve` 形态**：`ReceiverRegistry` 中是否存在未过期的同源 `http-mcp` / `hook` 记录，**只**决定只读接口 `GET /api/dsh-graph/requests` 的 `receiverBound` 取值与 UI 文案；不存在时**照写**，UI 提示需人工到 TUI 提醒主管提取。
+     - **DSH 插件形态**：`readSupervisorSession(root)` 对应的会话是否解析到本 `root` 的 live Agent，同样只决定 `supervisorBound` 提示口径；不存在（未认领 / 陈旧主管）时**照写**。
+   - 登记、租约（`hook` 120s / `http-mcp` 30 分钟）与解绑语义**全部保留不变**，它们现在只服务提示口径与诊断。
 4. **hook 每次轮询期（强制必填）**：
    - `GET /mcp/requests/pending` 缺失 `expected_root_fp` 一律返回 `400 E_INPUT`，不匹配返回 `409 E_INPUT`，不存在「省略参数跳过校验」的后门。
 5. **DSH 插件多会话期**：
@@ -730,9 +750,10 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 错误（root 同源校验失败）：客户端本地解析的看板根指纹为 <clientFp>（<clientRoot>），但当前连接的权威服务指向 <serverRoot>（指纹 <serverFp>）。
 已拒绝读/写纸条以防止静默丢失。请检查 `goal-graph serve --root` 与当前工作区 `--graph-dir-name` 配置是否一致。
 
-[情形 B：写入前未检测到同源活跃接收方（HTTP 409）]
-错误（写入前可达性门禁拒绝）：当前权威服务（<serverRoot>，指纹 <serverFp>）未检测到活跃的同源 HTTP MCP / hook 接收方绑定。
-纸条未写入（不会静默滞留 todo/）。若外部 TUI 正在使用纯 stdio MCP，请改用 `--transport http` 连接本服务并确认工作区 root 一致后重试。
+[情形 B：未检测到同源活跃接收方（g-668 起：HTTP 200，照写 + 提示，**不再是错误**）]
+看板提示：纸条会存下来，但当前没有在线接收方 —— 请到 TUI 里提醒主管从 .dsh-graph 目录提取纸条。
+响应体：{"ok":true,"request":{...},"receiverBound":false}
+（旧口径「409 receiver_not_bound / 纸条未写入」已于 g-668 移除：没有接收方只是延迟送达，用户可补救。）
 ```
 
 ---
@@ -816,7 +837,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 | 编号 | 约束 / 残留风险 | 严重性 | 现状与缓解措施 |
 |---|---|---|---|
 | **K-1** | **权威作用域限制与重启作废**：签发与校验必须在同一权威进程内完成；权威重启后既有未消费纸条立即作废；DSH 插件权威与 `goal-graph serve` 权威互不流通。 | 设计取舍（非漏洞） | 看板与诊断接口显式提示「重启已作废，请重新发起」，失活确认后由 GC 按 1 小时宽限期回收并记事件；明确告知用户纸条为短暂意图。 |
-| **K-2** | **纯 `stdio` 形态不可用**：外部 TUI 使用默认零配置 `stdio`（`goal-graph mcp`）配合独立 `goal-graph serve` 看板时无共享内存权威，纸条通道不可用。 | 使用约束 | **写入前与查询前均 fail-closed 显式报错**（§5.2, §9.2），绝不静默落盘无人消费的纸条、绝不降级为无校验读取，明确引导切换至 `goal-graph serve --allow-write` + `--transport http`。 |
+| **K-2** | **纯 `stdio` 形态无共享权威**：外部 TUI 使用默认零配置 `stdio`（`goal-graph mcp`）配合独立 `goal-graph serve` 看板时无共享内存权威。 | 使用约束（**g-668 修订**） | **写入侧不再拒绝**：纸条照常落盘并如实下发 `receiverBound`，UI 提示「已存下，需到 TUI 提醒主管提取」（§5.2, §9.2）。**查询侧仍 fail-closed**：无共享权威时不返回伪空列表，绝不降级为无校验读取。生产推荐形态仍是 `goal-graph serve --allow-write` + `--transport http`。 |
 | **K-3** | **外部三宿主子代理 MCP 工具裁剪与 hooks 回合注入协议 `UNVERIFIED`**（见 §7.3, §8.1）：若外部宿主实际运行中未成功把 `goal-graph` MCP 工具从子代理剥离，或子代理继承了宿主环境变量中的 `GOAL_GRAPH_MCP_TOKEN`（及同 UID 可读的 0600 Bearer token 文件），则子代理仍可能经 sanctioned HTTP 接口请求签发纸条（注意：这是调用签发接口，而非靠偷读 HMAC secret 伪造文件）。 | 中低风险 | ① 将三宿主在线真机实测列为外部宿主接入前置条件；② 外部宿主不要向子代理环境注入 `GOAL_GRAPH_MCP_TOKEN`；③ 即使子代理成功投递纸条，**纸条永不自动执行**，主管结合上下文自主拒绝对方请求即可。 |
 | **K-4** | **同 UID 进程内存读取边界**：同 UID 下具备 `ptrace` / 调试权限的恶意进程理论上可读取任意本用户进程内存。 | 架构范围外 | 延续 `docs/g622-local-web-mcp-design.md:15` 的单机单用户威胁模型，不抵御同 UID 恶意调试攻击。 |
 | **K-5** | **无 hooks 宿主的投递延迟**：Kimi 等未确认 hooks 能力的宿主在连入 HTTP `serve` 后仍无法在回合边缘即时唤起，只能等待下次调用 `graph_*` 工具或人工复制提示词。 | 体验退化 | 看板超时 60s 给出显式等待提示与一键复制唤起短句（§8.3），绝不伪装成已派发执行。 |

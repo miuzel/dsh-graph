@@ -233,7 +233,9 @@
         "g646-care-panel-overlay.test.ts",
         "g643-version-consistency.test.ts",
         "g660-board-request-service.test.ts",
-        "g667-note-intents.test.ts"
+        "g667-note-intents.test.ts",
+        "g668-no-receiver-write.test.ts",
+        "g668-att-002-stdio-embedded-web.test.ts"
       ]
     },
     "integration": {
