@@ -14070,7 +14070,8 @@ export function apply(ctx, config) {
              *   · 语义相反：归档之后仍是「已完成」，作废之后是**终态中断**，但原件同样保留（`revoked/`）。
              *
              * 多步确认**在 UI 层**（`doing/` 至少二次确认），服务端不做确认计数——那是展示策略，不是安全边界；
-             * 服务端守住的是「只能动在途纸条 + 必须验签 + 必须指纹一致 + 绝不自动」。
+             * 服务端守住的是「只能动在途纸条 + 必须指纹一致 + 绝不自动」；无法由当前权威验签的在途纸条
+             * 仍可人工作废（g-669），但事件里如实标注 verified:false / verify_reason / 原 authority。
              */
             revoke(workspace, body) {
               const closedGate = ensureOpen();

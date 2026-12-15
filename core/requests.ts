@@ -11,6 +11,20 @@ const HEX = /^[a-f0-9]{16}$/;
 const AUTH_ID = /^auth-[a-f0-9]{12}$/;
 const TOKEN = /^hmac-sha256:[a-f0-9]{32}$/;
 const MAX_BYTES = 32768;
+/**
+ * g-669：人工作废允许「无法由当前权威验签」的在途纸条（签发权威已停止 / 仍存活但非本实例 /
+ * token 或内容哈希被改）。这些失败都只影响**机器消费**的验签结论，不影响人手动作废：
+ * 作废只把原件保留移动到 `requests/revoked/` 并追加审计事件，不产生任何生效/执行副作用。
+ * 其余 `#verify` 失败（文件缺失、格式非法、无 created 等）仍是真错误，必须拒绝。
+ */
+const REVOCABLE_UNVERIFIED_REASONS = new Set([
+  "skipped_live_foreign_authority",
+  "invalidated_by_restart",
+  "token_mismatch",
+  "hash_mismatch",
+  "timestamp_prefix_mismatch",
+  "root_fingerprint_mismatch",
+]);
 const HOUR = 3_600_000;
 const LEASE = 300_000;
 const DIRS = ["todo", "doing", "done"] as const;
@@ -541,10 +555,16 @@ export class RequestAuthority {
    *    事件落盘时原件必然已在 `revoked/`，故不存在「已作废但仍留在 todo/」的中间态被读到。
    *    `appendEvent` 是 `appendFileSync` 追加（O_APPEND），`events.jsonl` 只追加不改写；
    *  · **幂等**：已作废 ⇒ `revoked: false, reason: "already_revoked"`；
+   *  · **g-669 验签边界分两类**：本实例签署且验签通过 ⇒ 照常作废（事件 `verified: true`）；
+   *    无法由当前权威验签（外部/已停权威、token/哈希不符）⇒ 仍允许人工作废，但事件**必须**
+   *    如实记录 `verified: false` / `verify_reason` / 原 `authority_id`，绝不伪造成已验签。
+   *    文件缺失、格式非法、无 created 事件等真错误仍拒绝；`claimRequest`/`ackRequest`/
+   *    `listVerifiedRequests`/`inspectVerifiedRequests` 的机器消费验签 fail-closed 语义**不变**。
    *  · `reason` 只做审计留痕（截断 200 字符），不让调用方借此影响状态机。
    *
    * 事件：`request.revoked`（details：`reason` / `from` = "todo"|"doing" / `revoked_by` / `revoked_to`
-   * 相对路径 / `claimed_by_actor`（仅 doing：用户需要知道「谁被强行中断」））。
+   * 相对路径 / `verified` /（验签未过时）`verify_reason` / 原 `authority_id`（及 `authority_kind`）
+   * / `claimed_by_actor`（仅 doing：用户需要知道「谁被强行中断」））。
    */
   revokeRequest(id: string, actor: string, expectedRootFp: string, reason = "manual_revoke") {
     this.#checkId(id); this.#sameRoot(expectedRootFp);
@@ -560,10 +580,24 @@ export class RequestAuthority {
       const inDoing = !!stat(this.#path("doing", id));
       const from: "todo" | "doing" | null = inDoing ? "doing" : inTodo ? "todo" : null;
       if (!from) return { revoked: false as const, reason: "not_in_flight" };
-      // 文件在原泳道 ⇒ 验签必须过（本实例签署 + HMAC 复算 + 有 created 事件），
-      // 否则「作废」就成了绕过验签直接丢弃纸条的后门。
-      const verified = this.#verify(from, id, h);
-      if ("reason" in verified) return { revoked: false as const, reason: verified.reason };
+      // g-669：验签不通过分两类 ——
+      //  · 外部/已停权威或篡改（REVOCABLE_UNVERIFIED_REASONS）⇒ 人工作废仍可执行，但如实标注；
+      //  · 文件缺失/格式非法/根目录异常等真错误 ⇒ 仍然拒绝（零副作用）。
+      // 机器消费入口（claim/ack/listVerified/inspectVerified）不经过这里，仍严格 fail-closed。
+      const verification = this.#verify(from, id, h);
+      let verifiedOwn = false;
+      let verifyReason: string | undefined;
+      if ("reason" in verification) {
+        if (!REVOCABLE_UNVERIFIED_REASONS.has(verification.reason)) {
+          return { revoked: false as const, reason: verification.reason };
+        }
+        verifyReason = verification.reason;
+      } else {
+        verifiedOwn = true;
+      }
+      const createdAuthority = h.created.details.authority;
+      const originalAuthorityId = matches(createdAuthority?.id, AUTH_ID) ? createdAuthority.id : "unknown";
+      const originalAuthorityKind = kind(createdAuthority?.kind) ? createdAuthority.kind : undefined;
       const destDir = this.#path("revoked");
       if (!stat(destDir)) fs.mkdirSync(destDir, { recursive: true });
       const dest = join(destDir, `${id}.md`);
@@ -577,6 +611,10 @@ export class RequestAuthority {
       const claimedBy = from === "doing" ? String(h.claimed?.details?.claimed_by_actor ?? "") : "";
       this.#event("revoked", id, {
         reason: String(reason).slice(0, 200), from, revoked_by: String(actor).slice(0, 200), revoked_to: rel,
+        verified: verifiedOwn,
+        ...(verifiedOwn ? {} : { verify_reason: verifyReason }),
+        authority_id: originalAuthorityId,
+        ...(originalAuthorityKind ? { authority_kind: originalAuthorityKind } : {}),
         ...(from === "doing" ? { claimed_by_actor: claimedBy, claimed_by_session: String(h.claimed?.details?.claimed_by_session ?? "") } : {}),
       }, actor);
       return { revoked: true as const, from, revoked_to: rel };

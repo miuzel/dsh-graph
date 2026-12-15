@@ -105,6 +105,9 @@ test("g667-revoke ① todo/ 作废：离开 todo/ 且原件进 revoked/，create
   assert.equal(revoked.details.revoked_by, "human:web", "事件必须记谁作废的");
   assert.equal(revoked.details.reason, "写错了", "事件必须记理由");
   assert.equal(revoked.details.revoked_to, `requests/revoked/${note.id}.md`, "事件必须记落点（可追溯）");
+  assert.equal(revoked.details.verified, true, "本权威可验签纸条的作废事件应如实标注 verified:true");
+  assert.equal(revoked.details.authority_id, c.auth.id, "事件必须记录 authority id");
+  assert.equal(revoked.details.verify_reason, undefined, "已验签纸条不得带 verify_reason");
   assert.equal(revoked.actor, "human:web", "事件 actor 必须是作废者本身");
   closeBoardNotes(c.root);
 });
@@ -310,17 +313,285 @@ test("g667-revoke ⑥ 投影纵深对称：foldOnly 与权威路径都归入 rev
   assert.equal(folded.counts.revoked, view.counts.revoked, "两条投影路径的作废计数必须一致");
 });
 
-test("g667-revoke ⑦ 验签门禁：篡改过的 todo 纸条不得被作废通道「绕过验签」直接丢弃", () => {
+test("g667-revoke ⑦ g-669：篡改纸条可人工作废，但事件必须如实标注 verified:false / verify_reason（不得伪造成已验签）", () => {
   const c = setup("tamper");
   const note = makeNote(c, "将被篡改");
   const file = join(c.root, "requests", "todo", `${note.id}.md`);
   writeFileSync(file, readFileSync(file, "utf8").replace("将被篡改", "内容已被改写"), "utf8");
 
   const out = revokeBoardNotes(c.root, [note.id], "human:web", "篡改件");
-  assert.deepEqual(out.revoked, [], "验签失败的纸条不得被作废（否则作废成了绕过验签的后门）");
-  assert.equal(out.skipped[0]?.reason, "hash_mismatch", `必须给出 hash_mismatch（实得 ${JSON.stringify(out.skipped)}）`);
-  assert.ok(files(c.root, "todo").includes(`${note.id}.md`), "被拒后原件必须仍在 todo/");
-  assert.ok(!eventsOf(c.root, note.id).some((e: any) => e.event === "request.revoked"), "被拒不写 request.revoked");
+  assert.deepEqual(out, { revoked: [note.id], skipped: [], unavailable: null },
+    `g-669：无法验签（含篡改）的在途纸条必须可人工作废（实得 ${JSON.stringify(out)}）`);
+  assert.deepEqual(files(c.root, "todo"), [], "作废后必须离开 todo/");
+  assert.deepEqual(files(c.root, "revoked"), [`${note.id}.md`], "原件必须保留在 revoked/");
+
+  const revoked: any = eventsOf(c.root, note.id).find((e: any) => e.event === "request.revoked");
+  assert.ok(revoked, "必须写入 request.revoked");
+  assert.equal(revoked.details.verified, false, "篡改件作废绝不得被标成已验证（must be verified:false）");
+  assert.equal(revoked.details.verify_reason, "hash_mismatch", `必须如实记录 verify_reason（实得 ${revoked.details.verify_reason}）`);
+  assert.equal(revoked.details.authority_id, c.auth.id, "必须记录原 authority id");
+  assert.equal(revoked.details.from, "todo");
+  assert.equal(revoked.details.revoked_by, "human:web");
+  assert.equal(revoked.details.reason, "篡改件");
+  assert.equal(revoked.details.revoked_to, `requests/revoked/${note.id}.md`);
+
+  // 机器消费面仍未放宽：另造一张篡改纸条，claim / inspect 仍必须拒绝。
+  const tampered = makeNote(c, "机器消费仍拒绝");
+  const tamperedFile = join(c.root, "requests", "todo", `${tampered.id}.md`);
+  writeFileSync(tamperedFile, readFileSync(tamperedFile, "utf8").replace("机器消费仍拒绝", "被篡改"), "utf8");
+  const claimed = c.auth.claimRequest(tampered.id, c.caller, c.fp);
+  assert.equal(claimed.claimed, false, "篡改纸条的机器认领必须仍然失败（fail-closed 不变）");
+  assert.equal(claimed.reason, "hash_mismatch", `认领拒绝原因必须仍是 hash_mismatch（实得 ${claimed.reason}）`);
+  const inspected = c.auth.inspectVerifiedRequests(c.fp);
+  assert.ok(!inspected.pending.some((p: any) => p.id === tampered.id), "只读验签投影不得把篡改纸条列为可消费");
+  assert.equal(inspected.diagnostics.rejected_tampered_hash, 1,
+    `只读投影必须如实给出 rejected_tampered_hash=${inspected.diagnostics.rejected_tampered_hash}`);
+  closeBoardNotes(c.root);
+});
+
+test("g667-revoke ⑪ g-669：外部存活权威 / 已停止权威签署的在途 todo 与 doing 可作废，事件如实标注 verified:false", () => {
+  const c = setup("foreign-authority");
+  const makeForeign = (label: string, stop: boolean) => {
+    const signer = trackAuthority(new RequestAuthority(c.root, "dsh-plugin"));
+    writeSupervisorSession(c.root, signer.id, ROOT_TAG);
+    const caller = { session_id: signer.id, actor: `agent:${signer.id}`, verified: true as const, auth_basis: "dsh-session-bound" as const };
+    const mk = (reason: string) => signer.createRequest(
+      { source: c.src, target: { goal: c.goal, action: "note", payload: {} }, reason }, signer.rootFingerprint);
+    const todo = mk(`${label} todo`);
+    const doing = mk(`${label} doing`);
+    assert.equal(signer.claimRequest(doing.id, caller, signer.rootFingerprint).claimed, true,
+      `前置：${label} 的 doing 纸条必须能由其签发权威领用`);
+    if (stop) signer.close();
+    return { signer, todo, doing };
+  };
+  const live = makeForeign("存活外部权威", false);
+  const stopped = makeForeign("已停权威", true);
+  writeSupervisorSession(c.root, c.auth.id, ROOT_TAG);
+
+  // 机器侧只读投影仍按 fail-closed 拒绝（零副作用）：
+  // 存活外部 ⇒ skipped_live_foreign_authority；已停止 ⇒ invalidated_by_restart。
+  const beforeInspect = readFileSync(join(c.root, "events.jsonl"), "utf8");
+  const inspected = c.auth.inspectVerifiedRequests(c.fp);
+  assert.equal(inspected.diagnostics.skipped_live_foreign_authority, 1,
+    `只读验签投影必须仍报 skipped_live_foreign_authority（实得 ${JSON.stringify(inspected.diagnostics)}）`);
+  assert.equal(inspected.diagnostics.invalidated_by_restart, 1,
+    `只读验签投影必须仍报 invalidated_by_restart（实得 ${JSON.stringify(inspected.diagnostics)}）`);
+  assert.deepEqual(inspected.pending, [], "无法验签纸条绝不得进入机器可消费 pending");
+  assert.equal(readFileSync(join(c.root, "events.jsonl"), "utf8"), beforeInspect, "只读验签投影不得写事件");
+
+  const ids = [live.todo.id, live.doing.id, stopped.todo.id, stopped.doing.id];
+  const out = revokeBoardNotes(c.root, ids, "human:web", "处理卡死");
+  assert.deepEqual(out, { revoked: ids, skipped: [], unavailable: null },
+    `g-669：外部/已停权威的在途纸条必须可作废（实得 ${JSON.stringify(out)}）`);
+  assert.deepEqual(files(c.root, "todo"), [], "todo/ 必须已清空");
+  assert.deepEqual(files(c.root, "doing"), [], "doing/ 必须已清空");
+  assert.deepEqual(files(c.root, "revoked").sort(), ids.map((id) => `${id}.md`).sort(), "四张原件都必须保留在 revoked/");
+
+  for (const { signer, todo, doing, reason } of [
+    { ...live, reason: "skipped_live_foreign_authority" },
+    { ...stopped, reason: "invalidated_by_restart" },
+  ]) {
+    for (const [note, from] of [[todo, "todo"], [doing, "doing"]] as const) {
+      const events = eventsOf(c.root, note.id);
+      assert.deepEqual(events.map((e: any) => e.event),
+        from === "doing" ? ["request.created", "request.claimed", "request.revoked"] : ["request.created", "request.revoked"],
+        `${from} 事件链必须完整`);
+      const revoked: any = events.find((e: any) => e.event === "request.revoked");
+      assert.equal(revoked.details.verified, false, "外部/已停权威的作废事件绝不得写成已验证");
+      assert.equal(revoked.details.verify_reason, reason, `verify_reason 必须如实为 ${reason}（实得 ${revoked.details.verify_reason}）`);
+      assert.equal(revoked.details.authority_id, signer.id, "必须记录原 authority id");
+      assert.equal(revoked.details.authority_kind, "dsh-plugin", "必须记录原 authority kind");
+      assert.equal(revoked.details.from, from);
+      assert.equal(revoked.details.revoked_by, "human:web");
+      assert.equal(revoked.details.reason, "处理卡死");
+      assert.equal(revoked.details.revoked_to, `requests/revoked/${note.id}.md`);
+      if (from === "doing") {
+        assert.equal(revoked.details.claimed_by_actor, `agent:${signer.id}`);
+        assert.equal(revoked.details.claimed_by_session, signer.id);
+      }
+    }
+  }
+
+  // 投影：四条都进入只读 revoked 桶，原泳道为空；重复作废幂等。
+  const view = readBoardNotes(c.root, { fresh: true });
+  assert.deepEqual(view.todo, []);
+  assert.deepEqual(view.doing, []);
+  assert.deepEqual(view.revoked.map((n) => n.id).sort(), ids.slice().sort());
+  assert.equal(view.counts.revoked, 4);
+  assert.ok(view.revoked.every((n) => n.lane === "revoked"));
+
+  const eventsBeforeAgain = readFileSync(join(c.root, "events.jsonl"), "utf8");
+  const again = revokeBoardNotes(c.root, [live.todo.id], "human:web", "再次");
+  assert.deepEqual(again.revoked, []);
+  assert.equal(again.skipped[0]?.reason, "already_revoked");
+  assert.equal(readFileSync(join(c.root, "events.jsonl"), "utf8"), eventsBeforeAgain, "重复作废不得追加事件");
+  closeBoardNotes(c.root);
+});
+
+test("g667-revoke ⑫ g-669 对照：同一类纸条「人工作废可做、机器 claim/ack/list 仍拒」（验签边界不放宽）", () => {
+  const c = setup("machine-boundary");
+  const makeForeign = (label: string, stop: boolean) => {
+    const signer = trackAuthority(new RequestAuthority(c.root, "dsh-plugin"));
+    writeSupervisorSession(c.root, signer.id, ROOT_TAG);
+    const caller = { session_id: signer.id, actor: `agent:${signer.id}`, verified: true as const, auth_basis: "dsh-session-bound" as const };
+    const mk = (reason: string) => signer.createRequest(
+      { source: c.src, target: { goal: c.goal, action: "note", payload: {} }, reason }, signer.rootFingerprint);
+    const todo = mk(`${label} todo`);
+    const doing = mk(`${label} doing`);
+    assert.equal(signer.claimRequest(doing.id, caller, signer.rootFingerprint).claimed, true, `前置：${label} doing 领用`);
+    if (stop) signer.close();
+    return { signer, todo, doing };
+  };
+  const live = makeForeign("存活外部", false);
+  const stopped = makeForeign("已停", true);
+  writeSupervisorSession(c.root, c.auth.id, ROOT_TAG);
+
+  // 机器消费面：存活外部纸条的 claim/ack 仍 fail-closed（返回 skipped_live_foreign_authority，不写 rejected）。
+  const liveClaim = c.auth.claimRequest(live.todo.id, c.caller, c.fp);
+  assert.equal(liveClaim.claimed, false, "外部存活权威的 todo 仍不可被机器认领");
+  assert.equal(liveClaim.reason, "skipped_live_foreign_authority");
+  const liveAck = c.auth.ackRequest(live.doing.id, c.caller, { verdict: "accepted", note: "试图回执" }, c.fp);
+  assert.equal(liveAck.acked, false, "外部存活权威的 doing 仍不可被机器回执");
+  assert.equal(liveAck.reason, "skipped_live_foreign_authority");
+  assert.deepEqual(eventsOf(c.root, live.todo.id).map((e: any) => e.event), ["request.created"], "claim 被拒不得改写事件链");
+  assert.deepEqual(eventsOf(c.root, live.doing.id).map((e: any) => e.event), ["request.created", "request.claimed"],
+    "ack 被拒不得改写事件链");
+
+  // 已停止权威的 todo：claim 仍被拒（invalidated_by_restart，并如实落 request.rejected）。
+  const stoppedClaim = c.auth.claimRequest(stopped.todo.id, c.caller, c.fp);
+  assert.equal(stoppedClaim.claimed, false, "已停权威的 todo 仍不可被机器认领");
+  assert.equal(stoppedClaim.reason, "invalidated_by_restart");
+
+  // listVerifiedRequests（写通道消费入口）仍把两者列为不可消费，并对已停止权威的 todo 写 rejected（原语义）。
+  const listed = c.auth.listVerifiedRequests(c.fp);
+  assert.deepEqual(listed.pending, [], "listVerifiedRequests 的 pending 不得包含无法验签纸条");
+  assert.equal(listed.diagnostics.skipped_live_foreign_authority, 1,
+    `listVerifiedRequests 仍报 skipped_live_foreign_authority（实得 ${JSON.stringify(listed.diagnostics)}）`);
+  assert.equal(listed.diagnostics.invalidated_by_restart, 1,
+    `listVerifiedRequests 仍报 invalidated_by_restart（实得 ${JSON.stringify(listed.diagnostics)}）`);
+  // 已停止权威的 doing：ack 仍被拒（invalidated_by_restart）。
+  const stoppedAck = c.auth.ackRequest(stopped.doing.id, c.caller, { verdict: "accepted", note: "试图回执" }, c.fp);
+  assert.equal(stoppedAck.acked, false, "已停权威的 doing 仍不可被机器回执");
+  assert.equal(stoppedAck.reason, "invalidated_by_restart");
+
+  // 对照：同一批存活外部纸条，人工作废仍然成功（claim/ack 被拒后事件链仍是 created/claimed）。
+  const revoked = revokeBoardNotes(c.root, [live.todo.id, live.doing.id], "human:web", "人工作废");
+  assert.deepEqual(revoked.revoked, [live.todo.id, live.doing.id]);
+  assert.deepEqual(revoked.skipped, []);
+  const ev: any = eventsOf(c.root, live.doing.id).find((e: any) => e.event === "request.revoked");
+  assert.equal(ev.details.verified, false);
+  assert.equal(ev.details.verify_reason, "skipped_live_foreign_authority");
+  assert.ok(files(c.root, "revoked").includes(`${live.doing.id}.md`));
+  closeBoardNotes(c.root);
+});
+
+test("g667-revoke ⑬ g-669 反向：终态/不存在/非法 id/孤儿文件/非法格式一律拒绝且零副作用", () => {
+  const c = setup("negatives");
+  const noRevokedEvent = (id: string) => !eventsOf(c.root, id).some((e: any) => e.event === "request.revoked");
+
+  // ① done/（acked）⇒ not_in_flight
+  const doneNote = makeNote(c, "done 负向");
+  c.auth.claimRequest(doneNote.id, c.caller, c.fp);
+  c.auth.ackRequest(doneNote.id, c.caller, { verdict: "accepted", note: "完成" }, c.fp);
+  const doneOut = revokeBoardNotes(c.root, [doneNote.id], "human:web");
+  assert.deepEqual(doneOut.revoked, []);
+  assert.equal(doneOut.skipped[0]?.reason, "not_in_flight");
+  assert.ok(files(c.root, "done").includes(`${doneNote.id}.md`));
+  assert.ok(noRevokedEvent(doneNote.id));
+
+  // ② archived（done → archive）⇒ not_in_flight
+  const archivedNote = makeNote(c, "archived 负向");
+  c.auth.claimRequest(archivedNote.id, c.caller, c.fp);
+  c.auth.ackRequest(archivedNote.id, c.caller, { verdict: "accepted", note: "完成" }, c.fp);
+  assert.equal(c.auth.archiveDoneRequest(archivedNote.id, "human:web", c.fp, "归档").archived, true);
+  const archivedOut = revokeBoardNotes(c.root, [archivedNote.id], "human:web");
+  assert.deepEqual(archivedOut.revoked, []);
+  assert.equal(archivedOut.skipped[0]?.reason, "not_in_flight");
+  assert.ok(noRevokedEvent(archivedNote.id));
+
+  // ③ rejected（机器验签拒绝写入 request.rejected）⇒ not_in_flight
+  const rejectedNote = makeNote(c, "rejected 负向");
+  const rejectedPath = join(c.root, "requests", "todo", `${rejectedNote.id}.md`);
+  writeFileSync(rejectedPath, readFileSync(rejectedPath, "utf8").replace("rejected 负向", "已被篡改"), "utf8");
+  c.auth.listVerifiedRequests(c.fp);
+  assert.deepEqual(eventsOf(c.root, rejectedNote.id).map((e: any) => e.event), ["request.created", "request.rejected"],
+    "前置：机器验签必须已写入 request.rejected");
+  const rejectedOut = revokeBoardNotes(c.root, [rejectedNote.id], "human:web");
+  assert.deepEqual(rejectedOut.revoked, []);
+  assert.equal(rejectedOut.skipped[0]?.reason, "not_in_flight");
+  assert.ok(files(c.root, "todo").includes(`${rejectedNote.id}.md`));
+
+  // ④ cleaned ⇒ already_reclaimed_or_cleaned
+  const ownSource = { harness: "dsh", session_id: c.caller.session_id, actor: c.caller.actor, verified: true, auth_basis: "dsh-session-bound" };
+  const cleanedNote = c.auth.createRequest({ source: ownSource, target: { goal: c.goal, action: "note", payload: {} }, reason: "cleaned 负向" }, c.fp);
+  c.auth.claimRequest(cleanedNote.id, c.caller, c.fp);
+  c.auth.ackRequest(cleanedNote.id, c.caller, { verdict: "accepted", note: "完成" }, c.fp);
+  assert.equal(c.auth.cleanDoneRequest(cleanedNote.id, c.caller, c.fp).cleaned, true, "前置：清理必须成功");
+  const cleanedOut = revokeBoardNotes(c.root, [cleanedNote.id], "human:web");
+  assert.deepEqual(cleanedOut.revoked, []);
+  assert.equal(cleanedOut.skipped[0]?.reason, "already_reclaimed_or_cleaned");
+  assert.ok(noRevokedEvent(cleanedNote.id));
+
+  // ⑤ gc_reclaimed ⇒ already_reclaimed_or_cleaned
+  const gcNote = makeNote(c, "gc_reclaimed 负向");
+  c.auth.claimRequest(gcNote.id, c.caller, c.fp);
+  const eventFile = join(c.root, "events.jsonl");
+  const aged = readFileSync(eventFile, "utf8").split("\n").filter(Boolean).map((l) => {
+    const e = JSON.parse(l);
+    if (e.details?.request_id === gcNote.id && e.event === "request.claimed") e.ts = new Date(Date.now() - 25 * 3600_000).toISOString();
+    return JSON.stringify(e);
+  });
+  writeFileSync(eventFile, aged.join("\n") + "\n", "utf8");
+  const gc = c.auth.gcRequests();
+  assert.ok(gc.reclaimed >= 1, `前置：25h 前的 doing 必须被 gc 回收（实得 ${JSON.stringify(gc)}）`);
+  assert.ok(eventsOf(c.root, gcNote.id).some((e: any) => e.event === "request.gc_reclaimed"), "前置：必须已写 gc_reclaimed");
+  const gcOut = revokeBoardNotes(c.root, [gcNote.id], "human:web");
+  assert.deepEqual(gcOut.revoked, []);
+  assert.equal(gcOut.skipped[0]?.reason, "already_reclaimed_or_cleaned");
+  assert.ok(noRevokedEvent(gcNote.id));
+
+  // ⑥ already revoked（幂等）
+  const revNote = makeNote(c, "幂等负向");
+  assert.deepEqual(revokeBoardNotes(c.root, [revNote.id], "human:web").revoked, [revNote.id]);
+  const eventsAfterFirst = readFileSync(eventFile, "utf8");
+  const again = revokeBoardNotes(c.root, [revNote.id], "human:web");
+  assert.deepEqual(again.revoked, []);
+  assert.equal(again.skipped[0]?.reason, "already_revoked");
+  assert.equal(readFileSync(eventFile, "utf8"), eventsAfterFirst, "重复作废不得追加事件");
+
+  // ⑦ 不存在 id / ⑧ 非法 id ⇒ not_found / invalid_request_id，零落盘
+  const beforeMissing = readFileSync(eventFile, "utf8");
+  const missingId = "209912312359.0123456789abcdef";
+  const revokedBefore = files(c.root, "revoked").slice().sort();
+  const missingOut = revokeBoardNotes(c.root, [missingId], "human:web");
+  assert.deepEqual(missingOut.revoked, []);
+  assert.equal(missingOut.skipped[0]?.reason, "not_found");
+  const badIdOut = revokeBoardNotes(c.root, ["not-an-id"], "human:web");
+  assert.deepEqual(badIdOut.revoked, []);
+  assert.equal(badIdOut.skipped[0]?.reason, "invalid_request_id");
+  assert.equal(readFileSync(eventFile, "utf8"), beforeMissing, "不存在/非法 id 不得写任何事件");
+  assert.deepEqual(files(c.root, "revoked").slice().sort(), revokedBefore, "不存在/非法 id 不得在 revoked/ 落任何文件");
+
+  // ⑨ 无 created 事件的孤儿文件 ⇒ not_found，文件原样保留、零事件
+  const orphanId = "209912312358.abcdef0123456789";
+  const orphanPath = join(c.root, "requests", "todo", `${orphanId}.md`);
+  writeFileSync(orphanPath, "---\n{}\n---\n\n## 请求说明\n\n孤儿文件\n", "utf8");
+  const orphanOut = revokeBoardNotes(c.root, [orphanId], "human:web");
+  assert.deepEqual(orphanOut.revoked, []);
+  assert.equal(orphanOut.skipped[0]?.reason, "not_found");
+  assert.ok(existsSync(orphanPath), "孤儿文件不得被移走");
+  assert.ok(!existsSync(join(c.root, "requests", "revoked", `${orphanId}.md`)));
+  assert.equal(eventsOf(c.root, orphanId).length, 0, "孤儿文件不得产生任何事件");
+
+  // ⑩ 合法事件但文件格式非法（真错误）⇒ invalid_format，拒绝且零副作用
+  const malformed = makeNote(c, "非法格式负向");
+  const malformedPath = join(c.root, "requests", "todo", `${malformed.id}.md`);
+  writeFileSync(malformedPath, "not-a-valid-note\n", "utf8");
+  const malformedOut = revokeBoardNotes(c.root, [malformed.id], "human:web");
+  assert.deepEqual(malformedOut.revoked, []);
+  assert.equal(malformedOut.skipped[0]?.reason, "invalid_format");
+  assert.ok(existsSync(malformedPath), "格式非法文件不得被移走");
+  assert.ok(noRevokedEvent(malformed.id));
   closeBoardNotes(c.root);
 });
 
