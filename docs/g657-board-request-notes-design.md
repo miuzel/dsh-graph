@@ -53,7 +53,7 @@
 ```text
   [写入前可达性与 root 同源门禁（先拦后写，fail-closed）]
   · Web 看板 (Cookie human:web) ──┐
-  · HTTP MCP 会话 (Bearer) ───────┼──► Pre-write Gate ──► 1. 校验共享权威成立（纯 stdio 直接拒绝）
+  · HTTP MCP 会话 (Bearer) ───────┼──► Pre-write Gate ──► 1. 校验共享权威成立（无共享权威的 stdio：reused / --no-web 直接拒绝）
   · DSH 非子代理会话 ─────────────┘       (先于落盘)       2. 校验存在同源活跃接收方（client_root_fp === authority.rootFingerprint）
                                                            3. withLocalLock(root, "requests"):
                                                               · canonical + sha1(16) + HMAC(memorySecret)
@@ -297,11 +297,14 @@ const token = `hmac-sha256:${tokenHex}`;
 | 运行形态 | 共享同一内存权威？ | 纸条通道状态 | 行为与降级要求 |
 |---|---|---|---|
 | **① 独立服务 HTTP 形态**：常驻 `goal-graph serve --allow-write`（`core/service/serve.ts:272`、`core/service/server.ts:185`），外部 MCP 客户端按 `scripts/mcp/index.mjs:8`（发包对应 `packages/goal-graph-mcp/lib/index.mjs`）生成的 `--transport http` 配置连入该 `serve`，浏览器访问同一 `serve` 进程的 Web 看板（`core/service/server.ts:5-6`） | **是**（Web API 与 `/mcp` 同进程共享 `RequestAuthority`） | **✅ 成立** | 满足 §9.2 写入前同源接收方门禁后，看板写纸条、HTTP MCP 会话写/消费纸条、hook 凭 Bearer 向同一 `serve` 索取已校验列表，全链路成立 |
+| **①b. 零配置 `stdio` + 同进程自启内嵌 Web（g-670）**：`goal-graph mcp`（未传 `--no-web`，且本工作区无存活 runtime 可供复用 ⇒ `started pid=<self>`，`core/service/stdio-mcp.ts`） | **是**（内嵌 Web `RunningService` 与 stdio MCP 在同一进程内共享 `RequestAuthority`） | **✅ 成立** | `ensureWorkspaceWebService` 返回的 `service.requestChannel`（`shape: "shared"`）接入 `mcpCtx.requestChannel`：write 模式 `tools/list` 为 44（11 只读 + 31 写 + 2 纸条）、`--read-only` 为 12（11 + `graph_pending_requests`）；纸条由内嵌 Web 权威签发，stdio MCP 可 `graph_pending_requests` / `claim` / `ack`（身份仍为 `HTTP_MCP_CONSUMER`：`mcp:local-service` / `unknown` / `verified:false` / `trusted-local-bearer`）。复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 不属于此形态，仍按形态 ③ fail-closed |
 | **② DSH 插件多会话形态**：多个 DSH 会话运行在同一 DSH 插件实例下（`dsh-graph-host/index.js`） | **是**（插件实例内存天然在同进程各会话间共享） | **✅ 成立（无需 `serve`）** | 不依赖 `goal-graph serve`，与 `docs/g622-local-web-mcp-design.md:11`「新服务不是 DSH 的前置依赖」一致 |
 | **③ 纯 `stdio` MCP + 独立 `goal-graph serve` 看板**（或 `goal-graph mcp` 复用了另一 `pid` 的自动 Web 服务，`core/service/stdio-mcp.ts:414` `reused pid=...`） | **否**（`stdio` MCP 子进程与独立 `serve`/外部 Web 进程内存隔离，无共享 secret） | **✅ 可用（g-668 起改为「照写 + 提示」）** | **写入不再以「有无在线接收方」为拒绝条件**：纸条是持久化投递载体，照常落盘 `requests/todo/` 并补 `request.created`；只读接口如实下发 `receiverBound`，UI 提示「已存下，但当前没有在线接收方——请到 TUI 提醒主管提取」。查询侧仍保持 fail-closed（无共享权威时不返回伪空列表） |
 | **④ DSH 插件与 `goal-graph serve` 同时运行于同一 `graphRoot`**（或两个同类型独立进程并存） | **否**（各自独立内存 secret、各自维护存活租约） | **隔离运行，不跨权威流通** | 各自只消费本 `authority.id` 签发的纸条；遇到其他仍存活权威的纸条记为 `skipped_live_foreign_authority` 跳过，**严禁仅因实例号不同或年龄超时而删除对方纸条**（见 §11.2） |
 
 > **对 `goal-graph mcp`（`stdio`）自启内嵌 Web 的补充说明（g-668 修订）**：`core/service/stdio-mcp.ts` 在单会话首次启动且未传 `--no-web` 时会在本进程内启动临时 Web（`started pid=${process.pid}`），第二个会话进入同工作区时则 `reused pid=<他人>`。早期设计据此把「纯 `stdio` 形态」整体置为不可用，理由是跨进程的内存隔离会导致「第一个窗口偶尔能用、第二个窗口神秘失效」的**非确定性**行为。
+>
+> **g-670 修订（同进程自启形态恢复共享权威）**：仅当 `started pid=<self>`（本进程 `owned` 且 `service.requestChannel.shape === "shared"`、规范化 graphRoot 一致）时，把该内嵌 Web 的 `requestChannel` 接入 stdio MCP，纸条工具在此形态真实可用；`reused pid=<other>` 与 `--no-web` 仍无共享权威，保持 fail-closed（不注册纸条工具 / 直接调用返 `request_authority_unavailable` + 可读引导）。不得凭「`webHandle` 存在」误判共享权威成立。
 >
 > **该论证在 g-668 被负责人裁定推翻**，因为它把这个非确定性误当成了「必须拒写」的代价：
 > 1. **纸条是持久化投递载体，不是需要实时握手的消息队列。** 没有接收方 ≠ 丢失，只是延迟送达；而延迟送达是用户**可感知、可补救**的（到 TUI 说一声，让主管自己从 `.dsh-graph` 目录提取）。
@@ -321,7 +324,7 @@ const token = `hmac-sha256:${tokenHex}`;
 >
 > ⚠️ 自启内嵌 Web 的「临时性」缺陷**依然存在且未被本目标修复**：该 Web 随首个 stdio 会话退出即销毁，跨进程 `reused` 时两边的内存权威仍互相独立。因此**生产推荐形态仍是** `goal-graph serve --allow-write` + `--transport http`（§5.2 形态 ①）；内嵌 Web 只是「单会话临时看板」的便利形态。
 
-**纯 `stdio` / 无共享权威时的显式拒绝文案（拟议）**：
+**无共享权威时的显式拒绝文案（拟议；`--no-web` 或 `reused pid=<other>` 形态适用）**：
 
 ```json
 {
@@ -696,7 +699,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 
 | 成本项 | 代码层硬限（可执行） | 估算 Token 开销 | 控制策略 |
 |---|---|---|---|
-| **新增 MCP 工具 Schema**（每轮随 `tools/list` 注入） | 拟新增工具数硬控 **≤ 2 个**（`graph_pending_requests` + 合并 `claim`/`ack` 的 `graph_request_action`；`clean` 不给智能体；`graph_create_request` 已撤除），单工具 description ≤ 120 字符 | 现有写模式 MCP 共 42 个工具（`plugins/codex/skills/goal-graph/SKILL.md:27,52`）。新增 2 个工具（预算上限不变，约 **+260 ~ +420 tokens / 轮**）（纯只读 `serve` 仅暴露 `graph_pending_requests`，约 **+90 ~ +120 tokens / 轮**） | 合并同族操作、保持单句 description；禁止在 schema 描述中堆砌长示例 |
+| **新增 MCP 工具 Schema**（每轮随 `tools/list` 注入） | 新增工具数硬控 **≤ 2 个**（`graph_pending_requests` + 合并 `claim`/`ack` 的 `graph_request_action`；`clean` 不给智能体；`graph_create_request` 已撤除），单工具 description ≤ 120 字符 | 写模式看板基础工具 42 个（11 只读 + 31 写），加纸条工具后 44 个（自启内嵌 Web stdio / `serve --allow-write` 实测；`plugins/codex/skills/goal-graph/SKILL.md` 已同步）。新增 2 个工具约 **+260 ~ +420 tokens / 轮**（只读 `serve` / `mcp --read-only` 仅暴露 `graph_pending_requests`，约 **+90 ~ +120 tokens / 轮**） | 合并同族操作、保持单句 description；禁止在 schema 描述中堆砌长示例 |
 | **既有工具返回体附带摘要**（`_pending_requests`） | `count === 0` 时省略该键（**0 字符**）；`count > 0` 时最多内嵌 **3 条**精简索引，单次附带硬限 **≤ 320 字符** | `count === 0` 为 **0 tokens**；`count > 0` 估算约 **~60–110 tokens** | 绝不在既有工具返回体中内嵌 `reason` 长正文或 `payload`，仅放 `id`/`goal`/`action`/`from` |
 | **hook / DSH 注入提示词** | 单条 `reason` 截断 **≤ 100 字符**，单条渲染 **≤ 240 字符**，单次上限 **5 条**，单轮注入总长硬限 **≤ 1,400 字符** | 按中英文混合估算约 **~450–700 tokens**（超 5 条仅附一句 `其余 M 条请查收`） | 防止纸条堆积撑爆主管上下文；仅取已验结构化字段，严禁注入未签名正文或 HTTP 错误体 |
 | **DSH 引导提示词（`GUIDE_HINT`）** | 维持现有 ~120 字规模（`dsh-graph-host/index.js:13242`），增量为 **0 字符** | **0 tokens** | **不向子代理或普通会话的 `GUIDE_HINT` 写入纸条文件路径与格式细节**（保持子代理不知情与零额外开销） |
@@ -732,7 +735,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
          - **`channel: "http-mcp"`（无 hook HTTP MCP 会话绑定）**：在 `initialize` 或任意常规 `tools/call`（以及轻量 `ping`）通过 Bearer + `client_root_fp` 校验后登记并续租，绑定会话标识（`Mcp-Session-Id` 或连接句柄），采用**长空闲会话 TTL（默认 `30 分钟` / `1800s`，可配置）**；会话显式关闭、连接断开或 `serve` 重启时立即失效。此机制确保无 hooks 的原生 HTTP MCP 宿主在正常对话空闲期（超过 120s 但仍保持会话绑定）不会被写入前门禁误拒，从而平滑衔接 §8.3 阶段二的「落盘后 60s 人工唤起提示」兜底。
 3. **写入前可达性与同源门禁（前置到看板/接口接受写纸条之前 —— 只拦真错误）**：
    - 当 Web 看板调用 `POST /api/dsh-graph/requests`（或任何写纸条入口）时，**在写 `events.jsonl` 与落盘 `todo/` 之前**强制按序校验：
-     1. **权威形态校验**：当前进程为纯 `stdio` 形态（非共享权威）⇒ 直接拒绝（`E_FORBIDDEN` / `request_authority_unavailable`）；
+     1. **权威形态校验**：当前进程为纯 `stdio` 且**无共享权威**（复用他人进程 Web 或 `--no-web`）⇒ 直接拒绝（`E_FORBIDDEN` / `request_authority_unavailable`）；同进程自启内嵌 Web（g-670 `started pid=<self>`）具备共享权威，不在此拒绝列；
      2. **页面标签防串项目校验**：校验看板请求携带的 `expected_root_fingerprint === authority.rootFingerprint`（防止后台重启并切到另一项目端口后旧标签页误投）。缺失/非法 ⇒ `400 missing_root_fingerprint`；不符 ⇒ `409 root_fingerprint_mismatch`。**这两项是真错误，绝不因放宽接收方口径而一并移除。**
    - **g-668：原第 3 项「同源活跃接收方存在性」已从门禁降级为提示口径**（负责人 2026-12-15 裁定）：
      - **独立 `serve` 形态**：`ReceiverRegistry` 中是否存在未过期的同源 `http-mcp` / `hook` 记录，**只**决定只读接口 `GET /api/dsh-graph/requests` 的 `receiverBound` 取值与 UI 文案；不存在时**照写**，UI 提示需人工到 TUI 提醒主管提取。
@@ -837,7 +840,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 | 编号 | 约束 / 残留风险 | 严重性 | 现状与缓解措施 |
 |---|---|---|---|
 | **K-1** | **权威作用域限制与重启作废**：签发与校验必须在同一权威进程内完成；权威重启后既有未消费纸条立即作废；DSH 插件权威与 `goal-graph serve` 权威互不流通。 | 设计取舍（非漏洞） | 看板与诊断接口显式提示「重启已作废，请重新发起」，失活确认后由 GC 按 1 小时宽限期回收并记事件；明确告知用户纸条为短暂意图。 |
-| **K-2** | **纯 `stdio` 形态无共享权威**：外部 TUI 使用默认零配置 `stdio`（`goal-graph mcp`）配合独立 `goal-graph serve` 看板时无共享内存权威。 | 使用约束（**g-668 修订**） | **写入侧不再拒绝**：纸条照常落盘并如实下发 `receiverBound`，UI 提示「已存下，需到 TUI 提醒主管提取」（§5.2, §9.2）。**查询侧仍 fail-closed**：无共享权威时不返回伪空列表，绝不降级为无校验读取。生产推荐形态仍是 `goal-graph serve --allow-write` + `--transport http`。 |
+| **K-2** | **无共享权威的 `stdio` 形态**：复用他人进程 Web（`goal-graph mcp` 显示 `reused pid=<other>`）、`--no-web`，或纯 `stdio` 配合独立 `goal-graph serve` 看板时，当前 stdio 进程无共享内存权威。 | 使用约束（**g-668 / g-670 修订**） | **写入侧不再拒绝**：看板（内嵌 Web 或独立 serve）照常落盘并如实下发 `receiverBound`，UI 提示「已存下，需到 TUI 提醒主管提取」（§5.2, §9.2）。**纸条工具侧仍 fail-closed**：无共享权威时不注册工具、调用返 `request_authority_unavailable`，不返回伪空列表，绝不降级为无校验读取。同进程自启内嵌 Web（`started pid=<self>`）自 g-670 起接入共享权威，纸条工具真实可用（44 / 只读 12）。生产推荐形态仍是 `goal-graph serve --allow-write` + `--transport http`。 |
 | **K-3** | **外部三宿主子代理 MCP 工具裁剪与 hooks 回合注入协议 `UNVERIFIED`**（见 §7.3, §8.1）：若外部宿主实际运行中未成功把 `goal-graph` MCP 工具从子代理剥离，或子代理继承了宿主环境变量中的 `GOAL_GRAPH_MCP_TOKEN`（及同 UID 可读的 0600 Bearer token 文件），则子代理仍可能经 sanctioned HTTP 接口请求签发纸条（注意：这是调用签发接口，而非靠偷读 HMAC secret 伪造文件）。 | 中低风险 | ① 将三宿主在线真机实测列为外部宿主接入前置条件；② 外部宿主不要向子代理环境注入 `GOAL_GRAPH_MCP_TOKEN`；③ 即使子代理成功投递纸条，**纸条永不自动执行**，主管结合上下文自主拒绝对方请求即可。 |
 | **K-4** | **同 UID 进程内存读取边界**：同 UID 下具备 `ptrace` / 调试权限的恶意进程理论上可读取任意本用户进程内存。 | 架构范围外 | 延续 `docs/g622-local-web-mcp-design.md:15` 的单机单用户威胁模型，不抵御同 UID 恶意调试攻击。 |
 | **K-5** | **无 hooks 宿主的投递延迟**：Kimi 等未确认 hooks 能力的宿主在连入 HTTP `serve` 后仍无法在回合边缘即时唤起，只能等待下次调用 `graph_*` 工具或人工复制提示词。 | 体验退化 | 看板超时 60s 给出显式等待提示与一键复制唤起短句（§8.3），绝不伪装成已派发执行。 |
@@ -850,7 +853,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 本设计评审通过后，建议按以下独立实现目标渐进落地，每步均可独立验收：
 
 1. **核心层（`core/requests.ts` + 单元测试）**：唯一格式契约（含 16 位 `nonce`、时间戳 UTC 分钟前缀一致性、`session_id === "unknown" => verified === false` 不变式、未签名正文派生隔离）、规范化串、`sha1` 短哈希、内存态 `RequestAuthority`（`generateSecret` + HMAC-SHA256）、单一锁域 `withLocalLock(root, "requests", ...)`、`atomicWrite` + `renameSync` 抢占（含细化 `ENOENT` 分类与主管切换重验测试）、事件先行、崩溃恢复矩阵（含 `claimed`-in-`todo` 补移与 `acked` 重建含回执 `done/`）、权威存活租约与隔离 GC。
-2. **独立服务接入（`core/service/`）**：在 `server.ts` 接入进程级 `RequestAuthority` 与 `ReceiverRegistry`、写入前可达性与同源门禁、`GET /mcp/requests/pending`（Bearer 鉴权 + 必填 `expected_root_fp` + `409 Conflict`）、`POST/DELETE /api/dsh-graph/requests`（Cookie 鉴权）、MCP 精简纸条工具（≤3 个）及纯 `stdio` 形态显式报错；配套 `goal-graph request-hook-poll` 与 `goal-graph root-fingerprint` 子命令。
+2. **独立服务接入（`core/service/`）**：在 `server.ts` 接入进程级 `RequestAuthority` 与 `ReceiverRegistry`、写入前可达性与同源门禁、`GET /mcp/requests/pending`（Bearer 鉴权 + 必填 `expected_root_fp` + `409 Conflict`）、`POST/DELETE /api/dsh-graph/requests`（Cookie 鉴权）、MCP 精简纸条工具（≤3 个）及无共享权威 `stdio` 形态显式报错（g-670 起同进程自启内嵌 Web 接入共享权威）；配套 `goal-graph request-hook-poll` 与 `goal-graph root-fingerprint` 子命令。
 3. **DSH 插件接入（`dsh-graph-host/index.js`）**：接入同一 `core/requests.ts`、插件级 `RequestAuthority`（真实 `sessionId` 强校验 `verified: true`）、`agent/status` 回合结束 2s 防抖 + 15s 最小冷却 + `30s→300s` 退避轮询、`agent.send(..., "next-turn", true)` 投递与 `agent/created` 子代理工具真裁剪。
 4. **外部宿主真机实测与插件更新（`plugins/{claude-code,codex,...}`）**：在有在线 LLM 上游的环境中先完成 Claude Code / Codex / Kimi 的前置验证（子代理 MCP 裁剪、hooks 回合注入协议与非零退出码表现），按实测结果逐个更新插件定义与 `INSTALL.md` 验证表。
 
@@ -879,4 +882,4 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 | `core/root.ts:474,565-568` | `resolveCanonicalRoot`、`REQUIRED_IGNORE_ENTRIES` |
 | `dsh-graph-host/index.js:2558-2571,4970,7963,13171-13225,13242` | `onEvent("agent/status", ...)`、`agent.send(message, "next-turn", true)`、`resolveCanonicalRoot`、`ctx.on("agent/created", ...)` + `at.restrict({ deny })`、`GUIDE_HINT` |
 | `docs/g622-local-web-mcp-design.md:11,15` | 新服务不是 DSH 的前置依赖；单机单用户威胁模型 |
-| `plugins/codex/skills/goal-graph/SKILL.md:27,52` | 外部宿主写模式当前共 42 工具（11 只读 + 31 写） |
+| `plugins/codex/skills/goal-graph/SKILL.md` | 外部宿主写模式：自启内嵌 Web 共享权威 44 工具（11 只读 + 31 写 + 2 纸条）；复用他人 Web / `--no-web` 为 42（11 + 31）；只读面 12 / 11 |

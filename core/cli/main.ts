@@ -61,7 +61,7 @@ const HELP_TEXT = `goal-graph — 轻量目标看板命令行（默认只读；�
   submit [goal-id] 提交：跑全量自检门禁 + Git 变更统计，把目标推进到 review 并写 review.requested
   open [...]       打开当前项目已登录看板（90秒一次性链接，自动302清理URL；可 --state-dir <实例目录>）
   serve [...]      独立本地只读服务（Web App + Web API + localhost MCP）：init / status / uninstall / serve
-  mcp [...]        零配置 stdio MCP 服务（默认开启 42 个工具 = 11 只读 + 31 写；--read-only 切回 11 只读 + 按工作区自动起/复用本地 Web 看板）
+  mcp [...]        零配置 stdio MCP 服务（自启内嵌 Web 共享权威时默认 44 个工具 = 11 只读 + 31 写 + 2 纸条，复用他人 Web 或 --no-web 为 42；--read-only 只读面 12 / 11 + 按工作区自动起/复用本地 Web 看板）
   root-fingerprint 打印当前工作区规范化 graphRoot 的 16 位指纹（--cwd <dir> 指定目录）
   request-hook-poll 零密钥索取已验待办纸条摘要（hook 用；错误只写 stderr，非零退出）
   version          显示 goal-graph 版本
@@ -119,7 +119,7 @@ mcp（g-637）：
   面向 Claude Code / Codex / OpenCode 等外部宿主的零配置 JSON-RPC over stdio 入口：
   goal-graph mcp [--root <path>] [--graph-dir-name <name>] [--state-dir <abs>] [--read-only] [--no-web]
   · 基于当前工作区自动定位看板，与 serve 100% 复用同一 MCP 工具注册表与安全门禁；
-  · 默认开启执行类写工具（38 工具：11 只读 + 27 写，固定 actor=mcp:local-service）；传 --read-only 切回 11 只读工具；
+  · 默认开启执行类写工具（自启内嵌 Web 共享权威时 44 工具 = 11 只读 + 31 写 + 2 纸条，复用他人 Web 或 --no-web 时 42 工具 = 11 只读 + 31 写，固定 actor=mcp:local-service）；传 --read-only 切回只读（共享权威 12 / 无共享权威 11 工具）；
   · Human Gate（graph_resolve_accept / transition→delivered / graph_claim_supervisor / graph_start_attempt）
     与保留参数拒绝（actor/owner/human/approval/allowWrite/writeMode/mode）始终 fail-closed；
   · 未传 --no-web 时按工作区自动检查/复用或以 127.0.0.1:0 自动分配空闲端口启动本地 Web 看板（多工作区零端口冲突），
