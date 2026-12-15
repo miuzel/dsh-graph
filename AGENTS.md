@@ -97,6 +97,16 @@ bash scripts/dsh-test-web.sh <DSH版本> [--port PORT] [--host HOST] [--host-dir
 - 修改已有文本前必须先 `read`。`edit` 的 `old_string` / `new_string` 只匹配正文；read 输出的行号、冒号及其后一个分隔空格不属于文件内容，多行编辑要逐行去掉该分隔空格，匹配失败先重读。
 - `grep` 使用 ripgrep 正则；按字面搜索时自行转义 `[ ] . ? + * | ^ $ ( ) \\` 等元字符。
 
+## 9. 质量判据只写产品行为（门禁/边界/纪律的落点）
+
+`graph_set_criteria` 只收「**会因实现错误而失败的产品行为断言**」——主语是可观察产物，且失败只能归因于「实现做错了」。三类流程要求**不进判据**，各有唯一落点：
+
+- **门禁**（build / tsc / 测试层级 / 打包 / 新鲜度通过与否）→ 本文件 §1/§3/§4/§5。门禁本来就该跑，通过不是成就、失败才是事故；**例外仅限 v1 里程碑目标**（目标本身就是「让这道门禁成立」，如发布准备——判定测试：若门禁永远绿，本目标是否就没有存在意义了）。
+- **边界**（不动 X / 不改 main / 不打 tag / 不碰某目标）→ `graph_set_goal_scope`（`## 执行边界`，派发时与判据并列内联）或派发 brief。越界是**违规**，处置是撤销改动，不是「判据未达成」。
+- **纪律**（不伪绿 / 禁 pnpm / 不动 test_note / 主树 mtime 不变 / 隔离）→ 本文件 §3 与长期记忆（`mem-7c26bd89`、`mem-73f84ba7`）。这些是常设义务，写进每个 goal 的判据等于稀释。
+
+写入时引擎返回软警告（`warnings`，记入 `criteria.confirmed.details`），**永不拒绝**；只读审计用 `node scripts/criteria-purity-audit.mjs`（只读，不写盘，占比不构成门禁）。完整五条判定原则见 `prompts/supervisor-guide.zh.md`「判据纯净性与三类归位」。
+
 其他现行规范不在此复制：
 
 - 主管生命周期、判据、派发、复核与人工 gate：`prompts/supervisor-guide.zh.md`（skill `dsh-graph-supervisor`）。

@@ -50,6 +50,7 @@ import {
   setGoalDescription,
   setGoalDirective,
   setCriteria,
+  setGoalScope,
   updateCriteria,
   createGoal,
   storeAttachment,
@@ -201,13 +202,29 @@ const WRITE_MODE_COMMAND_LIST: WriteCommand[] = [
   {
     name: "graph_set_criteria",
     description:
-      "登记并确认目标质量判据（core setCriteria：写 rules_snapshot + criteria.confirmed）。判据先于执行。",
+      "登记并确认目标质量判据（core setCriteria：写 rules_snapshot + criteria.confirmed）。判据先于执行。"
+      + "只收「会因实现错误而失败的产品行为断言」；门禁命令、越界禁令、通用纪律不进判据"
+      + "（门禁归 AGENTS.md §1/§3/§4/§5，边界用 graph_set_goal_scope，纪律归长期记忆与 AGENTS.md §3）。"
+      + "写入时对高置信的流程性判据返回 warnings 软提示（永不拒绝）。",
     input: { goal: "string", criteria: "string[]" },
     required: ["goal", "criteria"],
     run: (ctx, a) => {
       const id = assertGoalId(a.goal);
-      setCriteria(ctx.graphRoot, id, strList(a.criteria, "criteria"), MCP_WRITE_ACTOR);
-      return { ok: true, goal: id };
+      const r = setCriteria(ctx.graphRoot, id, strList(a.criteria, "criteria"), MCP_WRITE_ACTOR);
+      return { ok: true, goal: id, criteria_count: r.criteria_count, summary: r.summary, warnings: r.warnings };
+    },
+  },
+  {
+    name: "graph_set_goal_scope",
+    description:
+      "设置/替换目标「执行边界」（`## 执行边界` 小节，记 goal.scope_set 事件）：不许动的文件/分支/操作/范围。"
+      + "边界是**违规面**不是验收面——越界处置是撤销改动，所以不进质量判据。派发 attempt 时会与判据并列内联。"
+      + "传空数组等于清空边界；存量目标无该小节时读取返回 []，不报错。",
+    input: { goal: "string", boundaries: "string[]" },
+    required: ["goal", "boundaries"],
+    run: (ctx, a) => {
+      const id = assertGoalId(a.goal);
+      return setGoalScope(ctx.graphRoot, id, strList(a.boundaries, "boundaries"), MCP_WRITE_ACTOR);
     },
   },
   {

@@ -48,12 +48,12 @@ DSH 插件版能调用完整工具集，外部宿主只能看见 MCP 服务实�
 当以 `goal-graph mcp --read-only` 或默认 `goal-graph serve` 运行时，**不要尝试**任何写操作——`graph_create_goal` 等名字此时根本不存在，调用只会得到 `E_UNKNOWN_COMMAND`。
 共享权威形态（自启内嵌 Web 或显式 HTTP `serve`）下还存在只读的 `graph_pending_requests`（需本地 `expected_root_fp`，可经请求头 `X-Goal-Graph-Root-Fp` 或入参提供）。
 
-## 3. 写模式额外可用的 31 个工具（`goal-graph mcp` 默认可用；`serve` 需 `--allow-write`）
+## 3. 写模式额外可用的 32 个工具（`goal-graph mcp` 默认可用；`serve` 需 `--allow-write`）
 
-写模式可用时额外注册以下 31 个执行类写工具（共 42 个基础工具）；共享权威形态（自启内嵌 Web 或显式 HTTP `serve --allow-write`）再注册 2 个纸条工具（`graph_pending_requests` + `graph_request_action`，共 44 个工具；复用他人进程 Web 或 `--no-web` 无共享权威，保持 42 个且不注册纸条工具）：
+写模式可用时额外注册以下 32 个执行类写工具（共 43 个基础工具）；共享权威形态（自启内嵌 Web 或显式 HTTP `serve --allow-write`）再注册 2 个纸条工具（`graph_pending_requests` + `graph_request_action`，共 45 个工具；复用他人进程 Web 或 `--no-web` 无共享权威，保持 43 个且不注册纸条工具）：
 
 **目标生命周期**：`graph_create_goal`（`title`）、`graph_rename_goal`、`graph_set_description`、
-`graph_set_criteria`、`graph_update_criteria`、`graph_set_directive`、`graph_set_goal_tags`、
+`graph_set_criteria`、`graph_set_goal_scope`、`graph_update_criteria`、`graph_set_directive`、`graph_set_goal_tags`、
 `graph_set_goal_type`、`graph_set_goal_budget`、`graph_move_goal`、`graph_archive_goal`、`graph_delete_goal`。
 
 **阶段迁移**：`graph_transition`（`goal` + `to`）—— 只接受 `draft / planning / collecting / ready /

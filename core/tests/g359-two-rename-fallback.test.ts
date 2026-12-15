@@ -95,7 +95,8 @@ const FALLBACK_RE = /退回两次 rename/;
 //        dist/core/service/request-tools.js + dist/core/cli/request-hook.js (+3) ⇒ 121 + 3 = 124.
 // g-661: DSH-side request polling policy compiles to dist/core/request-poller.js (+1) ⇒ 124.
 // g-667: board note projection compiles to dist/core/board-notes.js (+1) ⇒ 125 + 1 = 126.
-const DIST_FILE_COUNT = 126;
+// g-686: criteria purity rules compile to dist/core/domain/criteria-purity.js (+1) ⇒ 126 + 1 = 127.
+const DIST_FILE_COUNT = 127;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）

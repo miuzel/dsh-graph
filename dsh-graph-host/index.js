@@ -61,6 +61,12 @@ import {
   readCorePromptAsset,
   normalizeGoalType,
   setCriteria,
+  setGoalScope,
+  checkCriteriaPurity,
+  isMilestoneGoal,
+  summarizeImpurities,
+  boundaryItems,
+  criteriaAndBoundaryCounts,
   updateCriteria,
   setGoalTags,
   setGoalBudget,
@@ -7249,6 +7255,36 @@ const ATTEMPT_BRIEF_SOURCE_NOTES = {
   auto_from_desc: "来源：auto_from_desc（本次未传显式 attempt_brief 且目标无最近指令，由目标描述自动合成；目标描述**全文**已完整承载于上文，尾部要求与首部同等有效，下方「目标背景」仅供交叉核对）。",
   fallback: "来源：fallback（目标描述为空时的引擎兜底文案；具体任务以目标文件的目标描述与质量判据为准）。",
 };
+/** g-686：结果面并列展示口径（负责人裁决方案 B——**只展示、不加门禁**）。
+ *
+ * 判据一旦纯净，数量会下降；fast_track ④ 是「全部判据已验」，判据越少越容易通过。
+ * 为避免「纯净化的净效果是门槛变相降低」，这里把「判据 n 条 / 边界 m 条」并列摆出来，
+ * 让负责人看得见口径变化——但**不引入任何新门禁**（不因边界为空而拒绝，不因判据少而告警）。
+ *
+ * 返回的字段是**纯计数**（`criteria_count` / `boundary_count` / `criteria_boundaries`），
+ * 对没有 `## 执行边界` 的存量目标，`boundary_count` 为 0、`criteria_boundaries` 形如「判据 6 条 / 边界 0 条」。
+ */
+function criteriaBoundarySurface(root, goal) {
+  try {
+    const doc = loadGoal(findGoalFile(root, goal));
+    const counts = criteriaAndBoundaryCounts(doc.body);
+    // 判据原文只用于纯净性诊断（与看板 criteria_items 同源口径：`## 质量判据` 小节去掉注释与占位行）。
+    const critRaw = sectionText(doc.body, "质量判据") ?? "";
+    const critItems = critRaw.replace(/<!--[\s\S]*?-->/g, "").split("\n")
+      .map((l) => l.trim()).filter((l) => l !== "" && !/^（待登记/.test(l) && !/^（待填写/.test(l));
+    const warnings = checkCriteriaPurity(critItems, { milestone: isMilestoneGoal(doc.meta?.title) });
+    return {
+      criteria_count: counts.criteria,
+      boundary_count: counts.boundaries,
+      criteria_boundaries: `判据 ${counts.criteria} 条 / 边界 ${counts.boundaries} 条`,
+      criteria_purity: summarizeImpurities(counts.criteria, warnings),
+    };
+  } catch {
+    // 诊断面永不阻断派发：取不到就不展示（不臆造计数）。
+    return {};
+  }
+}
+
 const ATTEMPT_BRIEF_SOURCE_NOTES_EN = {
   brief: "Source: explicit attempt_brief (supplied by the supervisor; carried verbatim, neither truncated nor synthesized).",
   directive: "Source: directive (no explicit attempt_brief this time; the action is taken over from the goal file's current-directive section).",
@@ -8973,15 +9009,25 @@ export function apply(ctx, config) {
     const isEnPrompt = promptLanguage === "en";
     const descRaw = sectionText(doc.body, "目标描述");
     const critRaw = sectionText(doc.body, "质量判据");
+    // g-686：执行边界与判据并列内联（负责人裁决方案 B：让「该做什么 / 不许动什么」分界可见）。
+    const boundaryList = boundaryItems(doc.body);
+    const boundaryRaw = sectionText(doc.body, "执行边界");
     const desc = descRaw ? descRaw.trim() : "";
     const crit = critRaw ? critRaw.trim() : (isEnPrompt ? "(no criteria)" : "（无判据）");
+    const boundaryBlock = boundaryList.length > 0 && boundaryRaw
+      ? [isEnPrompt ? "## Execution boundaries" : "## 执行边界", boundaryRaw.trim(), ""]
+      : [];
     // g-401：英文侧的两个框架小节标题（`## Goal description` / `## Quality criteria`）与用户材料
     // （描述/判据正文）同处一段 ⇒ 标题由本处拼装（不经反伪装，逐字保留），只对正文做反伪装。
     // 渲染器 en 分支据此按显式保留清单逐行保护本段（标题行原样、其余再保护一遍，幂等），
     // 于是「框架标题逐字不变」与「正文仍受保护」同时成立。zh 侧维持原样（整段在渲染期保护），产物逐字节不变。
     const targetContext = isEnPrompt
-      ? ["## Goal description", protectPromptMarkers(desc || "(no description)", "en"), "", "## Quality criteria", protectPromptMarkers(crit, "en")].join("\n")
-      : ["## 目标描述", desc || "（无描述）", "", "## 质量判据", crit].join("\n");
+      ? [
+        "## Goal description", protectPromptMarkers(desc || "(no description)", "en"), "",
+        ...(boundaryBlock.length ? ["## Execution boundaries", protectPromptMarkers(boundaryRaw.trim(), "en"), ""] : []),
+        "## Quality criteria", protectPromptMarkers(crit, "en"),
+      ].join("\n")
+      : ["## 目标描述", desc || "（无描述）", "", ...boundaryBlock, "## 质量判据", crit].join("\n");
 
     // 4. 任务动作规范化（g-236/g-241 协同：brief 优先于 directive，三级回退，禁止静默空 action）
     const currentDirective = directive ?? readGoalDirective(root, goal);
@@ -9902,10 +9948,28 @@ export function apply(ctx, config) {
     {
       def: {
         name: "graph_set_criteria",
-        description: "登记目标的质量判据（判据先于执行；自动快照规则库版本）。",
+        description:
+          "登记目标的质量判据（判据先于执行；自动快照规则库版本）。"
+          + "只收「会因实现错误而失败的产品行为断言」：门禁命令（build/tsc/测试层级）不算成就、"
+          + "越界禁令与通用纪律不是验收条件。门禁归 AGENTS.md §1/§3/§4/§5；边界用 graph_set_goal_scope；"
+          + "纪律归长期记忆与 AGENTS.md §3。写入时对高置信流程性判据返回 warnings 软提示（永不拒绝）。",
         parameters: params({ goal: str, criteria: strArr }, ["goal", "criteria"]),
       },
-      run: (a, ex) => { setCriteria(rootFor(ex), a.goal, a.criteria, actorOf(ex)); return { ok: true }; },
+      run: (a, ex) => {
+        const r = setCriteria(rootFor(ex), a.goal, a.criteria, actorOf(ex));
+        return { ok: true, criteria_count: r.criteria_count, summary: r.summary, warnings: r.warnings };
+      },
+    },
+    {
+      def: {
+        name: "graph_set_goal_scope",
+        description:
+          "设置/替换目标「执行边界」（`## 执行边界` 小节，记 goal.scope_set）：不许动的文件/分支/操作/范围。"
+          + "边界是违规面而不是验收面——越界处置是撤销改动，所以不进质量判据；派发 attempt 时与判据并列内联。"
+          + "传空数组清空边界；存量目标无该小节时读取返回 []，不报错。",
+        parameters: params({ goal: str, boundaries: strArr }, ["goal", "boundaries"]),
+      },
+      run: (a, ex) => setGoalScope(rootFor(ex), a.goal, a.boundaries, actorOf(ex)),
     },
     {
       def: {
@@ -10818,6 +10882,10 @@ export function apply(ctx, config) {
           baseline_ref: execRes.baseline_ref ?? null,
           baseline_version: execRes.baseline_version ?? null,
           baseline_fallback_reason: execRes.baseline_fallback_reason ?? null,
+          // g-686（负责人裁决方案 B）：结果面**并列展示**「判据 n 条 / 边界 m 条」——让判据变少的
+          // 真实情况可见。**只展示、不加任何门禁**：criteria_boundaries 是纯计数，fast_track ④
+          // 的 `allCriteriaVerified` 语义一字未动。
+          ...criteriaBoundarySurface(root, a.goal),
         };
         if (execRes.child_error) result.child_error = execRes.child_error;
         if (execRes.note) result.note = execRes.note;
