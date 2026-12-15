@@ -28,7 +28,7 @@
  * - `xiaosan`：约束命中的八段分摊和 === 全文命中数（段不重叠的自检）。
  * - `briefVerbatim`：brief 加长 N 字节 ⇒ 总量涨 N±16。
  *
- * ⚠️ **不存在**「span 互不重叠」断言，且刻意不加：三处 `spans.push` 前都已检查重叠，
+ * ⚠️ **不存在**「span 互不重叠」断言，且刻意不加：两处有效 `spans.push` 前都已检查重叠，
  * 遍历最终集合找重叠**构造上恒真**，永远不会因真实 bug 变假（g-688 rev-att-004-01 阻断 2，
  * 它与更早被删除的 `attributedWithinTotal` 是同一类空转断言）。
  *
@@ -481,20 +481,6 @@ function sectionRange(text, marker) {
   return [start, m ? m.index + 1 : text.length];
 }
 
-/** 段内所有非空行按键前缀登记为框架固定 span。 */
-function claimLines(spans, text, lines, source) {
-  let cursor = 0;
-  for (const line of lines) {
-    if (!line) continue;
-    const i = text.indexOf(line, cursor);
-    if (i < 0) continue;
-    if (!spans.some((s) => i < s.end && i + line.length > s.start)) {
-      spans.push({ start: i, end: i + line.length, bytes: Buffer.byteLength(line, "utf8"), source });
-    }
-    cursor = i + line.length;
-  }
-}
-
 /**
  * 逐字节归属。
  *
@@ -590,8 +576,8 @@ function attribute(text, sample, r, opts = {}) {
  * 所以 S4/S5 丢字节也照样全绿）：它逐条核对 `expected` 清单，任何一条没命中就判红。
  *
  * ⚠️ 这里**没有**「span 互不重叠」断言，而且不应该有（g-688 rev-att-004-01 阻断 2）：
- * 三处 `spans.push` 之前都已检查重叠（`claimInRange` / `claimWithPrefix` 的
- * `spans.some((s) => start < s.end && end > s.start)`、`claimLines` 的同类判定），
+ * 两处有效 `spans.push` 之前都已检查重叠（`claimInRange` / `claimWithPrefix` 的
+ * `spans.some((s) => start < s.end && end > s.start)`；原第三处 `claimLines` 无调用点，已于 att-006 删除），
  * 所以「遍历最终 span 集合找重叠」**构造上恒为真** —— 它永远不会因真实 bug 而变假，
  * 只是用新名字替换掉上一个同样空转的 `attributedWithinTotal`。
  * 真正的归属证据是 `everyInputAttributed`（逐条核对 expected）。

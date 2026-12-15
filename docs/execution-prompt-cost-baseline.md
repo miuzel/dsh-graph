@@ -13,7 +13,8 @@
 
 | 项 | 值 |
 |---|---|
-| 基线 commit | `3f531fd`（att-003 收口；本版候选 commit `6646323`，分支 `g-688-att-04`→`g-688-att-05`） |
+| 基线 commit | `6646323`（att-004 收口；本版候选 commit `2b99cdc`，分支 `g-688-att-05`→`g-688-att-06`） |
+| 冻结数字来源 | §2–§3 的冻结值（S4=479、S5=529、S6=14566、中位数 97.04%、区间 94.26%–98.34%）**出自 `6646323`（att-004 收口）**；`3f531fd`（att-003 收口）保留的是旧值（S4=435、S5=503、S6=14567、中位数 97.20%），**不是**当前冻结数字的基线 |
 | 测量脚本 | `scripts/measure-execution-prompt.mjs` |
 | 脚本退出码 | `0`（7 类样本全部渲染成功且不变式成立） |
 | token 口径 | CJK 字符 1 token/字，其余 4 字节/token（固定口径，跨版本可直接对账） |
@@ -534,7 +535,7 @@
 | # | 事项 | 现状与影响 | 待办 |
 |---|---|---|---|
 | 1 | **探针 workspace 实际 dirty** | `ops.init` 会向 `.gitignore` 追加 `.worktrees/`，导致 `cleanliness=dirty` 告警。当前 7 个样本均**显式传 `worktree`**，数值不受影响；但若将来新增依赖「自动解析隔离」的样本，会被 dirty 状态带偏。 | 未来样本需修 fixture：推进位前先提交 `.gitignore`，或显式传 `worktree`。 |
-| 2 | **attempt / goal ID 定宽** | `att-`/`g-` 前缀 ID **定宽 3 位**（`padStart(3,"0")`，见 `core/ops.ts:935`/`:3655`），`att-001 … att-999` 都是 7 字符；只有到 **`att-1000`/`g-1000` 才开始变宽**（8 字符）。早期执行者自报「att-010 多 1 B」**是错的**——`att-010` 与 `att-009` 等宽。 | 无需修；记住变宽阈值是 1000 而非 10。 |
+| 2 | **attempt / goal ID 定宽** | `att-`/`g-` 前缀 ID **定宽 3 位**（`padStart(3,"0")`，attempt ID 见 `core/ops.ts:9431`，goal ID 见 `core/ops.ts:3655`），`att-001 … att-999` 都是 7 字符；只有到 **`att-1000`/`g-1000` 才开始变宽**（8 字符）。`att-010` 与 `att-009` 等宽，均不产生额外字节。 | 无需修；记住变宽阈值是 1000 而非 10。 |
 | 3 | **goal 字段归一化只改报告，不改 prompt** | 报告里的 `samples[*].goal` 用**稳定合成键** `s1…s7`；渲染产物内真实为 `g-007` 这类**同宽不同内容**的 ID。故两次运行之间**原始 prompt 字符串可能不同（ID 数字不同）但字节数相等**，冻结指标按字节对齐即可。 | 1.4-F 做**深比较**时应只比对归一化后的报告字段，不要拿原始 prompt 字符串逐字节比；比字节数安全。 |
 
 ---
@@ -585,5 +586,5 @@ node scripts/measure-execution-prompt.mjs --no-variant --break-handoff-claim
 | 5 固定 vs 任务特定比例 | ✅ | §3.2（**94.26%–98.34% 框架 / 六样本中位数 97.04%**，按字节真实来源；S2 单点 97.57%） |
 | 6 重复约束清单 | ✅ | §5（含关键字命中的八段分摊与口径澄清） |
 | 7 可复跑脚本供 1.4-F 复用 | ✅ | §8 + §4 四组负向对照（A/B/C/D，含重叠吞噬 C 与 handoff 认领 D） |
-| 8 零行为改动 | ✅ | `git diff --stat 3f531fd 6646323 -- prompts/ core/ dsh-graph-host/ dist/` 为空（diff 仅 `docs/`、`scripts/` 两路径） |
+| 8 零行为改动 | ✅ | `git diff --stat 6646323 2b99cdc -- prompts/ core/ dsh-graph-host/ dist/` 为空（diff 仅 `docs/`、`scripts/` 两路径） |
 | 9 不伪绿（结论挂命令与输出） | ✅ | 每个数字来自 `--json` 实测；§4 负向对照四条；恒真断言（`attributedWithinTotal`/`spansDisjoint`）已删除 |
