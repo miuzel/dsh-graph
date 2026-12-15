@@ -669,7 +669,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 
 当宿主不支持 hooks（如 Kimi 现状或用户禁用 hooks），但已通过 `--transport http` 连入 `goal-graph serve` 时，采用三层退路：
 
-1. **显式拉取与消费工具（拟议新增）**：在 MCP 工具面新增 `graph_pending_requests`（只读查询已校验待办列表，返回完整已验结构化字段）与精简写工具（如 `graph_create_request` + `graph_request_action` 合并 `claim`/`ack`/`clean`），均绑定权威校验与本地 `expected_root_fp` 核验。
+1. **显式拉取与消费工具（拟议新增）**：在 MCP 工具面新增 `graph_pending_requests`（只读查询已校验待办列表，返回完整已验结构化字段）与精简写工具（如 `graph_create_request` + `graph_request_action` 合并 `claim`/`ack`），均绑定权威校验与本地 `expected_root_fp` 核验。**`clean` 不属于智能体工具面**（见 §11.1：删除是用户侧操作）。
 2. **既有只读工具附带极轻待办摘要**：在高频入口工具（`graph_board`、`graph_list_goals`、`graph_query_goal`）的 JSON 返回体顶部，**仅当 `pending_count > 0` 时**附加 `_pending_requests` 摘要字段（`pending_count === 0` 时完全省略该键）：
    ```json
    "_pending_requests": {
@@ -696,7 +696,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 
 | 成本项 | 代码层硬限（可执行） | 估算 Token 开销 | 控制策略 |
 |---|---|---|---|
-| **新增 MCP 工具 Schema**（每轮随 `tools/list` 注入） | 拟新增工具数硬控 **≤ 3 个**（合并 `claim`/`ack`/`clean` 为单个 `graph_request_action`），单工具 description ≤ 120 字符 | 现有写模式 MCP 共 42 个工具（`plugins/codex/skills/goal-graph/SKILL.md:27,52`）。新增 3 个工具约 **+260 ~ +420 tokens / 轮**（纯只读 `serve` 仅暴露 `graph_pending_requests`，约 **+90 ~ +120 tokens / 轮**） | 合并同族操作、保持单句 description；禁止在 schema 描述中堆砌长示例 |
+| **新增 MCP 工具 Schema**（每轮随 `tools/list` 注入） | 拟新增工具数硬控 **≤ 3 个**（合并 `claim`/`ack` 为单个 `graph_request_action`；`clean` 不给智能体），单工具 description ≤ 120 字符 | 现有写模式 MCP 共 42 个工具（`plugins/codex/skills/goal-graph/SKILL.md:27,52`）。新增 3 个工具约 **+260 ~ +420 tokens / 轮**（纯只读 `serve` 仅暴露 `graph_pending_requests`，约 **+90 ~ +120 tokens / 轮**） | 合并同族操作、保持单句 description；禁止在 schema 描述中堆砌长示例 |
 | **既有工具返回体附带摘要**（`_pending_requests`） | `count === 0` 时省略该键（**0 字符**）；`count > 0` 时最多内嵌 **3 条**精简索引，单次附带硬限 **≤ 320 字符** | `count === 0` 为 **0 tokens**；`count > 0` 估算约 **~60–110 tokens** | 绝不在既有工具返回体中内嵌 `reason` 长正文或 `payload`，仅放 `id`/`goal`/`action`/`from` |
 | **hook / DSH 注入提示词** | 单条 `reason` 截断 **≤ 100 字符**，单条渲染 **≤ 240 字符**，单次上限 **5 条**，单轮注入总长硬限 **≤ 1,400 字符** | 按中英文混合估算约 **~450–700 tokens**（超 5 条仅附一句 `其余 M 条请查收`） | 防止纸条堆积撑爆主管上下文；仅取已验结构化字段，严禁注入未签名正文或 HTTP 错误体 |
 | **DSH 引导提示词（`GUIDE_HINT`）** | 维持现有 ~120 字规模（`dsh-graph-host/index.js:13242`），增量为 **0 字符** | **0 tokens** | **不向子代理或普通会话的 `GUIDE_HINT` 写入纸条文件路径与格式细节**（保持子代理不知情与零额外开销） |
@@ -793,7 +793,7 @@ DSH 插件拥有宿主运行时事件面，**不需要**外部 shell hook，也�
 
 为避免 `done/` 无限堆积，原则上由**发起纸条的一方**在确认回执后清理（均持 `withLocalLock(root, "requests", ...)`）：
 - **Web 看板发起**：看板收到 `request.acked` 回执并向用户展示结果后，用户点击「已知悉/关闭」触发 `DELETE /api/dsh-graph/requests/<id>`，由权威进程先写 `request.cleaned` 事件，再删除 `done/<id>.md`。
-- **会话发起（DSH 会话 / HTTP MCP 会话）**：发起方轮询/查询到自己提交的 `request_id` 进入 `acked` 态后，调用清理动作（如 `graph_request_action({ op: "clean", id })`）先记 `request.cleaned` 再删除 `done/<id>.md`。
+- **会话发起（DSH 会话 / HTTP MCP 会话）**：发起方轮询/查询到自己提交的 `request_id` 进入 `acked` 态后，**清理由用户侧完成**。**智能体工具面只有 `claim` / `ack`**（`graph_request_action` 不再提供 `clean`）；已完成纸条的归档/删除由看板 UI 或用户会话操作（`DELETE /api/dsh-graph/requests/<id>`，仅发起方本人可清）。
 
 ### 11.2 权威存活租约与 GC 隔离策略（严禁误删其他存活权威的纸条）
 

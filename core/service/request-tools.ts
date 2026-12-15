@@ -4,7 +4,11 @@
  * 工具数量**硬控 ≤ 3**（§8.4 提示词体积预算）：
  *   ① `graph_pending_requests`（只读查询已校验待办）
  *   ② `graph_create_request`（签发一张纸条）
- *   ③ `graph_request_action`（合并 `claim` / `ack` / `clean` 三个动作）
+ *   ③ `graph_request_action`（合并 `claim` / `ack` 两个动作）
+ *
+ * **删除（clean）不是智能体可用的工具**：纸条的创建/管理/删除属于用户侧（看板 UI /
+ * `DELETE /api/dsh-graph/requests/<id>` 人工会话），智能体只负责**认领**与**交付**。
+ * 见 `REQUEST_ACTIONS`。
  *
  * 注册面受**写模式**约束（判据 6）：
  *   · `--allow-write` 关闭 ⇒ **只**注册只读的 `graph_pending_requests`；
@@ -40,8 +44,13 @@ export const REQUEST_READONLY_TOOL_NAMES = Object.freeze(["graph_pending_request
 /** 写工具（`--allow-write` 关闭时**根本不注册**）。 */
 export const REQUEST_WRITE_TOOL_NAMES = Object.freeze(["graph_create_request", "graph_request_action"] as const);
 
-/** `graph_request_action` 的合法动作（claim/ack/clean 合并为单工具）。 */
-export const REQUEST_ACTIONS = Object.freeze(["claim", "ack", "clean"] as const);
+/**
+ * `graph_request_action` 的合法动作（claim/ack 合并为单工具）。
+ *
+ * **不含 `clean`**：删除已完成纸条是用户侧操作（看板 DELETE 路由，human:web Cookie），
+ * 不属于智能体工具面——保持工具面最小（仅认领、交付）。
+ */
+export const REQUEST_ACTIONS = Object.freeze(["claim", "ack"] as const);
 export type RequestAction = typeof REQUEST_ACTIONS[number];
 
 /**
@@ -136,12 +145,12 @@ export function requestToolDescriptors(opts: { allowWrite: boolean; channel: Req
     },
     {
       name: "graph_request_action",
-      description: "对待办纸条执行 claim/ack/clean（需本地 X-Goal-Graph-Root-Fp）。",
+      description: "对待办纸条执行 claim/ack（需本地 X-Goal-Graph-Root-Fp）。",
       inputSchema: {
         type: "object",
         properties: {
           expected_root_fp: { type: "string", description: "本地计算的 16 位 graphRoot 指纹" },
-          op: { type: "string", description: "claim | ack | clean" },
+          op: { type: "string", description: "claim | ack" },
           id: { type: "string", description: "纸条 id（<YYYYMMDDHHmm>.<16hex>）" },
           verdict: { type: "string", description: "ack 裁决：accepted | deferred | rejected" },
           note: { type: "string", description: "ack 说明（≤2000 字符）" },
@@ -283,10 +292,8 @@ function invoke(
         const note = typeof args.note === "string" ? args.note : "";
         return { ok: true, ...authority.ackRequest(id, HTTP_MCP_CONSUMER, { verdict: verdict as any, note }, callerFp) };
       }
-      if (op === "clean") {
-        return { ok: true, ...authority.cleanDoneRequest(id, HTTP_MCP_CONSUMER, callerFp) };
-      }
-      throw new ServiceError("E_INPUT", `op 必须是 claim|ack|clean：${op}`, 400);
+      // `clean` 故意不在此处：删除已完成纸条是用户侧操作（看板 DELETE 路由），不在智能体工具面。
+      throw new ServiceError("E_INPUT", `op 必须是 claim|ack（clean 属用户侧操作，不提供给智能体）：${op}`, 400);
     }
     default:
       throw new ServiceError("E_UNKNOWN_COMMAND", `未注册的纸条工具：${name}`);

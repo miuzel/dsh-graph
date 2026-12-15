@@ -665,7 +665,7 @@ test("g-660 ⑥ 指纹缺失/需求头与入参都不符 ⇒ fail-closed；请�
   });
 });
 
-test("g-660 ⑥ 请求头指纹登记 http-mcp 绑定后，写纸条工具端到端可用（claim→ack→clean）", async () => {
+test("g-660 ⑥ 请求头指纹登记 http-mcp 绑定后，写纸条工具端到端可用（claim→ack；clean 不属智能体工具）", async () => {
   await service({ allowWrite: true }, async (m) => {
     await bindHttpMcp(m);
     const call = (name: string, args: Record<string, unknown>) => m.mcp(
@@ -688,9 +688,29 @@ test("g-660 ⑥ 请求头指纹登记 http-mcp 绑定后，写纸条工具端到
     assert.equal(ackEvent?.details.acked_by_session, "unknown");
     assert.equal(ackEvent?.details.verified, false);
     assert.equal(ackEvent?.details.auth_basis, "trusted-local-bearer");
-    const cleaned = await call("graph_request_action", { op: "clean", id });
-    assert.equal(JSON.parse(cleaned.json.result.content[0].text).cleaned, true);
-    assert.equal(readEvents(m.ws.graphRoot).some((e) => e.event === "request.cleaned" && e.details.request_id === id), true);
+    // 负向：clean 不属于智能体工具面（工具名保留 ≤3，但动作集合只有 claim/ack）
+    // 调用 op:clean 必须被拒（E_INPUT），且**零落盘零事件**——done/<id>.md 仍在、无 request.cleaned。
+    const cleanViaTool = await call("graph_request_action", { op: "clean", id });
+    assert.equal(cleanViaTool.json.result.isError, true, "op:clean 必须被智能体工具拒绝");
+    assert.match(JSON.stringify(cleanViaTool.json.result.content), /E_INPUT|claim\|ack/);
+    assert.equal(existsSync(join(m.ws.graphRoot, "requests", "done", `${id}.md`)), true, "op:clean 被拒后 done 回执必须仍在");
+    assert.equal(readEvents(m.ws.graphRoot).some((e) => e.event === "request.cleaned" && e.details.request_id === id), false, "op:clean 被拒后不得写 request.cleaned");
+    // 正向：删除是用户侧操作 —— 看板 DELETE 路由（human:web Cookie）仍可清理**自己签发**的已完成纸条。
+    const cookie = await m.login();
+    const uiCreated = await m.api("/api/dsh-graph/requests", "POST",
+      { action: "note", goal: "g-660", reason: "用户侧清理", expected_root_fingerprint: m.fp },
+      { cookie });
+    assert.equal(uiCreated.status, 200, `用户侧签发必须成功：${uiCreated.body}`);
+    const uiId = uiCreated.json.request.id;
+    const uiClaimed = await call("graph_request_action", { op: "claim", id: uiId });
+    assert.equal(JSON.parse(uiClaimed.json.result.content[0].text).claimed, true);
+    const uiAcked = await call("graph_request_action", { op: "ack", id: uiId, verdict: "accepted", note: "已评估" });
+    assert.equal(JSON.parse(uiAcked.json.result.content[0].text).acked, true);
+    const cleaned = await m.api(`/api/dsh-graph/requests/${uiId}`, "DELETE", undefined, { cookie });
+    assert.equal(cleaned.status, 200, `用户侧 DELETE 必须清理：${cleaned.body}`);
+    assert.equal(cleaned.json.cleaned, true);
+    assert.equal(existsSync(join(m.ws.graphRoot, "requests", "done", `${uiId}.md`)), false, "用户侧 DELETE 后 done 回执被移除");
+    assert.equal(readEvents(m.ws.graphRoot).some((e) => e.event === "request.cleaned" && e.details.request_id === uiId), true);
   });
 });
 
