@@ -312,7 +312,6 @@
         "requests-g661-real-host.test.ts",
         "g667-plugin-archive-http.test.ts",
         "g667-plugin-revoke-http.test.ts"
-      
       ]
     },
     "full": {
@@ -329,7 +328,6 @@
         "g613-reuse-idle-child.test.ts",
         "g618-care-wake-compact.test.ts",
         "g667-note-archive.test.ts"
-      
       ]
     }
   },

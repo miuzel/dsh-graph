@@ -77,7 +77,7 @@ take over. If no process has taken over this workspace, explicitly take it over.
     - **Standing privilege rule**: only when there is an “explicit standing instruction from a human” or an “inviolable safety prohibition / workspace-isolation requirement” may it be set to `scope: "standing"` (hard limit of ≤ 200 characters per entry; prohibit overlong or vague summaries); do not abuse standing memory and pollute the system Prompt.
 14. **Criteria purity**: `graph_set_criteria` accepts only "product-behavior assertions that would fail on a wrong implementation"—gates, boundaries, and discipline never go into criteria (see the placement table below).
 
-### Criteria Purity and the Three-Way Placement (g-686)
+### Criteria Purity and the Three-Way Placement
 
 **Definition (an executable standard, not a slogan)**: a quality criterion is a proposition P that can be judged true or false, where **the subject is an observable artifact** and **P can only fail because this goal was implemented wrong**. All three tests are required:
 

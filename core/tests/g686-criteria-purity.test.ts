@@ -12,7 +12,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -33,6 +33,8 @@ import {
   stripCriterionOrdinal,
   stripQuoted,
   CRITERIA_VERIFIED_MARK,
+  refreshGoalResults,
+  setGoalDirective,
 } from "../ops.ts";
 import { readEvents } from "../events.ts";
 import { boundaryItems, criteriaAndBoundaryCounts } from "../model.ts";
@@ -179,8 +181,24 @@ test("g-686 判据 1：负向对照——把规则改坏必须变红（判别力
   // 若把「门禁结果断言」放宽成「含命令即命中」，g-685 的产物断言会被误伤 ⇒ 这里锁住该边界。
   const productWithScriptName = ["`pack-packages.mjs:540` 的 host README 特殊分支已删除"];
   assert.deepEqual(checkCriteriaPurity(productWithScriptName), [], "提脚本名但不断言其通过 ⇒ 不算门禁");
-  // 若去掉 v5 的引号剥离，下面这条会被误报 ⇒ 锁住。
-  assert.deepEqual(checkCriteriaPurity(["分析「不改 main」这类边界为什么不进判据"]), []);
+
+  // ---- v5 引用豁免的负向对照（g-686 att-003 返工）----
+  // 原用例 `分析「不改 main」这类边界为什么不进判据` **锁的不是 v5**：它的主语「分析」命中 v5 的
+  // 元动作豁免（`META_ACTION_RE`），去掉引号剥离后它**仍然**返回 `[]` ⇒ 空转对照。
+  // 换成真正依赖引号剥离的用例：主语「文档提到」不是元动作，被引号包住的「禁止 pnpm」是**被引用的
+  // 文字**（引用别人的话 / 引述规则原文），正是 v5 要豁免的对象。
+  const quotedDiscipline = "文档提到『禁止 pnpm』";
+  assert.deepEqual(checkCriteriaPurity([quotedDiscipline]), [], "引号内的纪律词被引用 ⇒ 不算该条自己的污染");
+  // 反向对照：同样的词**脱掉引号**后必须被判成纪律（证明上一条的 `[]` 确实来自引号剥离本身，
+  // 而不是别的豁免规则顺手把它捞走了）。
+  const bareDiscipline = checkCriteriaPurity(["文档提到禁止 pnpm"]);
+  assert.equal(bareDiscipline.length, 1, "脱掉引号后必须命中（否则说明用例仍与 v5 无关）");
+  assert.equal(bareDiscipline[0].kind, "discipline");
+  assert.equal(bareDiscipline[0].rule, "discipline_keyword");
+  // 直接盯住剥离函数本身：v5 的落点就是它，弱化它 ⇒ 本用例与「辅助纯函数」用例同时变红（已实测）。
+  assert.equal(stripQuoted(quotedDiscipline), "文档提到『』", "v5 必须真的把引号内文本剥掉");
+  // 元动作豁免（原用例真正的归属）单独锁一条，避免把两条互不相干的规则混在同一个对照里。
+  assert.deepEqual(checkCriteriaPurity(["分析「不改 main」这类边界为什么不进判据"]), [], "元动作主语下被分析对象不构成命中");
 });
 
 // ---------------------------------------------------------------------------
@@ -330,6 +348,42 @@ test("g-686 判据 3：写入 URL/路径类边界不得留半文件（空数组 
     assert.deepEqual(readGoalScope(root, id), ["1. 不改 main"], "空条目被丢弃");
     setGoalScope(root, id, [], "agent:test");
     assert.deepEqual(readGoalScope(root, id), [], "空数组清空边界");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 判据 4（att-003 返工）：`results.md` 也并列展示边界计数——让文档承诺与实现一致
+// ---------------------------------------------------------------------------
+test("g-686 判据 4：results.md 并列展示「判据 n 条 / 边界 m 条」（与派发返回同源同口径）", () => {
+  const root = makeRoot();
+  try {
+    const id = readyGoal(root, "结果面计数", ["接口返回 200", "失败时返回 400"]);
+    setGoalScope(root, id, ["不改 main", "不打 tag"], "agent:test");
+    // 优雅空态（no-source）不写盘：给一条最近指令，使摘要真正生成。
+    setGoalDirective(root, id, "按判据实现，边界另记", "agent:test");
+    const r = refreshGoalResults(root, id, { actor: "agent:test" });
+    assert.equal(r.written, true, `results.md 必须写入（实得 ${JSON.stringify(r).slice(0, 160)}）`);
+    const doc = readFileSync(r.file, "utf8");
+    // 与 `criteriaAndBoundaryCounts` 同源：判据 2 / 边界 2
+    assert.match(doc, /判据 2 条 \/ 边界 2 条/, "results.md 必须并列展示判据与边界计数");
+    // 只是展示：边界非空不得改变判据「已验」判定（fast_track ④ 语义未动）
+    assert.equal(allCriteriaVerified(loadGoal(findGoalFile(root, id)).body), false, "无 ✅已验 标记 ⇒ 仍未验，计数不参与");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("g-686 判据 6：存量目标无 `## 执行边界` ⇒ results.md 计数为「边界 0 条」，不报错", () => {
+  const root = makeRoot();
+  try {
+    const id = readyGoal(root, "存量结果面", ["接口返回 200"]);
+    setGoalDirective(root, id, "按判据实现", "agent:test");
+    const r = refreshGoalResults(root, id, { actor: "agent:test" });
+    assert.equal(r.written, true);
+    const doc = readFileSync(r.file, "utf8");
+    assert.match(doc, /判据 1 条 \/ 边界 0 条/, "存量目标边界计数为 0，且不发生任何错误");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

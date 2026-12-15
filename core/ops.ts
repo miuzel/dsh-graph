@@ -10994,12 +10994,20 @@ function buildGoalResultsSummary(detail: Record<string, any>, generatedAt: strin
 
   // ---- 判据达成 ----
   lines.push("", "## 判据达成", "");
+  // g-686（负责人裁决方案 B）：结果面**并列展示**「判据 n 条 / 边界 m 条」——判据一旦纯净数量会下降，
+  // 这里让口径变化在 `results.md` 里同样可见（与派发返回的 `criteria_boundaries` 同源同口径，
+  // 均取自 `criteriaAndBoundaryCounts`）。**只展示、不加门禁**：不因边界为空而拒绝、
+  // 不因判据少而告警；fast_track ④ 的 `allCriteriaVerified` 语义一字未动。
+  // 向后兼容：存量目标无 `## 执行边界` ⇒ 计数为 0，正文在该行的既有内容之外只多一句计数。
+  // **必须传原始 body**（含换行）：`oneLine()` 会把正文压成一行、抹掉小节结构，边界计数将恒为 0。
+  const boundaryCount = criteriaAndBoundaryCounts(String(detail?.body ?? "")).boundaries;
   if (criteria.length === 0) {
     lines.push("（目标未登记质量判据）");
   } else {
     lines.push(`共 ${criteria.length} 条，其中带 \`✅已验\` 标记的 ${verified} 条（标记如实转述 goal.md「质量判据」小节原文；本工具不做语义判定）。`, "");
     for (const c of criteria) lines.push(`- ${isCriterionVerified(String(c)) ? "✅" : "⬜"} ${oneLine(c)}`);
   }
+  lines.push("", `判据 ${criteria.length} 条 / 边界 ${boundaryCount} 条（只展示、不加门禁）。`);
 
   // ---- 证据引用（前序历史 attempt 只保留**单行紧凑索引**；不展开 brief/验收项/结果全文）----
   // g-504 att-002：遍历**同一份已定序序列** `attemptsNewestFirst`（最新在前），使交付快照与

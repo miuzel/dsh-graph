@@ -1,6 +1,6 @@
 ---
 name: goal-graph
-description: 通过 MCP 连接本地 goal-graph 看板读写目标（零配置 stdio `goal-graph mcp` 自启内嵌 Web 共享权威时 44 个读写工具，`--read-only` 为 12 个；复用他人 Web 或 `--no-web` 维持 fail-closed 为 42 / 11；显式 HTTP `goal-graph serve` 默认只读 12 个，`--allow-write` 后 44 个）。人工裁决（accept/delivered）与 DSH 内部派发在外部宿主不可达，需回 DSH 看板或本地 GUI。
+description: 通过 MCP 连接本地 goal-graph 看板读写目标（零配置 stdio `goal-graph mcp` 自启内嵌 Web 共享权威时 45 个读写工具，`--read-only` 为 12 个；复用他人 Web 或 `--no-web` 维持 fail-closed 为 43 / 11；显式 HTTP `goal-graph serve` 默认只读 12 个，`--allow-write` 后 45 个）。人工裁决（accept/delivered）与 DSH 内部派发在外部宿主不可达，需回 DSH 看板或本地 GUI。
 ---
 
 # goal-graph（外部宿主版）
@@ -24,10 +24,10 @@ DSH 插件版能调用完整工具集，外部宿主只能看见 MCP 服务实�
 
 | 入口形态 | 启动方式 | 可见工具数 | 说明 |
 |---|---|---|---|
-| **零配置 stdio（插件默认）** | `goal-graph mcp` | **44**（自启内嵌 Web 共享权威；复用他人 Web / `--no-web` 为 **42**） | 11 只读 + 31 执行类写工具 + 2 纸条工具（actor=`mcp:local-service`），自动起/复用本地 Web 看板；自启（`started pid=<self>`）时与内嵌 Web 共享内存权威，可认领/回执纸条；复用他人进程 Web 或 `--no-web` 无共享权威，fail-closed |
+| **零配置 stdio（插件默认）** | `goal-graph mcp` | **45**（自启内嵌 Web 共享权威；复用他人 Web / `--no-web` 为 **43**） | 11 只读 + 32 执行类写工具 + 2 纸条工具（actor=`mcp:local-service`），自动起/复用本地 Web 看板；自启（`started pid=<self>`）时与内嵌 Web 共享内存权威，可认领/回执纸条；复用他人进程 Web 或 `--no-web` 无共享权威，fail-closed |
 | **stdio 只读** | `goal-graph mcp --read-only` | **12**（共享权威 11 + `graph_pending_requests`；无共享权威为 **11**） | 仅注册只读查询工具（含只读纸条列表），写工具与写类纸条工具 `graph_request_action` 未注册 |
 | **显式 HTTP（默认只读）** | `goal-graph serve` | **12**（11 + `graph_pending_requests`） | 需先 `serve init` 并注入 `GOAL_GRAPH_MCP_TOKEN` |
-| **显式 HTTP（写模式）** | `goal-graph serve --allow-write` | **44**（11 只读 + 31 写 + 2 纸条） | 服务端显式开启写模式 |
+| **显式 HTTP（写模式）** | `goal-graph serve --allow-write` | **45**（11 只读 + 32 写 + 2 纸条） | 服务端显式开启写模式 |
 
 ## 2. 只读模式（11 个基础查询工具；共享权威时另含只读纸条工具 `graph_pending_requests`，共 12 个）
 
