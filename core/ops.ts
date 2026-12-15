@@ -156,7 +156,14 @@ import {
   type MemoryKind,
   type MemoryScope,
 } from "./events.ts";
-import { GraphError, GraphConflictError, STATUSES, assertTransition } from "./machine.ts";
+import {
+  GraphError,
+  GraphConflictError,
+  STATUSES,
+  assertTransition,
+  inProgressGateMissing,
+  formatInProgressGateError,
+} from "./machine.ts";
 import { readBoardNotes } from "./board-notes.ts";
 import { withTx, withLocalLock, TxError, TxCasError, commitPrepared, type TxContext } from "./transaction.ts";
 import { validateSchema, assertSchema, schemaErrorResponse, settingsPostSchema, unbindPostSchema, abandonAttemptPostSchema, assertVersionSlug, isVersionSlug, type ObjectSchema } from "./schema.ts";
@@ -9247,6 +9254,15 @@ export const DESCRIPTION_GATE_STATUSES: ReadonlySet<string> = new Set(["collecti
  * 也不动 validate 与状态机——HTTP 入口（GUI 拖拽/执行按钮/既有人工强制启动路径）保持原行为，
  * 存量空描述目标不标红、不报警。检查排在状态/判据准入之后，既有拒绝文案逐字不变；
  * 生效状态与豁免面见 {@link DESCRIPTION_GATE_STATUSES}。
+ *
+ * g-682：**已在 in_progress 的幂等放行也必须过准入门禁**。修复前该分支直接返回，
+ * 使「判据为空、从未过门禁」的目标只要状态落在 in_progress 就能被 `/start-execution`
+ * （描述列「执行」按钮）反复放行；随后执行中转入 blocked，再拖回执行列才撞上门禁报
+ * 「必须记录 rules_snapshot」——用户看到内部字段，且进去容易回来难。
+ * 现在区分两种 in_progress：
+ * - **本来就合规**（判据非空、有 criteria.confirmed、有 rules_snapshot）⇒ 续跑不受影响；
+ * - **从未过门禁**（`inProgressGateMissing` 非空）⇒ 与首进执行同样拒绝，并一次列出全部缺项。
+ * 判定复用 `machine.ts` 的同一函数（唯一真源），不另写一套。
  */
 export function assertExecutionAdmission(
   root: string,
@@ -9279,8 +9295,21 @@ export function assertExecutionAdmission(
       `请先用 graph_set_description 补写目标描述（写清要做什么、边界与验收），再重试 graph_start_attempt`,
     );
   };
-  // 已在执行：幂等放行，无需再次迁移
+  // 已在执行：幂等放行，无需再次迁移 —— 但门禁内容照查（g-682，见上方 docblock）。
   if (status === "in_progress") {
+    // force 语义与其余入口一致：只豁免判据专项，人工明确操作可放行存量脏数据。
+    if (!opts?.force) {
+      const criteriaConfirmed = readEvents(root).some(
+        (e) => e.goal === goalId && e.event === "criteria.confirmed",
+      );
+      const missing = inProgressGateMissing(doc.meta, doc.body, criteriaConfirmed);
+      if (missing.length > 0) {
+        throw new GraphError(
+          `执行准入拒绝（未创建 attempt、未启动子代理）：目标已在 in_progress，但从未满足过进入门禁：\n` +
+            formatInProgressGateError(missing),
+        );
+      }
+    }
     assertDescription();
     return { goalFile, doc, status, needsTransition: false };
   }

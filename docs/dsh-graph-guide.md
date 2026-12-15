@@ -205,6 +205,42 @@ goal-graph claim g-42 --json     # 结构化（供脚本/Agent 读取）
 - 合法入边：`planning` / `collecting` / `ready` → `in_progress`（core 状态机 `machine.ts` 的定义，
   CLI 不复制也不放宽）。进入 `in_progress` 的前置条件由 core 强制：判据小节非空、`rules_snapshot`
   已记录、存在 `criteria.confirmed` 事件。
+
+#### 进入「执行中」的四条路径（g-682，四条口径统一）
+
+唯一真源是 `core/domain/machine.ts` 的 `assertTransition` + `inProgressGateMissing`；
+`ops.assertExecutionAdmission`（主管派发 / HTTP）是**同一套判定**的预演，不另写一套。
+
+| 路径 | 是否带 `force` | 门禁行为 |
+| --- | --- | --- |
+| 首进执行：`planning`/`collecting`/`ready`/`review` → `in_progress` | 视入口 | 查全部三项 |
+| **还原**：`blocked` → `blocked_from`（=`in_progress`） | 不需要 | **不重复检查**——进 X 时已过门禁 |
+| 普通拖动进执行列 / 描述列「执行」按钮 | ✅ 带 | `force` 只豁免判据三项 |
+| 主管派发 `graph_start_attempt` | ❌ 不带 | 必须真过门禁（`force` 也不豁免迁移合法性） |
+
+两条补充规则：
+
+- **`force` 的边界**：`force` = 「用户明确的人工作业」，只跳过判据三项；
+  **永不豁免状态迁移合法性**（`from === to`、`blocked_from` 约束、`EDGES` 边）。
+- **已在 `in_progress` 的幂等放行也过门禁**（g-682）：目标「本来就合规」⇒ 续跑不受影响；
+  目标「从未过门禁」（判据为空 / 无 `rules_snapshot`）⇒ 拒绝并一次列出全部缺项。
+  修复前该分支直接返回，使空判据目标只要落在 `in_progress` 就能被「执行」按钮反复放行。
+
+**防绕过**：`blocked` 的出边由 `blocked_from` 唯一决定，而 `blocked_from` 由 `ops.transition`
+在进入 `blocked` 那一刻从**真实状态**写入（调用方不可指定）。`planning → blocked` 记的是
+`blocked_from="planning"`，此后只能回 `planning`，**到不了** `in_progress` 门禁。
+
+**报错聚合**：三项一次性列出，并提示「登记判据一次即可补齐三项」（`setCriteria` 登记判据时会
+同时写 `rules_snapshot` 与 `criteria.confirmed`）：
+
+```
+进入 in_progress 前需满足：
+- 质量判据小节为空（用 graph_set_criteria 登记）
+- 缺少 criteria.confirmed 事件（登记判据时自动写入）
+- 未记录 rules_snapshot（登记判据时自动写入）
+
+提示：以上各项一次 graph_set_criteria 即可全部补齐。
+```
 - **已是 `in_progress` ⇒ 幂等成功**（退出 `0`，`--json` 的 `changed=false`）：**不写任何事件**、
   不改任何字节，仍输出完整任务单（可直接重复执行）。
 - **并发**：同一目标的 claim 经 core 的 `withLocalLock(.lock.claim-<id>)` 串行化；后到者在锁内

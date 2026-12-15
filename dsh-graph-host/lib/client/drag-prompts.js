@@ -196,11 +196,15 @@
             setTimeout(() => { onConfirm(); }, 1500);
           } else {
             // 无子代理 → 派发新执行子代理
+            // g-682：这里与上方 Step 1 的 force transition 是同一次人工点击的两半，
+            // 必须带同一个 force —— 否则 Step 1 用 force 放行了判据门禁，Step 2 又在
+            // 无 force 下重新过门禁并报「必须记录 rules_snapshot」（负责人实测的报错）。
+            // 四条进入执行中路径的口径见 kanban.js commitCrossColumnDrag 上方表格。
             setNote(dgT("inProgress.dispatching"));
             const r = await fetch(graphUrl("/api/dsh-graph/start-execution"), {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ goal: goalId, worktree: isolateWorktree }),
+              body: JSON.stringify({ goal: goalId, worktree: isolateWorktree, force: true }),
             });
             const data = await r.json();
             if (data.ok) {
