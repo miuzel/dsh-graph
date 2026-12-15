@@ -36,8 +36,25 @@ import {
 
 const GRAPH_DIR = ".dsh-graph";
 
-/** 本仓库（含 worktree）祖先链上是否真有一个看板 —— 负向对照的前提。 */
+/**
+ * 本仓库（含 worktree）祖先链上是否真有一个看板 —— **可选的附加前提**，不是硬依赖。
+ *
+ * 主树 `.dsh-graph/` 在 `.gitignore` 里**不跟踪**，全新 `git archive` / 全新 clone 里根本不存在。
+ * 守卫套件必须在**任何**环境都绿（att-004 返工项 ②），所以这里只作为「有就多验一条」的附加分支；
+ * 真正必需的负向对照由测试内**自建**的脏看板目录承担（不依赖仓库祖先有什么）。
+ */
 const REAL_BOARD_ROOT = boardRootInAncestors(repoRoot);
+
+/**
+ * 把一个可能**尚不存在**的目录归一化成可与沙箱路径直接比较的形式。
+ *
+ * `realpathSync` 对不存在的路径抛 `ENOENT`。仓库 `tmp/` 也是**未跟踪**目录：全新 worktree / 全新
+ * `git archive` 里不存在（att-004 返工项 ①，旧代码正是在这里红）。存在就走 `realpath`（消除软链），
+ * 不存在就退到规范化的 `join(...)` —— 比较「是否落在该目录内」这件事，对一个不存在的目录照样成立。
+ */
+function normalizePathMaybeMissing(dir: string): string {
+  return existsSync(dir) ? realpathSync(dir) : join(dir);
+}
 
 /** 捕获 `fn` 抛出的错误文案（不抛则返回空串）。 */
 function captureThrow(fn: () => void): string {
@@ -68,7 +85,8 @@ test("g-681 判据1：干净沙箱落在仓库外 os.tmpdir() 固定根下，祖
     // 2) 在仓库外、也不在仓库 tmp/ 内 —— 这是 B2 的核心，也是「祖先链必含主树看板」的结构性解法
     const repoReal = realpathSync(repoRoot);
     assert.ok(!real.startsWith(repoReal + sep), `沙箱不得位于仓库内：${real}`);
-    const tmpReal = realpathSync(repoTmpRoot);
+    // 仓库 tmp/ 可能根本不存在（未跟踪目录）——归一化函数保证这种环境下照样能断言「不在它之内」。
+    const tmpReal = normalizePathMaybeMissing(repoTmpRoot);
     assert.ok(!real.startsWith(tmpReal + sep), `沙箱不得位于仓库 tmp/ 内：${real}`);
 
     // 3) 祖先链真的干净（不是靠「碰巧」），三条前提同时成立
@@ -80,40 +98,37 @@ test("g-681 判据1：干净沙箱落在仓库外 os.tmpdir() 固定根下，祖
 });
 
 test("g-681 判据2：祖先链命中看板时 fail-closed，且文案如实点名真实命中的目录", () => {
-  assert.ok(
-    REAL_BOARD_ROOT !== null,
-    `期望仓库祖先链上存在 ${GRAPH_DIR}（本仓主树看板），实际找不到：${repoRoot}`,
-  );
-  const hitBoard = join(REAL_BOARD_ROOT as string, GRAPH_DIR);
-
-  // 负向对照①：把仓库根当「干净沙箱」传入 → 必须抛，且点名真实命中的看板
-  const repoMessage = captureThrow(() => assertCleanSandbox(repoRoot));
-  assert.notEqual(repoMessage, "", "祖先有看板的目录不得被认作干净沙箱（fail-closed）");
-  assert.ok(repoMessage.includes(hitBoard), `报错应点名真实命中的看板 ${hitBoard}；实际：${repoMessage}`);
-
-  // 旧文案的误导：它让人去清理 <repoTmp>/.dsh-graph —— 被当目标的场景里这个目录往往根本不存在
-  const bogus = join(repoTmpRoot, GRAPH_DIR);
-  if (!existsSync(bogus)) {
-    assert.ok(
-      !repoMessage.includes(`请清理 ${bogus}`),
-      `报错不得再提示清理不存在的 ${bogus}；实际：${repoMessage}`,
-    );
-  }
-
-  // 负向对照②：系统临时目录下自建一个脏祖先 → 报错必须点名它（证明判定来自真实 fs，不是写死主树路径）
-  const dirtyRoot = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), "g681-dirty-")));
+  // 前提：fail-closed 只认「判定来自真实 fs」。故负向对照一律用**测试内自建**的脏看板目录，
+  // 不假设仓库祖先链上一定有看板（主树 .dsh-graph/ 未跟踪，全新 clone / git archive 里不存在）。
+  const dirtyRoot = normalizePathMaybeMissing(mkdtempSync(join(realpathSync(tmpdir()), "g681-dirty-")));
   try {
     mkdirSync(join(dirtyRoot, GRAPH_DIR), { recursive: true });
     const inner = join(dirtyRoot, "inner");
     mkdirSync(inner, { recursive: true });
+    const hitBoard = join(dirtyRoot, GRAPH_DIR);
+
+    // 负向对照①（必需）：脏祖先 → 必须抛，且点名真实命中的看板
     const dirtyMessage = captureThrow(() => assertCleanSandbox(inner));
-    assert.ok(
-      dirtyMessage.includes(join(dirtyRoot, GRAPH_DIR)),
-      `报错应点名自建的脏看板 ${join(dirtyRoot, GRAPH_DIR)}；实际：${dirtyMessage}`,
-    );
+    assert.notEqual(dirtyMessage, "", "祖先有看板的目录不得被认作干净沙箱（fail-closed）");
+    assert.ok(dirtyMessage.includes(hitBoard), `报错应点名自建的脏看板 ${hitBoard}；实际：${dirtyMessage}`);
     assert.equal(isCleanSandboxDir(inner), false, "脏祖先目录不得被判干净");
+
+    // 旧文案的误导：它让人去清理 <repoTmp>/.dsh-graph —— 被当目标的场景里这个目录往往根本不存在
+    const bogus = join(repoTmpRoot, GRAPH_DIR);
+    if (!existsSync(bogus)) {
+      assert.ok(!dirtyMessage.includes(`请清理 ${bogus}`), `报错不得提示清理不存在的 ${bogus}；实际：${dirtyMessage}`);
+    }
   } finally {
     rmSync(dirtyRoot, { recursive: true, force: true });
+  }
+
+  // 负向对照②（可选附加）：仓库祖先链上**恰好**有看板时，再验一次「真实仓库看板」这条路径。
+  // 全新 clone / git archive 里没有主树看板 ⇒ 整段跳过，不计为失败也不影响本用例的守卫力（①已覆盖）。
+  if (REAL_BOARD_ROOT !== null) {
+    const repoMessage = captureThrow(() => assertCleanSandbox(repoRoot));
+    assert.notEqual(repoMessage, "", "祖先有看板的目录不得被认作干净沙箱（fail-closed）");
+    const realHit = join(REAL_BOARD_ROOT, GRAPH_DIR);
+    assert.ok(repoMessage.includes(realHit), `报错应点名真实命中的看板 ${realHit}；实际：${repoMessage}`);
   }
 });
 
@@ -142,20 +157,64 @@ test("g-681 判据3：沙箱用完即删，不在 /tmp 堆垃圾；多次创建�
 });
 
 test("g-681 判据3b：requireCleanTmpdir 对仓库 tmp/ 与脏祖先 fail-closed，对仓库外干净目录放行", () => {
+  // 仓库 tmp/ 是**未跟踪**目录：全新 worktree / git archive 里不存在。两种状态都必须 fail-closed，
+  // 但原因**如实不同** —— 不存在就说「不存在」，存在才要求原因点名 .dsh-graph。
+  // 旧代码假设它必然存在，把「不存在」与「在仓库内」混成一条，导致洁净环境里红（att-004 返工项 ①）。
+  const tmpExists = existsSync(repoTmpRoot);
   const insideRepo = requireCleanTmpdir(repoTmpRoot);
-  assert.equal(insideRepo.ok, false, "仓库 tmp/ 不得通过干净前置（其祖先必含主树看板）");
+  assert.equal(insideRepo.ok, false, `仓库 tmp/ 不得通过干净前置（exists=${tmpExists}）`);
   if (!insideRepo.ok) {
-    assert.ok(
-      insideRepo.reason.includes(GRAPH_DIR),
-      `fail-closed 的原因应点名 ${GRAPH_DIR}；实际：${insideRepo.reason}`,
-    );
+    if (tmpExists) {
+      assert.ok(
+        insideRepo.reason.includes(GRAPH_DIR),
+        `tmp/ 存在时 fail-closed 的原因应点名 ${GRAPH_DIR}；实际：${insideRepo.reason}`,
+      );
+    } else {
+      assert.ok(
+        insideRepo.reason.includes(repoTmpRoot),
+        `tmp/ 不存在时原因应如实点名该路径；实际：${insideRepo.reason}`,
+      );
+    }
   }
 
-  const box = makeCleanSandbox("g681-pre");
+  // 「在仓库内且存在」这条分支需要真实存在的仓库内目录：受控建一个再用完删掉，不依赖 tmp/ 原本是否已存在。
+  const before = existsSync(repoTmpRoot);
+  mkdirSync(repoTmpRoot, { recursive: true });
   try {
-    const verdict = requireCleanTmpdir(box.dir);
-    assert.equal(verdict.ok, true, `仓库外干净目录应通过：${box.dir}`);
+    const existingInside = requireCleanTmpdir(repoTmpRoot);
+    assert.equal(existingInside.ok, false, "仓库 tmp/ 存在时同样不得通过干净前置");
+    if (!existingInside.ok) {
+      assert.ok(
+        existingInside.reason.includes(GRAPH_DIR),
+        `fail-closed 的原因应点名 ${GRAPH_DIR}；实际：${existingInside.reason}`,
+      );
+    }
+
+    // 自建脏祖先：报错必须点名它（证明判定来自真实 fs，不是写死主树路径）
+    const dirtyRoot = normalizePathMaybeMissing(mkdtempSync(join(realpathSync(tmpdir()), "g681-pre-dirty-")));
+    try {
+      mkdirSync(join(dirtyRoot, GRAPH_DIR), { recursive: true });
+      const dirtyVerdict = requireCleanTmpdir(dirtyRoot);
+      assert.equal(dirtyVerdict.ok, false, "祖先有看板的仓库外目录不得通过干净前置");
+      if (!dirtyVerdict.ok) {
+        assert.ok(
+          dirtyVerdict.reason.includes(join(dirtyRoot, GRAPH_DIR)),
+          `报错应点名自建的脏看板；实际：${dirtyVerdict.reason}`,
+        );
+      }
+    } finally {
+      rmSync(dirtyRoot, { recursive: true, force: true });
+    }
+
+    const box = makeCleanSandbox("g681-pre");
+    try {
+      const verdict = requireCleanTmpdir(box.dir);
+      assert.equal(verdict.ok, true, `仓库外干净目录应通过：${box.dir}`);
+    } finally {
+      box.cleanup();
+    }
   } finally {
-    box.cleanup();
+    // 只收掉本次受控建出来的目录；本就用存在的 tmp/ 则原样保留（可能有别人的产物）。
+    if (!before) rmSync(repoTmpRoot, { recursive: true, force: true });
   }
 });
