@@ -275,7 +275,10 @@
         position: "fixed", zIndex: 1000, width: PANEL_WIDTH,
         padding: 10, borderRadius: 8, fontSize: 12, lineHeight: 1.5,
         border: "1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.3))",
-        background: "var(--dsw-alias-bg-elevated, #262626)",
+        // 浅色主题：DSH 的 design-platform.css 没有定义 `--dsw-alias-bg-elevated` ⇒ 旧写法直落
+        // 写死的 `#262626`，浅色下弹窗仍是深色。改为与 notes-panel 同一回退链：先 elevated，
+        // 再 `bg-layer-1`（DSH 两套主题都有定义），最后才落到深色字面量。
+        background: "var(--dsw-alias-bg-elevated, var(--dsw-alias-bg-layer-1, #262626))",
         color: "var(--dsw-alias-label-primary, inherit)",
         boxShadow: "0 6px 24px rgba(0,0,0,.35)",
         // 最小支持尺寸的降级：视口再矮也不让面板溢出/消失，超出即面板自身滚动（判据 3）。
