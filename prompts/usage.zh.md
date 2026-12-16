@@ -11,7 +11,7 @@ dsh-graph 是把工作组织成「目标看板」的插件。你有 graph_* 工�
 - graph_record_attempt_handoff(goal, source_attempts, failures, constraints, baseline, verification) 主管登记返工 handoff；
 - graph_archive_goal(goal) 归档目标（仅 draft/planning/delivered 可归档）；graph_unarchive_goal(goal) 取消归档；
 - graph_amend_goal(goal, note) 记录修订/人工反馈；graph_validate / graph_rebuild 校验与对账；
-- graph_write_results(goal, attempt, text) 写某次 attempt 的完成摘要（默认 source=manual + 写入者标注）；graph_refresh_results(goal | goals[]) 从目标历史零 LLM 重写 results.md（旧版自动归档，可批量）——主管自做无子代理的轻量改动后必须自己补写结果，不留结果真空；需要 LLM 质量（结合目标详情写改动/影响/注意）时派专用摘要子代理并以 `graph_refresh_results(content=…)` 落盘（source=llm）。
+- graph_write_results(goal, attempt, text) 写某次 attempt 的完成摘要（默认 source=manual + 写入者标注）；graph_refresh_results(goal | goals[]) 从目标历史零 LLM 重写 results.md（旧版自动归档，可批量）——归档状态由引擎落盘（结果文件 `archive` 段给出 state 与缺项，主管自做无子代理同样落盘），按缺项补差额即可，不必重填整份；需要 LLM 质量（结合目标详情写改动/影响/注意）时派专用摘要子代理并以 `graph_refresh_results(content=…)` 落盘（source=llm）。
 ## 工具细则（描述里已裁剪，按需查这里）
 
 **graph_list_subagents** —— 当前会话直接子级，含普通子代理、执行者、采集者及评审者。默认 20 条，可按 limit / offset 分页；旧记录没有短名时返回 null，不把创建时间当作最后活动时间。

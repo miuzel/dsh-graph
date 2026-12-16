@@ -277,6 +277,7 @@ import {
   renderExecutorReportBlock,
   parseExecutorReportBlock,
   summarizeExecutorReport,
+  isNotProvided,
   REPORT_SECTIONS,
   REPORT_REQUIRED_SECTIONS,
   REPORT_SECTION_TITLES_ZH,
@@ -287,6 +288,7 @@ import {
   type ReportClaim,
   type ReportParseResult,
   type ReportBlockParseResult,
+  type ReportSection,
 } from "./domain/report.ts";
 export {
   parseExecutorReport,
@@ -322,6 +324,75 @@ export {
   type ReportBlockParseResult,
   type ParsedReconRow,
 } from "./domain/report.ts";
+// g-694：结果归档状态机（pending/captured/assembled/incomplete/reviewable）+ 只补差额。
+// 与 g-690/g-691/g-692/g-693 同一条依赖方向纪律：域模块只接受值，本文件负责从原子真源映射；
+// 交付完整性判定**消费** g-693 的 checkDeliveryCompleteness，不另造第二套口径。
+import {
+  ARCHIVE_STATES,
+  ARCHIVE_STATE_LABELS,
+  ARCHIVE_STATE_ENTRY_CONDITIONS,
+  ARCHIVE_GAPS,
+  ARCHIVE_GAP_LABELS,
+  ARCHIVE_CODES,
+  ARCHIVE_SLOTS,
+  ARCHIVE_BLOCK_BEGIN,
+  ARCHIVE_BLOCK_END,
+  ARCHIVE_BLOCK_TITLE,
+  projectArchive,
+  isCapturedOutput,
+  emptyResultsFacts,
+  mergeArchiveFill,
+  archiveDelta,
+  renderArchiveBlock,
+  parseArchiveBlock,
+  summarizeArchive,
+  notCollectedKeys,
+  looksNotCollected,
+  type ArchiveState,
+  type ArchiveGap,
+  type ArchiveGapItem,
+  type ArchiveDelta,
+  type ArchiveResultsFacts,
+  type ArchiveInput,
+  type ArchiveVerdict,
+  type ArchiveFillInput,
+  type ArchiveFillResult,
+  type ArchiveParseResult,
+} from "./domain/archive.ts";
+export {
+  ARCHIVE_STATES,
+  ARCHIVE_STATE_LABELS,
+  ARCHIVE_STATE_ENTRY_CONDITIONS,
+  ARCHIVE_GAPS,
+  ARCHIVE_GAP_LABELS,
+  ARCHIVE_CODES,
+  ARCHIVE_SLOTS,
+  ARCHIVE_BLOCK_BEGIN,
+  ARCHIVE_BLOCK_END,
+  ARCHIVE_BLOCK_TITLE,
+  projectArchive,
+  isCapturedOutput,
+  emptyResultsFacts,
+  mergeArchiveFill,
+  archiveDelta,
+  renderArchiveBlock,
+  parseArchiveBlock,
+  summarizeArchive,
+  notCollectedKeys,
+  looksNotCollected,
+};
+export type {
+  ArchiveState,
+  ArchiveGap,
+  ArchiveGapItem,
+  ArchiveDelta,
+  ArchiveResultsFacts,
+  ArchiveInput,
+  ArchiveVerdict,
+  ArchiveFillInput,
+  ArchiveFillResult,
+  ArchiveParseResult,
+};
 export const ATTEMPT_STATUS_STATES = ["working", "blocked", "done", "error"] as const;
 export type AttemptStatusState = (typeof ATTEMPT_STATUS_STATES)[number];
 
@@ -13061,6 +13132,9 @@ export interface WriteAttemptResultsOptions {
   evidence?: boolean;
   /** g-693：默认嵌入执行生命周期段（本轮结束 ≠ 工作完成）；显式 false 时不嵌。 */
   lifecycle?: boolean;
+  /** g-694：默认嵌入结果归档状态段（pending/captured/assembled/incomplete/reviewable + 缺项）；
+   *  显式 false 时不嵌（精确字节用例）。 */
+  archive?: boolean;
 }
 
 export interface AttemptResultsWriteResult {
@@ -13114,6 +13188,7 @@ function renderAttemptResultsFile(
   evidenceBlock: string | null = null,
   reportBlock: string | null = null,
   lifecycleBlock: string | null = null,
+  archiveBlock: string | null = null,
 ): string {
   const head = [
     RESULTS_HEADER_BEGIN,
@@ -13148,7 +13223,11 @@ function renderAttemptResultsFile(
   // 格式演进策略：只追加新段落），正文仍逐字不动。本段**显式**写明「本轮结束 ≠ 工作完成」，
   // 并把交付完整性缺项一并落盘，使读取方不可能从「有结果文件」推出「已完成」。
   const lifecycle = lifecycleBlock ? `${lifecycleBlock}\n\n` : "";
-  return `${head.join("\n")}\n\n${notes.join("\n")}\n\n## ${sanitizeResultsHeaderValue(h.attempt)} 完成摘要\n\n${evidence}${report}${lifecycle}${body}\n`;
+  // g-694：结果归档状态段紧随生命周期段 —— 前三段位置与内容逐字不变（同一格式演进策略：
+  // 只追加新段落），正文仍逐字不动。本段把「这份结果还缺什么」显式落盘（判据 2），
+  // 并保证「截获失败」在文件内就看得出来是 pending（判据 5）。
+  const archive = archiveBlock ? `${archiveBlock}\n\n` : "";
+  return `${head.join("\n")}\n\n${notes.join("\n")}\n\n## ${sanitizeResultsHeaderValue(h.attempt)} 完成摘要\n\n${evidence}${report}${lifecycle}${archive}${body}\n`;
 }
 
 /**
@@ -13223,12 +13302,15 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     // g-692：执行报文段（三段 + 机器事实 + 自述对账）。与证据段同一条失败策略：采集失败 ⇒
     // 不写该段（绝不写一条编造的），落盘退化为既有格式；占位文件不写（那里没有子代理报文可解析）。
     let reportBlock: string | null = null;
+    // g-694：本次写入的报文解析结果另存一份，供归档段枚举「缺段」（同一个解析，不重读盘）。
+    let reportParsed: ReportParseResult | null = null;
     if (opts.evidence !== false && hasText) try {
-      reportBlock = renderAttemptReportSection(
-        collectAttemptReport(root, goalId, attempt, cut.text, { collectedAt: generatedAt }),
-      );
+      const collectedReport = collectAttemptReport(root, goalId, attempt, cut.text, { collectedAt: generatedAt });
+      reportParsed = collectedReport.parsed ?? null;
+      reportBlock = renderAttemptReportSection(collectedReport);
     } catch {
       reportBlock = null;
+      reportParsed = null;
     }
     // g-693：执行生命周期段。**判定与写入同一时刻**：用「本次将要写入的结果事实」而不是重新读盘
     // （事件先行写入时磁盘上还是上一版，重读会得到过期事实）。异常终止 ⇒ phase=aborted，
@@ -13263,6 +13345,82 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     } catch {
       lifecycleBlock = null;
     }
+    // g-694：结果归档状态段。与 g-693 同一手法——**判定与写入同一时刻**，输入是「本次将要写入的
+    // 结果事实」（而不是重读磁盘：事件先行写入时盘上还是上一版）。这样：
+    //   - 主管自做（source=manual，无子代理）**自动**落一条归档状态，不靠人记得调补写工具（判据 4）；
+    //   - 截获失败（占位/无输出）时 ProjectArchive 只可能给 pending（判据 5）；
+    //   - 缺项清单直接落盘，读取方看得见「还缺什么」（判据 2）。
+    let archiveBlock: string | null = null;
+    if (opts.archive !== false) try {
+      const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      const attMeta = existsSync(attFile) ? (loadGoal(attFile).meta as Record<string, any>) : {};
+      const wt = attMeta?.worktree && typeof attMeta.worktree === "object" ? attMeta.worktree : null;
+      const facts: ArchiveResultsFacts = {
+        present: true,
+        placeholder,
+        truncated: cut.truncated,
+        source,
+        actor,
+        // 「三段齐全」以**本次写入**为准：本函数正在写的就是这三段（被显式关闭的段按缺失计）。
+        evidence_present: evidenceBlock !== null,
+        report_present: reportBlock !== null,
+        lifecycle_present: lifecycleBlock !== null,
+        report_missing_sections: [],
+        reconciliation_conflicts: [],
+      };
+      const activity = attemptActivityFacts(root, goalId, attempt);
+      // 采集事实必须**真的采一遍**（而不是传空对象）：否则落盘说 reviewable、事后重读说
+      // incomplete —— 那正是「结果真空」换了个形态复发。判定与写入同一时刻，用本次真实采集。
+      let collectedItems: Readonly<Record<string, Collected<unknown>>> = {};
+      if (existsSync(attFile)) try {
+        const timing = attemptRunTiming(root, goalId, attempt);
+        collectedItems = collectAttemptFacts(root, goalId, attempt, {
+          meta: attMeta,
+          startedAt: timing.started_at,
+          // 事件先行：本次 `attempt.results_written` 还没落盘，盘上查不到 ended_at。
+          // 但**本次写入本身就是该 attempt 的收尾事实**（时间就是 generatedAt），
+          // 所以这里用 `timing.ended_at ?? generatedAt` —— 与事后重读得到的值一致，
+          // 不会出现「落盘说 incomplete、重读说 reviewable」的两套口径。
+          endedAt: timing.ended_at ?? generatedAt,
+          capability: null,
+          hostTest: null,
+        }).items;
+      } catch {
+        collectedItems = {};
+      }
+      // 报文缺段以**本次写入的正文**为准（同一次解析结果，不重读盘）。
+      const reportMissingSections = reportBlock !== null
+        ? (REPORT_SECTIONS as readonly ReportSection[]).filter((s) => {
+            const sec = reportParsed ? reportParsed.sections[s] : undefined;
+            const text = typeof sec?.text === "string" ? sec.text.trim() : "";
+            return text === "" || isNotProvided(text);
+          }).sort()
+        : [];
+      const verdict = projectArchive({
+        attempt_exists: existsSync(attFile),
+        results: { ...facts, report_missing_sections: reportMissingSections },
+        collected: collectedItems,
+        delivery: checkDeliveryCompleteness({
+          baseline_commit: typeof attMeta?.baseline_commit === "string" ? attMeta.baseline_commit : null,
+          candidate_commit: wt?.head ? String(wt.head) : (typeof attMeta?.commit === "string" ? attMeta.commit : null),
+          transition_legal: true,
+          results_present: true,
+          results_placeholder: placeholder,
+          results_truncated: cut.truncated,
+          results_source: source,
+        }),
+        // 主管显式写入（manual）本身即「本轮已交付」；子代理交付只认 subagent/end。
+        turn_ended: source === "subagent/end" ? true : (source === "manual" || activity.turn_ended_seen),
+      });
+      const acquired = [
+        ...(facts.evidence_present ? ["证据段（Facts / Assessment / Decision）"] : []),
+        ...(facts.report_present ? ["执行报文段"] : []),
+        ...(facts.lifecycle_present ? ["执行生命周期段"] : []),
+      ];
+      archiveBlock = renderArchiveBlock(verdict, archiveDelta(verdict, acquired));
+    } catch {
+      archiveBlock = null;
+    }
     const contentWithEvidence = renderAttemptResultsFile(
       header, cut.text,
       abnormal && hasText
@@ -13271,6 +13429,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       evidenceBlock,
       reportBlock,
       lifecycleBlock,
+      archiveBlock,
     );
     const keepExisting = opts.keepExisting === true;
 
@@ -14010,6 +14169,146 @@ export function attemptLifecycle(
   });
 }
 
+/* ============================================================================
+ * g-694：归档状态机的**原子真源映射**（域模块 domain/archive.ts 只接受值，本处负责读盘）
+ * ========================================================================== */
+
+/**
+ * 从一份已解析的结果视图抽出归档判定要用的机器事实。
+ *
+ * 只取**解析后的结构化字段**，不碰正文：`placeholder` / `truncated` / `source` 来自机器头，
+ * 三段存在性来自各自的解析器（g-690/g-692/g-693），缺段清单来自报文段解析——
+ * 没有任何一条来自「正文里写了什么」。`view` 为 null（无文件/读失败）⇒ 全部为「未采集」事实。
+ */
+export function archiveResultsFacts(view: AttemptResultsView | null): ArchiveResultsFacts {
+  if (!view) return emptyResultsFacts();
+  const sections: Partial<Record<ReportSection, string>> = view.report_block?.sections ?? {};
+  const reportMissing = (REPORT_SECTIONS as readonly ReportSection[])
+    .filter((s) => {
+      const sec = sections[s];
+      // `NOT_PROVIDED` 的段由解析器记为缺失；段落本身不存在时也计为缺。
+      return typeof sec !== "string" || sec.trim() === "" || isNotProvided(sec);
+    })
+    .sort();
+  const conflicts = (view.report_block?.reconciliation ?? [])
+    .filter((row) => row && row.state === "conflict")
+    .map((row) => String(row.key ?? "").trim())
+    .filter(Boolean);
+  return {
+    present: true,
+    placeholder: view.placeholder === true,
+    truncated: view.truncated === true,
+    source: view.source ?? null,
+    actor: view.actor ?? null,
+    evidence_present: view.evidence?.present === true,
+    report_present: view.report_block?.present === true,
+    lifecycle_present: parseLifecycleBlock(view.text).present === true,
+    report_missing_sections: [...new Set(reportMissing)],
+    reconciliation_conflicts: [...new Set(conflicts)],
+  };
+}
+
+/**
+ * g-694：一个 attempt 的**归档读数**（唯一读取入口）。
+ *
+ * 与 {@link attemptLifecycle} 平行、不重叠：`attemptLifecycle` 回答「执行到哪一步、能不能进待审」，
+ * 本函数回答「结果文件到了哪一步、缺什么」。两者共享同一份交付完整性判定
+ * （`checkDeliveryCompleteness`，g-693），因此不会出现两套「什么算完整」。
+ *
+ * 判据 4：主管自做（`source=manual`、无子代理）走**同一条路径**——
+ * 它同样有 attempt 记录、同样写入 `results-att-<id>.md`，因此同样进状态机；
+ * 区别只在结果事实里的 `source`/`actor`。没有 attempt 记录 ⇒ `pending` + `no_attempt`。
+ *
+ * 纯读取、永不抛错（读盘失败 ⇒ 退到「未采集」事实，不乐观）。
+ */
+export function attemptArchive(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: {
+    /** 既有状态机对该 attempt 迁移的判定结论；null/缺省 ⇒ 无法判定（按不成立，fail-closed）。 */
+    transitionLegal?: boolean | null;
+    /** 活动事实（已读过可传入，避免重复读事件流）。 */
+    activity?: AttemptActivityFacts;
+  } = {},
+): ArchiveVerdict {
+  let attemptExists = false;
+  let facts = emptyResultsFacts();
+  let view: AttemptResultsView | null = null;
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) === "goal.md") {
+      const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      attemptExists = existsSync(attFile);
+      view = readAttemptResultsFile(attemptResultsFile(goalFile, attempt), attempt);
+      facts = archiveResultsFacts(view);
+    }
+  } catch {
+    /* 读盘失败 ⇒ 保持「未采集」口径，不猜 */
+  }
+  const activity = opts.activity ?? attemptActivityFacts(root, goalId, attempt);
+  let collected: Readonly<Record<string, Collected<unknown>>> = {};
+  if (attemptExists) {
+    try {
+      const attFile = join(goalDirOf(findGoalFile(root, goalId)), "attempts", attempt, "attempt.md");
+      const meta = existsSync(attFile) ? (loadGoal(attFile).meta as Record<string, any>) : null;
+      const timing = attemptRunTiming(root, goalId, attempt);
+      collected = collectAttemptFacts(root, goalId, attempt, {
+        meta,
+        startedAt: timing.started_at,
+        endedAt: timing.ended_at,
+        // 宿主能力探测结论**不由本函数臆造**：未探测 ⇒ 该项未采集（与 `attemptEvidence` 同口径）。
+        capability: null,
+        hostTest: null,
+      }).items;
+    } catch {
+      collected = {};
+    }
+  }
+  return projectArchive({
+    attempt_exists: attemptExists,
+    results: facts,
+    collected,
+    delivery: checkDeliveryCompleteness(archiveDeliveryInput(root, goalId, attempt, facts, opts.transitionLegal)),
+    turn_ended: activity.turn_ended_seen || (facts.present && facts.source === "manual"),
+  });
+}
+
+/** 归档读数用的交付完整性输入（与 {@link attemptLifecycle} 同源，**口径不重算**）。 */
+function archiveDeliveryInput(
+  root: string,
+  goalId: string,
+  attempt: string,
+  facts: ArchiveResultsFacts,
+  transitionLegal: boolean | null | undefined,
+): DeliveryCheckInput {
+  let baseline: string | null = null;
+  let candidate: string | null = null;
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) === "goal.md") {
+      const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      if (existsSync(attFile)) {
+        const meta = loadGoal(attFile).meta as Record<string, any>;
+        const wt = meta?.worktree && typeof meta.worktree === "object" ? meta.worktree : null;
+        baseline = typeof meta?.baseline_commit === "string" ? meta.baseline_commit : null;
+        candidate = wt?.head ? String(wt.head) : (typeof meta?.commit === "string" ? meta.commit : null);
+      }
+    }
+  } catch {
+    /* 读不到 ⇒ 两端保持 null（检查按不成立处理） */
+  }
+  return {
+    baseline_commit: baseline,
+    candidate_commit: candidate,
+    transition_legal: transitionLegal === true,
+    results_present: facts.present,
+    results_placeholder: facts.placeholder,
+    results_truncated: facts.truncated,
+    results_source: facts.source,
+  };
+}
+
 /**
  * 把采集结果映射成 **Facts** 条目（判据 4/5/6）。
  *
@@ -14329,6 +14628,8 @@ export interface AttemptResultsView {
   evidence: EvidenceParseResult;
   /** g-692：执行报文段解析结果（三段 + 机器事实 + 自述对账）。旧格式文件 ⇒ `present:false`。 */
   report_block: ReportBlockParseResult;
+  /** g-694：结果归档状态段解析结果。旧格式文件 ⇒ `present:false`（读取方按既有行为消费）。 */
+  archive_block: ArchiveParseResult;
   /** 非 null ⇒ 读取期降级（oversized / unparsable-header / read-failed）。 */
   degraded: string | null;
 }
@@ -14369,6 +14670,7 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
       bytes: Buffer.byteLength(raw, "utf8"), text: raw, body: raw,
       evidence: { present: false, record: null, problems: [], raw: null },
       report_block: { present: false, format: null, sections: {}, facts: [], reconciliation: [], problems: [] },
+      archive_block: { present: false, state: null, captured: false, assembled: false, gaps: [], missing: [], capability_absent: [], summary: "", problems: [] },
       degraded: oversized ? "oversized" : null,
     };
     const begin = raw.indexOf(RESULTS_HEADER_BEGIN);
@@ -14404,6 +14706,8 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
     view.evidence = parseEvidenceBlock(raw);
     // g-692：同样**全量不抛错**；旧文件（写于本功能之前）⇒ present:false，读取方零改动。
     view.report_block = parseExecutorReportBlock(raw);
+    // g-694：同样**全量不抛错**；旧文件没有归档段 ⇒ present:false，正文与既有段落一律不受影响。
+    view.archive_block = parseArchiveBlock(raw);
     if (!view.attempt && attempt) view.attempt = attempt;
     return view;
   } catch {
@@ -14627,6 +14931,9 @@ function stripMachineBlocks(source: string): string {
     [REPORT_BLOCK_BEGIN, REPORT_BLOCK_END],
     // g-693：生命周期段同样是机读段落（phase/turn_ended/delivery_ok 不是"成果摘要"）。
     [LIFECYCLE_BLOCK_BEGIN, LIFECYCLE_BLOCK_END],
+    // g-694：归档状态段同理（state/gaps 是归档读数，不是成果摘要）；这里是**唯一**剥离点，
+    // 新增段落只改这一处 —— 否则交付快照首行会变成 `- state: ...`。
+    [ARCHIVE_BLOCK_BEGIN, ARCHIVE_BLOCK_END],
   ] as const) {
     let begin = out.indexOf(beginMarker);
     while (begin !== -1) {

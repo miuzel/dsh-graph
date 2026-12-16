@@ -28,6 +28,21 @@ collected ones (two values kept on conflict, never auto-resolved), and the parse
 of the machine-readable report block. It never fills a missing section from context:
 "not provided" and "not collected" are two different markers.
 
+`lifecycle.ts` owns the g-693 execution lifecycle: turn_ended and delivery as two
+orthogonal facts, plus the `checkDeliveryCompleteness()` check (candidate binding /
+legal transition / delivery record) that is the **only** definition of "delivery is
+complete" in the project.
+
+`archive.ts` owns the g-694 results archive state machine (pending / captured /
+assembled / incomplete / reviewable). It **consumes** `checkDeliveryCompleteness()`
+rather than defining a second completeness rule, and reports what is still missing
+as an enumerable gap list. "Fill only the delta" lives here too
+(`mergeArchiveFill`): already-present sections are skipped rather than rewritten, so
+collected items stay byte-identical. Not-collected items are split into "capability
+absent" (the host simply has no such channel: reported, not a gap) and a real missed
+collection (a gap) - collapsing the two either makes every result permanently
+incomplete or silently swallows a genuine miss.
+
 Existing consumers keep importing `core/model.ts` and `core/machine.ts`. Those
 facades re-export the same objects (including error constructors). The build
 copies compiled domain modules alongside the facades under `dist/core/domain/`.

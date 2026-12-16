@@ -103,7 +103,7 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-677: 根 LICENSE 进入发布包 dist/LICENSE（+1）⇒ 136 + 1 = 137.
 // g-692: 执行结果报文重构编译到 dist/core/domain/report.js（+1）⇒ 137 + 1 = 138.
 // g-693: 执行生命周期模型编译到 dist/core/domain/lifecycle.js（+1）⇒ 138 + 1 = 139.
-const DIST_FILE_COUNT = 139;
+const DIST_FILE_COUNT = 140;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）
