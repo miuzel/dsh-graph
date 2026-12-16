@@ -1624,16 +1624,22 @@ async function main() {
     // 由同样的判定规则推出（与 `resolveExecutionConditions` 同口径的保守子集）：
     //   · 有 handoff            ⇒ rework
     //   · brief 含并发/状态机词 ⇒ concurrency
-    //   · brief/描述含契约词    ⇒ contract（improvement 类型也算）
+    //   · brief 含契约词        ⇒ contract
     //   · task_type=merge       ⇒ integration
     // 隔离/shared 依赖 worktreeBlock 是否传，measure 样本统一由真实派发决定，故**不在此推断**：
-    // 它们由 G3（工具面）与 G6（边界齐全）覆盖，G1 只负责「不该出现的条件没说出现」。
+    // 它们由 G3（工具面）与 G6（边界齐全）覆盖，G1 只负责「不该出现的条件没说没有出现」。
+    //
+    // ⚠️ g-709 att-002：`goalType === "improvement"` **不再**是 contract 的来源。
+    // 产品侧已删除「improvement ⇒ 一律 contract」的无条件兜底（判据 4：目标类型不再自动
+    // 等价于风险类型），contract 只认 brief 里真实的契约语义。若此处仍按 goalType 推断，
+    // S4（improvement、brief 无契约语义）会被误判成「该有 contract 却没有」的假红——
+    // 那是**守卫口径过时**，不是产品缺陷（与 S1 的 `shared` 假红同一类）。
     const briefText = String(sample?.args?.attempt_brief ?? "");
     const activeConditions = [];
     if (isRework) activeConditions.push("rework");
     if (/并发|竞态|race|状态机|CAS|锁|死锁|原子/i.test(briefText)) activeConditions.push("concurrency");
     if (String(sample?.args?.task_type ?? "") === "merge") activeConditions.push("integration");
-    else if (sample?.goalType === "improvement" || /契约|兼容|schema|SCHEMA\.md|返回结构|配置键|提示词资产/i.test(briefText)) {
+    if (/契约|兼容|schema|SCHEMA\.md|返回结构|配置键|提示词资产/i.test(briefText)) {
       activeConditions.push("contract");
     }
     // 隔离 / 共享工作区两条**由样本声明的 worktree 事实决定**（与 `resolveExecutionConditions`

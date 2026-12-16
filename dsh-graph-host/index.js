@@ -7693,27 +7693,176 @@ function stripZoneCarriedLines(block, zones, shellLines, language = "zh", source
   return kept.join("\n").replace(/\n{3,}/g, "\n\n");
 }
 
-/** v1.4.0-B：执行上下文**三层结构**的第三层——按**任务特征**触发（profile 不得干预）。
+/** g-709：第三层条件的**两个正交维度**——任务性质 vs 工程风险。
  *
- *  触发条件全部来自**真实派发事实**，不按名字猜：
- *   · rework      ⇒ 本次派发带已确认 handoff（`historyNotice` 为『前序 attempt 已确认 handoff』）
- *   · integration ⇒ `task_type === "merge"`
- *   · contract    ⇒ 目标类型属于契约/核心面（improvement），或 brief 命中契约关键词
- *   · concurrency ⇒ brief/判据命中并发关键词
+ *  旧实现让 `integration` 与 `contract` **互斥**（`if (!active.includes("integration") && …)`）：
+ *  合并任务因此永远拿不到契约约束，而「合并变更，修改 schema 并确保兼容」恰恰最需要兼容性要求。
+ *
+ *  现在拆成两个维度：
+ *   · 任务性质（task nature）：`integration`（task_type=merge）——互斥语义确实成立，一个派发只有一种性质；
+ *   · 工程风险（engineering risk）：`contract` / `concurrency`——**多个可同时生效**，互不排斥。
+ *  「不得为了减少 Prompt 字节数而强行使必要约束互斥」——字节数由 profile 做减法，
+ *  不是靠漏掉必要约束来省。
+ *
+ *  ⚠️ 词表规模纪律（g-712 要做减法）：判定优先用**结构化手段**——英文一律 `\b` 词边界、
+ *  中英各一组等价关键词、否定语义用统一的前缀否定守卫，而不是靠堆词表提高召回。 */
+
+/** 英文关键词表。每条是**裸词或词干**，由 `boundedAlternation` 统一在**词首**加 `\b`，
+ *  **词尾不受约束**——这是 att-001 的教训：整表两端机械加 `\b` 把词干也钉死在尾部，
+ *  `\bconcurren\b` 匹配不到 `concurrent` / `concurrency` / `concurrently`，
+ *  `\bcompatib\b` 匹配不到 `compatible` / `compatibility`（实测整条英文链被打瘫）。
+ *  改为词干 + 词尾通配：`\bconcurren\w*` 仍挡得住子串误判（`trace` 不含 `\brace`），
+ *  又能命中全部词形。只有 `CAS` 这类缩写按**独立大写词**匹配（`case`/`cast` 不得命中）。 */
+const CONCURRENCY_EN = [
+  "concurren\\w*", // concurrent / concurrency / concurrently
+  "race condition\\w*", // race condition(s)
+  "race\\b", // race / races（`trace` 被词首 `\b` 挡住）
+  "mutex\\w*",
+  "deadlock\\w*",
+  "atomic\\w*", // atomic / atomically / atomicity
+  "lock\\w*", // lock / locks / locking / locked / lock-free
+  "state machine\\w*",
+];
+const CONTRACT_EN = [
+  "schema(?:s|ta)?\\b", // schema / schemas / schemata（**必须**带词尾边界：否则 schematic 也会命中）
+  "compatib\\w*", // compatible / compatibility / compatibly
+  "return structure\\w*",
+  "config key\\w*", // config key / config keys
+];
+
+/** 构造英文词表正则：**词首**统一锚 `\b`，**词尾不锚**（由条目自己决定，词干才能命中变形）。 */
+function boundedAlternation(words) {
+  return new RegExp(`\\b(?:${words.join("|")})`, "i");
+}
+
+/** `CAS` 是缩写，必须**大小写敏感**且是独立大写词：旧实现 `/CAS/i` 让 `case` 命中 `cas`
+ *  （真缺陷，实测「Fix letter case in README」被误判为并发）。
+ *  带 `i` 的 `\bCAS\b` 仍然会命中 `case`（`cas` + `\b` 在 `e` 前成立），故单独用无 `i` 的正则。 */
+const CAS_RE = /\bCAS\b/;
+
+/** 中文关键词表（与英文表**逐语义对偶**；测试里逐对断言两侧结论一致）。
+ *  英文侧 `schema` 是词首锚定（`\bschema\w*`），中文表里的 `schema` 也必须同口径——
+ *  否则「Change schemas」由中文表命中、「schematic」理论上也会误触发，两张表口径不统一。 */
+const CONCURRENCY_ZH = /并发|竞态|互斥锁|锁|死锁|原子|状态机/i;
+const CONTRACT_ZH = /契约|兼容|(?:\bschema(?:s|ta)?\b)|(?<!\w)SCHEMA\.md|core\/schema|返回结构|配置键|提示词资产/i;
+
+const CONCURRENCY_RE = boundedAlternation(CONCURRENCY_EN);
+const CONTRACT_RE = boundedAlternation(CONTRACT_EN);
+
+/** 否定守卫：命中项**紧前方**若出现否定词，则该次命中不算数。
+ *
+ *  旧实现直接 `concurrencyRe.test(brief)` ⇒「不涉及并发」「无需契约变更」反而触发对应风险。
+ *  做法不是删关键词，而是给命中加前缀否定守卫：中英各一组否定词，允许中间夹少量修饰语
+ *  （「本次**不**涉及并发」「这次**无需**契约变更」）。用有界量词 `{0,6}` 而非 `.*`，
+ *  避免跨句吞掉后文真正的风险描述。否定词按长度降序排列，保证「不涉及」优先于「不」。
+ *
+ *  ⚠️ **否定词只能否定它自己直接修饰的术语**（att-002 修的真回归）：
+ *  att-001 把裸 `非` 放进否定词表，`{0,6}` 窗口又允许隔几个字 ⇒
+ *  「必须非阻塞地向并发路径写入」「必须非常小心地处理并发」里的 `非阻塞` / `非常`
+ *  被当成对**后面那个**「并发」的否定，整段判为「已否定」⇒ 并发不触发。
+ *  旧实现（无否定守卫）对这两条明明是 true，所以这是**货真价实的行为回退**。
+ *  修法：裸 `非` 不再是独立否定词——它只以 `并非`／`无非`／`除非` 这类**整词否定**
+ *  参与判定；`非阻塞`／`非常`／`非零` 里的「非」是前缀或程度副词，不是否定算子。
+ *  真正该保留的「不需要并发保护」「不涉及并发」由 `不`／`不需要` 负责，不受影响。 */
+const NEGATION_GUARD = new RegExp(
+  "(?:不涉及|不需要|无需|无须|毋须|没有|不会|未见|不含|并非|无非|除非|不|未|无"
+    + "|no need for|free of|without|never|not|no)" +
+  "[^，。；！？,.;!?]{0,6}$",
+  "i",
+);
+
+/** 一次扫描的**三态**结果（att-002 的核心修正）：
+ *   · `absent`   —— 压根没提该语义（既非肯定也非否定）；
+ *   · `negated`  —— 提了，但**全部**出现都被否定（「不涉及契约」）；
+ *   · `affirmed` —— 至少一次出现未被否定。
+ *  att-001 用两个布尔 `{affirmed, negated}`，未命中时 `negated=false`，
+ *  于是 `a.negated && b.negated` 在「只有单语种命中」时**必定**为 false ⇒
+ *  纯中文「不涉及契约」压不住 improvement 兜底（实测 contract=true）。
+ *  三态把「没提」与「明确否定」分开，合并才有可能正确。 */
+const SCAN = { ABSENT: "absent", NEGATED: "negated", AFFIRMED: "affirmed" };
+
+/** 关键词在文本里的出现情况（三态之一）。
+ *  `extraRe` 用于大小写敏感、不便并进主表的条目（如 `CAS`）：命中同样受否定守卫约束。 */
+function scanTerm(text, re, extraRe = null) {
+  const global = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  let hits = 0;
+  const isNegated = (index) => {
+    // 只看**紧邻**命中前 12 个字符，避免跨句否定误伤后文的真实风险。
+    const before = text.slice(Math.max(0, index - 12), index);
+    return NEGATION_GUARD.test(before);
+  };
+  for (const m of text.matchAll(global)) {
+    hits += 1;
+    if (!isNegated(m.index)) return SCAN.AFFIRMED;
+  }
+  if (extraRe) {
+    for (const m of text.matchAll(new RegExp(extraRe.source, `${extraRe.flags}g`))) {
+      hits += 1;
+      if (!isNegated(m.index)) return SCAN.AFFIRMED;
+    }
+  }
+  return hits > 0 ? SCAN.NEGATED : SCAN.ABSENT;
+}
+
+/** 两表（中/英）合并的三态规则：
+ *   · 任一侧 `affirmed` ⇒ `affirmed`（肯定压过一切）；
+ *   · 否则任一侧 `negated` ⇒ `negated`（另一侧只是「没提」，**不是**肯定）；
+ *   · 两侧都 `absent` ⇒ `absent`。
+ *  att-001 的 `negated: a.negated && b.negated` 把「另一侧没提」当成「另一侧有肯定」，
+ *  这正是纯中文「不涉及契约」失效的原因（判据 2 中英对称、判据 3 否定语义都受它支配）。 */
+function mergeScan(a, b) {
+  if (a === SCAN.AFFIRMED || b === SCAN.AFFIRMED) return SCAN.AFFIRMED;
+  if (a === SCAN.NEGATED || b === SCAN.NEGATED) return SCAN.NEGATED;
+  return SCAN.ABSENT;
+}
+
+/** 两个**工程风险**维度的判定（多个可同时为真，互斥是被禁止的旧行为）。
+ *  中英两张表任一命中即算风险存在：输入可能是混排，**对称性**要求同一语义的中英输入结论一致。
+ *  `*ExplicitlyNegated` 只有在「提到了该语义但全被否定」时为真——「明确说不需要」要真的压住
+ *  由目标类型带来的弱兜底，而「压根没提」不能（那正是兜底该生效的情形）。 */
+function detectEngineeringRisks(briefText) {
+  const text = String(briefText ?? "");
+  const contract = mergeScan(scanTerm(text, CONTRACT_RE), scanTerm(text, CONTRACT_ZH));
+  const concurrency = mergeScan(scanTerm(text, CONCURRENCY_RE, CAS_RE), scanTerm(text, CONCURRENCY_ZH));
+  return {
+    contract: contract === SCAN.AFFIRMED,
+    contractExplicitlyNegated: contract === SCAN.NEGATED,
+    concurrency: concurrency === SCAN.AFFIRMED,
+    concurrencyExplicitlyNegated: concurrency === SCAN.NEGATED,
+  };
+}
+
+/** v1.4.0-B（g-709 重写）：执行上下文**三层结构**的第三层——按**任务特征**触发（profile 不得干预）。
+ *
+ *  触发条件全部来自**真实派发事实**，不按名字猜。**任务性质**与**工程风险**是正交两维：
+ *   · 任务性质 integration ⇒ `task_type === "merge"`（互斥：一个派发只有一种性质）
+ *   · 工程风险 contract    ⇒ brief/判据命中契约语义（**与 integration 可同时为真**）
+ *   · 工程风险 concurrency ⇒ brief/判据命中并发语义（可与 contract 同时为真）
+ *   · rework      ⇒ 本次派发带已确认 handoff
  *   · isolated    ⇒ 本次真的建了隔离树（`worktreeBlock` 非空且 `isWorktree`）
  *   · shared      ⇒ 本次非隔离执行（且非 mode 豁免路径）
  *   · owner       ⇒ 存在负责人补充指令（`subagentPromptSection` 非空）
  *  返回闭集里的触发项，顺序固定（避免产物随判定顺序漂移）。 */
 function resolveExecutionConditions({ hasHandoff, taskType, goalType, isWorktree, hasWorktreeBlock, briefText, hasOwnerInstruction }) {
   const exec = String(taskType ?? "").toLowerCase();
-  const brief_ = String(briefText ?? "");
-  const contractRe = /契约|兼容|schema|SCHEMA\.md|core\/schema|返回结构|配置键|提示词资产/i;
-  const concurrencyRe = /并发|竞态|race|状态机|CAS|锁|死锁|原子/i;
+  // g-709：「任务性质」只由 task_type 决定；goal_type **不再**是风险类型的替身。
+  // 旧实现 `goalType === "improvement" ⇒ 一律 contract` 过于宽泛：improvement 只说明是改进，
+  // 不说明改了对外契约——实测把「更新 README 措辞」这类纯文档改进也塞进契约约束，
+  // 而且真实 measure 的 S4（improvement、brief 无任何契约语义）也注入了「契约变更」。
+  // att-002：**删掉按目标类型的无条件兜底**。判据 4 要求「目标类型不再自动等价于风险类型」，
+  // 只要 goalType 还能独立地把 contract 打开，就仍然是自动等价，兜底越「弱」也只是程度问题。
+  // 现在 contract 只有一个来源——**brief/判据里真实出现的结构化契约特征**（中英两表命中）；
+  // improvement 目标真的要改契约时，它的 brief 必然说得出 schema/兼容/配置键，
+  // 于是由 `risks.contract` 正常触发（`schema` + improvement ⇒ contract=true 的断言即守此点）。
+  const risks = detectEngineeringRisks(briefText);
   const active = [];
   if (hasHandoff) active.push("rework");
+  // 任务性质维度：互斥成立（一个派发只有一种性质），但**不再压制**任何风险维度。
   if (exec === "merge") active.push("integration");
-  if (!active.includes("integration") && (String(goalType ?? "").toLowerCase() === "improvement" || contractRe.test(brief_))) active.push("contract");
-  if (concurrencyRe.test(brief_)) active.push("concurrency");
+  // 工程风险维度：各自独立求值，可任意组合（contract 与 integration 可同时为真）。
+  // contract 只认 brief 里的真实契约语义；被明确否定的命中不算（三态里的 `negated`）。
+  if (risks.contract) active.push("contract");
+  if (risks.concurrency) active.push("concurrency");
   if (isWorktree === true && hasWorktreeBlock) active.push("isolated");
   if (isWorktree !== true && hasWorktreeBlock) active.push("shared");
   if (hasOwnerInstruction) active.push("owner");
