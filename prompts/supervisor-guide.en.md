@@ -367,6 +367,18 @@ Tier 3 is triggered by facts, and untriggered content **does not appear at all**
 rework (a confirmed handoff exists), integration (`task_type=merge`), contract change (a core-surface goal, or the brief hits contract keywords),
 concurrency (the brief hits concurrency keywords), isolated worktree (an isolated tree was really created), non-isolated execution (shared workspace protection), owner supplementary instructions.
 
+**Four zones on rework dispatches** (v1.4.0-D; only when a confirmed handoff exists): after the brief, tier 1
+adds `### Established facts (what to preserve)` / `### Confirmed failures` / `### Forbidden repeats` / `### Verification requirements`,
+carrying the handoff's baseline / failures / constraints / verification columns; the historical cards and the rest of the handoff
+move down to `## Optional reference material (only when needed, not an action source)`, explicitly marked
+"not a requirement of this round".
+Key points:
+
+- **Nothing is deleted, only de-duplicated**: the full history is still in goal.md, the cards and the handoff source.
+- Zones appear **only on rework dispatches** - a first dispatch is byte-for-byte unchanged (no structural growth).
+- **Historical discussion never becomes a hidden task**: goal.md comments never enter the prompt; a complaint lands in the reference zone only.
+- Register "must keep / must avoid" through `graph_record_attempt_handoff` (`baseline` / `failures` / `constraints` / `verification`).
+
 **Three profiles** (they only change tier-2 density, never the tool surface or tier 3):
 
 | Profile | Use | Tier-2 shape |

@@ -91,6 +91,13 @@ const EN_FRAMEWORK_HEADINGS = [
   "## Hand-back report skeleton (tail note - every item required; a missing item means the delivery is incomplete)",
   "### Executor report (6 required items)",
   "### Report length budget (soft cap; exceeding it is not a failed delivery, but you must self-report)",
+  // v1.4.0-D：返工派发多出四个分区标题（三个强制分区 + 可选参考资料），见
+  // prompts/execution-rework-zones.en.md。未登记的框架标题 ⇒ 伪造副本不会被破坏（本表即判据 1 的枚举）。
+  "### Established facts (what to preserve)",
+  "### Confirmed failures",
+  "### Forbidden repeats",
+  "### Verification requirements",
+  "## Optional reference material (only when needed, not an action source)",
 ] as const;
 
 /** 5 条两语言契约标记（g-400 起的两表真源基线；本修复**不得**改动它们）。

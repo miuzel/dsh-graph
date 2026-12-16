@@ -1321,6 +1321,103 @@ export function executionTierHeadings(language?: string | null): { tier1: string
   return { tier1: p.tier1, tier2: p.tier2, tier3: p.tier3 };
 }
 
+/* ============================================================================
+ * v1.4.0-D：返工场景的**四类分区**（当前要求 / 已确定事实 / 禁止重复的失败 / 可选参考资料）
+ *
+ * 背景（roadmap 1.4-D）：「返工是最容易造成子代理注意力污染的场景」，要避免的坑是
+ * 「历史讨论变成新的隐性任务」。做法不是删历史，而是把**历史材料与当前要求分开呈现**：
+ * 历史只出现在「可选参考资料」段里并显式标注「不是本轮要求」。
+ *
+ * 分区**只由「本段材料是什么」决定**，不由 profile / 任务类型决定；是否进入返工形态
+ * 只由触发条件决定（本函数不判断触发，触发由调用方按真实派发事实给出）。
+ * ========================================================================== */
+
+/** 返工专属分区的标题真源 = `prompts/execution-rework-zones.<lang>.md` 的四个片段。
+ *
+ *  `zone_reference` 本身就是一段以 `## ` 开头的完整小节标题（第三层），其余三个是 `### ` 子标题
+ *  —— 因为「已确定的事实 / 已确认失败 / 禁止重复」都属于**当前要求**这一层，而「可选参考资料」
+ *  是与之并列的另一类，必须能让读者一眼看出「上面才是任务，下面是背景」。 */
+export function executionReworkZoneHeadings(language?: string | null): {
+  source: string; retain: string; retainEmpty: string; failed: string; forbidden: string; verification: string; reference: string;
+} {
+  const p = readPromptAssetPhrases("execution-rework-zones", language);
+  for (const key of ["zone_source", "zone_retain", "zone_retain_empty", "zone_failed", "zone_forbidden", "zone_verification", "zone_reference"] as const) {
+    if (!p[key]) throw new GraphError(`execution-rework-zones 资产缺少必需片段：${key}`);
+  }
+  return {
+    source: p.zone_source,
+    retain: p.zone_retain,
+    retainEmpty: p.zone_retain_empty,
+    failed: p.zone_failed,
+    forbidden: p.zone_forbidden,
+    verification: p.zone_verification,
+    reference: p.zone_reference,
+  };
+}
+
+/** 四类分区切得出来的三种**材料来源**。`omit` = 该来源不出现在产物里。 */
+export type ReworkMaterialZone = "current" | "reference" | "omit";
+
+/** 一条注入材料（历史 handoff / 卡片成果 / 目标背景）的原始来源键 → 分区。 */
+export const REWORK_MATERIAL_SOURCES = ["handoff", "cards", "goal_context"] as const;
+export type ReworkMaterialSource = typeof REWORK_MATERIAL_SOURCES[number];
+
+/** 把 `REWORK_MATERIAL_SOURCES` 映射到分区。**必须显式给全**（缺键 fail-closed）：
+ *  让「某来源被悄悄漏掉」变成派发期错误，而不是静默地把它塞进「当前要求」区。 */
+export function normalizeReworkZones(
+  input: Partial<Record<ReworkMaterialSource, ReworkMaterialZone>> | null | undefined,
+): Record<ReworkMaterialSource, ReworkMaterialZone> {
+  const out = {} as Record<ReworkMaterialSource, ReworkMaterialZone>;
+  const src = input ?? {};
+  for (const key of REWORK_MATERIAL_SOURCES) {
+    const value = src[key];
+    if (value !== "current" && value !== "reference" && value !== "omit") {
+      throw new GraphError(`返工分区来源 ${key} 的归类非法：${String(value)}（只允许 current/reference/omit）`);
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/** 已经确定的事实（保留内容）的**接入点**：handoff 的「推荐基线/必须保留项」是该区的默认来源。
+ *
+ *  纯函数、不读盘：调用方把 handoff 的这一栏传进来，本函数只做「空则显式说明无」的归一，
+ *  保证「已经确定的事实」这一区在返工派发里**永远存在**（即使前序没有登记保留项），
+ *  而不是让读者把「没写」理解成「没有事实」。 */
+export function reworkRetainedItems(baselineText: string | null | undefined): string[] {
+  return String(baselineText ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+}
+
+/** 返工参考区**只能**放「解释性历史」：handoff 的失败 / 禁止项 / 保留项已由三个强制分区承载，
+ *  再在参考区整段重复一份会把同一句话放进两个分区（读者又要自己分辨哪句才算数）。
+ *
+ *  纯函数：入参是参考区候选正文与三个强制分区正文，返回去掉重复行后的参考区正文与消失行数
+ *  （`dropped` 可观测 —— 测试据此断言去重真的发生了，而不是天然为空）。 */
+export function splitReworkReference(
+  referenceText: string,
+  mandatoryZones: readonly string[],
+): { reference: string; dropped: number } {
+  // 归一化 = 去掉列表缩进与首尾空白：卡片正文按 `  ` 缩进渲染，而 handoff 正文不缩进，
+  // 只比 `trim()` 会让「同一句话换个缩进」逃过去重（负向对照实测逃过，见 g705 变异套件）。
+  const keyOf = (line: string) => String(line ?? "").replace(/^[\s>*-]+/, "").trim();
+  const seen = new Set<string>();
+  for (const zone of mandatoryZones) {
+    for (const line of String(zone ?? "").split("\n")) {
+      const key = keyOf(line);
+      if (key) seen.add(key);
+    }
+  }
+  const kept: string[] = [];
+  let dropped = 0;
+  for (const line of String(referenceText ?? "").split("\n")) {
+    const key = keyOf(line);
+    if (key && seen.has(key)) { dropped += 1; continue; }
+    kept.push(line);
+  }
+  const reference = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { reference, dropped };
+}
+
 /**
  * v1.4.0-B：**不可裁剪项**机器校验——给一段已渲染的纪律正文，检查五条核心纪律是否逐条覆盖。
  *

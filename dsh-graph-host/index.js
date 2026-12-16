@@ -217,6 +217,11 @@ import {
   renderExecutionDiscipline,
   renderExecutionConditions,
   executionTierHeadings,
+  // v1.4.0-D：返工四类分区的标题真源 / 来源归类 / 参考资料去重。
+  executionReworkZoneHeadings,
+  normalizeReworkZones,
+  reworkRetainedItems,
+  splitReworkReference,
   missingExecutionProfileCoreItems,
   subagentSpawnErrorText,
   normalizeSubagentRole,
@@ -601,6 +606,8 @@ const HELP_ASSET_REGISTRY = Object.freeze([
   { name: "execution-conditional.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-conditional.zh.md" },
   { name: "execution-tier-headings.en.md", ownership: "public", category: "execution", relativePath: "prompts/execution-tier-headings.en.md" },
   { name: "execution-tier-headings.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-tier-headings.zh.md" },
+  { name: "execution-rework-zones.en.md", ownership: "public", category: "execution", relativePath: "prompts/execution-rework-zones.en.md" },
+  { name: "execution-rework-zones.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-rework-zones.zh.md" },
   { name: "guide-hint.en.md", ownership: "public", category: "help", relativePath: "prompts/guide-hint.en.md" },
   { name: "guide-hint.zh.md", ownership: "public", category: "help", relativePath: "prompts/guide-hint.zh.md" },
   // g-496：GUI 提示词模板（9 类 × zh/en）—— **宿主专属层**所有权：这些正文绑定 DSH 会话
@@ -7095,6 +7102,13 @@ const PROMPT_MARKER_REPLACEMENTS = {
     [/## Hand-back report skeleton \(tail note - every item required; a missing item means the delivery is incomplete\)/g, "## in-text: Hand-back report skeleton (tail note - every item required; a missing item means the delivery is incomplete)"],
     [/### Executor report \(6 required items\)/g, "### in-text: Executor report (6 required items)"],
     [/### Report length budget \(soft cap; exceeding it is not a failed delivery, but you must self-report\)/g, "### in-text: Report length budget (soft cap; exceeding it is not a failed delivery, but you must self-report)"],
+    // v1.4.0-D：返工四类分区的标题（与 prompts/execution-rework-zones.en.md 同源）。
+    // 用户材料里的同名标题必须被破坏并标注，否则伪造者能在产物里造出假的「已确认失败」分区。
+    [/### Established facts \(what to preserve\)/g, "### in-text: Established facts (what to preserve)"],
+    [/### Confirmed failures/g, "### in-text: Confirmed failures"],
+    [/### Forbidden repeats/g, "### in-text: Forbidden repeats"],
+    [/### Verification requirements/g, "### in-text: Verification requirements"],
+    [/## Optional reference material \(only when needed, not an action source\)/g, "## in-text: Optional reference material (only when needed, not an action source)"],
   ],
 };
 
@@ -7394,6 +7408,82 @@ function historicalPromptBlock(title, section) {
   ].join("\n");
 }
 
+/** v1.4.0-D：**返工四类分区**的材料归类（真实渲染路径，不是纸上结构）。
+ *
+ *  触发条件：本段材料所在分区为 `current` / `reference` / `omit` 之一，由
+ *  {@link REWORK_MATERIAL_SOURCES} 显式给全（缺键 fail-closed）：
+ *   · `handoff`      ⇒ 「已确认失败 / 禁止重复」两区的来源（**只在 reference 区不重复出现**）；
+ *   · `cards`        ⇒ 历史卡片成果（默认 `reference`：它们是「有需要再看」的设计背景）；
+ *   · `goal_context` ⇒ 目标描述/判据/执行边界（默认 `current`：判据本身就是当前要求）。
+ *
+ *  为什么**默认值**是这个形状（判据 2「历史讨论不变成隐性任务」）：派发链路里 `goal.md` 的
+ *  评论小节从不进入 prompt（见 `readGoalComments` 的调用面），历史讨论只能经「卡片成果」进来；
+ *  因此把卡片默认归入**可选参考资料**、并与当前要求隔开，历史抱怨就不会出现在当前要求区。
+ *
+ *  `enabled` 只由**真实派发事实**决定（`resolveExecutionConditions` 的 `rework` 项），
+ *  故意**不**提供任何「按任务类型 / profile 推断」的旁路 —— 首次派发不得出现返工专属分区。
+ */
+function buildReworkZones({ handoffSection, handoffFields, language = "zh" } = {}) {
+  const headings = executionReworkZoneHeadings(language);
+  const hasHandoff = Boolean(promptText(handoffSection));
+  const retained = reworkRetainedItems(handoffFields?.baseline);
+  // 「已经确定的事实」**永远存在**：没有登记保留项时给出显式说明，而不是让读者把「没写」理解成「没有事实」。
+  const retainBody = retained.length ? retained.map((line) => `- ${line}`) : [headings.retainEmpty];
+  // 标题片段自带「引导句」（以列表项结尾），条目**紧接其后**（单换行）而不是另起段落——
+  // 否则读者会以为「引导句」是一条独立内容，引导句与条目之间多出空行也白花字节。
+  const zone = (heading, body) => (promptText(body) ? [heading, ...promptText(body).split("\n")].join("\n") : "");
+  const zones = {
+    retain: zone(headings.retain, retainBody.join("\n")),
+    failed: hasHandoff ? zone(headings.failed, handoffFields?.failures) : "",
+    forbidden: hasHandoff ? zone(headings.forbidden, handoffFields?.constraints) : "",
+    // 验证要求与「已确认失败 / 禁止重复」同源（handoff 的 verification 栏），是当前要求而非参考资料。
+    verification: hasHandoff ? zone(headings.verification, handoffFields?.verification) : "",
+    // 出处行用：本轮 handoff 覆盖的前序 attempt（g-150 的 injected_handoffs.source_attempts）。
+    sourceAttempts: Array.isArray(handoffFields?.sourceAttempts) ? handoffFields.sourceAttempts : [],
+  };
+  // 材料归位**显式声明**（缺键 / 非法值一律 fail-closed 抛错，见 core 的 `normalizeReworkZones`）：
+  //  · handoff → current（它的三栏就是「已确定的事实 / 已确认失败 / 禁止重复 / 验证要求」）
+  //  · cards   → reference（历史卡片是可选的解释性背景，不得与当前要求混在一起）
+  //  · goal_context → current（目标描述与判据本身就是本轮要求）
+  // 这一声明是本函数的**结构自述**：将来若在 core 的 `REWORK_MATERIAL_SOURCES` 新增来源而这里没跟上，
+  // 派发会直接报错，而不是把新材料静默塞进「当前要求」。
+  zones.placement = normalizeReworkZones({
+    handoff: "current",
+    cards: "reference",
+    goal_context: "current",
+  });
+  return zones;
+}
+
+/** 组装「可选参考资料」区（仅在返工形态下出现；内容为空时整段不出现）。 */
+function reworkReferenceBlock(title, bodies, language = "zh") {
+  // `title` 是**框架自己的小节标题**（本函数接收的就是 `zone_reference` 首行），必须逐字保留 ——
+  // g-401「框架标题逐字不变」实测抓到过：对它做反伪装会把它自己改写成 `## in-text: …`。
+  // 正文（用户材料）才过反伪装。
+  const kept = bodies.map((b) => promptText(b)).filter(Boolean);
+  if (!kept.length) return title;
+  const body = kept.join("\n\n").split("\n").map((line) => protectPromptMarkers(line, language)).join("\n");
+  return [title, "", body].join("\n");
+}
+
+/** 把「已由强制分区承载」的行从历史段里摘掉（返工形态下历史段的正文收敛为**未被分区覆盖的残留**）。
+ *
+ *  历史段的**框架标题与出处行必须逐字保留**（g-150 出处契约 + g-401 反伪装枚举的锚点），
+ *  只删除内容行。归一化与 `splitReworkReference` 同口径（忽略列表缩进），否则同一句话换个缩进就漏网。 */
+function stripZoneCarriedLines(block, zones) {
+  const text = String(block ?? "");
+  if (!text) return text;
+  // 标题 / 引用（`【…】` 声明）行一律保留：它们是历史段的框架骨架，不是被分区承载的内容。
+  // 去重的归一化只有一份实现：`splitReworkReference`（core）。它按「忽略列表缩进」比较，
+  // 因此卡片里 `  - 失败项` 与 handoff 里 `失败项` 会被判为同一条（早期各自实现一份，缩进不同就漏网）。
+  // 逐行判定（而不是整段 join 再比对）⇒ 空行、原行序与缩进都原样保留。
+  return text.split("\n").filter((line) => {
+    const t = line.trim();
+    if (!t || /^#{1,6}\s/.test(t) || t.startsWith("【")) return true;
+    return splitReworkReference(line, zones).dropped === 0;
+  }).join("\n");
+}
+
 /** v1.4.0-B：执行上下文**三层结构**的第三层——按**任务特征**触发（profile 不得干预）。
  *
  *  触发条件全部来自**真实派发事实**，不按名字猜：
@@ -7473,8 +7563,46 @@ function formatAttemptDiscipline({ goal, attempt, worktreeBlock, subagentPromptS
   return lines.join("\n");
 }
 
+/** v1.4.0-D：**当前要求**层里的三个强制分区（已确定的事实 / 已确认失败 / 禁止重复）。
+ *
+ *  它们属于「当前要求」而不是「可选参考资料」—— 这正是 roadmap 四类分区的核心：
+ *  历史里**已被验证**的部分（失败 / 禁止项 / 必须保留项）是当前要遵守的要求，
+ *  只有起解释作用的历史讨论才退到参考资料区。未触发返工形态时返回空串（产物不变）。
+ *
+ *  位置：紧跟第一层「当前任务」的 brief/判据之后、第二层「执行要求」之前，使读者读到的
+ *  顺序是「要做什么 → 什么是真的 → 别再试一遍 → 通用纪律 → 任务特征约束 → 参考资料」。 */
+function formatReworkZones(zones, language = "zh") {
+  if (!zones) return "";
+  const parts = [zones.retain, zones.failed, zones.forbidden, zones.verification].map((z) => promptText(z)).filter(Boolean);
+  if (!parts.length) return "";
+  // 来源行保留「前序 attempt 已确认 handoff」这一来自 g-150 契约的出处措辞：
+  // handoff 正文已按四类分区拆开，但「这些话是从已确认 handoff 来的」必须仍然可见。
+  // g-150 契约：prompt 必须能看出「这些话来自哪几个前序 attempt」，故出处行带来源 attempt 列表。
+  const attempts = Array.isArray(zones.sourceAttempts) && zones.sourceAttempts.length
+    ? zones.sourceAttempts.join(", ")
+    : (language === "en" ? "(not recorded)" : "（未记录）");
+  const headings = executionReworkZoneHeadings(language);
+  // 分区标题是**框架自己渲染的**（与其它框架小节标题同权），必须逐字保留：
+  // 整段过反伪装会把它们自己改写成 `### in-text: …`（g-401 的「框架标题逐字不变」断言实测抓到）。
+  // 只对来源行的来源 attempt 值做反伪装（那是数据，不是标题）。
+  const source = headings.source.replace(
+    /\{\{sourceAttempts\}\}/g,
+    () => protectPromptMarkers(attempts, language),
+  );
+  // 每个分区片段形如 `<标题行>\n<引导句>\n<条目…>`：**首行是框架标题**，逐字保留；
+  // 其余行是措辞或用户材料，照常反伪装（标题去重靠结构位置，不靠字符串比对 ——
+  // 早期版本拿整段 str comparing 会因片段含引导句而漏判，实测把标题改写成 `### in-text: …`）。
+  return [source]
+    .concat(parts.map((part) => {
+      const lines = part.split("\n");
+      const [head, ...rest] = lines;
+      return [head, ...rest.map((line) => protectPromptMarkers(line, language))].join("\n");
+    }))
+    .join("\n\n");
+}
+
 /** English counterpart of the execution prompt. User-provided brief/context remains verbatim. */
-function formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary } = {}) {
+function formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary } = {}) {
   // g-400：本渲染器即英文派发路径 ⇒ 本函数内**每一处** protectPromptMarkers 调用都必须显式传 "en"，
   // 使反伪装替换串走零汉字的英文表（回归守卫：core/tests/g400-marker-guard-i18n.test.ts）。
   const missing = "(not provided)";
@@ -7547,6 +7675,21 @@ function formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, brie
     hasOwnerInstruction: Boolean(promptText(ownerSupplementary)),
   });
   const enConditionText = renderExecutionConditions(enConds, "en");
+  // v1.4.0-D: same four-zone split on the EN path. Trigger is the *real dispatch fact* (enConds rework),
+  // never a task-type/profile inference; when inactive every zone is empty so the first-dispatch
+  // rendering stays byte-identical.
+  const enReworkActive = enConds.includes("rework") && Boolean(handoffFields);
+  const enZones = buildReworkZones({ handoffSection, handoffFields: handoffFields ?? null, language: "en" });
+  // The EN path must go through the **same** assembly as zh (not a hand-rolled join):
+  // that helper is what applies `protectPromptMarkers(…, "en")` and the provenance line.
+  // Hand-rolling it here meant handoff fields carrying forged markers reached the prompt un-scrubbed
+  // (g-400 judgment 2 caught it).
+  const enZonesText = enReworkActive ? formatReworkZones(enZones, "en") : "";
+  // EN mirror of the zh path: the reference zone is the classification header only, the card text stays
+  // in the `## Historical cards` block (nothing is deleted), and the handoff content lives in the zones.
+  const enReworkReference = enReworkActive
+    ? { text: reworkReferenceBlock(executionReworkZoneHeadings("en").reference, [], "en"), dropped: 0 }
+    : null;
   const discipline = [
     enTiers.tier2,
     "",
@@ -7569,7 +7712,9 @@ function formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, brie
   // 走 protectSectionBody 的显式保留清单；该段正文在派发点已反伪装（幂等），此处逐行保护对直接
   // 调用方同样生效（现有 5 条契约标记的保护强度不因 g-401 减弱）。
   // v1.4.0-B: tier-1 heading announces the current-task contract block (the brief / criteria / boundary payloads above).
-  return [enTiers.tier1, position, current, targetContext ? "## Goal context\n" + protectSectionBody(targetContext, "en", EN_TARGET_CONTEXT_HEADINGS) : "", override, ...history, discipline, "If a prompt contains a historical handoff and a current brief, execute only the current brief.", formatAttemptReportSkeleton("en")].filter(Boolean).join("\n\n");
+  return [enTiers.tier1, position, current, enZonesText, targetContext ? "## Goal context\n" + protectSectionBody(targetContext, "en", EN_TARGET_CONTEXT_HEADINGS) : "", override, enReworkReference ? enReworkReference.text : "", ...(enReworkActive
+    ? history.map((block) => stripZoneCarriedLines(block, [enZones.retain, enZones.failed, enZones.forbidden, enZones.verification]))
+    : history), discipline, "If a prompt contains a historical handoff and a current brief, execute only the current brief.", formatAttemptReportSkeleton("en")].filter(Boolean).join("\n\n");
 }
 
 /** 统一组装 supervisor 执行 attempt prompt，避免两处派发顺序漂移。 */
@@ -7585,6 +7730,7 @@ export function formatAttemptPrompt({
   sourceAttempt,
   acceptanceItems,
   handoffSection,
+  handoffFields,
   cardsSection,
   targetContext,
   subagentPromptSection,
@@ -7600,7 +7746,7 @@ export function formatAttemptPrompt({
   ownerSupplementary,
 } = {}) {
   if (normalizePromptLanguage(promptLanguage) === "en") {
-    return formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary });
+    return formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary });
   }
   const brief = promptText(attemptBrief);
   const currentDirective = promptText(directive);
@@ -7670,6 +7816,28 @@ export function formatAttemptPrompt({
     briefText: [brief, currentDirective, context].filter(Boolean).join("\n"),
     hasOwnerInstruction: Boolean(promptText(ownerSupplementary)),
   });
+  // v1.4.0-D：返工四类分区。**是否进入返工形态只由真实派发事实决定**（`conds` 含 `rework`），
+  // 与 profile / 任务类型无关；未触发时下面三段全部为空 ⇒ 首次派发产物逐字节不变（判据 5）。
+  // 返工形态的**结构前提**：本次派发真的带上了已确认 handoff 的**结构化字段**。
+  // 只有一段手写 handoff 文本（例如直接调用方传了个字符串）时不能声称号称「四类分区」——
+  // 那时三栏内容无处可取，硬切只会把历史藏起来、再补一句「没有登记保留项」（负向实测曾发生）。
+  // 这类调用保持既有「历史段后置」结构不变（g-228 的聚合契约即依赖它）。
+  const reworkActive = conds.includes("rework") && Boolean(handoffFields);
+  const reworkZones = buildReworkZones({ handoffSection: handoff, handoffFields: handoffFields ?? null, language: "zh" });
+  // 参考区只承载「解释性历史」= 卡片成果（历史讨论/设计背景）。handoff 的失败 / 禁止项 / 保留项 /
+  // 验收命令已由上面四个强制分区承载，**不再整段重复第二遍**（那正是要消除的注意力污染）；
+  // handoff 原文仍在 goal.md 与 handoffs 目录里（判据 3：不删除、不丢失）。
+  const reworkReference = reworkActive
+    ? (() => {
+      // 参考区**只放分类声明**：卡片正文仍完整留在「## 历史卡片」段里（不删除，判据 3），
+      // 这里只把它标注成「可选参考资料」并说明完整历史仍在原处。
+      // 早期版本把卡片正文复制一份到参考区，同一段材料在产物里出现两遍 —— 与「减少注意力污染」相反。
+      return {
+        text: reworkReferenceBlock(executionReworkZoneHeadings("zh").reference, [], "zh"),
+        dropped: 0,
+      };
+    })()
+    : null;
   const discipline = formatAttemptDiscipline({
     goal, attempt, worktreeBlock, subagentPromptSection,
     executionProfile, executionConditions: conds,
@@ -7677,8 +7845,15 @@ export function formatAttemptPrompt({
   const structuredStateInstruction = instructions.structuredState;
   // g-374 F6：交回报文骨架 = 注入文本的**尾注**（单一真源 core/ops.ts；剥离本块后其余字节与基线全同）。
   // v1.4.0-B：三层边界标注——第一层 `## 当前任务` 冠于定位段之前；第二/三层由 formatAttemptDiscipline 标注。
+  // v1.4.0-D：返工形态下历史材料改由「可选参考资料」区承载（历史 handoff 不再单列历史段：它的
+  // 「禁止项 / 已确认失败」已按分区呈现，再整段重复一次正是要消除的注意力污染）。
   const tiers = executionTierHeadings("zh");
-  return [tiers.tier1, positioning, current.join("\n"), modeStrategySection, override, ...history, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
+  // 返工形态**不删除**历史段：`## 历史 handoff` 既是 g-150 的出处契约，也是 g-401 反伪装枚举的框架标题。
+  // 变化的是它的**内容**——已由三个强制分区承载的行在历史段里不再重复（见 stripZoneCarriedLines）。
+  const historyOut = reworkActive
+    ? history.map((block) => stripZoneCarriedLines(block, [reworkZones.retain, reworkZones.failed, reworkZones.forbidden, reworkZones.verification]))
+    : history;
+  return [tiers.tier1, positioning, current.join("\n"), formatReworkZones(reworkActive ? reworkZones : null), modeStrategySection, override, reworkReference ? reworkReference.text : "", ...historyOut, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
     .filter((section) => section && section.trim())
     .join("\n\n");
 }
@@ -9452,6 +9627,15 @@ export function apply(ctx, config) {
         sourceAttempt: source_attempt,
         acceptanceItems: acceptance_items,
         handoffSection: handoffsSection,
+        // v1.4.0-D：返工分区需要 handoff 的**结构化字段**（baseline → 「已确定的事实」，
+        // failures → 「已确认失败」，constraints → 「禁止重复」）。纯文本段无法可靠拆分，故显式传。
+        handoffFields: confirmedHandoffs.length ? {
+          baseline: confirmedHandoffs[0]?.baseline,
+          failures: confirmedHandoffs[0]?.failures,
+          constraints: confirmedHandoffs[0]?.constraints,
+          verification: confirmedHandoffs[0]?.verification,
+          sourceAttempts: confirmedHandoffs[0]?.source_attempts,
+        } : null,
         cardsSection,
         targetContext,
         subagentPromptSection,
