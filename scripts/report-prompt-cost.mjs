@@ -12,7 +12,8 @@
  *
  * 现在：**同一候选、同一构建、同一测量参数 ⇒ 只读一次结构化结果**（`readMeasurement()`），
  * 从此生成展示表（`renderReportTable()`）、做三项成本检查（`runCostChecks()`）、
- * 与文档比对（`compareWithDocument()`）。四处共用同一份 `view`，不存在第二个计数来源。
+ * 与文档比对（`compareWithDocument()`）、或把表**写回**文档（`writeBackDocument()`）。
+ * 四处共用同一份 `view`，不存在第二个计数来源。
  *
  * ## 不改口的边界（本脚本**不**是第二个计数器）
  *
@@ -25,20 +26,47 @@
  *
  * 两列始终分列、永不混用：本表**只**出字节；Token 只在显式 `--with-tokens` 时以**独立列**并列，
  * 并标注估算模型（`tokenModel`）。任何「字节等价 Token」的换算都不在此处发生。
+ *
+ * ## CLI
+ *
+ *   node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json> [--doc <md>]
+ *   node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json> --write-doc <md>
+ *
+ * `--binding` **必填**（判据 7）：缺了它就没有「这份数字属于哪个候选/构建/参数/环境」的证据，
+ * 那不是「差不多能用」，而是不可复用 —— 故缺省即 `exit=2`，校验不通过即 `exit=1`。
+ * `--write-doc` 是**写回**：把生成表替换进文档对应小节（这是「改一句措辞」不再手改表的机制）。
  */
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+/* ==========================================================================
+ * 列集合（唯一真源）
+ *
+ * ⚠️ 修前的缺陷（g-715 att-002 阻断 5）：
+ *   `REPORT_COLUMNS` 里有 `totalStandard` / `frameworkFixed` / `frameworkRatio`，
+ *   但 `renderReportTable().rows` **没有这三个键**（`cols.filter(c => c in row)` 把它们静默跳过）；
+ *   而 `totalMinimalBytes` / `totalStandardBytes` / `totalGuidedBytes` 反过来漏在比对列外。
+ *   于是「总数字漂移」这一类最要紧的漂移，比对**看不见**。
+ *
+ * 现在：`REPORT_COLUMNS` 与生成行的键集合**必须完全相等**，由 `renderReportTable()` 在
+ * 返回前自检（不等即抛），并由测试断言 `Set(REPORT_COLUMNS) === Set(Object.keys(row))`。
+ * ========================================================================== */
 
 /** 展示表里的一列 = 一次结构化读数；列键稳定（文档表按列键对账，不按位置对账）。 */
 export const REPORT_COLUMNS = [
   "tier1Bytes",
+  "totalMinimalBytes",
   "tier2Minimal",
+  "totalStandardBytes",
   "tier2Standard",
+  "totalGuidedBytes",
   "tier2Guided",
   "tier3Bytes",
-  "totalStandard",
+  // 总字节口径（判据 4：固定管理成本与总字节分列）。
+  "executorBytes",
   "frameworkFixed",
   "frameworkRatio",
 ];
@@ -48,7 +76,6 @@ export const REPORT_COLUMNS = [
  *
  * 入参必须是 measure 的完整 payload（含 `samples` / `profileMatrix`），本函数不发起任何测量。
  * @param {any} payload measure --json 的解析结果
- * @returns {{ samples: any[], bySample: Map<string, any>, method: string, tokenModel: string, binding: any }}
  */
 export function readMeasurement(payload) {
   if (!payload || !Array.isArray(payload.samples) || payload.samples.length === 0) {
@@ -78,11 +105,17 @@ export function readMeasurement(payload) {
       totalMinimalBytes: row?.rows?.minimal?.totalBytes ?? null,
       totalStandardProfileBytes: row?.rows?.standard?.totalBytes ?? null,
       totalGuidedBytes: row?.rows?.guided?.totalBytes ?? null,
-      // 成本归属守恒的原始输入（不在此重算判定）
+      // 三项成本检查的原始输入（不在此重算判定）
       attribution: f.attribution ?? null,
+      executorSources: f.executorSources ?? null,
+      coverage: s.coverage ?? null,
+      segments: s.segments ?? null,
       // 管理动作数（与字节分列记录，见 runCostChecks）
       toolMentionsTotal: s.toolMentionsTotal ?? 0,
       toolRequiredCalls: s.toolRequiredCalls ?? {},
+      // brief/directive 承载与框架正文核查（measure 直接产出，本层只透传）
+      briefCarried: s.briefCarried ?? null,
+      frameworkVerbatim: s.frameworkVerbatim ?? null,
     };
   });
   return {
@@ -91,6 +124,10 @@ export function readMeasurement(payload) {
     method: payload.samples[0]?.fixedVsVariable?.method ?? null,
     tokenModel: payload.tokenModel ?? null,
     binding: payload.binding ?? null,
+    sourceBinding: payload.sourceBinding ?? null,
+    variantMode: payload.variantMode ?? null,
+    standardSnapshot: payload.standardSnapshot ?? null,
+    profileAssertions: payload.profileAssertions ?? null,
   };
 }
 
@@ -101,8 +138,8 @@ function shortKey(id) {
 /**
  * 功能 ②：**展示表由结构化结果生成**（不再人工抄数）。
  *
- * 返回 Markdown 表格 + 等价的机器可读行（`rows`），供文档比对使用同一份数据。
- * @param {{samples: any[]}} view `readMeasurement()` 的返回值
+ * 返回 Markdown 表格 + 等价的机器可读行（`rows`），供文档比对与写回使用同一份数据。
+ * `rows[*]` 的键集合**必须等于** `REPORT_COLUMNS`（返回前自检，不等即抛）。
  */
 export function renderReportTable(view) {
   const head = [
@@ -112,84 +149,193 @@ export function renderReportTable(view) {
   const rows = view.samples.map((s) => ({
     key: s.key,
     tier1Bytes: s.tier1Bytes,
+    totalMinimalBytes: s.totalMinimalBytes,
     tier2Minimal: s.tier2Minimal,
+    totalStandardBytes: s.totalStandardProfileBytes,
     tier2Standard: s.tier2Standard,
+    totalGuidedBytes: s.totalGuidedBytes,
     tier2Guided: s.tier2Guided,
     tier3Bytes: s.tier3Bytes,
-    // 「总」列不参与文档逐格对账（文档表把它写在同一格里），但生成表由同一份读数出，不自算。
-    totalMinimalBytes: s.totalMinimalBytes,
-    totalStandardBytes: s.totalStandardProfileBytes,
-    totalGuidedBytes: s.totalGuidedBytes,
+    // 总字节口径（与 profile 三档并列，但语义不同：这里是 standard **默认派发**的实测值）。
+    executorBytes: s.executorBytes,
+    frameworkFixed: s.frameworkFixedBytes,
+    frameworkRatio: s.frameworkRatio,
   }));
+  // 自检：列集合必须与列清单**完全相等**（双向），否则「列存在但没人写」「写了却没人比」都会静默。
+  const want = [...REPORT_COLUMNS].sort().join(",");
+  for (const r of rows) {
+    const got = Object.keys(r).filter((k) => k !== "key").sort().join(",");
+    if (got !== want) {
+      throw new Error(`renderReportTable 的列集合与 REPORT_COLUMNS 不一致：行=${got} / 清单=${want}`);
+    }
+  }
   const body = rows.map((r) =>
     `| ${r.key} | ${r.tier1Bytes} | ${r.totalMinimalBytes} / ${r.tier2Minimal} | ${r.totalStandardBytes} / ${r.tier2Standard} | ${r.totalGuidedBytes} / ${r.tier2Guided} | ${r.tier3Bytes} |`,
   );
-  return { markdown: [...head, ...body].join("\n"), rows };
+  // 「总/固定/占比」是**另一张表**（§10.6），与 profile 三档表并列生成，不混进同一张表。
+  const totals = rows.map((r) => ({
+    key: r.key,
+    totalStandardBytes: r.totalStandardBytes,
+    executorBytes: r.executorBytes,
+    frameworkFixed: r.frameworkFixed,
+    frameworkRatio: r.frameworkRatio,
+  }));
+  return { markdown: [...head, ...body].join("\n"), rows, totals };
 }
 
+/* ==========================================================================
+ * 功能 ③：**三项成本检查**，全部落在同一份读视图上
+ * ========================================================================== */
+
 /**
- * 功能 ③：**三项成本检查**，全部落在同一份读视图上。
+ * 三项检查（g-715 att-002 阻断 6 后每条都有**独立判别力**）。
  *
- * ① 成本归属守恒：`执行内容 + 框架固定 = 总字节`（用 measure 已算好的两个字段，不重算归属）；
- * ② 未归属项：`attribution.dropped` 必须为空（有被丢弃的输入 = 有字节没进任何来源）；
- * ③ 内容没有被静默删除：每个样本必须有非零的第二层与第三层（整段消失即红），
- *    且 `attribution.expected` 里登记过的输入必须全部落在 spans 里。
+ * ⚠️ 修前的两条没有判别力：
+ *   · 守恒只比 `executor + framework === total`，而 measure 侧 `framework = total - executor`
+ *     —— 这个等式**由生产方定义保证**，只有人为篡改 view 才能红；
+ *   · 静默删除只看 `attribution.expectedCount / claimedCount`，而 `expected` 是**已登记的输入清单**，
+ *     删掉一段**框架提示正文**时 measure 按新文本重算，登记过的输入仍全部命中 ⇒ 不红。
+ *
+ * 现在的口径（每条各查一件不同的事，互不可替代）：
+ *
+ * ① `conservation` —— 归属模型**自洽**：
+ *    a. `executor + framework === total`（生产方等式，保留但不单独立项）；
+ *    b. `coverage.coveredBytes === totalBytes`（八段 + 分隔符覆盖全文，**独立于归属**）；
+ *    c. `bySource` 里**恰好**是 `executorSources` 那几项（多出未登记来源 ⇒ 字节进了没定义的桶）；
+ *    d. `bySource` 之和 === `executorBytes`（逐来源字节与执行内容总额对得上）。
+ *    b/c/d 任一条不成立都说明「字节被记到了不该去的地方」，与生产方等式无关。
+ *
+ * ② `unattributed` —— `attribution.dropped` 必须为空，且 `attributeIntegrity` 的
+ *    `consumedBytes` 必须等于 span 字节和（有输入没进任何来源 ⇒ 红）。
+ *
+ * ③ `silent-deletion` —— **两条腿**：
+ *    a. 已登记输入全部认领（旧口径，`expectedCount / claimedCount / everyInputAttributed`）；
+ *    b. **框架正文逐字在场**（`frameworkVerbatim`，measure 直接比资产原文与产物正文）——
+ *       这一条才管「删掉一段框架提示正文」。旧口径对它是瞎的，本函数现在把 b 纳入同一项检查。
+ *
+ * ⚠️ 覆盖范围如实登记在返回值里：`silentDeletionScope` 明确写出「b 覆盖哪些资产、哪些不在」，
+ * 文档 §10.5 同步写明，不让人误以为「改了任何地方都会红」。
  */
 export function runCostChecks(view) {
   const checks = [];
   for (const s of view.samples) {
     const total = s.totalStandardBytes;
+    // ── ① 归属守恒（含 coverage / bySource 一致性，不只复述生产方等式）──
     const sum = s.executorBytes !== null && s.frameworkFixedBytes !== null
       ? s.executorBytes + s.frameworkFixedBytes : null;
+    const coverageOk = s.coverage
+      ? s.coverage.coveredBytes === s.coverage.totalBytes && s.coverage.exact === true
+      : false;
+    const sources = Object.keys(s.bySource ?? {});
+    const declared = Array.isArray(s.executorSources) ? s.executorSources : null;
+    const extraSources = declared ? sources.filter((k) => !declared.includes(k)) : sources;
+    const bySourceSum = sources.reduce((n, k) => n + (s.bySource[k] ?? 0), 0);
+    const sourcesOk = declared !== null && extraSources.length === 0 && bySourceSum === s.executorBytes;
     checks.push({
       sample: s.key,
       check: "conservation",
-      ok: sum !== null && sum === total,
-      detail: `executor(${s.executorBytes}) + framework(${s.frameworkFixedBytes}) = ${sum} vs total(${total})`,
+      ok: sum !== null && sum === total && coverageOk && sourcesOk,
+      detail: `executor+framework=${sum} vs total=${total}; coverage=${
+        s.coverage ? `${s.coverage.coveredBytes}/${s.coverage.totalBytes}` : "缺"}; bySource 和=${
+        bySourceSum} vs executor=${s.executorBytes}${extraSources.length ? `; 未登记来源=${extraSources.join(",")}` : ""}`,
+      evidence: { sumEqualsTotal: sum === total, coverageOk, sourcesOk, extraSources, bySourceSum },
     });
+
+    // ── ② 未归属项 ──
     const dropped = s.attribution?.dropped ?? null;
+    const consumed = s.attribution?.consumedBytes ?? null;
+    const claimedBytes = s.attribution?.expectedClaimedBytes ?? null;
     checks.push({
       sample: s.key,
       check: "unattributed",
-      ok: Array.isArray(dropped) && dropped.length === 0,
-      detail: Array.isArray(dropped) ? `dropped=${JSON.stringify(dropped)}` : "attribution.dropped 缺失（不得静默放过）",
+      ok: Array.isArray(dropped) && dropped.length === 0
+        && typeof consumed === "number" && typeof claimedBytes === "number",
+      detail: Array.isArray(dropped)
+        ? `dropped=${JSON.stringify(dropped)}; consumed=${consumed} claimedBytes=${claimedBytes}`
+        : "attribution.dropped 缺失（不得静默放过）",
+      evidence: { dropped, consumed, claimedBytes },
     });
-    // 字段全部来自 measure 的 `attributionIntegrity()`（`expectedCount` / `claimedCount` /
-    // `everyInputAttributed` / `dropped`）——本脚本不另算一份，只解读。
+
+    // ── ③ 内容没有被静默删除（两条腿：登记输入 + 框架正文）──
     const a = s.attribution ?? {};
     const expectedCount = typeof a.expectedCount === "number" ? a.expectedCount : null;
     const claimedCount = typeof a.claimedCount === "number" ? a.claimedCount : null;
+    const inputsOk = expectedCount !== null && expectedCount > 0
+      && claimedCount === expectedCount && a.everyInputAttributed === true;
+    // b 腿：框架正文逐字在场。`frameworkVerbatim` 缺失 ⇒ 不放过（「没测到」不等于「没问题」）。
+    const fw = s.frameworkVerbatim;
+    const frameworkOk = Boolean(fw) && fw.ok === true;
     checks.push({
       sample: s.key,
       check: "silent-deletion",
-      // 三条同时成立才算过：登记过的输入非空、全部认领、且 measure 自己也没判「有输入没归属」。
-      ok: expectedCount !== null && expectedCount > 0 && claimedCount === expectedCount && a.everyInputAttributed === true,
-      detail: `expected=${expectedCount} claimed=${claimedCount} everyInputAttributed=${a.everyInputAttributed}`,
+      ok: inputsOk && frameworkOk,
+      detail: `expected=${expectedCount} claimed=${claimedCount} everyInputAttributed=${a.everyInputAttributed}; frameworkVerbatim=${
+        fw ? (fw.ok ? "ok" : `missing=${JSON.stringify(fw.missing ?? [])}`) : "缺"}`,
+      evidence: { inputsOk, frameworkOk, missingFragments: fw?.missing ?? null },
     });
   }
-  return { ok: checks.every((c) => c.ok), checks };
+  return {
+    ok: checks.every((c) => c.ok),
+    checks,
+    // 如实登记覆盖范围（文档 §10.5 同口径）：不写清楚就等于暗示「全覆盖」。
+    silentDeletionScope: {
+      registeredInputs: true,
+      frameworkAssets: ["execution-tier-headings", "execution-profile-discipline", "execution-conditional"],
+      notCovered: [
+        "未登记的框架段落（既不在资产里、也不在 expected 清单里）",
+        "资产内部的**措辞改写**（条目数与片段原文都变时只能靠 G2/G6 守卫与文档对账发现）",
+        "en 侧资产（由 g708 的位置守卫负责）",
+      ],
+    },
+  };
+}
+
+/* ==========================================================================
+ * 功能 ②（后半）：**生成结果 ↔ 交付文档**逐格比对
+ * ========================================================================== */
+
+/** 从文档里切出某个 `### x.y.z` 小节的正文（到下一个 `### ` / `## ` 为止）。 */
+export function sectionText(docText, heading) {
+  const text = String(docText ?? "");
+  const start = text.indexOf(heading);
+  if (start < 0) return null;
+  const rest = text.slice(start + heading.length);
+  const m = /^#{2,3}\s/m.exec(rest);
+  return (m ? rest.slice(0, m.index) : rest);
+}
+
+/** 文档侧解析器（唯一实现）：按 §7.9.9 的真实版式读格子；读不到即 `null`，不返回默认值。 */
+export function parseTierRow(section, key) {
+  const re = new RegExp(`^\\| ${key} \\| (\\d+) \\| (\\d+) / (\\d+) \\| (\\d+) / (\\d+) \\| (\\d+) / (\\d+) \\| (\\d+) \\|`, "m");
+  const m = re.exec(String(section ?? ""));
+  if (!m) return null;
+  return {
+    tier1Bytes: Number(m[1]),
+    totalMinimalBytes: Number(m[2]),
+    tier2Minimal: Number(m[3]),
+    totalStandardBytes: Number(m[4]),
+    tier2Standard: Number(m[5]),
+    totalGuidedBytes: Number(m[6]),
+    tier2Guided: Number(m[7]),
+    tier3Bytes: Number(m[8]),
+  };
 }
 
 /**
- * 功能 ②（后半）：**生成结果 ↔ 交付文档**逐格比对。
+ * 生成结果 ↔ 文档逐格比对。
  *
- * 只比对「文档里真的写了」的表行：文档还没有该样本行 ⇒ 报 `missingInDoc`（少一行必须能被发现），
- * 而不是静默跳过。数字不符 ⇒ `mismatched`，并给出行键与两个值。
- * @param {string} docText 交付文档原文
- * @param {string} heading 表所在小节标题（如 `### 7.9.9`）
- * @param {{rows: any[]}} generated `renderReportTable()` 的返回值
- * @param {(doc: string, heading: string, key: string) => any} parseRow 复用文档侧既有解析器
+ * 只比对「文档里真的写了」的列：文档没写该列 ⇒ 不比对（不伪造一致），
+ * 但**生成行与文档行的列集合都必须被点名**（`columnsNotInDoc` / `columnsNotMeasured`），
+ * 让「生成的列没人比」这件事可见而不是静默。
  */
-export function compareWithDocument(docText, heading, generated, parseRow) {
-  const start = String(docText ?? "").indexOf(heading);
-  if (start < 0) return { ok: false, section: null, missingInDoc: [], mismatched: [], reason: "section-missing" };
-  const rest = docText.slice(start + heading.length);
-  const nextHeading = rest.search(/^###\s/m);
-  const section = nextHeading >= 0 ? rest.slice(0, nextHeading) : rest;
+export function compareWithDocument(docText, heading, generated, parseRow = parseTierRow) {
+  const section = sectionText(docText, heading);
+  if (section === null) return { ok: false, section: null, missingInDoc: [], mismatched: [], reason: "section-missing" };
   const missingInDoc = [];
   const mismatched = [];
+  const columnsNotInDoc = new Set();
   for (const row of generated.rows) {
-    const doc = parseRow(section, heading, row.key);
+    const doc = parseRow(section, row.key);
     if (!doc) {
       missingInDoc.push(row.key);
       continue;
@@ -197,7 +343,10 @@ export function compareWithDocument(docText, heading, generated, parseRow) {
     for (const col of REPORT_COLUMNS) {
       if (!(col in row)) continue;
       const colDoc = doc[col];
-      if (colDoc === null || colDoc === undefined) continue; // 文档没写这一列 ⇒ 不比对（不伪造一致）
+      if (colDoc === null || colDoc === undefined) {
+        columnsNotInDoc.add(col);
+        continue;
+      }
       if (colDoc !== row[col]) mismatched.push({ key: row.key, column: col, doc: colDoc, measured: row[col] });
     }
   }
@@ -205,15 +354,72 @@ export function compareWithDocument(docText, heading, generated, parseRow) {
     ok: missingInDoc.length === 0 && mismatched.length === 0,
     missingInDoc,
     mismatched,
+    // 文档版式里不存在的列（如实登记：§7.9.9 版式没有总字节/执行/固定那几列，它们在 §10.6）。
+    columnsNotInDoc: [...columnsNotInDoc],
     reason: missingInDoc.length ? "missing-rows" : mismatched.length ? "value-drift" : null,
   };
 }
 
 /* ==========================================================================
- * 来源绑定（判据 7）：缺任何一项即 `ok:false`，调用方 **拒绝复用** 该结果
+ * 功能 ②（写回）：把生成表**替换进**文档
+ *
+ * 这才是「改一句普通措辞不再手改表」的机制：`--write-doc` 由生成结果直接改写文档，
+ * 维护者不需要（也不应该）再手工抄数字。比对与写回读的是**同一份** `renderReportTable()`
+ * 输出，故「写回之后比对必绿」是结构性的，不是巧合。
  * ========================================================================== */
 
-/** 必填来源字段（缺一项即拒绝）。顺序即报表展示顺序。 */
+/** 由生成结果渲染 §7.9.9 的完整小节正文（表格 + 固定说明行）。 */
+export function renderSectionBody(generated) {
+  return [
+    "",
+    generated.markdown,
+    "",
+    "不变式全部成立（`profileAssertions` 逐样本）：`profilesDispatchable` / `tier1IdenticalAcrossProfiles` /",
+    "`tier3IdenticalAcrossProfiles` / `tier2StrictlyIncreasing` / `coreItemsComplete` 均为 true，",
+    "`unavailableTools` 三档全部为 `[]`。",
+    "",
+    "> **本表由生成器写回（`g-715`）**：`node scripts/report-prompt-cost.mjs --measure <json> --binding <json> --write-doc docs/execution-prompt-cost-baseline.md`",
+    "> 直接把 `renderReportTable()` 的结果替换进本节表格。维护者**不再手工抄这张表**；改完提示词后重跑一次即可。",
+    "> 生成器只读取 measure 已算好的字段（`totalBytes` / `tier1Bytes` / `tier2Bytes` / `tier3Bytes`），",
+    "> **不重算字节**，故不构成第二个计数器。",
+    "",
+  ].join("\n");
+}
+
+/**
+ * 把生成表写回文档。
+ *
+ * 只替换**表格块**（表头行 + 分隔行 + 七个样本行），保留小节标题与其后的说明段 ——
+ * 说明段是给人读的口径解释，不应被生成器改写。
+ * 写回前先做整节替换定位；定位不到即**抛错**（不得「找不到就追加到文件末尾」）。
+ *
+ * @returns {{ ok: boolean, changed: boolean, text: string, reason?: string }}
+ */
+export function writeBackDocument(docText, heading, generated) {
+  const text = String(docText ?? "");
+  const start = text.indexOf(heading);
+  if (start < 0) return { ok: false, changed: false, text, reason: "section-missing" };
+  const rest = text.slice(start + heading.length);
+  const m = /^#{2,3}\s/m.exec(rest);
+  const end = m ? start + heading.length + m.index : text.length;
+  const section = text.slice(start, end);
+  const tableRe = /(\| 样本 \|[^\n]*\n\|[-\s|:]+\|\n)((?:\| S\d+ \|[^\n]*\n)+)/;
+  const hit = tableRe.exec(section);
+  if (!hit) return { ok: false, changed: false, text, reason: "table-missing" };
+  // 生成表的「行」= 表头两行 + 样本行；只替换这两段，不动表后的说明。
+  const genLines = generated.markdown.split("\n");
+  const genHead = genLines.slice(0, 2).join("\n") + "\n";
+  const genBody = genLines.slice(2).map((l) => `${l}\n`).join("");
+  const replaced = section.replace(tableRe, `${genHead}${genBody}`);
+  const newText = text.slice(0, start) + replaced + text.slice(end);
+  return { ok: true, changed: newText !== text, text: newText };
+}
+
+/* ==========================================================================
+ * 来源绑定（判据 7）：缺任何一项即拒绝
+ * ========================================================================== */
+
+/** 必填来源字段（缺一项即拒绝）。顺序即报表展示顺序 —— **十项，不多不少**。 */
 export const REQUIRED_SOURCES = [
   "candidate.commit",
   "candidate.dirty",
@@ -235,7 +441,6 @@ function readPath(obj, dotted) {
  * 校验来源绑定完整性。
  *
  * `null` 与缺键同等对待：**「我没测到」不等于「这项没问题」**，一律视为缺来源 ⇒ 拒绝。
- * @returns {{ ok: boolean, missing: string[], present: string[] }}
  */
 export function validateSourceBinding(binding) {
   const missing = [];
@@ -259,11 +464,88 @@ export function validateSourceBinding(binding) {
   return { ok: missing.length === 0, missing, present };
 }
 
+/* ==========================================================================
+ * 来源绑定 ↔ **当前真实环境**的一致性（判据 7 后半）：绑定错候选 / 摘要不符即拒绝
+ *
+ * ⚠️ 修前只校验「十项都在」，不看它们**对不对**：把另一份候选的 binding 拿来用、
+ * 或改了提示资产却仍带旧 digest，同样放行。现在逐项与当前 git / dist / 脚本 / 参数 / 环境重算比对。
+ * ========================================================================== */
+
+function gitOrNull(cwd, args) {
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+export function sha256OfFile(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/** 目录摘要（递归；与 measure 的 `artifactsDigest` 同算法：相对路径 + 内容，逐个 sha256 串接）。 */
+export function dirDigest(dir, { readdirSync, readFileSync: rf, join: jn }) {
+  const h = createHash("sha256");
+  const walk = (d, prefix) => {
+    const entries = readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of entries) {
+      const full = jn(d, e.name);
+      const rel = prefix ? `${prefix}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(full, rel);
+      else {
+        h.update(rel);
+        h.update("\0");
+        h.update(rf(full));
+        h.update("\0");
+      }
+    }
+  };
+  walk(dir, "");
+  return h.digest("hex");
+}
+
+/**
+ * 校验「这份绑定是否属于**当前**候选/构建/脚本/样本/参数/依赖/宿主」。
+ *
+ * @param {any} binding `sourceBinding` 对象
+ * @param {{repoRoot: string, expectedArgs?: string[]}} ctx
+ * @returns {{ ok: boolean, mismatches: Array<{field:string, bound:any, actual:any}> }}
+ */
+export function verifySourceBindingAgainstCurrent(binding, ctx) {
+  const mismatches = [];
+  const cmp = (field, bound, actual) => {
+    if (JSON.stringify(bound) !== JSON.stringify(actual)) mismatches.push({ field, bound, actual });
+  };
+  const { repoRoot } = ctx;
+  // 候选：commit 必须等于当前 HEAD（`dirty` / `dirtyFiles` 允许脏，但必须与当前一致）。
+  cmp("candidate.commit", readPath(binding, "candidate.commit"), gitOrNull(repoRoot, ["rev-parse", "HEAD"]));
+  const porcelain = gitOrNull(repoRoot, ["status", "--porcelain"]) ?? "";
+  const actualDirty = porcelain !== "";
+  cmp("candidate.dirty", readPath(binding, "candidate.dirty"), actualDirty);
+  const actualDirtyFiles = porcelain.split("\n").map((l) => /^..\s+(.+)$/.exec(l)?.[1]?.trim()).filter(Boolean);
+  cmp("candidate.dirtyFiles", [...(readPath(binding, "candidate.dirtyFiles") ?? [])].sort(), [...actualDirtyFiles].sort());
+  // 构建产物 / 提示资产：必须等于当前 `dist/`（换了构建而沿用旧 digest ⇒ 拒绝）。
+  const distDigest = dirDigest(join(repoRoot, "dist"), { readdirSync, readFileSync, join });
+  cmp("build.artifactsDigest", readPath(binding, "build.artifactsDigest"), distDigest);
+  // `dist/prompts` 摘要必须等于当前那份（提示资产改了却带旧 digest ⇒ 拒绝）。
+  cmp("build.promptsDigest", readPath(binding, "build.promptsDigest"),
+    sha256OfDir(join(repoRoot, "dist", "prompts"), readdirSync));
+  // 测量脚本 / 样本：measure 侧用同样的一组文件算摘要，这里复算同一算法。
+  if (ctx.scriptDigest) cmp("measure.scriptDigest", readPath(binding, "measure.scriptDigest"), ctx.scriptDigest);
+  if (ctx.samplesDigest) cmp("measure.samplesDigest", readPath(binding, "measure.samplesDigest"), ctx.samplesDigest);
+  // 参数：必须与本次 report 读取的那次测量一致。
+  if (ctx.expectedArgs) cmp("params.argv", readPath(binding, "params.argv"), ctx.expectedArgs);
+  // 依赖 / 宿主：Node 主版本与平台必须一致（跨机器/跨 Node 主版本的数字不可直接比）。
+  const major = (v) => String(v ?? "").replace(/^v/, "").split(".")[0];
+  if (ctx.nodeMajor !== undefined) cmp("deps.node(major)", major(readPath(binding, "deps.node")), ctx.nodeMajor);
+  if (ctx.hostPlatform) {
+    cmp("host.env(platform)", String(readPath(binding, "host.env") ?? "").split("/")[0], ctx.hostPlatform);
+  }
+  return { ok: mismatches.length === 0, mismatches };
+}
+
 /**
  * 只读证据复用的**跨路径**判定（判据 8）：正常路径与污染路径的证据**不得互相复用**。
- *
- * `path` 必须是测量时声明的那条路径；旧候选/旧路径的证据一律拒绝，不得覆盖新候选，
- * 也不得据此跳过发布门禁（调用方只对告警/展示生效，门禁仍各自跑）。
  */
 export function canReuseEvidence(evidence, current) {
   if (!evidence || typeof evidence !== "object") return { ok: false, reason: "no-evidence" };
@@ -272,11 +554,6 @@ export function canReuseEvidence(evidence, current) {
   if (evidence.buildDigest !== current.buildDigest) return { ok: false, reason: "build-mismatch" };
   if (evidence.paramsDigest !== current.paramsDigest) return { ok: false, reason: "params-mismatch" };
   return { ok: true, reason: null };
-}
-
-/** 对文件内容取 sha256（绑定构建产物/提示资产/脚本/样本用）。 */
-export function sha256OfFile(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
 /** 目录摘要（文件名排序后逐个 sha256 串接；与 measure 的 `promptsDigest` 同算法）。 */
@@ -292,11 +569,12 @@ export function sha256OfDir(dir, readdir) {
 }
 
 /* ==========================================================================
- * CLI：`node scripts/report-prompt-cost.mjs --measure <measure.json> [--doc <md>] [--binding <json>]`
+ * CLI
  *
- * 这是**真实接线**：把一次 `measure --json` 产物读进来，生成展示表、跑三项成本检查、
- * 与交付文档比对、校验来源绑定，并在任何一项不成立时 `exit=1`。
- * 测试用的纯函数与这里用的是同一批函数（不是两份口径）。
+ *   node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json>
+ *                                        [--doc <md>] [--write-doc <md>] [--with-tokens]
+ *
+ * 退出码：0 = 全部检查通过；1 = 有检查不通过（或绑定与当前环境不符）；2 = 用法错误（含**缺 `--binding`**）。
  * ========================================================================== */
 
 async function cli() {
@@ -306,8 +584,17 @@ async function cli() {
     return i >= 0 ? argv[i + 1] : null;
   };
   const measurePath = argOf("--measure");
+  const bindingPath = argOf("--binding");
+  const USAGE = "用法：node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json> [--doc <md>] [--write-doc <md>]\n";
   if (!measurePath) {
-    process.stderr.write("用法：node scripts/report-prompt-cost.mjs --measure <measure.json> [--doc <md>] [--binding <json>]\n");
+    process.stderr.write(USAGE);
+    process.exitCode = 2;
+    return;
+  }
+  // ⚠️ `--binding` **必填**（判据 7）。修前它可选 ⇒ 不传就 `sourceBinding=undefined` 而放行 exit=0，
+  // 等于「没有来源证据也照样绿灯」。缺来源就是不可复用，不是「差不多能用」。
+  if (!bindingPath) {
+    process.stderr.write(`缺 --binding：来源绑定是判据 7 的必备输入，缺它即拒绝（exit=2）。\n${USAGE}`);
     process.exitCode = 2;
     return;
   }
@@ -319,45 +606,52 @@ async function cli() {
   const report = {
     method: view.method,
     tokenModel: view.tokenModel,
-    binding: view.binding,
-    table: { markdown: table.markdown, rows: table.rows },
+    variantMode: view.variantMode,
+    measureBinding: view.binding,
+    table: { markdown: table.markdown, rows: table.rows, totals: table.totals },
     costChecks: costs,
   };
 
-  const bindingPath = argOf("--binding");
-  if (bindingPath) {
-    const src = JSON.parse(readFileSync(bindingPath, "utf8"));
-    report.sourceBinding = validateSourceBinding(src);
-  }
+  const src = JSON.parse(readFileSync(bindingPath, "utf8"));
+  report.sourceBinding = validateSourceBinding(src);
+  // 十项齐全之后还要**与当前环境一致**（绑定错候选 / digest 不符 ⇒ 拒绝）。
+  const repoRoot = join(import.meta.dirname, "..");
+  const consistency = report.sourceBinding.ok
+    ? verifySourceBindingAgainstCurrent(src, {
+        repoRoot,
+        expectedArgs: src.params?.argv,
+        nodeMajor: process.version.replace(/^v/, "").split(".")[0],
+        hostPlatform: process.platform,
+      })
+    : { ok: false, mismatches: [{ field: "sourceBinding", bound: "incomplete", actual: report.sourceBinding.missing }] };
+  report.sourceBindingConsistency = consistency;
 
   const docPath = argOf("--doc");
   if (docPath) {
-    report.docComparison = compareWithDocument(
-      readFileSync(docPath, "utf8"),
-      "### 7.9.9",
-      table,
-      (section, _h, key) => {
-        const re = new RegExp(`^\\| ${key} \\| (\\d+) \\| (\\d+) / (\\d+) \\| (\\d+) / (\\d+) \\| (\\d+) / (\\d+) \\| (\\d+) \\|`, "m");
-        const m = re.exec(section);
-        return m
-          ? {
-              tier1Bytes: Number(m[1]),
-              totalMinimalBytes: Number(m[2]),
-              tier2Minimal: Number(m[3]),
-              totalStandardBytes: Number(m[4]),
-              tier2Standard: Number(m[5]),
-              totalGuidedBytes: Number(m[6]),
-              tier2Guided: Number(m[7]),
-              tier3Bytes: Number(m[8]),
-            }
-          : null;
-      },
-    );
+    report.docComparison = compareWithDocument(readFileSync(docPath, "utf8"), "### 7.9.9", table);
+  }
+
+  const writeDocPath = argOf("--write-doc");
+  if (writeDocPath) {
+    const wb = writeBackDocument(readFileSync(writeDocPath, "utf8"), "### 7.9.9", table);
+    if (!wb.ok) {
+      report.writeBack = { ok: false, reason: wb.reason };
+    } else {
+      if (wb.changed) writeFileSync(writeDocPath, wb.text, "utf8");
+      // 写回后**立刻复算比对**：写回与比对读的是同一份生成结果，故这一步必须绿。
+      report.writeBack = {
+        ok: true,
+        changed: wb.changed,
+        verify: compareWithDocument(wb.text, "### 7.9.9", table),
+      };
+    }
   }
 
   const ok = costs.ok
+    && report.sourceBinding.ok
+    && consistency.ok
     && (report.docComparison ? report.docComparison.ok : true)
-    && (report.sourceBinding ? report.sourceBinding.ok : true);
+    && (report.writeBack ? report.writeBack.ok && report.writeBack.verify?.ok !== false : true);
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   process.exitCode = ok ? 0 : 1;
 }

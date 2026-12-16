@@ -423,6 +423,31 @@ test("g-715 §5①：执行者今天实际收到的纪律段字节与 Token（�
   - 旧口径（剔除后）: ${strippedChars} 字符
   - 声明：本数据只记录「今天收到多少」这一事实，不声称任何性能/延迟改善。`);
 
-  // ④ 如实记录比例关系：真实输入 = 旧口径 + 已登记增量（算术自洽，不是第三个口径）。
-  assert.equal(strippedChars + registeredIncrementChars, rawChars, "真实输入必须等于「旧口径 + 已登记增量」");
+  // ④ **独立**核对已登记增量本身（g-715 att-002：删掉原先的恒真断言）。
+  //
+  // 原写法是 `strippedChars + registeredIncrementChars === rawChars`，而
+  // `registeredIncrementChars` 第三行就定义成 `rawChars - strippedChars` ——
+  // 这个等式**算术上恒成立**，无论剔除逻辑对不对都不可能变红。
+  //
+  // 现在改为两条**独立**断言，各自从真实文本重算：
+  //   a. 已登记增量 = 各登记条目在真实文本里**首次出现**的整条字节和（逐条独立累加，
+  //      不复用 `subtractRegisteredIncrements` 的差值）；
+  //   b. 剔除后文本长度 = 真实文本长度 − 该累加和（两处独立计算的量必须相等）。
+  // 任一条不成立都说明「登记条目与实际文本不一致」或「剔除范围不精确」。
+  const independentIncrementChars = DISCIPLINE_INCREMENT_MARKERS.reduce((n, marker) => {
+    const at = raw.indexOf(marker);
+    assert.ok(at >= 0, `登记条目必须逐字出现在真实文本里：${JSON.stringify(marker.slice(0, 30))}`);
+    // 条目 = 标记行 + 紧随其后的 `   - ` 子项行（与剔除逻辑同一结构口径，但这里**独立**算）。
+    const lineStart = raw.lastIndexOf("\n", at) + 1;
+    let end = raw.indexOf("\n", at);
+    while (end >= 0 && raw.startsWith("\n   - ", end)) end = raw.indexOf("\n", end + 1);
+    if (end < 0) end = raw.length;
+    return n + (end - lineStart);
+  }, 0);
+  assert.ok(independentIncrementChars > 0, `独立累加的已登记增量必须为正（实测 ${independentIncrementChars}）`);
+  assert.equal(strippedChars, rawChars - independentIncrementChars,
+    `剔除后长度必须等于「真实长度 − 独立累加的登记条目字节」（独立量 ${independentIncrementChars} vs 差值 ${rawChars - strippedChars}）`);
+  // 与函数内部记录的增量互证（两条路径算出同一个数，不是同一句话重复两遍）。
+  assert.equal(registeredIncrementChars, independentIncrementChars,
+    "两条独立路径的登记增量必须相等（一条来自剔除差值，一条来自逐条直接累加）");
 });

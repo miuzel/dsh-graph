@@ -1045,17 +1045,23 @@ function measurePayload(): MeasurePayload {
  * 的路径签名拒绝/分开记账，而不是靠调用方自觉。
  */
 function runMeasureWithArgs(extraArgs: string[] = [], path: "normal" | "polluted" = "normal") {
-  // 正常路径的空参运行被 `--profiles --no-variant` 那次**覆盖**（实测同候选下两者：
-  // 同 7 个样本、同 `standardSnapshot`、同 7 条 assertion、`guardsV14F.failed` 同为 `[]`，
-  // 且超集那次额外带 `profileMatrix` / `profileAssertions`）。故声明 `subsumes` 复用同一份产物，
-  // 而不再为「无参」单独起一次进程 —— 这是**少起一次进程**，不是把证据合并到别的路径。
-  // 污染路径（`--plant-normal-path`）**不**声明覆盖，永远单独起进程、单独记账。
-  const subsumes = path === "normal" && extraArgs.length === 0 ? [["--profiles", "--no-variant"]] : [];
+  // ⚠️ **不声明 `subsumes`**（g-715 att-002 阻断 1 的直接修法）。
+  //
+  // att-001 曾让「无参正常路径」复用 `--profiles --no-variant` 的产物，理由是「实测等价」。
+  // 复核逐字段比对后否定了这个前提：两者在 `briefCarried` 与 `assertions[*].briefVerbatim`
+  // 上**不等价**（后者那两项为 `null` / 缺失），而当时的判定写的是
+  // `a.briefVerbatim === undefined || a.briefVerbatim` —— 键缺失时恒真。
+  // 复用的直接后果是**无参路径再没有任何执行过程**，brief 原样承载的回归全仓零覆盖，
+  // 而「3 次 → 2 次」和「standardSnapshot 相同」都看不出来。
+  //
+  // 现在无参正常路径**真实运行**（变体开关必须显式声明，故补 `--no-variant`：
+  // 这个参数只决定「跑不跑 brief 加长变体」，不改变被测口径，且由 measure 的 `variantMode`
+  // 如实登记）。正常/污染两条路径仍然分桶，互不复用。
+  const args = extraArgs.length === 0 && path === "normal" ? ["--no-variant"] : extraArgs;
   return measureSession.run({
     path,
-    args: extraArgs,
+    args,
     binding: { commit: headNow(), buildDigest: promptsDigestNow() },
-    subsumes,
   });
 }
 
