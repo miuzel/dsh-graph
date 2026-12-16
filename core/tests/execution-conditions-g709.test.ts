@@ -281,3 +281,188 @@ test("g-709 判据 8：未触发条件的派发第三层整段不出现（无空
   });
   assert.ok(!out.includes(TIERS.tier3), "无触发条件时第三层标题不得出现");
 });
+
+/* ==========================================================================
+ * att-002 返工：修 rev-att-001-01 的五个阻断
+ *
+ * 上面 att-001 的用例有一条**共同的软肋**：正样本都带了第二个命中词
+ * （「Fix concurrent requests using a mutex」靠 `mutex` 命中、「Fix the concurrency state
+ * machine」靠 `state machine` 命中），于是「词干被尾部 `\b` 截断」这个真缺陷被掩盖了。
+ * 下面这组用例的结构性纪律：**每条正样本只含一个目标语义**，不得借助其它关键词兜底。
+ * ========================================================================== */
+
+test("g-709 att-002 阻断 1：英文词干不被尾部词边界截断（每条样本**只含一个**目标语义）", () => {
+  // 修前（att-001 的 `\bconcurren\b` / `\bcompatib\b`）这些**全部**为 false，实测已复现。
+  // 这里刻意不复用 mutex / state machine 作为第二命中点——那样会把漏判重新掩盖掉。
+  for (const brief of [
+    "Fix concurrent requests",
+    "Fix concurrency issues",
+    "Improve the concurrency handling",
+    "Run the requests concurrently",
+  ]) {
+    assert.deepEqual(condsOf(brief), only({ concurrency: true }), `${JSON.stringify(brief)} 只靠词干就必须命中并发`);
+  }
+  for (const brief of ["Must be compatible", "Check compatibility", "Keep it compatibly shimmed"]) {
+    assert.deepEqual(condsOf(brief), only({ contract: true }), `${JSON.stringify(brief)} 只靠词干就必须命中契约`);
+  }
+  // 词尾通配不能把词首边界一起放开：`trace` / `case` 仍不得命中（else 就是回到旧缺陷）。
+  for (const brief of ["Update trace label", "Fix letter case in README", "Add a baseline trace"]) {
+    assert.deepEqual(condsOf(brief), only({}), `${JSON.stringify(brief)} 仍必须不触发`);
+  }
+});
+
+test("g-709 att-002 阻断 1：lock / config keys 等词形按需覆盖（词干+词尾通配）", () => {
+  for (const brief of ["Add locking around the writer", "It is locked during flush", "Acquire the locks in order"]) {
+    assert.deepEqual(condsOf(brief), only({ concurrency: true }), `${JSON.stringify(brief)} 必须命中并发`);
+  }
+  assert.deepEqual(condsOf("Introduce several config keys"), only({ contract: true }), "config keys（复数）必须命中契约");
+  // 中文侧同理：`schema` 与英文同口径（词首锚定，`schematic` 不得命中）。
+  assert.deepEqual(condsOf("Change schemas"), only({ contract: true }));
+  assert.deepEqual(condsOf("Draw the schematic"), only({}), "schematic 不得被当成 schema 命中");
+});
+
+test("g-709 att-002 阻断 2：mergeScan 三态——「没提」不等于「肯定」，也不等于「否定」", async () => {
+  // 纯中文否定 + improvement：att-001 的 `a.negated && b.negated` 让英文表「没提」把结果压成 false
+  //  ⇒ 「不涉及契约」压不住兜底 ⇒ 旧实现注入 contract（实测）。
+  //  ⚠️ 必须走**真实 goalType** 才能观察这个缺陷：`formatAttemptPrompt` 内部把 goalType 传成
+  //  `undefined`（:8158），只靠 targetContext 文本伪装的用例看不出差别（att-001 就是这么漏的）。
+  for (const brief of ["不涉及契约", "无需契约变更", "本次不涉及契约变更"]) {
+    const prompt = await dispatchRealPrompt("improvement", brief);
+    assert.equal(tier3Has(prompt, ANCHOR.contract), false, `${JSON.stringify(brief)} + improvement 不得注入契约`);
+  }
+});
+
+test("g-709 att-002 阻断 2：否定与肯定并存时，肯定不得被否定压制", () => {
+  // 三态的第三态：同一风险既有否定出现、又有肯定出现 ⇒ 必须算有风险。
+  assert.deepEqual(
+    condsOf("无需契约变更，但确需调整 schema 字段"),
+    only({ contract: true }),
+    "有肯定出现时否定不得压制",
+  );
+  // 中英混排：中文否定 + 英文肯定（两张表的合并必须取「肯定」那一侧）。
+  assert.deepEqual(condsOf("不改 schema，但要保持 backward compatibility"), only({ contract: true }));
+});
+
+test("g-709 att-002 阻断 3：NEGATION_GUARD 不把「非阻塞」「非常」的「非」当否定词（真回归）", () => {
+  // 旧实现（无否定守卫）对这两条**本来就是 true**；att-001 把它们打成 false，是行为回退。
+  assert.deepEqual(condsOf("必须非阻塞地向并发路径写入"), only({ concurrency: true }), "非阻塞 里的「非」不得否定「并发」");
+  assert.deepEqual(condsOf("必须非常小心地处理并发"), only({ concurrency: true }), "非常 里的「非」不得否定「并发」");
+  // 真正该保留的否定仍然成立（不能为了修回归把否定语义整体砍掉）。
+  for (const brief of ["不需要并发保护", "不涉及并发", "本次不做并发改动"]) {
+    assert.deepEqual(condsOf(brief), only({}), `${JSON.stringify(brief)} 的否定语义必须仍然生效`);
+  }
+});
+
+test("g-709 att-002 阻断 4：improvement 兜底收紧——纯文档不注入契约（真实 goalType 路径）", async () => {
+  // 判据 4 的实质要求：目标类型**不再**自动等价于风险类型（不是「弱兜底」也算）。
+  // 修前这三条在真实派发下全部注入**契约变更**（实测：旧实现 resolveExecutionConditions
+  // 对 improvement + 「更新 README 措辞」返回 ["contract"]）。
+  for (const brief of ["更新 README 措辞", "理顺文档里的小节顺序", "补充一句注释"]) {
+    const prompt = await dispatchRealPrompt("improvement", brief);
+    assert.equal(tier3Has(prompt, ANCHOR.contract), false, `${JSON.stringify(brief)} + improvement 不得注入契约`);
+  }
+});
+
+test("g-709 att-002 阻断 4：improvement + 真契约语义仍必须注入契约（真实 goalType 路径）", async () => {
+  // 兜底删掉 ≠ improvement 永不触发：只要 brief 说得出结构化契约特征，就必须触发。
+  for (const brief of ["修改 schema 字段", "调整返回结构", "新增配置键"]) {
+    const prompt = await dispatchRealPrompt("improvement", brief);
+    assert.equal(tier3Has(prompt, ANCHOR.contract), true, `${JSON.stringify(brief)} + improvement 必须触发契约`);
+  }
+});
+
+/* ==========================================================================
+ * 阻断 5：必须走**真实 goalType 路径**（`:10053` 的 `goalType: gType`）
+ *
+ * att-001 的用例把 `goalTypeDesc` 塞进 `targetContext` 文本 ⇒ 走的是 brief 文本判定，
+ * 而真实派发在 `formatAttemptPrompt` 内部传 `goalType: undefined`（:7967/:8158），
+ * 只有真正派发（`dispatchExecutionAttempt`）才在 :10053 传 `goalType: gType`。
+ * 也就是说「判据 4」的用例此前**根本没有覆盖真实路径**。下面用真实 `graph_start_attempt`
+ * 工具派发（捕获真实 prompt）来断言，不靠文本伪装。
+ * ========================================================================== */
+
+/** 真实派发夹具：建临时 git 仓库 + 真实插件注册，用真实 `graph_start_attempt` 工具派发并取回 prompt。 */
+async function dispatchRealPrompt(goalType: string, brief: string): Promise<string> {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const ops = await import("../ops.ts");
+  const { apply } = await import("../../dist/index.js");
+  const { createRegisterStub, ownerConnectionStub } = await import("./_http-auth-harness.ts");
+
+  const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g709-dispatch-"));
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: ws });
+  writeFileSync(join(ws, "README"), "x");
+  writeFileSync(join(ws, ".gitignore"), ".worktrees/\n.dsh-graph/\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: ws });
+  execFileSync("git", ["-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "init"], { cwd: ws });
+  // 版本目标以 `<version>-test` 集成分支为基线（与真实链路一致，不绕过校验）。
+  execFileSync("git", ["branch", "v1.0-test"], { cwd: ws });
+
+  const root = join(ws, ".dsh-graph");
+  ops.init(root);
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+
+  const captured: any[] = [];
+  const tools: any[] = [];
+  const ctx: any = {
+    get: (name: string) => {
+      if (name === "webServer") return createRegisterStub().webServer;
+      if (name === "connection") return ownerConnectionStub();
+      if (name === "sandboxPolicy") return { workspaceRoot: ws };
+      if (name === "agents") return { get: () => ({ id: "sess-super" }) };
+      if (name === "subagents") {
+        return {
+          list: () => ["spawn"],
+          listChildren: async () => [],
+          getProvider: () => ({ prepareContinuable: () => {} }),
+          startActivation: async (opts: any) => {
+            captured.push(opts);
+            return { childId: "child-g709", parentSessionId: "sess-super" };
+          },
+        };
+      }
+      return undefined;
+    },
+    effect: (fn: () => unknown) => fn(),
+    tools: { register: (d: any) => { tools.push(d); return () => {}; }, get: () => ({}) },
+  };
+  apply(ctx, { root });
+  const startAttempt = tools.find((t) => t.name === "graph_start_attempt");
+  assert.ok(startAttempt, "真实插件必须注册 graph_start_attempt");
+
+  const goal = ops.createGoal(root, { title: "g709 真实派发", version: "v1.0", actor: "human:gui", type: goalType });
+  ops.setCriteria(root, goal, ["判据 A"], "human:gui");
+  await startAttempt.execute(
+    { goal, attempt_brief: brief, task_type: "fix" },
+    { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } }, signal: new AbortController().signal },
+  );
+  assert.equal(captured.length, 1, "真实派发必须恰好产生一次 startActivation");
+  return captured[0].prompt[0].text as string;
+}
+
+/** 真实产物里第三层是否注入了某条约束（按正文锚点判定）。 */
+function tier3Has(prompt: string, anchor: string): boolean {
+  const start = prompt.indexOf(TIERS.tier3);
+  return start >= 0 && prompt.slice(start).includes(anchor);
+}
+
+test("g-709 att-002 阻断 5：真实 goalType=improvement 路径——纯文档不注入契约", async () => {
+  // 目标 type 真实落盘为 improvement ⇒ 派发在 :10053 传 `goalType: "improvement"`。
+  const prompt = await dispatchRealPrompt("improvement", "更新 README 措辞");
+  assert.ok(prompt.includes("更新 README 措辞"), "前提：真实产物确实带上了 brief");
+  assert.equal(
+    tier3Has(prompt, ANCHOR.contract),
+    false,
+    "真实派发：improvement + 纯文档 brief 不得注入**契约变更**（旧实现会注入）",
+  );
+});
+
+test("g-709 att-002 阻断 5：真实 goalType=improvement 路径——真契约语义仍注入", async () => {
+  const prompt = await dispatchRealPrompt("improvement", "修改 schema 并保持兼容");
+  assert.equal(
+    tier3Has(prompt, ANCHOR.contract),
+    true,
+    "真实派发：improvement + 真契约语义必须仍注入**契约变更**（兜底删掉不等于永不触发）",
+  );
+});
