@@ -270,6 +270,12 @@ node scripts/test-mutation.mjs g428-mutation-check --evidence docs/mutation-evid
    **不得把家族摊平后看并集**：旧实现摊平导致「错放到别的家族」因并集未变而静默通过；
    现在按家族判定，成员若以 `{ file, "g713-family" }` 形式**自证归属**，自证家族与登记家族不一致即判红
    （源码级守卫禁止 `Object.values(manifest.families).flatMap` 回潮）；
+   **g-716：归属自证是常态而非可选项** —— 真实清单 42 份文件（45 条登记，其中 3 份跨族重复登记）**全部**
+   写成对象形态：单一归属写 `"g713-family": "<族 id>"`，跨族成员写 `"g713-family": ["security","isolation"]`
+   （每处登记都必须被自证覆盖）。缺自证、自证漏掉登记所在家族、自证指向不存在的家族、
+   跨族只自证一族 —— 各自专属判红。**任何读取 `manifest.families.<id>.files` 的消费方必须先归一化成员形态**
+   （`typeof e === "string" ? e : e.file`），不得直接对条目做 `.includes` / `.replace` / `String()`：
+   `g629`、`g644-mutation-suite`、`scripts/test-mutation.mjs`、`g660` 四处已同步改造；
 5. `microTests` **逐项复算代码证据**：断言数 ≤8、非家族、不 `import …/dist/…`、确实被排除在 full 外；
 6. **反向变异必红**（对**同一套**判据函数 `manifestProblems` 施加变异；每条都断言**专属红因原文**，
    并显式断言**不是**别的红因冒充 —— 例如变异⑦ 先把下放项的 `why` 给足长度，确保红因是**家族规则**而不是

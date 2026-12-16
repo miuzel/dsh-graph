@@ -354,6 +354,8 @@ function familyProblems(manifest, daily, micro, diskSet) {
 
   // 文件 → 登记它的家族（多值）：跨族重复登记单独判，否则「错放」判据会被并列掩盖。
   const declaredInFamilies = new Map();
+  /** g-716：文件 → 条目自带的归属自证（`g713-family`）并集；供下方 ⑥ 与 `declaredInFamilies` 合判。 */
+  const ownerClaims = new Map();
   for (const name of names) {
     const def = families[name];
     if (typeof def?.description !== "string" || def.description.trim().length < 10) {
@@ -372,6 +374,9 @@ function familyProblems(manifest, daily, micro, diskSet) {
       files.push(file);
       if (!declaredInFamilies.has(file)) declaredInFamilies.set(file, []);
       declaredInFamilies.get(file).push(name);
+      const seenClaims = ownerClaims.get(file) ?? new Set();
+      for (const claimed of claims) seenClaims.add(claimed);
+      ownerClaims.set(file, seenClaims);
 
       // ① 文件必须真实存在（幽灵项），红因点名**家族 + 文件**。
       if (!diskSet.has(file)) {
@@ -390,15 +395,19 @@ function familyProblems(manifest, daily, micro, diskSet) {
         problems.push(`家族「${name}」的成员被下放到 microTests ⇒ 判红：${file}`);
       }
       // ④ 条目自带归属声明时，必须包含它登记所在的家族（去向与自证不符 = 错放）。
+      // g-716：声明是**归属集合**（跨族成员可写 `["security","isolation"]`）：
+      //  · 每个声明值都必须是真实家族；
+      //  · 若声明**完全没有**登记所在的家族 ⇒ 错放（自证说它属于别处）。
       for (const claimed of claims) {
         if (!names.includes(claimed)) {
           problems.push(`家族「${name}」的成员 ${file} 自证所属家族「${claimed}」不存在于 families ⇒ 判红`);
-        } else if (claimed !== name) {
-          problems.push(
-            `家族「${name}」的成员文件 ${file} 自证所属家族是「${claimed}」⇒ 错放到别的家族` +
-              `（即使跨家族并集未变也判红）`,
-          );
         }
+      }
+      if (claims.length > 0 && !claims.includes(name)) {
+        problems.push(
+          `家族「${name}」的成员文件 ${file} 自证所属家族是「${claims.join("、")}」⇒ 错放到别的家族` +
+            `（即使跨家族并集未变也判红）`,
+        );
       }
     }
     if (files.length > 0 && new Set(files).size !== files.length) {
@@ -428,6 +437,42 @@ function familyProblems(manifest, daily, micro, diskSet) {
         `下限名单「${label}」的条目数（${required.length}）不少于清单家族（${members.length}）⇒ ` +
           `它退化成了全量枚举、职责越界，判红（g-713：下限名单只防关键成员被抹去）`,
       );
+    }
+  }
+
+  // ⑥ g-716：**全部归属自证**逐份核验（不只下限成员）。
+  //  · 每份成员必须自带 `g713-family` 声明，且必须包含它登记所在的家族（错放即判红，
+  //    即使跨家族并集未变 —— 见 ④；这里补的是「没声明 / 只声明了别的家族」）；
+  //  · 跨族重复登记必须**同时**自证两个家族，否则「第二份登记」就是可静默漂移的位置；
+  //  · `declaredInFamilies`（④ 中填充的「文件 → 登记它的家族」表）在此**真正被读取**：
+  //    旧实现只写不读，注释声称「跨族重复登记单独判」而实现不符（g-713 复核点名，g-716 修）。
+  for (const [file, owners] of declaredInFamilies) {
+    const claims = [...(ownerClaims.get(file) ?? [])];
+    if (claims.length === 0) {
+      problems.push(
+        `家族成员 ${file} 缺少归属自证（条目须写成 { "file", "g713-family" } 或字符串形态）⇒ ` +
+          `位置可静默漂移，判红（g-716：42 份归属全部自证）`,
+      );
+    }
+    for (const owner of owners) {
+      if (claims.length > 0 && !claims.includes(owner)) {
+        problems.push(`家族成员 ${file} 登记在「${owner}」但自证声明 ${JSON.stringify(claims)} 不含它 ⇒ 判红`);
+      }
+    }
+    if (owners.length > 1) {
+      const missing = owners.filter((o) => !claims.includes(o));
+      if (missing.length > 0) {
+        problems.push(
+          `成员 ${file} 被重复登记在「${owners.join("」「")}」，自证只覆盖 ` +
+            `${claims.length > 0 ? claims.join("、") : "（无）"} ⇒ 跨族重复登记须逐族自证，判红`,
+        );
+      }
+    }
+    // 自证声明了清单里**不存在**的家族 ⇒ 声明本身已失真（漂移的另一种形态）。
+    for (const claimed of claims) {
+      if (!names.includes(claimed)) {
+        problems.push(`家族成员 ${file} 自证所属家族「${claimed}」不存在于 families ⇒ 判红`);
+      }
     }
   }
 
@@ -518,7 +563,13 @@ test("g-629 正向：focused 专题不是层级（层级不 include 它、tiers 
 test("g-629 正向：microTests 逐项有代码证据（断言数 ≤8、非家族、非构建产物依赖、真被排除在 full 外）", (t) => {
   const manifest = readManifest();
   const { tiers, micro } = buildSets(manifest, diskFiles());
-  const famFiles = new Set(Object.values(manifest.families ?? {}).flatMap((fam) => fam.files ?? []));
+  // g-716：家族成员是**混合形态**（字符串 / `{ file, g713-family }` 对象）⇒ 必须先归一化再集合化，
+  // 否则对象成员永远「不在家族里」，这条下放禁令会被静默绕过。
+  const famFiles = new Set(
+    Object.entries(manifest.families ?? {})
+      .filter(([name]) => !FAMILY_META_KEYS.has(name))
+      .flatMap(([, fam]) => (fam.files ?? []).map((e) => normalizeFamilyMember(e).file).filter(Boolean)),
+  );
   const entries = manifest.microTests?.files ?? [];
   assert.ok(entries.length > 0, "microTests 不得为空集（everything 必须真包含细小低风险集）");
   for (const entry of entries) {
@@ -818,7 +869,11 @@ test("g-713 验收②：把下限成员**错放到别的家族** ⇒ 即使跨�
 
   // 另一形态：**挪出对应家族**（gateIntegrity 里删掉）⇒ 下限名单的「防抹去」职责必须单独报错。
   const erased = fresh(({ manifest }) => {
-    manifest.families.gateIntegrity.files = manifest.families.gateIntegrity.files.filter((f) => f !== victim);
+    // g-716：成员是混合形态（字符串 / `{ file, "g713-family" }`）⇒ 去重必须按**文件名**，
+    // 旧写法 `f !== victim` 对对象成员恒为真，抹去动作会静默失效（从而误报「期限名单未报错」）。
+    manifest.families.gateIntegrity.files = manifest.families.gateIntegrity.files.filter(
+      (e) => normalizeFamilyMember(e).file !== victim,
+    );
     manifest.families.security.files = [...manifest.families.security.files, victim];
   });
   assert.ok(
@@ -851,6 +906,302 @@ test("g-713 判据：覆盖检查**不得**摊平家族后判断（源码级回�
     /for \(const name of names\)[\s\S]{0,600}for \(const entry of entries\)/,
     "必须**逐家族**遍历其成员（两层循环），而不是全量并集",
   );
+});
+
+// ── g-716：42 份家族归属**全部**自证（不只 26 份下限成员）────────────────────────
+
+/** 跨家族**并集**（文件 → 登记它的家族集合）；「错放」验收的前提是它不变。 */
+function familyOwnershipMap(manifest) {
+  const owners = new Map();
+  for (const name of manifestFamilyNames(manifest)) {
+    for (const entry of manifest.families[name].files ?? []) {
+      const { file, claims } = normalizeFamilyMember(entry);
+      if (!file) continue;
+      if (!owners.has(file)) owners.set(file, { registered: [], claims: new Set() });
+      const slot = owners.get(file);
+      slot.registered.push(name);
+      for (const c of claims) slot.claims.add(c);
+    }
+  }
+  return owners;
+}
+
+/** 全部成员的「登记家族 → 自证家族」快照（用于证明**归属**没变，而不是只比并集规模）。 */
+function familySnapshot(manifest) {
+  const owners = familyOwnershipMap(manifest);
+  return list(new Set([...owners].map(([f, v]) => `${f}⇐${v.registered.slice().sort().join("+")}`)));
+}
+
+/** 把某家族里的 `victim` 条目整体搬到 `to`（保持原条目形态原样搬走 = 真实的「错放」动作）。 */
+function moveMember(manifest, from, to, victim) {
+  const entries = manifest.families[from].files ?? [];
+  const idx = entries.findIndex((e) => normalizeFamilyMember(e).file === victim);
+  assert.ok(idx >= 0, `前置：${victim} 必须在「${from}」里`);
+  const [entry] = entries.splice(idx, 1);
+  manifest.families[to].files = [...(manifest.families[to].files ?? []), entry];
+  return entry;
+}
+
+test("g-716 判据①：真实清单的**每一份**家族成员都自带归属自证（对象形态，不只下限成员）", (t) => {
+  const manifest = readManifest();
+  const floor = new Set(Object.values(REQUIRED_FAMILIES).flat());
+  let members = 0;
+  let nonFloor = 0;
+  let objects = 0;
+  for (const name of manifestFamilyNames(manifest)) {
+    for (const entry of manifest.families[name].files ?? []) {
+      const { file, claims } = normalizeFamilyMember(entry);
+      assert.ok(file, `家族「${name}」成员必须可归一为文件名：${JSON.stringify(entry)}`);
+      assert.equal(typeof entry, "object", `家族「${name}」成员 ${file} 必须是对象形态（自带 g713-family），实际 ${typeof entry}`);
+      assert.ok(claims.length > 0, `家族「${name}」成员 ${file} 缺少 g713-family 归属自证`);
+      assert.ok(claims.includes(name), `家族「${name}」成员 ${file} 自证 ${JSON.stringify(claims)} 必须含登记家族`);
+      members++;
+      if (!floor.has(file)) nonFloor++;
+      objects++;
+    }
+  }
+  assert.equal(members, 45, "真实清单必须有 45 条登记（42 份不同文件 + 3 份跨族重复登记）");
+  assert.equal(new Set([...familyOwnershipMap(manifest).keys()]).size, 42, "42 份不同文件一份不少");
+  assert.ok(nonFloor > 0, "必须存在非下限成员（否则本判据退化为只守下限）");
+  t.diagnostic(
+    `evidence: suite=g716-family-self-attest members=${members} distinct=42 objects=${objects} ` +
+      `floor=${members - nonFloor} nonFloor=${nonFloor} missingClaims=0`,
+  );
+});
+
+test("g-716 验收（核心）：把**任一非下限成员**错放到别的家族 ⇒ 报红且点名家族与文件，**先断言跨家族并集未变**", () => {
+  const manifest0 = readManifest();
+  const floor = new Set(Object.values(REQUIRED_FAMILIES).flat());
+  const before = familyOwnershipMap(manifest0);
+  // 遍历**每一个**非下限成员（不是只测一个样例）：全部都必须被判红。
+  const victims = [...before].filter(([file]) => !floor.has(file));
+  assert.ok(victims.length >= 16, `非下限成员应 ≥16 份，实际 ${victims.length}（否则本判据覆盖面不足）`);
+  assert.equal(
+    victims.filter(([, v]) => v.registered.length === 1).length,
+    14,
+    "非下限成员里应有 14 份单一归属（另 2 份跨族重复登记，见下方单独判据）",
+  );
+  let checked = 0;
+  for (const [victim, slot] of victims) {
+    // 跨族成员（登记在 ≥2 个家族）先把某一条登记移走再判：错放语义相同。
+    const from = slot.registered[0];
+    const to = manifestFamilyNames(manifest0).find((n) => !slot.registered.includes(n));
+    assert.ok(to, `前置：必须存在另一个家族可用来错放 ${victim}`);
+
+    // ── 负向：错放（条目原样搬走，只改登记所在的家族）
+    const { problems, manifest: mutant } = fresh(({ manifest }) => {
+      moveMember(manifest, from, to, victim);
+    });
+
+    // ① **先**独立断言「跨家族并集确实未变」——否则「并集变了才报错」也会通过。
+    const after = familyOwnershipMap(mutant);
+    assert.deepEqual(
+      list(new Set(after.keys())),
+      list(new Set(before.keys())),
+      `前置：错放后跨家族并集（成员集合）必须完全不变：${victim}`,
+    );
+    assert.equal(after.size, before.size, `前置：并集规模不变：${victim}`);
+    // 连带核：**层级**归属也没变（仍在日常层），所以红因不可能来自「不在日常层」。
+    assert.deepEqual(
+      familySnapshot(mutant).map((x) => x.split("⇐")[0]),
+      familySnapshot(manifest0).map((x) => x.split("⇐")[0]),
+      `前置：成员名单不变：${victim}`,
+    );
+    const { tiers } = buildSets(mutant, diskFiles());
+    const daily = new Set([...tiers.shakedown, ...tiers.integration]);
+    assert.ok(daily.has(victim), `前置：错放后 ${victim} 仍在日常层（红因不得来自层级）`);
+    assert.ok(!new Set((mutant.microTests?.files ?? []).map((e) => e.file)).has(victim), `前置：${victim} 未下放 microTests`);
+
+    // ② 再看是否报错，且红因必须是**归属错放**、点名「新家族 + 文件 + 原家族」。
+    const single = slot.registered.length === 1;
+    const hit = findProblem(
+      problems,
+      (p) =>
+        p.includes(`家族「${to}」`) &&
+        p.includes("错放到别的家族") &&
+        p.includes(victim) &&
+        // 单一归属：红因必须点名原家族；跨族成员的原家族仍留在自证数组里（由「重复登记须逐族自证」另判）。
+        (!single || p.includes(`「${from}」`)),
+    );
+    assert.ok(
+      hit,
+      `非下限成员 ${victim} 从「${from}」错放到「${to}」（并集未变）必须判红，实际：${JSON.stringify(problems)}`,
+    );
+    // 红因串必须**同时**点名：新家族 + 文件 + 自证的原家族（跨族成员的声明是数组，原家族可能不在首位）。
+    const esc = (x) => x.replace(/\./g, "\\.");
+    assert.match(hit, new RegExp(`^家族「${esc(to)}」的成员文件 ${esc(victim)} 自证所属家族是`), "红因开头必须点名新家族与文件");
+    if (single) assert.match(hit, new RegExp(`「${esc(from)}」`), "红因必须点名自证的原家族");
+    // ③ 红因**不是**靠层级/下放冒充：错放只搬动家族登记、不动层，故这两类红因必须一条都没有。
+    //    （下限名单的「条目数」反向判据可能因把下限成员搬进某族而**连带**触发 —— 它是另一条真实规则，
+    //     与「错放」红因并存不削弱本判据；本判据要求的是**专属的归属红因必须存在**且不是层级冒充。）
+    assert.ok(
+      !problems.some((p) => p.includes("不在日常层") || p.includes("被下放到 microTests")),
+      `红因不得由层级/下放冒充：${JSON.stringify(problems)}`,
+    );
+    checked++;
+  }
+  assert.ok(checked >= 16, `必须逐个覆盖全部非下限成员，实际只覆盖 ${checked} 份`);
+});
+
+test("g-716 验收（负向对照四步）：错放 ⇒ 红 / 还原 ⇒ 绿 / 错放别处 ⇒ 仍红 / 并集始终不变", () => {
+  // 固定样例用**非下限**成员：g660（security 家族唯一归属，不在任何下限名单里）。
+  // （g415 是门禁下限成员，属于 g-713 验收② 的样例，此处不用。）
+  const victim = "g660-board-request-service.test.ts";
+  const floor = new Set(Object.values(REQUIRED_FAMILIES).flat());
+  assert.ok(!floor.has(victim), `前置：${victim} 必须**不是**下限成员`);
+  const real = readManifest();
+  const unionOf = (m) => list(new Set(familyOwnershipMap(m).keys()));
+  const union0 = unionOf(real);
+
+  // 步骤 1：真实清单全绿（基线对照）
+  assert.deepEqual(manifestProblems(real, diskFiles()), [], "步骤1：真实清单必须全绿");
+
+  // 步骤 2：错放 ⇒ 红（并集先断言未变）
+  const misplaced = fresh(({ manifest }) => moveMember(manifest, "security", "gateIntegrity", victim));
+  assert.deepEqual(unionOf(misplaced.manifest), union0, "步骤2 前置：跨家族并集未变");
+  assert.ok(
+    misplaced.problems.some((p) => p.includes("错放到别的家族") && p.includes(victim) && p.includes("security")),
+    `步骤2：错放必须判红：${JSON.stringify(misplaced.problems)}`,
+  );
+
+  // 步骤 3：还原 ⇒ 复绿（把条目搬回原家族，两条登记顺序复原）
+  const restored = structuredClone(misplaced.manifest);
+  const entries = restored.families.gateIntegrity.files;
+  const idx = entries.findIndex((e) => normalizeFamilyMember(e).file === victim);
+  const [entry] = entries.splice(idx, 1);
+  restored.families.security.files = [...restored.families.security.files, entry];
+  assert.deepEqual(unionOf(restored), union0, "步骤3 前置：并集仍未变");
+  assert.deepEqual(manifestProblems(restored, diskFiles()), [], "步骤3：还原后必须复绿");
+
+  // 步骤 4：错放到**第三个**家族（仍非原家族）⇒ 仍红，且红因点名新的家族
+  const elsewhere = fresh(({ manifest }) => moveMember(manifest, "security", "isolation", victim));
+  assert.deepEqual(unionOf(elsewhere.manifest), union0, "步骤4 前置：并集未变");
+  assert.ok(
+    elsewhere.problems.some((p) => p.includes("错放到别的家族") && p.includes("家族「isolation」") && p.includes(victim)),
+    `步骤4：错放到第三个家族同样必须判红：${JSON.stringify(elsewhere.problems)}`,
+  );
+});
+
+test("g-716 判据：缺自证 / 自证漏族 / 自证不存在 / 跨族只自证一族 ⇒ 各自专属判红", () => {
+  const manifest = readManifest();
+  const firstOf = (family) => manifest.families[family].files[0];
+  const obj = firstOf("security");
+  const objFile = normalizeFamilyMember(obj).file;
+
+  // ① 退回字符串形态（= 没有自证）⇒ 「缺少归属自证」
+  const noClaim = fresh(({ manifest: m }) => {
+    m.families.security.files = m.families.security.files.map((e) =>
+      normalizeFamilyMember(e).file === objFile ? objFile : e,
+    );
+  });
+  assert.ok(
+    noClaim.problems.some((p) => p.includes("缺少归属自证") && p.includes(objFile)),
+    `字符串形态成员必须被判「缺少归属自证」：${JSON.stringify(noClaim.problems)}`,
+  );
+
+  // ② 自证漏掉了它登记所在的家族（声明是数组但只写了别的族）⇒ 错放到别的家族
+  const wrongClaim = fresh(({ manifest: m }) => {
+    m.families.security.files = m.families.security.files.map((e) =>
+      normalizeFamilyMember(e).file === objFile ? { file: objFile, "g713-family": "isolation" } : e,
+    );
+  });
+  assert.ok(
+    wrongClaim.problems.some((p) => p.includes("错放到别的家族") && p.includes(objFile) && p.includes("isolation")),
+    `自证指向别的家族必须判红：${JSON.stringify(wrongClaim.problems)}`,
+  );
+
+  // ③ 自证声明了清单里不存在的家族 ⇒ 「不存在于 families」
+  const ghostClaim = fresh(({ manifest: m }) => {
+    m.families.security.files = m.families.security.files.map((e) =>
+      normalizeFamilyMember(e).file === objFile ? { file: objFile, "g713-family": "no-such-family" } : e,
+    );
+  });
+  assert.ok(
+    ghostClaim.problems.some((p) => p.includes("不存在于 families") && p.includes("no-such-family")),
+    `自证不存在的家族必须判红：${JSON.stringify(ghostClaim.problems)}`,
+  );
+
+  // ④ 跨族重复登记只自证一族 ⇒ 第二处登记是可静默漂移的位置，必须判红
+  const multi = [...familyOwnershipMap(manifest)].find(([, v]) => v.registered.length > 1);
+  assert.ok(multi, "前置：真实清单必须存在跨族重复登记的成员");
+  const [multiFile, multiSlot] = multi;
+  const partial = fresh(({ manifest: m }) => {
+    for (const name of multiSlot.registered) {
+      m.families[name].files = m.families[name].files.map((e) =>
+        normalizeFamilyMember(e).file === multiFile ? { file: multiFile, "g713-family": multiSlot.registered[0] } : e,
+      );
+    }
+  });
+  assert.ok(
+    partial.problems.some((p) => p.includes(multiFile) && p.includes("重复登记") && p.includes("逐族自证")),
+    `跨族成员只自证一族必须判红：${JSON.stringify(partial.problems)}`,
+  );
+});
+
+test("g-716 判据：四个下游消费方对**混合形态**可预测（不得静默失效）", (t) => {
+  const real = readManifest();
+  const familyFiles = (m) =>
+    Object.entries(m.families ?? {})
+      .filter(([n]) => !FAMILY_META_KEYS.has(n))
+      .flatMap(([, d]) => (d.files ?? []).map((e) => normalizeFamilyMember(e).file))
+      .filter(Boolean);
+
+  // ① g629（本文件）：microTests 的「属家族 ⇒ 不得下放」必须看得见自证形态的成员。
+  //    用非下限成员 g415 做变异：下放 microTests 时必须报**家族规则**红因。
+  const victim = "g415-gate-hardening.test.ts";
+  const demoted = fresh(({ manifest }) => {
+    manifest.tiers.shakedown.files = manifest.tiers.shakedown.files.filter((f) => f !== victim);
+    manifest.microTests.files = [
+      ...manifest.microTests.files,
+      { file: victim, why: "g-716 混合形态对照：why 合法，只为触发「家族成员不得下放 microTests」。", guard: "变异对照。" },
+    ];
+  });
+  assert.ok(
+    demoted.problems.some((p) => p.includes("家族") && p.includes("被下放到 microTests") && p.includes(victim)),
+    `g629 必须看见对象形态成员（不被 Silent skip）：${JSON.stringify(demoted.problems)}`,
+  );
+
+  // ② test-mutation.mjs / g644：家族污染检查必须把对象形态成员认作家族成员。
+  //    直接以源码口径复算（与两处实现同一输入）：所有家族文件（去掉目录前缀后）都能被覆盖。
+  const mutationSrc = readFileSync(join(repoRoot, "scripts", "test-mutation.mjs"), "utf8");
+  const g644Src = readFileSync(join(repoRoot, "core", "tests", "g644-mutation-suite.test.ts"), "utf8");
+  for (const [label, src] of [
+    ["test-mutation.mjs", mutationSrc],
+    ["g644-mutation-suite", g644Src],
+  ]) {
+    assert.match(src, /familyMemberFile/, `${label} 必须经 familyMemberFile 归一化家族成员（g-716）`);
+    assert.ok(
+      !/for \(const f of def\.files \?\? \[\]\)[^\n]*f\.replace\(/.test(src) &&
+        !/def\.files \?\? \[\]\)\.map\(asPath\)/.test(src.split("function familyContaminationProblems")[1] ?? ""),
+      `${label} 家族污染检查不得直接对成员条目做字符串运算（对象会成 [object Object]）`,
+    );
+  }
+  // ③ g644 的实际映射逻辑：家族文件集合必须等于真实清单的文件集合（对象形态不漏）。
+  const labels = { security: "安全/鉴权", isolation: "隔离", gateIntegrity: "门禁防伪绿" };
+  const mapped = new Map();
+  for (const [name, def] of Object.entries(real.families ?? {})) {
+    if (!def || typeof def !== "object" || FAMILY_META_KEYS.has(name)) continue;
+    for (const entry of def.files ?? []) {
+      const f = normalizeFamilyMember(entry).file;
+      if (f) mapped.set(f.replace(/^core\/tests\//, ""), labels[name] ?? name);
+    }
+  }
+  assert.deepEqual(list(new Set(mapped.keys())), list(new Set(familyFiles(real))), "g644 映射必须覆盖全部 42 份");
+  assert.equal(mapped.size, 42, "g644 家族映射必须是 42 份（对象形态不得丢失）");
+
+  // ④ g660：`.includes` 必须改成按文件名比对（同一混合清单下能命中对象形态成员）。
+  const g660Src = readFileSync(join(repoRoot, "core", "tests", "g660-board-request-service.test.ts"), "utf8");
+  assert.ok(
+    !/manifest\.families\.security\.files\.includes\(/.test(g660Src),
+    "g660 不得直接对 families.security.files 调 .includes（对象成员会让断言恒假、静默失效）",
+  );
+  assert.match(g660Src, /memberFile/, "g660 必须先把成员归一为文件名再比对");
+  // 用真实清单复算 g660 的断言对象：g660 确实在 security 家族里（混合形态下仍成立）。
+  assert.ok(
+    real.families.security.files.some((e) => normalizeFamilyMember(e).file === "g660-board-request-service.test.ts"),
+    "真实清单下 g-660 这条断言必须仍成立",
+  );
+  t.diagnostic("evidence: suite=g716-consumers consumers=4 (g629/g644+test-mutation/g660) mixed-form=ok");
 });
 
 // ── 入口 / 闸门契约（真实源码断言）──────────────────────────────────────────
