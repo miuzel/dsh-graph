@@ -107,7 +107,19 @@ test("g-374 F6/g-504：执行者 6 项逐项在列 + reviewer 段已解耦（rev
   // 反向：reviewer 契约并未丢失，而是由其**专属**资产承载（信息不丢，只是搬家）。
   const reviewAsset = readFileSync(promptPath("review-task.zh.md"), "utf8");
   for (const t of reviewerTitles) assert.ok(reviewAsset.includes(t), `review-task.zh.md 必须承载 reviewer 项：${t}`);
-  assert.ok(zh.includes("负向对照") && zh.includes("基线对照"), "第 4 项必须要求负向对照与基线对照");
+  // g-718：第 4 项由「无条件要求负向对照 + 基线对照」改为「按任务风险等级适用」。
+  // 判据二只对**关键**测试（安全/隔离/门禁/证据真实性）要求负向对照，普通文案/文档/结构守卫
+  // 不承担证明义务；无条件要求会让普通执行者背上多余举证负担。断言改为钉「分级语义仍在」：
+  //   · 能力未丢：两项仍在文本里出现（不是删掉了事）；
+  //   · 分级仍明写：必须有「按…风险…适用」的适用条件，且点名关键面与「不强制」的普通面。
+  assert.ok(zh.includes("负向对照") && zh.includes("基线对照"), "第 4 项必须仍提及负向对照与基线对照（按风险适用，而非删除）");
+  assert.match(zh, /按任务风险等级适用/, "第 4 项必须写明负向/基线对照按任务风险等级适用");
+  assert.match(zh, /关键/, "第 4 项必须点明「关键」改动才须给出对照");
+  assert.match(zh, /不强制/, "第 4 项必须写明普通改动不强制（不得退回无条件要求）");
+  // en 对偶：同一分级语义必须逐项对应（否则英文执行者仍被无条件要求）。
+  const en = ATTEMPT_REPORT_SKELETON_EN;
+  assert.match(en, /according to the task's risk level/, "en 第 4 项必须写明按风险等级适用");
+  assert.match(en, /do not require them/, "en 第 4 项必须写明普通改动不强制");
   assert.ok(zh.includes("含被否方案与否决理由"), "第 2 项必须要求被否方案与否决理由");
 });
 
