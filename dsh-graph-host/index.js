@@ -7608,18 +7608,24 @@ function stripZoneCarriedLines(block, zones, shellLines, language = "zh", source
   // 这里把两种语言的声明形状一起认：`【…】`（zh）与 `[…]`（en）。
   const SKELETON_BOILERPLATE = /^本段不改变本次任务|^This block does not change/;
   const isNoticeLine = (t) => t.startsWith("【") || /^\[[^\]]*\]$/.test(t);
-  // ⚠️ 阻断 3（g-705 att-003）· **`##` 行不全是骨架**。
+  // ⚠️ 阻断 3（g-705 att-003）· **`##` 行不全是骨架** —— 但**内层 handoff 段标题是框架渲染的**。
   //
-  //  朴素写法（「所有 `##` 行都是骨架」）会漏掉 handoff 正文自己的首行标题
-  //  （中文 `## 前序 attempt 已确认 handoff（…）` / 英文 `## Confirmed handoff from previous attempts (…)`）——
-  //  那是**用户材料**。四栏都被分区承载后，它就是历史段里**唯一**的残留行 ⇒ `content.length > 0`
-  //  ⇒ 折叠分支永不触发 ⇒ 历史段留下四个空字段标签（中英双侧同一缺陷）。
-  //  修法：只把**框架自己的段标题**算骨架；其余标题行算真实内容，由「残留标题」口径处理。
+  //  `formatReviewedAttemptHandoffsSection`（`core/ops.ts:8072-8073`）在 handoff 段首行渲染段标题
+  //  （中文 `## 前序 attempt 已确认 handoff（…）` / 英文 `## Confirmed handoff from previous attempts (…)`），
+  //  派发链在 `graph_start_attempt` 处理里用它拼出 `handoffsSection`（本文件搜 `formatReviewedAttemptHandoffsSection(root, goal`）。
+  //  att-003 曾把这条标题误述为「用户材料」—— 这是**错的**：它由框架逐字产出，只是被本函数外层再套上
+  //  `## 历史 handoff` 壳（`historicalPromptBlock`）；「它从返工产物消失」是折叠的结果，不是它本不存在。
+  //
+  //  朴素写法（「所有 `##` 行都是骨架」）会把**内层**段标题也算进骨架 ⇒ `content.length` 少一行；
+  //  反过来（「所有非壳 `##` 行都是内容」）会把它算成**真实内容** ⇒ 四栏都被分区承载后它仍
+  //  `content.length > 0` ⇒ 折叠分支永不触发 ⇒ 历史段留下四个空字段标签（中英双侧同一缺陷）。
+  //  修法：只把**最外层壳标题**算骨架（下面 `FRAMEWORK_HANDOFF_HEADINGS`），内层段标题按
+  //  「无实质残留」口径处理（见 `isUserHeading`），折叠仍能触发。
   const FRAMEWORK_HANDOFF_HEADINGS = new Set(["## 历史 handoff", "## Historical handoff"]);
   const isSkeletonForHandoff = (line) => {
     const t = line.trim();
     if (FRAMEWORK_HANDOFF_HEADINGS.has(t)) return true;
-    if (/^#{1,6}\s/.test(t)) return false; // 用户材料里的标题行 = 真实残留内容
+    if (/^#{1,6}\s/.test(t)) return false; // 内层段标题/用户材料里的标题行 = 未由本口径归为骨架
     return !t || isNoticeLine(t) || SKELETON_BOILERPLATE.test(t);
   };
   const content = kept.filter((line) => !isSkeletonForHandoff(line));
@@ -7627,9 +7633,12 @@ function stripZoneCarriedLines(block, zones, shellLines, language = "zh", source
   // 出处 meta 行的特征：整行是被括号包住的一串「键：值；…」。这是 `formatReviewedAttemptHandoffsSection`
   // 对 meta 唯一且稳定的渲染形态，用它区分「骨架 meta」与「真实残留内容」。
   const isMeta = (line) => /^[（(].*[）)]$/.test(line.trim()) && /(来源 attempt|Source attempt|确认人|Confirmed by)/.test(line);
-  // **残留的用户标题**（handoff 正文自己的首行标题，如 `## Confirmed handoff from previous attempts (…)`）：
-  // 它不是框架骨架，但四栏都被分区承载后，历史段里再留它一行也没有信息量（「这段历史来自哪」已由
+  // **内层段的标题行**（`## Confirmed handoff from previous attempts (…)` / `## 前序 attempt 已确认 handoff（…）`）：
+  // 它**是框架** `formatReviewedAttemptHandoffsSection`（`core/ops.ts:8072-8073`）渲染的 handoff 段标题，
+  // 只是被外层 `## 历史 handoff` 壳包住（`historicalPromptBlock`）。它在这里不是骨架（骨架只有壳标题），
+  // 但四栏都被分区承载后，历史段里再留它一行也没有信息量（「这段历史来自哪」已由
   // 分区来源行与出处行给出）。把它与 meta 一起视为「无实质残留」⇒ 仍走折叠分支。
+  // 折叠产物实测为三行：壳标题 + 声明 + 出处（`headingLine` 取 `kept` 里**第一个**标题行 = 壳标题）。
   const isUserHeading = (line) => /^#{1,6}\s/.test(line.trim()) && !FRAMEWORK_HANDOFF_HEADINGS.has(line.trim());
   const isResidual = (line) => isMeta(line) || isUserHeading(line);
   if (content.length > 0 && content.every(isResidual) && headingLine) {

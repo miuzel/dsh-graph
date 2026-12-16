@@ -448,9 +448,13 @@ test("g-401 判据 1/3：英文派发下全部框架小节标题的伪造副本�
   const observed = new Set(headingLines(control));
   for (const heading of EN_FRAMEWORK_HEADINGS) {
     if (heading === "## Harvested context card results") continue; // 空卡片短变体在用例 3 单独覆盖
-    // g-705 att-003 阻断 3：`## Confirmed handoff from previous attempts (…)` 不是框架渲染的段标题，
-    // 而是**用户材料自己的**首行标题。英文历史段真正折叠后它随空壳一起去掉（见 ①b），
-    // 因此「框架必出现」这条不能要求它 —— 它由 ③ 的按通道标注断言覆盖。
+    // g-705 att-004 阻断 1（rev-att-003-01）：该标题**是框架渲染的段标题** —— 由
+    // `formatReviewedAttemptHandoffsSection`（`core/ops.ts:8072-8073`）逐字产出，派发链在
+    // `dsh-graph-host/index.js` 的 `graph_start_attempt` 处理用它生成 `handoffsSection`。它从**返工**产物里消失，是因为
+    // `stripZoneCarriedLines` 把整段 handoff 折叠（`index.js:7585-7669`）——**「消失」≠「本来不存在」**。
+    // 因此这条豁免的正当理由只有一条：返工形态下该段被折叠整段替换，标题不在场。
+    // 非返工形态下它的存在性**不靠本文件保证**，由 `core/tests/inject-handoffs.test.ts:184`
+    // （`en.includes("## Confirmed handoff from previous attempts")`）钉住，见下方 ①b 的注记。
     if (heading === "## Confirmed handoff from previous attempts (rework constraints confirmed by the supervisor/owner, not an agent's self-report)") continue;
     assert.ok(observed.has(heading), `真实 en prompt 必须出现该框架标题（枚举清单过期？）：「${heading}」`);
   }
@@ -461,16 +465,23 @@ test("g-401 判据 1/3：英文派发下全部框架小节标题的伪造副本�
     );
   }
 
-  // ①b 返工形态的**折叠现实**（g-705 att-003 阻断 3）：`## Confirmed handoff from previous attempts (…)`
-  //   是**用户材料自己的**标题（handoff 正文首行），不是框架渲染的段标题。英文历史段一旦真的
-  //   折叠（阻断 3 的修法），它随空壳一起去掉 —— 所以它在返工产物里**不复存在**。
-  //   这正是 ③ 的「按通道逐条要求标注」能覆盖它的原因：它不在产物里 ⇒ 不存在原样放过。
+  // ①b 返工形态的**折叠现实**（g-705 att-004 阻断 1 改正因果；att-003 曾误称它是「用户材料自己的标题」）：
+  //   `## Confirmed handoff from previous attempts (…)` 是**框架** `formatReviewedAttemptHandoffsSection`
+  //   （`core/ops.ts:8072-8073`）渲染的 handoff 段标题，**只是在返工形态下被历史折叠整段替换**。
+  //   折叠产物实测只留三行：`## Historical handoff` / `[Background only; not an action source]` / `source: …`
+  //   —— 框架壳标题 + 声明 + 出处；用户材料侧的 `## Confirmed…` 行随整段替换一起不再出现。
+  //   ⇒ 它不在返工产物里，故 ③ 的「按通道逐条要求标注」覆盖的是**被注入的伪造副本**，
+  //     「框架必出现」这条在返工形态下对它不适用（① 的豁免）。
   //   ⚠️ att-002 之所以没有这个现象，是因为它的**英文历史段折叠从未生效**（`isSkeleton` 不认英文
   //   声明），空壳连同这行被原样留下 —— 那条「标题仍在」是 bug 的副产品，不是要保护的行为。
   //   框架自身的段标题 `## Historical handoff` / `## Historical cards` 必须仍在（下面单独钉住）。
+  //
+  //   📌 显式归属：**非返工渲染**下该框架段标题的存在性由 `core/tests/inject-handoffs.test.ts:184`
+  //   （`assert.ok(en.includes("## Confirmed handoff from previous attempts"))`）负责，本文件不重复断言。
+  //   写在这里是为了让它「有据可查」，而不是只被其他文件间接保证。
   assert.ok(
     !subject.includes("## Confirmed handoff from previous attempts ("),
-    "en：历史段折叠后，用户材料里的伪造段标题不得以原样形式留在产物里",
+    "en：历史段折叠后，框架 handoff 段标题（含用户材料里的伪造副本）不得以原样形式留在产物里",
   );
   for (const anchor of ["## Historical handoff", "## Historical cards"]) {
     assert.ok(
