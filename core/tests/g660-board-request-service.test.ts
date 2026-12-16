@@ -1055,7 +1055,13 @@ test("g-660 ⑩ 分层登记：新测试已进 tier-manifest（未登记即 fail
   const shakedown: string[] = manifest.tiers.shakedown.files;
   assert.ok(shakedown.includes("g660-board-request-service.test.ts"), "g-660 测试必须登记进 shakedown（安全/鉴权/门禁类）");
   // 三大家族（安全/鉴权）必须全覆盖：本套件同时属于 security 家族。
-  assert.ok(manifest.families.security.files.includes("g660-board-request-service.test.ts"), "g-660 测试必须进 security 家族");
+  // g-716：成员是**混合形态**（唯一归属者已迁为 `{ file, "g713-family" }` 自证对象，跨族成员仍是字符串），
+  // 故不得直接 `.includes("…")`（对对象恒为 false ⇒ 静默失效），先取文件名再比对。
+  const memberFile = (e: any) => (typeof e === "string" ? e : (e && typeof e === "object" && typeof e.file === "string" ? e.file : ""));
+  assert.ok(
+    (manifest.families.security.files as any[]).map(memberFile).includes("g660-board-request-service.test.ts"),
+    "g-660 测试必须进 security 家族",
+  );
 });
 
 test("g-660 ⑩ executeRequestTool 不认未注册名字（防工具面被悄悄扩大）", () => {

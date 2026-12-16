@@ -581,65 +581,218 @@
     }
   },
   "families": {
-    "description": "三大家族（硬约束：必须全部位于**日常层** shakedown 或 integration；缺一判红）。focused 专题是**额外**的按需快入口，不能替代日常覆盖。 g-713：**本清单是唯一成员来源**——覆盖检查遍历每一个家族的每一个成员（文件存在 + 属于日常层），测试内下限名单只防关键成员被从对应家族抹去；家族归属靠「该文件只登记在本家族的哪份名单里」逐族判定，不再摊平成并集（错放到别的家族即使跨家族并集未变也判红）。",
+    "description": "三大家族（硬约束：必须全部位于**日常层** shakedown 或 integration；缺一判红）。focused 专题是**额外**的按需快入口，不能替代日常覆盖。 g-713：**本清单是唯一成员来源**——覆盖检查遍历每一个家族的每一个成员（文件存在 + 属于日常层），测试内下限名单只防关键成员被从对应家族抹去；家族归属靠「该文件只登记在本家族的哪份名单里」逐族判定，不再摊平成并集（错放到别的家族即使跨家族并集未变也判红）。 g-716：**42 份归属全部自证**——单一归属成员写成 { \"file\", \"g713-family\": \"<族>\" }，跨族成员写成数组且每处登记都须被覆盖；缺自证/自证漏族/自证指向不存在的家族/跨族只自证一族均各自专属判红，任何下游消费方必须先归一化成员形态再运算。",
     "security": {
       "description": "安全/鉴权 —— 日常层必须全覆盖",
       "files": [
-        "g383-lock-ownership.test.ts",
-        "g507-auth-negative-controls.test.ts",
-        "g507-evidence-collect.test.ts",
-        "g507-http-auth-guard.test.ts",
-        "g507-http-auth-real-host.test.ts",
-        "g507-http-auth-surface.test.ts",
-        "g611-private-workspace-isolation.test.ts",
-        "g623-service-e2e.test.ts",
-        "g623-service-security.test.ts",
-        "g623-service.test.ts",
-        "g632-write-mode-and-custom-root.test.ts",
-        "g637-stdio-mcp-autostart.test.ts",
-        "g650-care-capabilities.test.ts",
-        "g660-board-request-service.test.ts",
-        "g667-note-archive.test.ts",
-        "g667-plugin-archive-http.test.ts",
-        "g667-note-revoke.test.ts",
-        "g671-rejected-revoke.test.ts",
-        "g674-rejected-gc-revoke.test.ts",
-        "g667-revoke-service-http.test.ts",
-        "g667-plugin-revoke-http.test.ts"
+        {
+          "file": "g383-lock-ownership.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g507-auth-negative-controls.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g507-evidence-collect.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g507-http-auth-guard.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g507-http-auth-real-host.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g507-http-auth-surface.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g611-private-workspace-isolation.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g623-service-e2e.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g623-service-security.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g623-service.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g632-write-mode-and-custom-root.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g637-stdio-mcp-autostart.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g650-care-capabilities.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g660-board-request-service.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g667-note-archive.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g667-plugin-archive-http.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g667-note-revoke.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g671-rejected-revoke.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g674-rejected-gc-revoke.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g667-revoke-service-http.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g667-plugin-revoke-http.test.ts",
+          "g713-family": "security"
+        }
       ]
     },
     "isolation": {
       "description": "隔离（worktree/工作区/跨板归属）—— 日常层必须全覆盖",
       "files": [
-        "g289-workspace-cleanliness.test.ts",
-        "g329-abandon-worktree.test.ts",
-        "g363-scratch-isolation.test.ts",
-        "g406-dispatch-isolation-verdict.test.ts",
-        "g414-dispatch-prediction-readonly.test.ts",
-        "g448-cross-board-worktree-ownership.test.ts",
-        "g449-cross-board-clean-ownership.test.ts",
-        "g611-private-workspace-isolation.test.ts",
-        "g632-write-mode-and-custom-root.test.ts",
-        "g637-stdio-mcp-autostart.test.ts",
-        "g652-ensure-gitignores.test.ts",
-        "worktree-isolation-g283.test.ts"
+        {
+          "file": "g289-workspace-cleanliness.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g329-abandon-worktree.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g363-scratch-isolation.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g406-dispatch-isolation-verdict.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g414-dispatch-prediction-readonly.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g448-cross-board-worktree-ownership.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g449-cross-board-clean-ownership.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g611-private-workspace-isolation.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g632-write-mode-and-custom-root.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g637-stdio-mcp-autostart.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g652-ensure-gitignores.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "worktree-isolation-g283.test.ts",
+          "g713-family": "isolation"
+        }
       ]
     },
     "gateIntegrity": {
       "description": "门禁防伪绿（自证闸门/嵌套 runner/负向裁决）—— 日常层必须全覆盖",
       "files": [
-        "g350-test-hygiene.test.ts",
-        "g407-nested-runner-context.test.ts",
-        "g413-gate-integrity.test.ts",
-        "g415-gate-hardening.test.ts",
-        "g416-nested-runner-coverage.test.ts",
-        "g417-nested-runner-selection-and-paths.test.ts",
-        "g418-nested-runner-strict-targets.test.ts",
-        "g419-nested-runner-fallback-injection.test.ts",
-        "g420-nested-runner-crosscheck-and-shell-subset.test.ts",
-        "g421-nested-runner-negative-verdict.test.ts",
-        "g424-negative-verdict-skip-todo.test.ts",
-        "g629-tier-manifest.test.ts"
+        {
+          "file": "g350-test-hygiene.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g407-nested-runner-context.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g413-gate-integrity.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g415-gate-hardening.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g416-nested-runner-coverage.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g417-nested-runner-selection-and-paths.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g418-nested-runner-strict-targets.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g419-nested-runner-fallback-injection.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g420-nested-runner-crosscheck-and-shell-subset.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g421-nested-runner-negative-verdict.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g424-negative-verdict-skip-todo.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g629-tier-manifest.test.ts",
+          "g713-family": "gateIntegrity"
+        }
       ]
     }
   },
