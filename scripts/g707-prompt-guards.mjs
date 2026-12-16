@@ -203,7 +203,7 @@ export const SIGNATURE_SOURCES_BY_PROFILE = {
  */
 const WORKTREE_LINE_COUNT = {
   withBlock: { minimal: 9, standard: 9, guided: 10 },
-  withoutBlock: { minimal: 5, standard: 5, guided: 5 },
+  withoutBlock: { minimal: 5, standard: 5, guided: 6 },
 };
 
 /** 组装某档的签名表（返回带 `max`/`min` 的完整清单）。未知档返回 `null`。 */
