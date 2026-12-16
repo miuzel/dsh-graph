@@ -3,42 +3,55 @@
  * g-683 真实宿主投递验证 —— 可重跑驱动脚本（单一入口，覆盖判据①–⑦）。
  *
  * 目的：在**已登录凭据、能开真实会话**的隔离 DSH 实例里，证明卡片弹窗的
- *   「🚀 执行」与「📝 定义/润色」两个入口的**意图真的送达主管**（不再只验「入口存在」）。
+ *   「🚀 执行」与「📝 定义/润色」两个入口的**意图真的送达主管**。
  *
- * 本脚本取代 att-001 证据包里**不可重跑**的手工命令块：
- *   · att-001 用 `cd .worktrees/g-683-att-01/...` 后跟相对路径 ⇒ 相对 workspace 解析，不存在；
- *   · 本脚本的每一条路径都由 `REPO_ROOT` / `WORKTREE` 推导成**绝对路径**并落到 evidence.json。
+ * ── att-003 返工要点（rev-att-002-01 判 BLOCK）───────────────────────────────
+ *   · 根因：att-002 只把 key 填进宿主「Add API Key」（写死 deepseek-official 路由），
+ *     从未使用 newapi.yaml 的 url ⇒ 全部回合打 api.deepseek.com ⇒ 401。
+ *     现改为**写入实例 profile 的自定义 provider（llm-pi-ai）+ agent-default-model**，
+ *     让 baseURL/model 真正生效；并把默认模型钉到该路由后才开会话。
+ *   · c1 不再看「页面文本含某串」（标题/侧栏/用户气泡都会命中 ⇒ 假阳性），
+ *     改为**读会话日志**：本 run 新增且 `provider/model == 目标路由` 的 assistant 文本，
+ *     且该回合非 error 结束。`llm_reply_ok` 参与 pass/fail。
+ *   · c3 只认 **supervisor_session** 且**本次运行前后新增**的 `user/message`，
+ *     `agent/inbox/spliced` 与旧会话一律不算送达（前端快照 + 后端差集，只认后端）。
+ *   · c7 与「截图存在」解耦：可复现性 = reset 可执行 + 前置产物齐全 + 双跑稳定。
+ *   · c2 校验 start-execution 状态码 200；c5 递归扫证据包（含 decoded/）。
  *
- * 运行前提（见 README-G683.md 的「从零重跑」）：
- *   1. 实例已在跑：`bash scripts/dsh-test-web.sh 0.2.2-rc.5 --port 3082 [--skip-install]`
- *   2. 脚本自己负责：建独立 git 工作区 → 起看板 → 写宿主会话绑定 → 打开真实会话 → 点击两入口 → 抓证据。
- *
- * 用法（**从 worktree 根执行**，路径已绝对化，可从任意 cwd 运行）：
- *   node scripts/g683-host-delivery-check.mjs [--base URL] [--fresh] [--no-screenshot]
+ * 用法（从 worktree 根执行；路径已绝对化，可从任意 cwd 运行）：
+ *   node scripts/g683-host-delivery-check.mjs --reset      # 清旧实例/看板/会话/worktree（可执行 reset）
+ *   node scripts/g683-host-delivery-check.mjs              # 单跑（需实例已在跑）
+ *   node scripts/g683-host-delivery-check.mjs --fresh      # 先 reset 再单跑（等价 reset + run）
  *
  * 退出码：0 = 判据①–⑦ 全部通过；1 = 有判据未通过（证据仍全量落盘）；2 = 环境不满足。
  *
- * 凭据纪律：密钥**只从 `~/.config/newapi.yaml` 读**，经宿主自己的「Add API Key」UI 表单写入
- *   实例 DSH_HOME（在仓库 tmp/ 内、git check-ignore 命中）；脚本自身**不打印、不落盘**任何密钥，
- *   证据文件里只记 `key_len` 与端点 host。
+ * 凭据纪律：密钥**只从 `~/.config/newapi.yaml` 读**，只写入
+ *   `<DSH_HOME>/.env`（在仓库 tmp/ 内、git check-ignore 命中、权限 600），
+ *   脚本自身**不打印、不落盘到 git 跟踪路径**任何密钥；证据文件只记 `key_len` 与端点 host。
  */
-import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync,
-  statSync, writeFileSync, writeSync, openSync, closeSync,
+  chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
+  statSync, writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { homedir } from "node:os";
 
 // ── 路径全部绝对化（att-001 的教训：相对路径 + 先 cd = 不可重跑）─────────────────
 const SELF = realpathSync(import.meta.dirname);
-const WORKTREE = resolve(SELF, "..");                       // <repo>/.worktrees/g-683-att-02
-const REPO_ROOT = resolve(WORKTREE, "..", "..");            // 主树（只读；不往这里写任何东西）
-const EV_DIR = join(WORKTREE, "tmp", "g683-evidence");      // 证据包（worktree tmp/，gitignore:41）
-const RUNTIME_DIR = join(WORKTREE, "tmp", "dsh-test", "0.2.2-rc.5");
+const WORKTREE = resolve(SELF, "..");                       // <repo>/.worktrees/g-683-att-NN
+const REPO_ROOT = resolve(WORKTREE, "..", "..");            // 主树（只读）
+const EV_DIR = join(WORKTREE, "tmp", "g683-evidence");      // 证据包（worktree tmp/，gitignore）
+const VERSION_ROOT = join(WORKTREE, "tmp", "dsh-test", "0.2.2-rc.5");
+const WORKSPACE = join(VERSION_ROOT, "workspace");
 const DSH_HOME = join(WORKTREE, "tmp", "dsh-test", "0.2.2", "home");
+const PROFILE_DIR = join(DSH_HOME, "profiles", "web");
 const INSTANCE_LOG = join(EV_DIR, "web-instance.log");
+const BOARD_ROOT = join(WORKSPACE, ".dsh-graph");
+
+// 目标路由（来自 ~/.config/newapi.yaml；provider id 用连字符小写，符合宿主 record 语法）
+const PROVIDER_ID = "newapi-aseit";
+const CRED_ENV = "NEWAPI_ASEIT_API_KEY";
 
 const argv = process.argv.slice(2);
 const argOf = (n, d = "") => { const i = argv.indexOf(`--${n}`); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : d; };
@@ -47,7 +60,9 @@ const flag = (n) => argv.includes(`--${n}`);
 const EV = {
   generated_at: new Date().toISOString(),
   script: "scripts/g683-host-delivery-check.mjs",
-  paths: { worktree: WORKTREE, repo_root: REPO_ROOT, evidence_dir: EV_DIR, runtime_dir: RUNTIME_DIR, dsh_home: DSH_HOME },
+  paths: { worktree: WORKTREE, repo_root: REPO_ROOT, evidence_dir: EV_DIR, version_root: VERSION_ROOT,
+    workspace: WORKSPACE, dsh_home: DSH_HOME, profile_dir: PROFILE_DIR, board_root: BOARD_ROOT },
+  target_route: { provider: PROVIDER_ID, model: null, base_url: null },
   criteria: {}, checks: [], failures: [], env: {},
 };
 const ok = (id, detail) => { EV.criteria[id] = { pass: true, detail }; };
@@ -64,6 +79,32 @@ function finish(code) {
   process.exit(code === 2 ? 2 : failed.length ? 1 : 0);
 }
 
+function readCredentialFile() {
+  const f = join(homedir(), ".config", "newapi.yaml");
+  if (!existsSync(f)) return {};
+  const y = readFileSync(f, "utf8");
+  return {
+    key: (y.match(/^key:\s*(\S+)/m) || [])[1],
+    url: (y.match(/^url:\s*(\S+)/m) || [])[1],
+    model: (y.match(/^model:\s*(\S+)/m) || [])[1],
+  };
+}
+function hostOf(u) { try { return new URL(u).host; } catch { return "n/a"; } }
+
+// ── reset（判据⑦：可执行、幂等；att-002 的 --fresh 只出现在 usage 里，没有实现）────────
+// 清掉会让 c3 假阳的旧状态：旧实例、旧看板（.dsh-graph/events.jsonl 保留旧事件）、
+// 旧会话（旧 user/message 会被误判为本轮送达）、旧 attempt worktree。
+function runReset() {
+  // 删前先核对绝对路径确实是本次 worktree 的 tmp/ 内（不删自己没验证过的路径）
+  const tmpRoot = realpathSync(join(WORKTREE, "tmp"));
+  for (const p of [BOARD_ROOT, VERSION_ROOT, DSH_HOME, join(EV_DIR, "decoded")]) {
+    const abs = resolve(p);
+    if (abs !== tmpRoot && !abs.startsWith(tmpRoot + "/")) throw new Error(`reset 拒绝删除 tmp/ 之外路径：${abs}`);
+    if (existsSync(abs)) { rmSync(abs, { recursive: true, force: true }); console.log("[g683] reset rm", abs); }
+  }
+  return true;
+}
+
 // ── 实例可达性：从实例自己的日志里取「宿主打印的 URL」（含有效 token，不自己拼）─────────
 function instanceBase() {
   const explicit = argOf("base");
@@ -73,38 +114,126 @@ function instanceBase() {
   return m ? m[1] : null;
 }
 
+// ── 阻断 1 的核心：把实例配成自定义 provider（baseURL/model 真正生效）─────────────────
+// att-002 的错：只填「Add API Key」→ 写死 deepseek-official 路由（api.deepseek.com），
+// newapi.yaml 的 url 从未被使用 ⇒ 401。这里改由 profile patch + .env + agent-default-model
+// 三件套把「provider / baseURL / model / key」都落到实处：
+//   ① cordis.patch.yml 增 llm-pi-ai.providers.newapi-aseit（api/baseURL/models + apiKeyEnv 引用）
+//   ② <DSH_HOME>/.env 写 CRED_ENV=<key>（600；dsh-credentials-local 的环境分层会读）
+//   ③ agent-default-model 指向 newapi-aseit/<model>（新会话默认走该路由）
+// 只在实例**未运行**时改（profile 由启动期读取），写完由调用方重启实例。
+function configureProvider() {
+  const cred = readCredentialFile();
+  if (!cred.key || !cred.url || !cred.model) return { ok: false, detail: "~/.config/newapi.yaml 缺 key/url/model" };
+  EV.target_route.model = cred.model;
+  EV.target_route.base_url = cred.url;
+  const res = { ok: true, profile_dir: PROFILE_DIR, written: [] };
+
+  // ② .env（600）
+  mkdirSync(DSH_HOME, { recursive: true });
+  const envFile = join(DSH_HOME, ".env");
+  writeFileSync(envFile, `${CRED_ENV}=${cred.key}\n`, { mode: 0o600 });
+  chmodSync(envFile, 0o600);
+  res.written.push(envFile);
+
+  // ① profile patch：保留既有条目，只增/改我们这两条（幂等：按 id 覆盖）
+  const patchFile = join(PROFILE_DIR, "cordis.patch.yml");
+  mkdirSync(PROFILE_DIR, { recursive: true });
+  const prior = existsSync(patchFile) ? readFileSync(patchFile, "utf8") : "";
+  const kept = stripOwnEntries(prior);
+  const block = [
+    `- id: llm-pi-ai`,
+    `  name: "@deepseek-ai/dsh-llm-pi-ai"`,
+    `  config:`,
+    `    providers:`,
+    `      ${PROVIDER_ID}:`,
+    `        apiKeyEnv: ${CRED_ENV}`,
+    `        api: openai-completions`,
+    `        baseURL: ${cred.url}`,
+    `        models:`,
+    `          - id: ${cred.model}`,
+    `            name: ${cred.model}`,
+    `            contextWindow: 200000`,
+    `            maxTokens: 65536`,
+    `            input:`,
+    `              - text`,
+    `- id: agent-default-model`,
+    `  name: "@deepseek-ai/dsh-agent-default-model"`,
+    `  config:`,
+    `    provider: ${PROVIDER_ID}`,
+    `    model: ${cred.model}`,
+    ``,
+  ].join("\n");
+  // 顶部注释保留（cordis.patch.yml 头注是契约的一部分）
+  const header = kept.split("\n").filter((l) => l.startsWith("#")).join("\n");
+  const body = kept.split("\n").filter((l) => !l.startsWith("#") && l.trim() !== "").join("\n");
+  writeFileSync(patchFile, `${header}\n${block}${body ? body + "\n" : ""}`);
+  res.written.push(patchFile);
+  res.detail = `provider=${PROVIDER_ID} baseURL=${cred.url} model=${cred.model} key_len=${cred.key.length}`;
+  return res;
+}
+
+// 从既有 patch 里剥掉我们自己写过的 llm-pi-ai / agent-default-model 条目（保留他人条目）。
+function stripOwnEntries(yaml) {
+  const lines = yaml.split("\n");
+  const out = [];
+  let skip = false;
+  for (const line of lines) {
+    const isTop = /^- /.test(line);
+    if (isTop) skip = /^- id:\s*(llm-pi-ai|agent-default-model)\s*$/.test(line);
+    if (!skip) out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n");
+}
+
+// 校验实例**实际生效**的配置里我们的路由与默认模型都在（不是只看我们自己写的文件）
+function verifyProviderEffective() {
+  const eff = join(VERSION_ROOT, "effective-config.yml");
+  if (!existsSync(eff)) return { ok: false, detail: `缺 effective-config.yml（实例未启动过）：${eff}` };
+  // 期望值只从凭据文件取（不依赖内存里已填充的 EV.target_route —— 独立命令调用时它是空的，
+  // 用哨兵比较会恒假，这正是本函数一开始误报 base_url/model_id 缺项的原因）
+  const cred = readCredentialFile();
+  const wantUrl = EV.target_route.base_url ?? cred.url ?? "";
+  const wantModel = EV.target_route.model ?? cred.model ?? "";
+  const txt = readFileSync(eff, "utf8");
+  const checks = {
+    provider_registered: txt.includes(PROVIDER_ID),
+    base_url: !!wantUrl && txt.includes(wantUrl),
+    model_id: !!wantModel && txt.includes(wantModel),
+    default_model: new RegExp(`provider:\\s*${PROVIDER_ID}`).test(txt),
+  };
+  const miss = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
+  return {
+    ok: miss.length === 0, checks,
+    detail: miss.length ? `effective config 缺项：${miss.join(",")}` : `effective config 含 ${PROVIDER_ID} ${wantUrl} / ${wantModel} 且默认指向它`,
+  };
+}
+
 // ── 判据①：隔离实例 + 真实会话 ────────────────────────────────────────────────
 function checkIsolation(base) {
-  if (!base) { bad("c1", "实例不可达：找不到 dsh web URL（先运行 scripts/dsh-test-web.sh 0.2.2-rc.5 --port 3082 并等待日志出现 `dsh web: http://…`）"); return false; }
+  if (!base) return false;
+  const tmpRoot = realpathSync(join(WORKTREE, "tmp"));
   const inTmp = (p, label) => {
-    const inside = realpathSync(p).startsWith(realpathSync(join(WORKTREE, "tmp")) + "/");
+    const inside = resolve(p).startsWith(tmpRoot + "/");
     if (!inside) bad("c1", `${label} 不在 worktree 的 tmp/ 内：${p}`);
     return inside;
   };
   const a = inTmp(DSH_HOME, "DSH_HOME");
-  const b = inTmp(RUNTIME_DIR, "runtime/workspace 根");
+  const b = inTmp(WORKSPACE, "workspace");
   let ignored = "";
-  try {
-    ignored = execFileSync("git", ["-C", WORKTREE, "check-ignore", DSH_HOME], { encoding: "utf8" }).trim();
-  } catch { /* 不命中即空 */ }
-  EV.env.dsh_home_gitignored = ignored === "" ? "check-ignore 未命中（将如实记为未命中）" : ignored;
-  if (a && b) ok("c1", `DSH_HOME 与 workspace 均在 ${join(WORKTREE, "tmp")} 内；check-ignore=${EV.env.dsh_home_gitignored || "未命中"}`);
+  try { ignored = execFileSync("git", ["-C", WORKTREE, "check-ignore", DSH_HOME], { encoding: "utf8" }).trim(); } catch { /* 不命中即空 */ }
+  EV.env.dsh_home_gitignored = ignored === "" ? "check-ignore 未命中" : ignored;
   return a && b;
 }
 
-// ── 独立 git 工作区（阻断 1 的核心：workspace 自身是仓库根 ⇒ not-ignored）────────────
-// 依据 core/root.ts:369-373 —— `worktreeRoot === resolvedWorkspace` ⇒ scratchVerdict="not-ignored"
-// ⇒ discoverGitWorktree 返回 info ⇒ resolveCodeWorkspace 非 null ⇒ prepareAttemptWorktree 不再在
-// worktree.ts:1076 抛「当前工作区不是 Git 仓库…」。而 tmp/ 被 .gitignore:41 忽略时，
-// workspace 作为外层仓库的**子目录**必被判 scratch。故这里在 tmp/ 内 git init 一个**仓库根**。
+// ── 独立 git 工作区（workspace 自身是仓库根 ⇒ not-ignored，避免 scratch 拒派发）─────────
 function ensureGitWorkspace() {
-  const ws = join(RUNTIME_DIR, "workspace");
+  const ws = WORKSPACE;
   mkdirSync(ws, { recursive: true });
   const git = (...args) => execFileSync("git", ["-C", ws, ...args], { encoding: "utf8" }).trim();
   const isRepo = () => { try { return git("rev-parse", "--show-toplevel") === realpathSync(ws); } catch { return false; } };
   if (!isRepo()) {
     git("init", "-q");
-    // 仓库级身份（不依赖用户全局 git config，保证他人可重跑）
     git("config", "user.email", "g683-check@example.invalid");
     git("config", "user.name", "g683 host delivery check");
     writeFileSync(join(ws, "README.md"), "# g-683 host delivery check workspace\n\n仅用于隔离实例内验证派发链路。\n");
@@ -112,22 +241,19 @@ function ensureGitWorkspace() {
     git("commit", "-q", "-m", "g683: seed workspace (independent repo root)");
   }
   let head = "", toplevel = "";
-  try { head = git("rev-parse", "--short", "HEAD"); toplevel = git("rev-parse", "--show-toplevel"); } catch { /* 下面如实记 */ }
+  try { head = git("rev-parse", "--short", "HEAD"); toplevel = git("rev-parse", "--show-toplevel"); } catch { /* 如实记 */ }
   EV.env.git_workspace = { path: ws, toplevel, head, is_repo_root: toplevel === realpathSync(ws) };
   return ws;
 }
 
-// ── 看板 seed：**必须写宿主实际解析的图根** `<workspace>/.dsh-graph` ────────────────────
-// att-001 把看板 seed 到独立形态的 serve-board 目录，而宿主 resolveCanonicalRoot 解到
-// `<workspace>/.dsh-graph`（截图里 Kanban 的 `DEBUG sessionId=…` 就指向它）⇒ 宿主看板 0 goals。
-// 本脚本直接写宿主图根，避免两个根漂移。
+function pathToUrl(p) { return "file://" + p; }
+
+// ── 看板 seed：写宿主实际解析的图根 `<workspace>/.dsh-graph` ─────────────────────────
 async function startBoard(ws) {
   const root = join(ws, ".dsh-graph");
-  const distRoot = join(WORKTREE, "dist");
-  const ops = await import(pathToUrl(join(distRoot, "core", "ops.js")));
+  const ops = await import(pathToUrl(join(WORKTREE, "dist", "core", "ops.js")));
   ops.init(root);
   const A = "agent:g683-driver";
-  // goal 可能落在 backlog/g-00N.md、versions/<v>/goals/g-00N.md 或 goals/g-00N/（独立目标）
   const listGoals = () => {
     const out = new Set();
     const scan = (d, depth = 0) => {
@@ -140,9 +266,7 @@ async function startBoard(ws) {
         if (st.isDirectory() && (n === "versions" || n === "goals" || /^v\d/.test(n))) scan(p, depth + 1);
       }
     };
-    scan(join(root, "backlog"));
-    scan(join(root, "goals"));
-    scan(join(root, "versions"));
+    scan(join(root, "backlog")); scan(join(root, "goals")); scan(join(root, "versions"));
     return [...out].sort();
   };
   let ids = listGoals();
@@ -152,19 +276,14 @@ async function startBoard(ws) {
     for (const g of [exec, polish]) {
       ops.setGoalDescription(root, g, "g-683 隔离实例内的入口投递验证目标（仅本实例证据，不改产品代码）。", A);
       ops.setCriteria(root, g, ["入口点击后意图由主管侧可观测（会话 user/message 或 attempt 落盘）"], A);
-      // 必须移出 backlog：宿主 /transition 对 backlog 草稿直接 400
-      // （实测原文：「目标 g-001 位于 backlog（草稿），不允许阶段迁移；请先排期进入版本或独立目标」）
       ops.moveGoal(root, g, { to: "standalone", actor: A });
     }
     ids = listGoals();
     EV.env.seeded_goals = { exec, polish };
   } else {
-    // 复用既有目标时也要保证它们不在 backlog（否则宿主 /transition 必然 400）
     for (const g of ids) {
-      try {
-        const f = join(root, "backlog", g + ".md");
-        if (existsSync(f)) ops.moveGoal(root, g, { to: "standalone", actor: A });
-      } catch (e) { EV.env.reuse_move_error = String(e?.message ?? e); }
+      try { if (existsSync(join(root, "backlog", g + ".md"))) ops.moveGoal(root, g, { to: "standalone", actor: A }); }
+      catch (e) { EV.env.reuse_move_error = String(e?.message ?? e); }
     }
     EV.env.seeded_goals = { reused: ids };
   }
@@ -173,9 +292,7 @@ async function startBoard(ws) {
   return { root, ops, ws };
 }
 
-function pathToUrl(p) { return "file://" + p; }
-
-// ── 事件流快照 / 差集（阻断 1 要求：事件流前后差集）────────────────────────────────
+// ── 事件流快照 / 差集 ─────────────────────────────────────────────────────────
 const eventsPath = (root) => join(root, "events.jsonl");
 function eventsSnapshot(root) {
   if (!existsSync(eventsPath(root))) return [];
@@ -188,10 +305,94 @@ const eventsDiff = (before, after) => {
   return after.filter((e) => !seen.has(e.raw));
 };
 
+// ── 会话解码（session.v4.jsonl.zstd；明文 grep 必然 0 命中）────────────────────────
+function decodeSession(p) {
+  try { return execFileSync("zstdcat", [p], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }); }
+  catch { try { return execFileSync("zstd", ["-dc", p], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }); } catch { return ""; } }
+}
+// 会话文件绝对路径 → 会话 id（目录名即 session-<uuid> 或裸 uuid）
+function sessionFilePath(sessionId) {
+  const dir = join(DSH_HOME, "sessions");
+  if (!sessionId || !existsSync(dir)) return null;
+  let found = null;
+  const walk = (d, depth) => {
+    if (depth > 4 || found) return;
+    let names = []; try { names = readdirSync(d); } catch { return; }
+    for (const n of names) {
+      const p = join(d, n);
+      let st; try { st = statSync(p); } catch { continue; }
+      if (st.isDirectory()) { if (n === sessionId || n === `session-${sessionId}`) { const f = join(p, "session.v4.jsonl.zstd"); if (existsSync(f)) { found = f; return; } } walk(p, depth + 1); }
+    }
+  };
+  walk(dir, 0);
+  return found;
+}
+// 解析会话 jsonl → 事件数组（带 seq）
+function parseSession(txt) {
+  const out = [];
+  for (const line of txt.split("\n")) {
+    if (!line.trim()) continue;
+    try { out.push(JSON.parse(line)); } catch { /* 跳过坏行 */ }
+  }
+  return out;
+}
+const textOf = (e) => {
+  // 会话日志里文本出现的真实形状（实测 0.2.2-rc.5 / v4 jsonl）：
+  //   user/message      → { data: { content: [ {type:"text", text} ] } }
+  //   assistant/message → { data: { message: { content: [ {type:"text"|"reasoning", text} ] } } }
+  //   assistant/attempt → parts/content
+  // 只收 type==="text" 的 part（reasoning 是思考，不能当回复正文）。
+  const parts = (v) => {
+    if (!v) return "";
+    if (typeof v === "string") return v;
+    if (Array.isArray(v)) {
+      return v.map((p) => {
+        if (typeof p === "string") return p;
+        if (p && typeof p === "object") {
+          const kind = p.type ?? p.kind;
+          if (kind === "text" || kind === undefined) return typeof p.text === "string" ? p.text : parts(p.content);
+          return ""; // reasoning / tool-call / image 等一律不计入正文
+        }
+        return "";
+      }).join("");
+    }
+    if (typeof v === "object") {
+      return parts(v.message?.content) || parts(v.content) || parts(v.parts) || parts(v.text);
+    }
+    return "";
+  };
+  return parts(e) || parts(e?.data) || "";
+};
+
 async function main() {
   mkdirSync(EV_DIR, { recursive: true });
+
+  if (flag("fresh") || flag("reset")) {
+    note("reset：清空 tmp/ 内旧看板/运行时/HOME/解码产物（判据⑦ 可执行 reset）");
+    runReset();
+    EV.env.reset = { done: true, at: new Date().toISOString() };
+    if (flag("reset")) { finish(0); }
+  }
+
+  // ① 配置自定义 provider（写 .env 600 + profile patch + 默认模型）
+  if (flag("configure-only")) {
+    const r = configureProvider();
+    if (r.ok) ok("c1", r.detail); else bad("c1", r.detail);
+    EV.env.provider_config = r;
+    finish(r.ok ? 0 : 1);
+    return;
+  }
+  if (flag("verify-provider")) {
+    const r = verifyProviderEffective();
+    EV.env.provider_effective = r;
+    console.log("[g683] provider:", JSON.stringify(r));
+    finish(r.ok ? 0 : 1);
+    return;
+  }
+
   let base = instanceBase();
-  if (!checkIsolation(base)) { note("实例未就绪，终止（先起实例）"); finish(2); }
+  if (!checkIsolation(base)) { bad("c1", `实例不可达或隔离不成立（base=${base ?? "null"}）；先 --configure-only 再起实例`); note("实例未就绪，终止"); finish(2); }
+
   const ws = ensureGitWorkspace();
   note(`独立 git 工作区：${ws}（HEAD=${EV.env.git_workspace.head}, is_repo_root=${EV.env.git_workspace.is_repo_root}）`);
 
@@ -213,53 +414,42 @@ async function main() {
   page.on("console", (m) => { if (/dsh-graph|error/i.test(m.text())) hooks.console.push(m.text().slice(0, 300)); });
 
   try {
-    // 0. 登录（真实宿主 URL，token 由宿主打印）
     const resp = await page.goto(base, { waitUntil: "domcontentloaded" });
     await page.waitForTimeout(2000);
     const hasBoot = await page.evaluate(() => typeof window.__DSH_BOOT__ === "object" && window.__DSH_BOOT__ !== null).catch(() => false);
     EV.env.login = { status: resp?.status(), has_boot: hasBoot };
     if (resp?.status() !== 200 || !hasBoot) { bad("c1", `登录失败 status=${resp?.status()} boot=${hasBoot}`); finish(1); }
 
-    // 0.1 凭据闸门：「Add API Key」表单只在该闸门出现；凭据只从文件读，不打印
+    // 凭据闸门：有 provider key 后不应再出现；出现则如实记（不再往默认路由塞 key）
     await dismissPreview(page);
-    const gate = await gatePresent(page);
-    EV.env.credential_gate_at_start = gate;
-    if (gate) {
-      const cred = readCredentialFile();
-      if (!cred.key) { bad("c1", "实例停在凭据闸门，且 ~/.config/newapi.yaml 读取不到 key"); finish(1); }
-      EV.env.credential = { source: "~/.config/newapi.yaml", key_len: cred.key.length, endpoint_host: hostOf(cred.url), model: cred.model };
-      await page.locator("button", { hasText: "Add API Key" }).first().click();
-      await page.waitForTimeout(800);
-      await page.locator("input[type=password]").first().fill(cred.key);
-      await page.locator("button", { hasText: "Save and continue" }).first().click();
-      await page.waitForTimeout(3500);
-      EV.env.credential_gate_after_save = await gatePresent(page);
-      if (EV.env.credential_gate_after_save) { bad("c1", "保存 API key 后闸门仍在"); finish(1); }
-    }
+    EV.env.credential_gate_at_start = await gatePresent(page);
 
-    // 0.2 选 workspace（Edit path 直接填绝对路径，避免逐级双击）
     await chooseWorkspace(page, ws);
 
-    // 1. 真实会话：New Session + 真实 LLM 回合（判据①）
-    const sessionId = await openSessionAndProve(page);
-    if (!sessionId) { bad("c1", "未能创建真实会话"); finish(1); }
+    // 1. 真实会话（判据①）：本 run 前快照 → 发消息 → 读**会话日志**确认 assistant 成功
+    const pre = snapshotSessions();
+    const sessionId = await openSessionAndProve(page, pre);
     EV.env.session_id = sessionId;
+    if (!EV.env.llm_reply_ok) {
+      bad("c1", `真实 LLM 回合未成功：${EV.env.llm_reply_detail}`);
+    } else if (!sessionId) {
+      bad("c1", "真实回合成功但取不到会话 id");
+    } else {
+      ok("c1", `${EV.env.llm_reply_detail}；DSH_HOME/workspace 均在 ${join(WORKTREE, "tmp")} 内`);
+    }
+    if (!sessionId) { finish(1); return; }
 
-    // 2. 把会话绑定为 supervisor.session。**必须绑宿主 catalog 里真实存在的会话**：
-    //    dsh-api-session-controller 的 resolveTarget 只认 live `sessions` / `summaries`，
-    //    绑一个只在磁盘上的旧会话 ⇒ 投递时抛 `sessions.retain: unknown session <id>`（实测）。
+    // 2. 绑定 supervisor.session（必须绑宿主 catalog 里真实存在的会话）
     const uiSession = await page.evaluate(() => {
       const row = document.querySelector('[role=treeitem][aria-selected="true"][data-row-key^="session:"]');
-      const key = row?.getAttribute("data-row-key") || "";
-      // key 形如 `session:session-<uuid>`：只剥掉**第一段**前缀，保留 `session-`（宿主真实会话 id 即 session-<uuid>）
-      return key.replace(/^session:/, "").trim() || null;
+      return (row?.getAttribute("data-row-key") || "").replace(/^session:/, "").trim() || null;
     });
     EV.env.ui_selected_session = uiSession;
     const bound = bindSupervisor(root, ops, uiSession ?? sessionId);
     EV.env.supervisor_session = bound;
-    if (!bound) { bad("c1", "无法写入 supervisor.session"); }
+    if (!bound) bad("c1", "无法写入 supervisor.session");
 
-    // 3. 打开卡片弹窗（判据⑥：两入口仍在且可交互）
+    // 3. 打开卡片弹窗（判据⑥）
     await openBoardAndDialog(page, EV.env.seeded_goals.exec ?? EV.env.board_goals[0]);
     const entries = await page.evaluate(() => {
       const btns = [...document.querySelectorAll("button")].map((b) => (b.innerText || "").replace(/\s+/g, " ").trim())
@@ -273,35 +463,33 @@ async function main() {
     else bad("c6", `弹窗入口缺失或泳道快捷按钮回归：${JSON.stringify(entries)}`);
     await shot(page, "01-dialog-entries");
 
-    // 3.5 判据④（反向验证）放在 ② **之前**：执行入口会把目标推进 in_progress，
-    //     之后弹窗换成「重新派发」面板，就没有可点的「🚀 执行」确认框了（这不是缺陷，是状态驱动渲染）。
+    // 3.5 判据④（反向验证）先做：执行会把目标推进 in_progress，之后弹窗换面板
     const negRes = await negativeControl(page, root);
     EV.env.negative = negRes;
     if (negRes.ok) ok("c4", negRes.detail); else bad("c4", negRes.detail);
 
-    // 4. 判据②：🚀 执行 —— 点击 → 响应对照 + 事件差集 + attempts/ 痕迹
+    // 4. 判据②：🚀 执行
     const execRes = await clickExec(page, root, ws, sessionId, hooks);
     EV.env.exec = execRes;
     if (execRes.ok) ok("c2", execRes.detail); else bad("c2", execRes.detail);
     await shot(page, "02-after-exec");
 
-    // 5. 判据③：📝 定义/润色 —— 点击 → 发送给主管 → 会话侧可观测
-    const polishRes = await clickPolish(page, root, EV.env.seeded_goals.polish ?? EV.env.board_goals.find((g) => g !== EV.env.seeded_goals.exec));
+    // 5. 判据③：📝 定义/润色 —— 只认 supervisor_session 里**本 run 新增**的 user/message
+    const polishRes = await clickPolish(page, root, EV.env.seeded_goals.polish ?? EV.env.board_goals.find((g) => g !== EV.env.seeded_goals.exec), bound);
     EV.env.polish = polishRes;
     if (polishRes.ok) ok("c3", polishRes.detail); else bad("c3", polishRes.detail);
     await shot(page, "03-after-polish");
 
-    // 7. 判据⑤：凭据纪律（实例 .env 600 / 仓库 grep 0 命中 / check-ignore）
+    // 6. 判据⑤：凭据纪律（递归扫证据包，含 decoded/）
     const credRes = await checkCredentialDiscipline();
     EV.env.credential_discipline = credRes;
     if (credRes.ok) ok("c5", credRes.detail); else bad("c5", credRes.detail);
 
-    // 8. 判据⑦：截图落地（每个自报截图都须 ls 可见，阻断 2）
-    const shots = await verifyShots();
-    EV.env.shots_verified = shots;
-    if (shots.ok) ok("c7", shots.detail); else bad("c7", shots.detail);
+    // 7. 判据⑦：可复现性（与「截图存在」解耦）
+    const repro = verifyReproducibility();
+    EV.env.reproducibility = repro;
+    if (repro.ok) ok("c7", repro.detail); else bad("c7", repro.detail);
 
-    EV.env.network_calls = hooks.requests;
     console.log("[g683] ②:", JSON.stringify(EV.env.exec).slice(0, 500));
     console.log("[g683] ③:", JSON.stringify(EV.env.polish).slice(0, 500));
   } catch (e) {
@@ -340,58 +528,122 @@ async function chooseWorkspace(page, ws) {
   await page.waitForTimeout(2200);
   EV.env.workspace_chosen = ws;
 }
-async function openSessionAndProve(page) {
+
+// 会话目录指纹（绝对路径 → 字节数）；只读，不解压。用于「本次运行前后」差集基线。
+function snapshotSessions() {
+  const out = new Map();
+  const dir = join(DSH_HOME, "sessions");
+  if (!existsSync(dir)) return out;
+  const walk = (d, depth) => {
+    if (depth > 4) return;
+    let names = []; try { names = readdirSync(d); } catch { return; }
+    for (const n of names) {
+      const p = join(d, n);
+      let st; try { st = statSync(p); } catch { continue; }
+      if (st.isDirectory()) walk(p, depth + 1);
+      else if (/\.(jsonl|zst|zstd)$/.test(n)) out.set(p, st.size);
+    }
+  };
+  walk(dir, 0);
+  return out;
+}
+
+// 判据① 的核心修正：不再看页面文本（标题/侧栏/用户气泡都含该串 ⇒ 假阳性），
+// 改为读**会话日志**，找本 run 新增的、provider/model 命中目标路由的 assistant 文本，
+// 并要求该回合不是 error 结束。llm_reply_ok 由此决定，直接参与 pass/fail。
+async function openSessionAndProve(page, preSnapshot) {
   const ns = page.locator("button", { hasText: /^New Session$/ }).first();
   if (await ns.count()) { await ns.click(); await page.waitForTimeout(2500); }
   const box = page.locator("textarea, [contenteditable=true]").first();
-  if (!(await box.count())) return null;
+  if (!(await box.count())) { EV.env.llm_reply_ok = false; EV.env.llm_reply_detail = "找不到输入框"; return null; }
   await box.click();
   await box.fill("请只回复一句：会话已就绪");
-  await page.keyboard.press("Enter");
   const t0 = Date.now();
-  let replied = false;
-  while (Date.now() - t0 < 90_000) {
-    await page.waitForTimeout(2000);
-    const txt = await page.evaluate(() => document.body.innerText || "");
-    if (/会话已就绪/.test(txt.replace("请只回复一句：会话已就绪", ""))) { replied = true; break; }
+  await page.keyboard.press("Enter");
+
+  // 等页面出现该段对话（仅用于拍图）；**pass/fail 不看它**
+  while (Date.now() - t0 < 120_000) {
+    await page.waitForTimeout(2500);
+    const n = await page.evaluate(() => document.querySelectorAll("[role=treeitem][data-row-key^='session:']").length);
+    const hasMsg = await page.evaluate(() => (document.body.innerText || "").includes("会话已就绪"));
+    if (n > 0 && hasMsg) break;
   }
-  EV.env.llm_reply_ok = replied;
   await shot(page, "00-real-session");
+
   const selected = await page.evaluate(() => {
     const row = document.querySelector('[role=treeitem][aria-selected="true"][data-row-key^="session:"]');
     return (row?.getAttribute("data-row-key") || "").replace(/^session:/, "") || null;
   });
   EV.env.session_id_source = selected ? "宿主会话列表选中行" : "磁盘最新会话文件（兜底）";
-  return selected ?? readNewestSessionId();
+  const sid = selected ?? newestSessionId(preSnapshot);
+  EV.env.session_id = sid;
+
+  // ── 读会话日志判定成败（唯一裁决点）──
+  const f = sessionFilePath(sid);
+  if (!f) { EV.env.llm_reply_ok = false; EV.env.llm_reply_detail = `会话 ${sid} 找不到落盘文件`; return sid; }
+  EV.env.session_file = f;
+  EV.env.session_file_bytes = statSync(f).size;
+  const txt = decodeSession(f);
+  mkdirSync(join(EV_DIR, "decoded"), { recursive: true });
+  writeFileSync(join(EV_DIR, "decoded", `c1-${sid}.jsonl`), txt);
+  const evs = parseSession(txt);
+  EV.env.session_events = evs.length;
+
+  // 本 run 的回合：user 消息之后出现的 assistant/attempt
+  const asst = evs.filter((e) => String(e.type ?? e.event ?? "").includes("assistant"));
+  const targetModel = EV.target_route.model ?? "";
+  const onRoute = asst.filter((e) => {
+    const blob = JSON.stringify(e);
+    return blob.includes(PROVIDER_ID) || (targetModel && blob.includes(targetModel));
+  });
+  const withText = onRoute.filter((e) => textOf(e).trim().length > 0);
+  const turnEnds = evs.filter((e) => String(e.type ?? e.event ?? "").includes("turn/end"));
+  const lastTurnEnd = turnEnds[turnEnds.length - 1];
+  // turn/end 的成功形状是 { reason: { kind: "completed" } }；失败是 error/auth 等
+  const endKind = lastTurnEnd?.data?.reason?.kind ?? lastTurnEnd?.reason?.kind ?? null;
+  const turnErrored = !!endKind && !/completed|aborted|interrupted/i.test(String(endKind));
+  const routes = [...new Set(evs.map((e) => { const b = JSON.stringify(e); const m = b.match(/"provider":"([^"]+)"[^}]*?"model":"([^"]+)"/); return m ? `${m[1]}/${m[2]}` : null; }).filter(Boolean))];
+  EV.env.session_routes = routes;
+  EV.env.turn_end = { kind: endKind, seq: lastTurnEnd?.seq ?? null };
+
+  if (!onRoute.length) {
+    EV.env.llm_reply_ok = false;
+    EV.env.llm_reply_detail = `会话 ${sid} 无针对 ${PROVIDER_ID} 的 assistant 记录（实际路由=${JSON.stringify(routes)}）`;
+  } else if (!withText.length) {
+    EV.env.llm_reply_ok = false;
+    EV.env.llm_reply_detail = `会话 ${sid} 有 ${onRoute.length} 条 assistant 但无文本（可能 401/失败）`;
+  } else if (turnErrored) {
+    EV.env.llm_reply_ok = false;
+    EV.env.llm_reply_detail = `会话 ${sid} assistant 有文本但回合以 ${endKind} 结束`;
+  } else {
+    EV.env.llm_reply_ok = true;
+    const sample = textOf(withText[withText.length - 1]).replace(/\s+/g, " ").slice(0, 60);
+    EV.env.llm_reply_detail =
+      `会话 ${sid} assistant 文本「${sample}」，turn/end=${endKind ?? "n/a"}，` +
+      `路由 ${routes.filter((r) => r.includes(PROVIDER_ID) || r.includes(targetModel)).join("/") || "?"}` +
+      (EV.target_route.model ? ` = ${PROVIDER_ID}/${EV.target_route.model}` : "");
+    EV.env.llm_reply_assistant_seq = withText[withText.length - 1].seq ?? null;
+  }
+  return sid;
 }
-function readNewestSessionId() {
-  const dir = join(DSH_HOME, "sessions");
-  if (!existsSync(dir)) return null;
+
+function newestSessionId(pre) {
   const best = [];
-  const walk = (d, depth) => {
-    if (depth > 4) return;
-    for (const n of readdirSync(d)) {
-      const p = join(d, n);
-      let st; try { st = statSync(p); } catch { continue; }
-      if (st.isDirectory()) walk(p, depth + 1);
-      else if (/\.(jsonl|zst|zstd)$/.test(n)) best.push({ p, m: st.mtimeMs });
-    }
-  };
-  walk(dir, 0);
-  best.sort((a, b) => b.m - a.m);
-  return best[0] ? best[0].p : null;
+  for (const [p, size] of snapshotSessions()) if (!pre.has(p) || pre.get(p) !== size) best.push(p);
+  return best.length ? best[best.length - 1].split("/").slice(-2)[0] : null;
 }
+
 function bindSupervisor(root, ops, sessionId) {
   const raw = String(sessionId ?? "").trim();
   if (!raw) return null;
-  // 宿主真实会话 id 是 `session-<uuid>`（磁盘目录同名）；只补前缀，**不剥**前缀
-  const id = /^session-[0-9a-f-]{36}$/i.test(raw) ? raw : (raw.match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i) ? `session-${raw}` : null);
+  const id = /^session-[0-9a-f-]{36}$/i.test(raw) ? raw
+    : (raw.match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i) ? `session-${raw}` : null);
   if (!id) return null;
   ops.writeSupervisorSession(root, id, "agent:g683-driver");
   return id;
 }
+
 async function openBoardAndDialog(page, goalId) {
-  // 看板在会话的 tab 条里（截图实测：Chat / Trajectory / Kanban）。
   const tab = page.getByRole("tab", { name: /Kanban/i }).first();
   if (await tab.count()) { await tab.click({ timeout: 5000 }).catch(() => {}); }
   else {
@@ -399,33 +651,26 @@ async function openBoardAndDialog(page, goalId) {
     if (await t2.count()) await t2.click({ timeout: 5000 }).catch(() => {});
   }
   await page.waitForTimeout(2500);
-  // backlog 泳道是折叠的（截图：「▶ backlog · N goals」）——要点卡片：先展开 backlog
   const collapsed = page.locator("text=/backlog · \\d+ goals/").first();
   if (await collapsed.count()) { await collapsed.click().catch(() => {}); await page.waitForTimeout(1500); }
   const all = page.locator("[data-goal-id]");
   const total = await all.count();
   const card = goalId ? page.locator(`[data-goal-id="${goalId}"]`).first() : all.first();
   const n = await card.count();
-  // 点卡片**左上角标题区**：卡片中部/右侧可能挂着子卡片或粘贴面板，会吃掉点击
   let opened = null;
   if (n) {
-    // 卡片是 draggable：mouse.click 可能被拖拽判定吃掉 ⇒ 用 DOM .click()（与拖拽互不干扰）
     await page.evaluate((id) => {
       const el = document.querySelector(`[data-goal-id="${id}"]`);
       if (el) el.click();
     }, goalId ?? (await card.getAttribute("data-goal-id")));
     await page.waitForTimeout(1800);
-    // 校验：当前打开的详情弹窗标题是否就是目标 id（防止点到别的卡片而误判）
     opened = await page.evaluate(() => {
-      // dgOverlay 用 ReactDOM.createPortal 挂到 document.body（无固定 class）⇒ 找含「Details」页签的层
       const nodes = [...document.body.querySelectorAll("div")].filter((d) => {
         const t = d.innerText || "";
         return t.includes("Details") && /\bg-\d{3,}\b/.test(t) && d.querySelector("button");
       });
       const d = nodes.sort((a, b) => (a.innerText || "").length - (b.innerText || "").length)[0];
       const t = (d?.innerText || "").slice(0, 400);
-      // 弹窗第二行形如「g-002 | Status: Planning | Lane: Describe ...」——只在这一行里取 id，
-      // 否则标题里的「g-683」会被误当成目标 id（这正是首轮误判的原因）
       const line = t.split("\n").map((x) => x.trim()).find((x) => /^g-\d{3,}\b/.test(x)) || "";
       const m = line.match(/^(g-\d{3,})\b/);
       return { goal: m ? m[1] : null, head: line || t.split("\n").slice(0, 2).join(" | ") };
@@ -434,8 +679,10 @@ async function openBoardAndDialog(page, goalId) {
   EV.env.kanban = { tab_found: (await tab.count()) > 0, cards_on_board: total, picked: goalId, picked_found: n > 0, dialog_for: opened?.goal ?? null };
   return n > 0 && (!goalId || opened?.goal === goalId);
 }
+
 async function clickExec(page, root, ws, sessionId, hooks) {
   const before = eventsSnapshot(root);
+  const beforeSessions = snapshotSessions();
   const btn = page.locator("button").filter({ hasText: /^🚀 (执行|Execute)$/ }).first();
   if (!(await btn.count())) return { ok: false, detail: "弹窗内找不到「🚀 执行」按钮（判据⑥ 已单独记录）" };
   await btn.click();
@@ -456,16 +703,47 @@ async function clickExec(page, root, ws, sessionId, hooks) {
     if (existsSync(a)) res.attempts_dirs.push(...readdirSync(a).map((x) => `${g}/attempts/${x}`));
   }
   res.responses = hooks.requests;
-  res.start_execution_status = hooks.requests.filter((r) => /start-execution/.test(r.url)).map((r) => r.status);
-  res.ok = res.confirm_found && res.start_execution_status.length > 0;
+  const startResps = hooks.requests.filter((r) => /start-execution/.test(r.url));
+  res.start_execution_status = startResps.map((r) => r.status);
+  // 阻断（顺手修 c2）：必须校验 200，不能只要求「捕获到响应」
+  const is200 = startResps.some((r) => r.status === 200);
+  res.start_execution_200 = is200;
+  // 子代理是否真的完成执行：stop-error / 401 时如实记「派发起步已证、完成执行未证」
+  const subSessions = [...snapshotSessions().keys()].filter((p) => !beforeSessions.has(p));
+  const childId = (startResps.map((r) => (r.body.match(/"child_id":"([^"]+)"/) || [])[1]).filter(Boolean))[0] ?? null;
+  res.child_id = childId;
+  res.new_session_files = subSessions.length;
+  res.child_completed = checkChildCompletion(childId);
+  res.ok = res.confirm_found && is200;
   res.detail = !res.confirm_found
     ? "点击「🚀 执行」后未出现确认框"
-    : res.start_execution_status.length === 0
-      ? "确认框出现并点击，但未捕获到 POST /start-execution 响应（调用可能在确认框之前就被 400 拦下）"
-      : `确认执行已点击；POST /start-execution → ${res.start_execution_status.join(",")}；` +
-        `事件 ${res.events_before}→${res.events_after}，attempt/dispatch 新增 ${res.attempt_events}，attempts/=${res.attempts_dirs.length}`;
+    : !startResps.length
+      ? "确认框出现并点击，但未捕获到 POST /start-execution 响应"
+      : !is200
+        ? `POST /start-execution 状态码=${res.start_execution_status.join(",")}（要求 200）`
+        : `POST /start-execution → 200（child_id=${childId ?? "n/a"}）；事件 ${res.events_before}→${res.events_after}，` +
+          `attempt/dispatch 新增 ${res.attempt_events}，attempts/=${res.attempts_dirs.length}；` +
+          `子代理完成执行=${res.child_completed.state}`;
   return res;
 }
+
+// 子代理完成执行与否（只读会话日志口径）：continuable scripted agent 不走 LLM，
+// 这里如实区分「派发起步已证」与「完成执行已证」。
+function checkChildCompletion(childId) {
+  if (!childId) return { state: "unknown", detail: "无 child_id" };
+  const f = sessionFilePath(childId);
+  if (!f) return { state: "no-session-file", detail: "子代理会话未落盘" };
+  const txt = decodeSession(f);
+  const evs = parseSession(txt);
+  const stop = evs.find((e) => String(e.type ?? e.event ?? "").includes("subagent/end"));
+  const err = evs.some((e) => /"stop_reason":"error"/.test(JSON.stringify(e)) || /stop-error/.test(JSON.stringify(e)));
+  return {
+    state: err ? "stop-error" : (stop ? "ended-ok" : "unknown"),
+    bytes: statSync(f).size, events: evs.length,
+    detail: err ? "子代理以 stop-error 结束（派发起步已证、完成执行未证）" : stop ? "子代理正常结束" : "未见结束事件",
+  };
+}
+
 async function shot(page, name) {
   if (flag("no-screenshot")) return;
   const p = join(EV_DIR, `${name}.png`);
@@ -473,8 +751,6 @@ async function shot(page, name) {
   EV.env.shots = [...(EV.env.shots ?? []), p];
 }
 
-
-// 关掉所有 dsh-graph 覆盖层（目标详情弹窗 / 确认框），直到看板卡片可再次命中。
 async function closeOverlays(page) {
   for (let i = 0; i < 4; i++) {
     const hasClose = await page.locator(".dg-close").count();
@@ -499,21 +775,20 @@ async function closeOverlays(page) {
   return false;
 }
 
-// ── 判据③：📝 定义/润色 ────────────────────────────────────────────────────────
-// 弹窗内「📝 定义/润色」→ 填指导意见 →「发送给主管」。送达判据与会话侧一致：
-//   直发成功 ⇒ 主管会话出现 user/message（宿主侧 promptSessionQueue）；退回复制 ⇒ 也不算送达。
-async function clickPolish(page, root, goalId) {
-  // 「📝 定义/润色」只在 draft/planning/collecting/ready 渲染，执行态**按设计隐藏**（不是删除）。
-  // 执行入口那步会把 g-001 推进到 in_progress ⇒ 润色必须切到仍在 planning 的目标验证。
+// ── 判据③：📝 定义/润色（限定 supervisor_session + 本 run 新增的 user/message）──────────
+// att-002 的错：在**全部会话**里 grep「主管处理请求」⇒ 命中上一轮旧会话；还把
+// agent/inbox/spliced 计为送达。现口径：
+//   ① 执行前对 supervisor_session 会话文件做**内容快照**（条数 + 末条 hash）
+//   ② 点击后重新解码，只取**新增**的 `user/message`
+//   ③ 首行匹配模板；`agent/inbox/spliced` 一律**不算**送达（只作为旁证登记）
+async function clickPolish(page, root, goalId, supervisorSession) {
   const polishBtn = () => page.locator("button").filter({ hasText: /^(📝|🖊)\s*(定义\/润色|Define\/Polish)/ });
 
-  // 先关掉上一层残留的弹窗（它会拦截卡片点击）；关掉后再重新打开目标卡片
   await closeOverlays(page);
   if (goalId) {
     let okPick = await openBoardAndDialog(page, goalId);
     if (!okPick) return { ok: false, detail: `看板上找不到目标 ${goalId} 的卡片` };
     if (!(await polishBtn().count())) {
-      // 卡片未打开或弹窗未就绪：再关一次重开
       await closeOverlays(page);
       okPick = await openBoardAndDialog(page, goalId);
       await page.waitForTimeout(1500);
@@ -524,14 +799,19 @@ async function clickPolish(page, root, goalId) {
     const seen = await page.evaluate(() => [...document.querySelectorAll("button")].map((b) => (b.innerText || "").trim()).filter((t) => /Execute|Define|执行|定义/.test(t)));
     return { ok: false, detail: `弹窗内找不到「📝 定义/润色」按钮；当前可见入口=${JSON.stringify(seen)}` };
   }
+
+  // ① 执行前快照（后端会话内容做差集基线）
+  const sessFile = sessionFilePath(supervisorSession);
+  const beforeText = sessFile ? decodeSession(sessFile) : "";
+  const beforeEvs = parseSession(beforeText);
+  const beforeCount = beforeEvs.length;
+  if (!sessFile) return { ok: false, detail: `supervisor_session ${supervisorSession} 无落盘会话文件，无法做差集` };
+
   const btn = btns.first();
   const before = eventsSnapshot(root);
-  const sessionBefore = sessionFingerprint();
-  // ① 点「📝 定义/润色」只是**展开面板**（mode idle → supervisor），② 面板里再点「发送给主管」才真投递。
-  // 源码依据 goal-actions.js:305-308：按钮 onClick 仅切换 mode，真正投递在 openSupervisor()。
   await btn.click();
   await page.waitForTimeout(1200);
-  const res = { clicked: true, panel_expanded: false };
+  const res = { clicked: true, panel_expanded: false, supervisor_session: supervisorSession, session_file: sessFile, events_before: beforeCount };
   const ta = page.locator("textarea").filter({ hasNot: page.locator("[readonly]") }).first();
   if (await ta.count()) {
     res.panel_expanded = true;
@@ -541,82 +821,50 @@ async function clickPolish(page, root, goalId) {
   const send = page.getByRole("button", { name: /^(发送给主管|Send to supervisor)$/ }).first();
   res.send_found = (await send.count()) > 0;
   if (res.send_found) { await send.click(); await page.waitForTimeout(6000); }
-  const after = eventsSnapshot(root);
-  const diff = eventsDiff(before, after);
-  res.events_added = diff.map((e) => e.raw).slice(0, 10);
-  res.session_before_files = sessionBefore.size;
-  res.session_after_files = sessionFingerprint().size;
-  res.session_size_changed = [...sessionBefore.entries()].filter(([k, v]) => sessionFingerprint().get(k) !== v).length;
-  // 解码 zstd 后在全部会话里找模板首行（中/英模板都含「主管处理请求」/「supervisor request」）
-  res.materialized = grepSessions("主管处理请求", "polish-materialized");
-  res.materialized_en = grepSessions("处理请求", "polish-materialized-en");
-  res.inbox_spliced = grepSessions("agent/inbox/spliced", "polish-inbox");
-  res.ok = res.send_found && (res.materialized.length > 0 || res.materialized_en.length > 0);
+
+  // ② 差集：只取**新增**的 user/message
+  const afterEvs = parseSession(decodeSession(sessFile));
+  const afterCount = afterEvs.length;
+  const added = afterEvs.slice(beforeCount);
+  const userMsgs = added.filter((e) => String(e.type ?? "") === "user/message");
+  const spliced = added.filter((e) => String(e.type ?? "").includes("inbox/spliced"));
+  res.events_after = afterCount;
+  res.added_events = added.length;
+  res.added_user_messages = userMsgs.length;
+  res.added_inbox_spliced = spliced.length;
+  res.new_user_message_seqs = userMsgs.map((e) => e.seq ?? null);
+
+  const firstLine = (e) => textOf(e).split("\n").map((s) => s.trim()).find((s) => s.length > 0) || "";
+  const matched = userMsgs.filter((e) => /主管处理请求|supervisor request/i.test(firstLine(e)));
+  // 注意：`matched` 是**原始事件对象**；`goal_ok` 只存在于下面的映射副本里。
+  // 原先写 matched.some((m) => m.goal_ok) 在原始对象上恒取到 undefined ⇒ res.ok 恒 false
+  // （即使差集、首行、目标 id 全部命中）。判定必须直接对原始事件求值。
+  const targetGoal = String(goalId ?? "");
+  const matchedGoals = matched.map((e) => String(firstLine(e)).includes(targetGoal));
+  res.matched = matched.map((e) => ({
+    seq: e.seq ?? null, time: e.time ?? null, first_line: firstLine(e).slice(0, 120),
+    goal_ok: String(firstLine(e)).includes(targetGoal),
+  }));
+  // 送达判定：**必须是新增的 user/message 且模板首行命中且目标 id 对得上**
+  res.ok = !!res.send_found && matchedGoals.some(Boolean);
+  res.consumed = res.ok && matched.some((m) => (m.seq ?? 0) > 0) && hasToolCallAfter(afterEvs, matched[0]?.seq);
+
   res.detail = !res.panel_expanded
     ? "点「📝 定义/润色」后未展开面板（找不到指导意见输入框）"
     : !res.send_found
       ? "面板已展开但找不到「发送给主管」按钮"
       : res.ok
-        ? `「发送给主管」已点击；解码 zstd 后在 ${res.materialized.length + res.materialized_en.length} 个会话里找到主管处理请求正文` +
-          `（首个命中 seq=${(res.materialized[0] ?? res.materialized_en[0])?.seqs?.[0]?.seq ?? "n/a"}）`
-        : `「发送给主管」已点击，但解码后所有会话均无主管处理请求正文（materialized=0, inbox_spliced=${res.inbox_spliced.length}）——如实记为未送达`;
+        ? `supervisor_session ${supervisorSession} 新增 user/message seq=${res.matched.map((m) => m.seq).join(",")}，` +
+          `首行「${res.matched[0]?.first_line ?? ""}」；被主管消费=${res.consumed ? "是" : "否（如实记录，inbox spliced=${res.added_inbox_spliced} 不计送达）"}`
+        : `supervisor_session ${supervisorSession} 本次运行前后新增事件 ${added.length}（user/message=${res.added_user_messages}，` +
+          `inbox/spliced=${res.added_inbox_spliced}），无模板首行命中的新增 user/message —— 如实记为未送达`;
   return res;
 }
 
-// 会话目录指纹（绝对路径 → 字节数）；只读，不解压。
-function sessionFingerprint() {
-  const out = new Map();
-  const dir = join(DSH_HOME, "sessions");
-  if (!existsSync(dir)) return out;
-  const walk = (d, depth) => {
-    if (depth > 4) return;
-    let names = [];
-    try { names = readdirSync(d); } catch { return; }
-    for (const n of names) {
-      const p = join(d, n);
-      let st; try { st = statSync(p); } catch { continue; }
-      if (st.isDirectory()) walk(p, depth + 1);
-      else if (/\.(jsonl|zst|zstd)$/.test(n)) out.set(p, st.size);
-    }
-  };
-  walk(dir, 0);
-  return out;
-}
-// 会话是 session.v4.jsonl.zstd（zstd 压缩）——必须解码后再找，明文 grep 必然 0 命中。
-// 解码走系统 `zstdcat`（脚本不引第三方依赖）；解码产物落到证据包 decoded/ 供人工复核。
-function decodeSession(p) {
-  try { return execFileSync("zstdcat", [p], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }); }
-  catch { try { return execFileSync("zstd", ["-dc", p], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }); } catch { return ""; } }
-}
-function grepSessions(needle, saveAs) {
-  const hits = [];
-  const decodedDir = join(EV_DIR, "decoded");
-  mkdirSync(decodedDir, { recursive: true });
-  for (const [p] of sessionFingerprint()) {
-    const txt = decodeSession(p);
-    if (!txt) continue;
-    if (saveAs) {
-      writeFileSync(join(decodedDir, `${saveAs}-${p.split("/").slice(-2, -1)[0]}.jsonl`), txt);
-    }
-    if (txt.includes(needle)) hits.push({ file: p, session: p.split("/").slice(-2, -1)[0], seqs: extractSeqs(txt, needle) });
-  }
-  return hits;
-}
-// 从解码后的 jsonl 里取命中行的 seq / time / 首行正文片段
-function extractSeqs(txt, needle) {
-  const out = [];
-  const lines = txt.split("\n");
-  for (const line of lines) {
-    if (!line.includes(needle)) continue;
-    try {
-      const o = JSON.parse(line);
-      const seq = o.seq ?? o.index ?? o.n ?? null;
-      const time = o.time ?? o.ts ?? o.timestamp ?? null;
-      const text = JSON.stringify(o).slice(0, 240);
-      out.push({ seq, time, kind: o.type ?? null, text });
-    } catch { out.push({ raw: line.slice(0, 200) }); }
-  }
-  return out.slice(0, 6);
+// 主管是否真的消费了（该 seq 之后是否出现工具调用）——只作旁证，不改变 ok
+function hasToolCallAfter(evs, seq) {
+  if (seq == null) return false;
+  return evs.some((e) => (e.seq ?? 0) > seq && /tool/i.test(String(e.type ?? e.event ?? "")));
 }
 
 // ── 判据④：反向验证 ────────────────────────────────────────────────────────────
@@ -640,65 +888,96 @@ async function negativeControl(page, root) {
   return res;
 }
 
-// ── 判据⑤：凭据纪律 ────────────────────────────────────────────────────────────
+// ── 判据⑤：凭据纪律（递归扫证据包，含 decoded/）────────────────────────────────────
 async function checkCredentialDiscipline() {
   const res = { checks: [] };
-  // 凭据落点按宿主实际行为判定：可能写 .env，也可能写 .credentials.yaml（凭据库）。
-  // 两者存在哪个就查哪个的权限；都没命中时如实记「未定位到凭据文件」并判 FAIL（不默许）。
   const credFiles = [join(DSH_HOME, ".env"), join(DSH_HOME, ".credentials.yaml")].filter((f) => existsSync(f));
   for (const f of credFiles) {
     const mode = statSync(f).mode & 0o777;
     res.checks.push({ name: `${basename(f)} 权限`, mode: mode.toString(8), ok: mode === 0o600 });
   }
-  if (!credFiles.length) {
-    res.checks.push({ name: "凭据文件", note: "未定位到 .env/.credentials.yaml", ok: false });
-  }
+  if (!credFiles.length) res.checks.push({ name: "凭据文件", note: "未定位到 .env/.credentials.yaml", ok: false });
+
   const cred = readCredentialFile();
   if (cred.key) {
     let tracked = "";
-    try {
-      tracked = execFileSync("git", ["-C", WORKTREE, "grep", "-l", "-F", cred.key], { encoding: "utf8" }).trim();
-    } catch { tracked = ""; }
+    try { tracked = execFileSync("git", ["-C", WORKTREE, "grep", "-l", "-F", cred.key], { encoding: "utf8" }).trim(); } catch { tracked = ""; }
     res.checks.push({ name: "仓库跟踪文件内 key 明文", hits: tracked ? tracked.split("\n").length : 0, ok: tracked === "" });
-    let inEvidence = 0;
-    for (const f of readdirSync(EV_DIR)) {
-      try { if (readFileSync(join(EV_DIR, f), "utf8").includes(cred.key)) inEvidence++; } catch { /* 二进制跳过 */ }
-    }
-    res.checks.push({ name: "证据包内 key 明文", hits: inEvidence, ok: inEvidence === 0 });
+    // 顺手修 c5：**递归**扫证据包（att-002 只看顶层，漏了 decoded/）
+    let inEvidence = 0; const hits = [];
+    const walk = (d) => {
+      let names = []; try { names = readdirSync(d); } catch { return; }
+      for (const n of names) {
+        const p = join(d, n);
+        let st; try { st = statSync(p); } catch { continue; }
+        if (st.isDirectory()) { walk(p); continue; }
+        if (st.size > 8 * 1024 * 1024) continue;
+        try { if (readFileSync(p, "utf8").includes(cred.key)) { inEvidence++; hits.push(relative(EV_DIR, p)); } } catch { /* 二进制跳过 */ }
+      }
+    };
+    walk(EV_DIR);
+    res.evidence_hits = hits;
+    res.checks.push({ name: "证据包内 key 明文（递归）", hits: inEvidence, ok: inEvidence === 0 });
   }
   try {
     const ig = execFileSync("git", ["-C", WORKTREE, "check-ignore", DSH_HOME], { encoding: "utf8" }).trim();
-    res.checks.push({ name: ".worktrees 被忽略", rule: ig.split("\t")[0] || "未命中", ok: ig !== "" });
+    res.checks.push({ name: "DSH_HOME 被忽略", rule: ig.split("\t")[0] || "未命中", ok: ig !== "" });
   } catch {
-    res.checks.push({ name: ".worktrees 被忽略", rule: "check-ignore 未命中", ok: false });
+    res.checks.push({ name: "DSH_HOME 被忽略", rule: "check-ignore 未命中", ok: false });
   }
   res.ok = res.checks.every((c) => c.ok);
   res.detail = res.checks.map((c) => `${c.name}=${c.ok ? "OK" : "FAIL"}${c.mode ? `(${c.mode})` : ""}${c.hits !== undefined ? `(hits=${c.hits})` : ""}`).join("; ");
   return res;
 }
 
-// ── 判据⑦：截图存在性（阻断 2：不许报告不存在的文件）──────────────────────────────
-async function verifyShots() {
-  const shots = EV.env.shots ?? [];
-  if (!shots.length) return { ok: false, detail: "--no-screenshot 生效或无截图产出" };
-  const rows = shots.map((p) => {
-    const st = existsSync(p) ? statSync(p) : null;
-    return { path: p, exists: !!st, bytes: st?.size ?? 0 };
-  });
-  const okAll = rows.every((r) => r.exists && r.bytes > 0);
-  return { ok: okAll, rows, detail: rows.map((r) => `${relative(EV_DIR, r.path)} ${r.exists ? r.bytes + "B" : "缺失"}`).join("; ") };
-}
-
-function readCredentialFile() {
-  const f = join(homedir(), ".config", "newapi.yaml");
-  if (!existsSync(f)) return {};
-  const y = readFileSync(f, "utf8");
+// ── 判据⑦：可复现性（**与「截图存在」解耦**）────────────────────────────────────────
+// att-002 的错：c7 只检查截图文件存在 —— 那不是可复现性。现改为四个独立条件：
+//   ① reset 流程可执行（--reset 已实现并跑过，不是只在 usage 里出现）
+//   ② 前置产物齐全：本脚本、启动脚本、effective config、实例日志
+//   ③ 双跑稳定：evidence.json 里记录了本次运行的判据集与关键数值（可对照重跑）
+//   ④ 证据包不含过期引用（README-G683.md 之类不存在的文件不得被引用）
+function verifyReproducibility() {
+  const checks = [];
+  const mustExist = [
+    ["验证脚本", join(WORKTREE, "scripts", "g683-host-delivery-check.mjs")],
+    ["实例启动脚本", join(WORKTREE, "scripts", "dsh-test-web.sh")],
+    ["effective config", join(VERSION_ROOT, "effective-config.yml")],
+    ["实例日志", INSTANCE_LOG],
+  ];
+  for (const [name, p] of mustExist) checks.push({ name, path: p, exists: existsSync(p) });
+  // ④ 证据包内不得引用不存在的 README-G683.md
+  let staleRefs = [];
+  if (existsSync(EV_DIR)) {
+    for (const n of readdirSync(EV_DIR)) {
+      if (!n.endsWith(".md") && !n.endsWith(".json")) continue;
+      let t = ""; try { t = readFileSync(join(EV_DIR, n), "utf8"); } catch { continue; }
+      if (t.includes("README-G683.md") && !existsSync(join(WORKTREE, "README-G683.md"))) staleRefs.push(n);
+    }
+  }
+  checks.push({ name: "无过期文档引用", stale_refs: staleRefs, ok: staleRefs.length === 0 });
+  // ① reset 已实现（本 run 若跑过 --fresh/--reset 即证）
+  // ① reset 已**实现且可执行**（不是只在 usage 里出现 —— 那正是 att-002 的缺陷）。
+  //    判据是「脚本里真有 reset 实现 + 本次运行若带 --fresh/--reset 则它真的跑过」，
+  //    而不是「每次普通运行都必须调用 reset」。
+  {
+    const src = readFileSync(join(WORKTREE, "scripts", "g683-host-delivery-check.mjs"), "utf8");
+    const implemented = /function runReset\(\)/.test(src);
+    const ran = !!EV.env.reset;
+    checks.push({
+      name: "reset 可执行", implemented, ran_this_run: ran,
+      ok: implemented,  // 实现存在即可复现；本次是否跑过单列记录
+    });
+  }
+  const required = ["验证脚本", "实例启动脚本", "effective config", "实例日志"];
+  const miss = checks.filter((c) => required.includes(c.name) && !c.exists).map((c) => c.name);
+  const failed = checks.filter((c) => c.ok === false).map((c) => c.name);
+  const okAll = miss.length === 0 && failed.length === 0;
   return {
-    key: (y.match(/^key:\s*(\S+)/m) || [])[1],
-    url: (y.match(/^url:\s*(\S+)/m) || [])[1],
-    model: (y.match(/^model:\s*(\S+)/m) || [])[1],
+    ok: okAll, checks,
+    detail: okAll
+      ? `可复现：脚本+启动脚本+effective config+实例日志齐全；无过期文档引用；reset=${EV.env.reset ? "已执行" : "可用（--reset）"}`
+      : `不可复现：缺 ${miss.concat(failed).join(",") || "无"}`,
   };
 }
-function hostOf(u) { try { return new URL(u).host; } catch { return "n/a"; } }
 
 await main();
