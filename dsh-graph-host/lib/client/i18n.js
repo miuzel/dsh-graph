@@ -247,6 +247,9 @@
       'results.truncatedBadge': '✂️ 已截断',
       'results.placeholderBadge': '🧩 占位（无子代理输出）',
       'results.degradedBadge': '⚠️ 降级读取',
+      // g-692 判据 3：自述与自动采集不一致的可见提示（只报条数，不裁决谁对）
+      'results.conflictBadge': '⚠️ 自述与采集冲突 {n} 项',
+      'results.conflictBadgeHint': '子代理自述的机器事实与自动采集结果不一致；两个值都保留在下方报文段，需人工判断以哪个为准',
       'results.generatedAt': '写入时间',
       'results.refresh': '🔄 更新摘要',
       'results.refreshing': '⏳ 正在重写…',
@@ -1964,6 +1967,8 @@
       'results.truncatedBadge': '✂️ Truncated',
       'results.placeholderBadge': '🧩 Placeholder (no subagent output)',
       'results.degradedBadge': '⚠️ Degraded read',
+      'results.conflictBadge': '⚠️ {n} self-report/collected conflict(s)',
+      'results.conflictBadgeHint': 'The machine facts the agent self-reported disagree with what was collected; both values are kept in the report block below and a human must decide which is right',
       'results.generatedAt': 'Generated',
       'results.refresh': '🔄 Refresh summary',
       'results.refreshing': '⏳ Rewriting…',

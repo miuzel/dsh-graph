@@ -16,6 +16,18 @@ It only classifies, parses and renders; mapping from atomic truth sources (attem
 event stream, review records) lives in `core/ops.ts` so that no evidence is ever derived
 from free text.
 
+`collection.ts` owns the g-691 collection status semantics (`Collected<T>`: a machine
+fact that was really observed - including an observed *empty* value - versus one that
+could not be collected). "Not collected" is a distinct marker, never a `null` that a
+downstream `?? []` could silently turn into "known to be empty".
+
+`report.ts` owns the g-692 executor report: the three sections an executor actually
+needs to write (result / verified and not verified / risks and decisions), the legacy
+(6-item) format recognition, reconciliation of self-reported machine facts against
+collected ones (two values kept on conflict, never auto-resolved), and the parse/render
+of the machine-readable report block. It never fills a missing section from context:
+"not provided" and "not collected" are two different markers.
+
 Existing consumers keep importing `core/model.ts` and `core/machine.ts`. Those
 facades re-export the same objects (including error constructors). The build
 copies compiled domain modules alongside the facades under `dist/core/domain/`.

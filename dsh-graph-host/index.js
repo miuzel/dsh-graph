@@ -7118,9 +7118,14 @@ const PROMPT_MARKER_REPLACEMENTS = {
     [/## dsh-graph subagent supplementary prompt \(profile global \/ workspace override\)/g, "## in-text: dsh-graph subagent supplementary prompt (profile global / workspace override)"],
     // 模式小节标题：`standard` 无策略片段（不注入该段），故当前唯一可达值是 minimal。
     [/## Subagent execution mode \(minimal\)/g, "## in-text: Subagent execution mode (minimal)"],
-    [/## Hand-back report skeleton \(tail note - every item required; a missing item means the delivery is incomplete\)/g, "## in-text: Hand-back report skeleton (tail note - every item required; a missing item means the delivery is incomplete)"],
-    [/### Executor report \(6 required items\)/g, "### in-text: Executor report (6 required items)"],
-    [/### Report length budget \(soft cap; exceeding it is not a failed delivery, but you must self-report\)/g, "### in-text: Report length budget (soft cap; exceeding it is not a failed delivery, but you must self-report)"],
+    // g-692：执行者报文由「6 项逐项必填」换代成「三段」。枚举必须跟着**当前**标题走 ——
+    // 留着旧标题的条目只会让反伪装表守卫一个已经不存在的标题，新标题反而可被用户材料伪造。
+    [/## Hand-back report skeleton \(three sections: result \/ verified and not verified \/ risks and decisions\)/g, "## in-text: Hand-back report skeleton (three sections: result / verified and not verified / risks and decisions)"],
+    [/### How to write the three sections/g, "### in-text: How to write the three sections"],
+    [/### The smallest valid report/g, "### in-text: The smallest valid report"],
+    [/### Do not write these \(the system generates them; repeating them is reconciled and shown as a conflict\)/g, "### in-text: Do not write these (the system generates them; repeating them is reconciled and shown as a conflict)"],
+    [/### Criteria mapping \(the one mapping you must still explain\)/g, "### in-text: Criteria mapping (the one mapping you must still explain)"],
+    [/### Report length and storage/g, "### in-text: Report length and storage"],
     // v1.4.0-D：返工四类分区的标题（与 prompts/execution-rework-zones.en.md 同源）。
     // 用户材料里的同名标题必须被破坏并标注，否则伪造者能在产物里造出假的「已确认失败」分区。
     [/### Established facts \(what to preserve\)/g, "### in-text: Established facts (what to preserve)"],
