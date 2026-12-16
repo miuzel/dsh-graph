@@ -35,7 +35,7 @@
 | 度量项 | 改前候选（`97e3867`） | 改后候选（试点改写） |
 |---|---|---|
 | **一次性迁移成本** | 0（不重构就不会产生） | 0（本试点**没有**做降耦重构；见 §1.3 的说明） |
-| **每次维护成本**：改这一句实际要动的文件数 | **1 个源文件**（`guide-hint.zh.md`）+ **1 个测试断言**（`g374-results-tools.test.ts:363`）= **2 个**；若 zh/en 对偶**等价改写英文**则 `guide-hint.en.md` 也动 ⇒ **3 个**。⚠️ **订正（att-002）**：原先写「测试的 en 条目 `"no subagent"` 恰好仍成立，故不必再改」**只对中文试点成立**——`"no subagent"` 与中文 `"主管自做无子代理"` 一样是**字面子串**，英文等价改写若写成 *without dispatching a subagent* 之类就不保留该子串，**该断言照样判红**，故 en 侧同样是「改一处文案要跟一个锁措辞断言」 | **对白名单已收录的改写**降到 2 个（zh+en 两个资产，无需再改断言）；⚠️ 该数字**只对白名单内的措辞成立**——白名单外的同义说法（「未委派」等）仍需跟改断言（见 §1.3.1 的过窄反例）。这一列**不能**读作「已不受锁措辞影响」 |
+| **每次维护成本**：改这一句实际要动的文件数 | **1 个源文件**（`guide-hint.zh.md`）+ **1 个测试断言**（`g374-results-tools.test.ts:374`）= **2 个**；若 zh/en 对偶**等价改写英文**则 `guide-hint.en.md` 也动 ⇒ **3 个**。⚠️ **订正（att-002）**：原先写「测试的 en 条目 `"no subagent"` 恰好仍成立，故不必再改」**只对中文试点成立**——`"no subagent"` 与中文 `"主管自做无子代理"` 一样是**字面子串**，英文等价改写若写成 *without dispatching a subagent* 之类就不保留该子串，**该断言照样判红**，故 en 侧同样是「改一处文案要跟一个锁措辞断言」 | **对白名单已收录的改写**降到 2 个（zh+en 两个资产，无需再改断言）；⚠️ 该数字**只对白名单内的措辞成立**——白名单外的同义说法（「未委派」等）仍需跟改断言（见 §1.3.1 的过窄反例）。这一列**不能**读作「已不受锁措辞影响」 |
 | ↳ 若要做**整段语义**级改写（不只这一句） | 语义在 **8 个资产**里重复出现：`discipline`、`guide-hint`、`supervisor-guide`、`usage` × zh/en；外加 `g374-results-tools` 的 7 条断言 + `g440-agent-teams-contract:967` ⇒ **触及面 ≥ 10 个文件** | 同左 |
 | **验证开销** | `bash scripts/build.sh`（约 25 s）+ `node scripts/test-tier.mjs shakedown`（**74.6 s**，3079 tests，245 文件） | 同上：build + shakedown **63.3 s**（3079 tests，较基线快约 11 s，属同机采样抖动 ±10%） |
 | **保护结果** | — | **1 条测试判红**：`g-374 F3-b`（`core/tests/g374-results-tools.test.ts:374`）；对**白名单已收录**的等价改写保持绿，而完全删掉场景概念仍判红（过窄/过宽两个反例仍存在，见 §1.3.1） |
@@ -159,8 +159,9 @@ att-001 只在文档里**识别**了锁措辞问题、未整改。att-002 尝试
 ⇒ 第三列（**过宽对照**）是本次新增的必要问法：只测前两列，锁措辞的实现能完美「通过」。
 ⇒ 结论：**「删概念会红」只证明断言非恒真，不证明它锁的是语义**；要同时给出过窄与过宽两个反例的实测结果。
 
-> 补充（与 §1 呼应）：`g374-results-tools:363` 的 `"主管自做无子代理"` 是本次试点**实测**出来的
-> 第 11 个同类例子——它归属第 8 类（i18n/措辞）。att-003 的整改把它从「一个短语」放宽为「一组短语」，
+> 补充（与 §1 呼应）：`g374-results-tools:374`（att-001 时为 `:363`）的 `"主管自做无子代理"` 是本次试点**实测**出来的
+> 第 11 个同类例子——它归属第 8 类（i18n/措辞）。把它从「一个短语」放宽为「一组短语」的是 **att-002**
+> （`617f491`）的候选；att-003 复核后按实测**只确认**它仍是白名单、并非语义锁，未再放宽。
 > **两个反例说明它仍属本类**（§1.3.1）。
 
 ### 2.2 残余锁措辞点（本轮只登记、不改断言）
@@ -218,7 +219,7 @@ att-001 只在文档里**识别**了锁措辞问题、未整改。att-002 尝试
 | | 改前 | 改后 |
 |---|---|---|
 | zh（`:10`） | `4. **测过什么 / 没测什么**：命令 + 单行证据（含**负向对照**与**基线对照**）；未验证项及原因。` | `4. **测过什么 / 没测什么**：命令 + 单行证据；**负向对照与基线对照按任务风险等级适用**——安全/鉴权/隔离/发布门禁/证据真实性的**关键**改动须给出（并说明它证明了哪个具体失效），普通文案、文档与结构守卫不强制；未验证项及原因。` |
-| en（`:10`） | `4. **Tested / not tested**: command plus a single-line evidence summary (including **negative controls** and **baseline comparison**); unverified items and why.` | `4. **Tested / not tested**: command plus a single-line evidence summary; **negative controls and baseline comparison apply according to the task's risk level** — a **critical** change to security/isolation/gates/evidence authenticity must provide them (and say which concrete failure the control proves); ordinary wording, docs and structural guards do not require them; unverified items and why.` |
+| en（`:10`） | `4. **Tested / not tested**: command plus a single-line evidence summary (including **negative controls** and **baseline comparison**); unverified items and why.` | `4. **Tested / not tested**: command plus a single-line evidence summary; **negative controls and baseline comparison apply according to the task's risk level** — a **critical** change to security/authentication/isolation/release gates/evidence authenticity must provide them (and say which concrete failure the control proves); ordinary wording, docs and structural guards do not require them; unverified items and why.` |
 
 - 中英**逐项对应**（同为 18 行、同为 3 个标题、en 零 CJK，由 `prompt-i18n-parity` 与 `g374` 守住）。
 - **能力未丢**：「负向对照」「基线对照」两个词仍在，只是加了适用条件——不是删掉了事。
