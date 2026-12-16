@@ -257,7 +257,8 @@
         "worktree.test.ts",
         "settings-form-field-parity-g720.test.ts",
         "g677-github-completeness.test.ts",
-        "g690-evidence-model.test.ts"
+        "g690-evidence-model.test.ts",
+        "g691-auto-collect.test.ts"
       ]
     },
     "integration": {

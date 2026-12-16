@@ -160,6 +160,38 @@ import {
   type EvidenceRecord,
   type EvidenceParseResult,
 } from "./domain/evidence.ts";
+// g-691：采集项的「未采集 / 采到值」状态语义（纯函数；与 g-690 同一条依赖方向纪律）。
+import {
+  collected,
+  notCollected,
+  isCollected,
+  isNotCollected,
+  renderCollected,
+  collectionSummary,
+  COLLECTION_KEYS,
+  COLLECTION_KEY_LABELS,
+  NOT_COLLECTED_MARKER,
+  type Collected,
+  type CollectionKey,
+} from "./domain/collection.ts";
+export {
+  collected,
+  notCollected,
+  isCollected,
+  isNotCollected,
+  collectedValue,
+  renderCollected,
+  isNotCollectedMarker,
+  notCollectedReason,
+  collectionSummary,
+  COLLECTION_STATUSES,
+  COLLECTION_KEYS,
+  COLLECTION_KEY_LABELS,
+  NOT_COLLECTED_MARKER,
+  type Collected,
+  type CollectionKey,
+  type CollectionStatus,
+} from "./domain/collection.ts";
 export {
   parseEvidenceBlock,
   renderEvidenceBlock,
@@ -247,6 +279,8 @@ import {
   collectAttemptGitTruth,
   // g-437 P1：派发端读取引擎侧区间锚点（非隔离 attempt 无 worktree.head 时用）
   readRepoHead,
+  // g-691：采集事实与门禁③共用同一 git runner（判据 1：采集结果与实际 git 命令一致）
+  gitRaw,
 } from "./worktree.ts";
 import {
   REVIEW_POLICIES,
@@ -12858,6 +12892,434 @@ function evidenceItem(
   };
 }
 
+/* ============================================================================
+ * g-691：自动采集 —— Git 与执行事实（roadmap 1.5-B）
+ * ========================================================================== */
+
+/** 宿主能力探测结论的来源闭集（判据 3：能力必须**实测**，不得假设）。 */
+export const HOST_CAPABILITY_PROBE_SOURCES = [
+  "runtime:executed",
+  "runtime:not_executed",
+] as const;
+export type HostCapabilityProbeSource = (typeof HOST_CAPABILITY_PROBE_SOURCES)[number];
+
+/**
+ * 宿主**测试命令采集能力**的探测结论。
+ *
+ * 为什么宿主事实不在 core 里直接采：core（`domain/*` 与 `ops.ts`）运行在**插件进程**里，
+ * 它看不到子代理在 `bash` 工具里敲了什么 —— `bash` 是宿主的内建工具，其执行不经过
+ * dsh-graph。插件能观察到的只有两类间接面：
+ *   ① `ctx.subprocess.spawn()` 的 `done: Promise<SubprocessOutcome>`（**结构化** `exitCode`）；
+ *   ② durable 会话日志里的 `tool/call` / `tool/result` 事件（`data.message.content[].text`
+ *      + `isError`）—— **没有** `exitCode` 字段。
+ * 因此「测试命令及退出码」能不能进 Facts，取决于宿主是否把①的实际执行结果交给本插件，
+ * 这必须**实测**：探针跑一条真实命令并读回 `exitCode`，成功才置 `structured: true`。
+ *
+ * `structured: false` ⇒ 下游一律 {@link notCollected}（判据 3：标未采集，留空/猜测都算违规）。
+ * 注意 ② 那条路即使能读到 `[exit code: 7]` 这样的**文本**也**不得**提升为事实：
+ * 从自然语言里正则抠退出码正是本目标禁止的冒充路径（判据 5）。
+ */
+export interface HostTestCapabilityProbe {
+  /** 是否真的跑过探针（`runtime:not_executed` 时下面的字段恒为 false/null）。 */
+  source: HostCapabilityProbeSource;
+  /** 宿主是否提供了**结构化**退出码通道（实测通过才 true）。 */
+  structured: boolean;
+  /** 探针命令（实测原文；未执行时 null）。 */
+  probe_command: string | null;
+  /** 探针观测到的退出码（未执行或失败时 null）。 */
+  probe_exit_code: number | null;
+  /** 探测时间（ISO 8601；未执行时 null）。 */
+  probed_at: string | null;
+  /** 探测结论的一句话说明（`structured:false` 时即读取方看到的未采集原因）。 */
+  detail: string;
+}
+
+/** 未执行探测时的缺省结论（= 未采集，原因可见）。 */
+export function hostCapabilityNotProbed(detail = "宿主能力未探测：调用方没有执行探针"): HostTestCapabilityProbe {
+  return {
+    source: "runtime:not_executed",
+    structured: false,
+    probe_command: null,
+    probe_exit_code: null,
+    probed_at: null,
+    detail,
+  };
+}
+
+/**
+ * g-691：**实测**宿主是否提供结构化退出码通道（判据 3 的探测执行件）。
+ *
+ * 做法：真的 spawn 一条命令，读回结构化的 `exitCode` / `signal`。**只有**拿到整数退出码
+ * 才算能力成立；ENOENT / 信号终止 / 超时一律 `structured:false` 并写明原因 —— 那是
+ * 「探测失败 ⇒ 未采集」的**真实**路径，不是被 mock 出来的假失败。
+ *
+ * 为什么这不违反「不许从自然语言伪造」：探针读的是 OS 进程退出事实（结构化字段），
+ * 不是 `[exit code: N]` 这类**文本**。后者即便出现在 tool result 文本里也**不采纳**。
+ */
+export function probeHostTestCapability(opts: {
+  /** 探针命令（缺省 `sh -c 'exit 0'`：最便宜的「能否拿到退出码」探测）。 */
+  command?: string;
+  args?: string[];
+  /** 探测时间（缺省当前时间；测试可固定）。 */
+  probedAt?: string | null;
+} = {}): HostTestCapabilityProbe {
+  const command = opts.command ?? "sh";
+  const args = opts.args ?? ["-c", "exit 0"];
+  const probedAt = typeof opts.probedAt === "string" && opts.probedAt.trim() ? opts.probedAt.trim() : nowIsoMs();
+  const probeCommand = [command, ...args].join(" ");
+  try {
+    execFileSync(command, args, { stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 });
+    return {
+      source: "runtime:executed",
+      structured: true,
+      probe_command: probeCommand,
+      probe_exit_code: 0,
+      probed_at: probedAt,
+      detail: "结构化退出码通道可用（探针正常退出，读到整数退出码）",
+    };
+  } catch (e: any) {
+    // 退出码非 0 但仍然拿到了**整数退出码** —— 能力成立（能读到数值就是有通道）。
+    const code = typeof e?.status === "number" ? e.status : null;
+    const signal = typeof e?.signal === "string" && e.signal ? e.signal : null;
+    if (code !== null && signal === null) {
+      return {
+        source: "runtime:executed",
+        structured: true,
+        probe_command: probeCommand,
+        probe_exit_code: code,
+        probed_at: probedAt,
+        detail: `结构化退出码通道可用（探针非零退出，仍读到整数退出码 ${code}）`,
+      };
+    }
+    const why = signal
+      ? `探针被信号终止（${signal}）：没有可用退出码，不能据信号编造退出码`
+      : `探针不可用（${String(e?.code ?? e?.message ?? e).replace(/\s+/g, " ").trim()}）`;
+    return {
+      source: "runtime:executed",
+      structured: false,
+      probe_command: probeCommand,
+      probe_exit_code: null,
+      probed_at: probedAt,
+      detail: why,
+    };
+  }
+}
+
+/**
+ * 一条**结构化**的测试执行观测（来自宿主适配器；`core/ops.ts` 信它，但**从不**从自然语言推导它）。
+ *
+ * 只有 `host.exit_code_capability.structured === true` 时调用方才应当传 `hostTest`；
+ * 能力探测失败时即便传了也不会进 Facts（fail-closed，见 {@link collectAttemptFacts}）。
+ */
+export interface HostTestObservation {
+  /** 实际执行的命令原文（适配器记录，不是智能体自述）。 */
+  command: string;
+  /** 结构化退出码（宿主 `SubprocessOutcome.exitCode`；被信号杀死时为 null）。 */
+  exit_code: number | null;
+  /** 信号名（被信号终止时非 null）。 */
+  signal?: string | null;
+  /** 套件名（可选；适配器记录）。 */
+  suite?: string | null;
+  /** 通过数（可选；**只接受适配器给出的数字**，不从日志文本数出来）。 */
+  passed?: number | null;
+  failed?: number | null;
+  skipped?: number | null;
+  /** 该观测的采集时间（ISO 8601）。 */
+  collected_at: string;
+}
+
+/** 一次 attempt 的**完整采集结果**（§1.5-B 表的逐项落地）。 */
+export interface AttemptFactsCollection {
+  /** 逐项采集状态（key 闭集见 {@link COLLECTION_KEYS}）。 */
+  items: Record<CollectionKey, Collected<unknown>>;
+  /** 宿主能力探测结论（判据 3）。 */
+  capability: HostTestCapabilityProbe;
+  /** 汇总（读取方可见的「有哪些没采到」，判据 4）。 */
+  summary: { collected: string[]; not_collected: string[]; total: number };
+  /** 实际采集所用的执行树（绝对路径；未解析到时为 null）。 */
+  tree: string | null;
+}
+
+/** 采集选项。 */
+export interface CollectAttemptFactsOptions {
+  /** attempt.md 的 meta（`loadGoal().meta`）；缺失按空对象处理（各项该未采集就未采集）。 */
+  meta?: Record<string, any> | null;
+  /** attempt 的 `attempt.started` / 收尾事件时间戳（Runtime 事实；由调用方从事件流读出）。 */
+  startedAt?: string | null;
+  endedAt?: string | null;
+  /** 宿主能力探测结论（**必须由调用方实测得到**；缺省 = 未探测 ⇒ 未采集）。 */
+  capability?: HostTestCapabilityProbe | null;
+  /** 结构化测试观测（仅能力成立时生效）。 */
+  hostTest?: HostTestObservation | null;
+  /** 采集时间（四要素之一；缺省取当前时间）。 */
+  collectedAt?: string | null;
+  /** git runner 注入点（测试用；缺省与门禁③同一个 {@link gitRaw}）。 */
+  runner?: (cwd: string, args: string[]) => string;
+}
+
+/** 解析 attempt 记录里可绑定的执行树目录（与门禁③同一绑定口径，但**只读不校验注册状态**）。 */
+function collectionTreeDir(root: string, meta: Record<string, any> | null): string | null {
+  const wt = meta?.worktree;
+  if (wt && typeof wt === "object" && typeof (wt as any).path === "string" && String((wt as any).path).trim()) {
+    const p = resolve(String((wt as any).path).trim());
+    try {
+      if (statSync(p).isDirectory()) return p;
+    } catch {
+      return null; // 记录有路径但树不存在 ⇒ 未采集，绝不回退主树
+    }
+    return null;
+  }
+  if (wt === false) return resolve(dirname(root));
+  return null;
+}
+
+/** 从 numstat 输出算「修改文件数 + 增删行数」（`-z` 形态；二进制文件的行数是 `-`）。 */
+function parseNumstatTotals(out: string): { files: number; added: number; deleted: number } {
+  // `-z` 形态：`added\tdeleted\tpath\0`，重命名时额外跟一个 `old\0`。
+  const body = String(out ?? "");
+  let files = 0;
+  let added = 0;
+  let deleted = 0;
+  for (const chunk of body.split("\0")) {
+    const seg = chunk.replace(/^\n/, "");
+    if (!seg) continue;
+    const m = /^(\d+|-)\t(\d+|-)\t/.exec(seg);
+    if (!m) continue;
+    files += 1;
+    if (m[1] !== "-") added += Number(m[1]);
+    if (m[2] !== "-") deleted += Number(m[2]);
+  }
+  return { files, added, deleted };
+}
+
+/**
+ * 采集一件事：包一层 try，任何异常都变成**未采集 + 原因**（绝不抛错、绝不留空）。
+ *
+ * 这是判据 3 的通用落点：探测/采集失败时下游拿到的是 `not_collected` 而不是异常或 `null`。
+ */
+function collectT<T>(label: string, fn: () => T): Collected<T> {
+  try {
+    return collected(fn());
+  } catch (e: any) {
+    const msg = String(e?.message ?? e ?? "").replace(/\s+/g, " ").trim() || "未知错误";
+    return notCollected<T>(`${label}失败：${msg}`);
+  }
+}
+
+/**
+ * g-691：从**原子真源**采集 roadmap 1.5-B 表里的全部事实（只读；不写盘、不改状态）。
+ *
+ * 每一项都返回 {@link Collected}，**未采集与采到空值不混淆**：
+ *  - `git.changed_paths` 采到 `[]`（候选提交相对基线确实没有改动）⇒ `collected([])`；
+ *  - 执行树缺失 / git 不可用 ⇒ `not_collected("…")`，读取方看到
+ *    `NOT_COLLECTED: …` 而不是空数组。
+ *
+ * 「修改文件」与「变更规模」都来自**同一次** `git diff --numstat`，两者必然自洽。
+ */
+export function collectAttemptFacts(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: CollectAttemptFactsOptions = {},
+): AttemptFactsCollection {
+  const runner = opts.runner ?? gitRaw;
+  const meta = opts.meta ?? null;
+  const capability = opts.capability ?? hostCapabilityNotProbed();
+  const tree = collectionTreeDir(root, meta);
+
+  const runGit = (args: string[]): string => {
+    if (!tree) throw new Error("attempt 记录里没有可绑定的执行树（worktree 既非含 path 的对象也不是 false）");
+    return runner(tree, args);
+  };
+
+  // ── 基线提交：派发记录（attempt.md 的 meta.baseline_commit）───────────────
+  const baselineRaw = typeof meta?.baseline_commit === "string" ? meta.baseline_commit.trim() : "";
+  const baseline: Collected<unknown> = baselineRaw
+    ? collected(baselineRaw)
+    : notCollected("派发记录未持久化 baseline_commit");
+
+  // ── 工作树：Attempt 记录（meta.worktree）──────────────────────────────────
+  const wt = meta?.worktree;
+  const worktree: Collected<unknown> = wt && typeof wt === "object"
+    ? (typeof (wt as any).path === "string" && String((wt as any).path).trim()
+      ? collected(String((wt as any).path).trim())
+      : notCollected("attempt 记录的 worktree 缺少 path"))
+    : wt === false
+      ? collected("worktree=false（非隔离：工作区仓库）")
+      : notCollected("attempt 记录缺少 worktree 字段");
+
+  // ── 候选提交：Git（执行树 HEAD），回落 attempt meta.commit ────────────────
+  let candidate: Collected<unknown>;
+  const headTry = tree ? collectT("读取执行树 HEAD", () => String(runGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).trim()) : null;
+  if (headTry && isCollected(headTry) && headTry.value) {
+    candidate = collected(headTry.value);
+  } else {
+    const metaCommit = typeof meta?.commit === "string" ? meta.commit.trim() : "";
+    candidate = metaCommit
+      ? collected(metaCommit)
+      : notCollected(headTry && !isCollected(headTry) ? (headTry.reason ?? "候选提交未采集") : "执行树不可用且 attempt 记录未持久化 commit");
+  }
+
+  // ── 修改文件 / 变更规模：同一次 git diff --numstat（两者必然自洽）─────────
+  let changedPaths: Collected<unknown>;
+  let changeScale: Collected<unknown>;
+  const baselineSha = isCollected(baseline) ? String(baseline.value) : "";
+  const candidateSha = isCollected(candidate) ? String(candidate.value) : "";
+  if (!baselineSha || !candidateSha) {
+    const why = `基线或候选提交未采集（baseline=${baselineSha || "unknown"} candidate=${candidateSha || "unknown"}），diff 区间不可确定`;
+    changedPaths = notCollected(why);
+    changeScale = notCollected(why);
+  } else {
+    const diffTry = collectT("git diff --numstat", () => {
+      const base = String(runGit(["rev-parse", "--verify", "--quiet", `${baselineSha}^{commit}`])).trim();
+      if (!base) throw new Error(`基线 ${baselineSha} 在本仓库不可解析`);
+      return parseNumstatTotals(runGit(["diff", "--numstat", "-z", base, candidateSha]));
+    });
+    if (isCollected(diffTry)) {
+      changedPaths = collected(diffTry.value.files);
+      changeScale = collected(`${diffTry.value.files}f/+${diffTry.value.added}/-${diffTry.value.deleted}`);
+    } else {
+      changedPaths = notCollected(diffTry.reason ?? "git diff 未采集");
+      changeScale = notCollected(diffTry.reason ?? "git diff 未采集");
+    }
+  }
+
+  // ── 执行开始 / 结束：Runtime（事件流时间戳）────────────────────────────────
+  const startedAt = typeof opts.startedAt === "string" && opts.startedAt.trim() ? opts.startedAt.trim() : "";
+  const endedAt = typeof opts.endedAt === "string" && opts.endedAt.trim() ? opts.endedAt.trim() : "";
+  const started: Collected<unknown> = startedAt
+    ? collected(startedAt)
+    : notCollected("事件流没有该 attempt 的开始时间戳（Runtime 未记录）");
+  // 关键：**结束时间未采集 ≠ 执行时长为 0**，不得用开始时间顶替。
+  const ended: Collected<unknown> = endedAt
+    ? collected(endedAt)
+    : notCollected("该 attempt 尚未收尾或 Runtime 未记录结束事件");
+
+  // ── 宿主能力探测（判据 3）───────────────────────────────────────────────
+  const capabilityItem: Collected<unknown> = capability.source === "runtime:not_executed"
+    ? notCollected(capability.detail)
+    : capability.structured
+      ? collected(`structured 退出码通道可用（探针 ${capability.probe_command} ⇒ exit ${String(capability.probe_exit_code)}）`)
+      : notCollected(capability.detail);
+
+  // ── 测试命令及退出码：**仅**在能力成立且有结构化观测时进事实（判据 3/5）────
+  let testCommand: Collected<unknown>;
+  let testStats: Collected<unknown>;
+  if (!capability.structured) {
+    const why = capability.source === "runtime:not_executed"
+      ? capability.detail
+      : `宿主未提供结构化退出码通道：${capability.detail}`;
+    testCommand = notCollected(why);
+    testStats = notCollected(why);
+  } else if (!opts.hostTest) {
+    testCommand = notCollected("宿主能力成立，但本次 attempt 没有适配器记录的结构化测试观测");
+    testStats = notCollected("宿主能力成立，但本次 attempt 没有适配器记录的结构化测试观测");
+  } else {
+    const t = opts.hostTest;
+    testCommand = collected(`${t.command} ⇒ exit ${t.exit_code === null ? `signal:${String(t.signal ?? "unknown")}` : String(t.exit_code)}`);
+    const parts: string[] = [];
+    if (t.suite) parts.push(`suite=${t.suite}`);
+    if (typeof t.passed === "number") parts.push(`passed=${t.passed}`);
+    if (typeof t.failed === "number") parts.push(`failed=${t.failed}`);
+    if (typeof t.skipped === "number") parts.push(`skipped=${t.skipped}`);
+    testStats = parts.length > 0
+      ? collected(parts.join(" "))
+      : notCollected("适配器未提供任何结构化统计（passed/failed/skipped 均缺失）");
+  }
+
+  const items: Record<CollectionKey, Collected<unknown>> = {
+    "git.baseline_commit": baseline,
+    "git.worktree": worktree,
+    "git.candidate_commit": candidate,
+    "git.changed_paths": changedPaths,
+    "git.change_scale": changeScale,
+    "run.started_at": started,
+    "run.ended_at": ended,
+    "host.exit_code_capability": capabilityItem,
+    "host.test_command": testCommand,
+    "host.test_stats": testStats,
+  };
+
+  return { items, capability, summary: collectionSummary(items), tree };
+}
+
+/** 一次 attempt 的 Runtime 时间事实（判据 2：开始与结束都要记录，且区分未采集 vs 空值）。 */
+export interface AttemptRunTiming {
+  /** `attempt.started` 事件的真实 `ts`（未采集 ⇒ null）。 */
+  started_at: string | null;
+  /** 该 attempt 的**收尾**事实时间（结果落盘 / 迁移 / 放弃；未采集 ⇒ null）。 */
+  ended_at: string | null;
+  /** 结束时间的来源事件名（审计用；未采集 ⇒ null）。 */
+  ended_source: string | null;
+}
+
+/** 收尾事件闭集：这些事件一旦出现，就说明该 attempt 的执行阶段已经结束。 */
+export const ATTEMPT_END_EVENTS = [
+  "attempt.results_written",
+  "attempt.settled",
+  "attempt.abandoned",
+] as const;
+
+/**
+ * g-691：从**事件流**读该 attempt 的 Runtime 时间事实。
+ *
+ * 关键设计（判据 2）：
+ *  - **结束时间不拿开始时间顶替**：没有收尾事件时 `ended_at = null`（未采集），
+ *    而不是回填 `started_at` —— 后者会让「执行时长为 0」成为一个伪造的事实；
+ *  - 结束时间取**最后一条**收尾事件的 `ts`（多次落盘时以最终那次为准），来源一并留痕；
+ *  - 全程不抛错：事件流读不到 ⇒ 两个字段都是 null（未采集），绝不猜测。
+ */
+export function attemptRunTiming(root: string, goalId: string, attempt: string): AttemptRunTiming {
+  let started: string | null = null;
+  let ended: string | null = null;
+  let endedSource: string | null = null;
+  try {
+    for (const ev of readEvents(root)) {
+      if (ev.goal !== goalId) continue;
+      const details = (ev.details ?? {}) as any;
+      if (String(details.attempt ?? "") !== String(attempt)) continue;
+      const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
+      if (!ts) continue;
+      if (ev.event === "attempt.started") {
+        if (started === null) started = ts; // 首次派发即开始；续轮不覆盖起点
+        continue;
+      }
+      if ((ATTEMPT_END_EVENTS as readonly string[]).includes(ev.event)) {
+        ended = ts; // 取最后一条：多次落盘以最终那次为准
+        endedSource = ev.event;
+      }
+    }
+  } catch {
+    return { started_at: null, ended_at: null, ended_source: null };
+  }
+  return { started_at: started, ended_at: ended, ended_source: endedSource };
+}
+
+/**
+ * 把采集结果映射成 **Facts** 条目（判据 4/5/6）。
+ *
+ * 三条铁律在这里落地：
+ *  - **未采集的项仍生成条目**，值是 `NOT_COLLECTED: <原因>` —— 不留空，读取方看得见（判据 4）；
+ *  - 值**只**来自 {@link AttemptFactsCollection}（机器真源），签名里根本没有「正文」参数，
+ *    所以「正文声称测试通过」在结构上**不可能**变成 Fact（判据 5）；
+ *  - 每条都带四要素，与 g-690 的证据模型逐字段一致（判据 6）。
+ */
+export function attemptFactsToEvidence(
+  facts: AttemptFactsCollection,
+  prov: { attempt: string; candidate: string; collected_at: string },
+): EvidenceItem[] {
+  const out: EvidenceItem[] = [];
+  for (const key of COLLECTION_KEYS) {
+    const item = facts.items[key];
+    if (!item) continue;
+    out.push(evidenceItem("facts", { ...prov, source_key: "machine:git" }, {
+      key,
+      value: renderCollected(item),
+    }));
+  }
+  return out;
+}
+
 export interface CollectAttemptEvidenceOptions {
   /** 智能体自述正文（原样进 Assessment；不做任何语义解析）。 */
   assessmentText?: string | null;
@@ -12872,6 +13334,14 @@ export interface CollectAttemptEvidenceOptions {
   collectedAt?: string | null;
   /** 是否为本次写入新采集（写入器路径 = true；读取投影路径 = false ⇒ 不记 writer 事实）。 */
   includeWriterFacts?: boolean;
+  /** g-691：宿主测试命令采集能力的**实测**探测结论（缺省 = 未探测 ⇒ 未采集）。 */
+  capability?: HostTestCapabilityProbe | null;
+  /** g-691：结构化测试观测（仅能力成立时进 Facts）。 */
+  hostTest?: HostTestObservation | null;
+  /** g-691：git runner 注入点（测试用；缺省与门禁③同一个 {@link gitRaw}）。 */
+  runner?: (cwd: string, args: string[]) => string;
+  /** g-691：是否把 1.5-B 全量采集项写进 Facts（缺省 true）。 */
+  includeCollectedFacts?: boolean;
 }
 
 /**
@@ -12889,7 +13359,13 @@ export function collectAttemptEvidence(
   goalId: string,
   attempt: string,
   opts: CollectAttemptEvidenceOptions = {},
-): { record: EvidenceRecord; git: AttemptEvidenceGitFacts; attempt_meta: Record<string, any> | null } {
+): {
+  record: EvidenceRecord;
+  git: AttemptEvidenceGitFacts;
+  attempt_meta: Record<string, any> | null;
+  /** g-691：逐项采集状态（读取方据此判断哪些事实「未采集」，判据 4）。 */
+  collection: AttemptFactsCollection;
+} {
   const attFile = join(dirname(findGoalFile(root, goalId)), "attempts", String(attempt), "attempt.md");
   let meta: Record<string, any> | null = null;
   if (/^att-[0-9]+$/.test(String(attempt)) && existsSync(attFile)) {
@@ -12913,6 +13389,39 @@ export function collectAttemptEvidence(
   record.facts.push(evidenceItem("facts", gitProv, { key: "git.baseline_commit", value: git.baseline_commit ?? "unknown" }));
   record.facts.push(evidenceItem("facts", gitProv, { key: "git.candidate_commit", value: git.candidate_commit ?? "unknown" }));
   record.facts.push(evidenceItem("facts", gitProv, { key: "git.worktree", value: git.worktree ?? "unknown" }));
+
+  // ── Facts：g-691 全量采集（1.5-B 表的逐项落地）──────────────────────────
+  // 这一段**只**从原子真源采集：签名里没有正文参数，正文再怎么声称「测试已通过」
+  // 都无法进入 facts（判据 5 的结构性保证，而不是运行期检查）。
+  const timing = attemptRunTiming(root, goalId, String(attempt));
+  const collection = collectAttemptFacts(root, goalId, String(attempt), {
+    meta,
+    startedAt: timing.started_at,
+    endedAt: timing.ended_at,
+    capability: opts.capability ?? null,
+    hostTest: opts.hostTest ?? null,
+    collectedAt,
+    runner: opts.runner,
+  });
+  if (opts.includeCollectedFacts !== false) {
+    // 与上面三条 Git 真源重复的键由采集结果覆盖（同键只保留一条，值更精确）。
+    const dup = new Set(["git.baseline_commit", "git.candidate_commit", "git.worktree"]);
+    const extra = attemptFactsToEvidence(collection, prov).filter((f) => {
+      const key = String(f.key ?? "");
+      if (dup.has(key)) return false;
+      // 判据 5 的结构性落点：**测试类条目只在真采到结构化观测时才出现**。
+      // 能力未探测 / 探测失败 / 无适配器观测时，host.test_* 一律**不发条目** —— 于是
+      // 「正文声称测试已通过」永远找不到可冒充的测试事实槽位（Facts 测试条目恒为空）。
+      // 「未采集」不因此隐身：它由 `collection.items[*]`（读取方可见的
+      // `NOT_COLLECTED: <原因>`）与结果头部 `collected_facts` 摘要承载（判据 4）。
+      if ((key === "host.test_command" || key === "host.test_stats")) {
+        const item = collection.items[key as "host.test_command" | "host.test_stats"];
+        if (!item || !isCollected(item)) return false;
+      }
+      return true;
+    });
+    record.facts.push(...extra);
+  }
 
   // ── Facts：结果写入器落盘事实（字节/占位/来源）──────────────────────────
   if (opts.includeWriterFacts === true && opts.writerFacts) {
@@ -12964,7 +13473,7 @@ export function collectAttemptEvidence(
     record.decision.push(evidenceItem("decision", dProv, { key, value: by }));
   }
 
-  return { record, git, attempt_meta: meta };
+  return { record, git, attempt_meta: meta, collection };
 }
 
 export interface AttemptResultsView {

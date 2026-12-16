@@ -670,7 +670,11 @@ export function isOwnedUntrackedPath(absolutePath: string, owned: Iterable<strin
 /** g-437：**原始** git runner（返回 stdout 原文，绝不 trim——NUL 输出按字节解析）。 */
 export type RawGitRunner = (cwd: string, args: string[]) => string;
 
-function gitRaw(cwd: string, args: string[]): string {
+/**
+ * g-691：同一 runner 也对**采集事实**（Facts）开放 —— 采集与门禁③必须读同一个 git 实现，
+ * 否则两处对「同一棵树」的观测可能因实现差异而不一致（判据 1 要求采集结果与实际 git 命令逐项一致）。
+ */
+export function gitRaw(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",

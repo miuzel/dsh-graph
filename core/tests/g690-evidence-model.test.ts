@@ -130,7 +130,10 @@ test("g-690 判据1：证据段只有三类，每条都带 kind + 四要素，�
     // 空组必须显式写 0 条（"没写"不能冒充"没有"）
     assert.match(text, /### Decision（裁决记录）\n\n- （0 条）/, "空组必须显式渲染 0 条");
     // 3 条 Git 真源 + 4 条写入器落盘事实（bytes/placeholder/truncated/source）
-    assert.deepEqual(counts(rec), { facts: 7, assessment: 1, decision: 0 });
+    // + 4 条 g-691 1.5-B 采集项（changed_paths / change_scale / run.started_at / run.ended_at）
+    // + 1 条宿主退出码能力探测。测试类条目（host.test_*）此时**不出现**：能力未探测 ⇒ 未采集，
+    // 而「未采集」不进 Facts 条目（判据 5 的结构性落点），由 collection.summary 承载。
+    assert.deepEqual(counts(rec), { facts: 12, assessment: 1, decision: 0 });
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }
