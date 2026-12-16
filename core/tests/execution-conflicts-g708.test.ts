@@ -515,17 +515,29 @@ test("g-708 判据 4 之二（阻断 2 负向对照）：把位置委派措辞�
   for (const lang of LANGS) {
     const r = RENDERED.find((x) => x.lang === lang && x.profile === "minimal" && x.shape === "shared")!;
     assert.equal(workLocationGuard(r.text, lang, "minimal").ok, true, `${r.id} 前置：修好的产物为绿`);
+    // 把该档纪律正文里**每一处**位置中性措辞都换回旧写法（多次出现处一并替换，
+    // 用 split/join 而不是 replace，避免只换第一处导致对照半途而废）。
     const broken = lang === "zh"
       ? r.text
-        .replace("本次派发指定的工作位置内改代码", "dispatch 指定的 worktree 内改代码")
-        .replace("（位置由派发事实决定，不由档位决定）", "")
+        .split("本次派发指定的工作位置").join("dispatch 指定的 worktree")
+        .split("（位置由派发事实决定，不由档位决定）").join("")
       : r.text
-        .replace("working location named by the dispatch", "worktree named by the dispatch")
-        .replace(" (the location is decided by the dispatch facts, not by the profile)", "")
-        .replace(" (decided by the dispatch facts, not by the profile)", "");
+        .split("working location named by the dispatch").join("worktree named by the dispatch")
+        .split(" (the location is decided by the dispatch facts, not by the profile)").join("")
+        .split(" (decided by the dispatch facts, not by the profile)").join("");
     assert.notEqual(broken, r.text, `${lang}：替换必须命中（否则对照空转）`);
+    // 前置：替换后该档纪律正文里确实只剩旧措辞（否则「红」可能来自别的原因）。
+    const disciplineText = renderExecutionDiscipline("minimal", { goal: RENDER_ARGS.goal, attempt: RENDER_ARGS.attempt }, lang);
     assert.equal(
-      lang === "zh" ? /本次派发指定的工作位置/.test(broken) : /working location named by the dispatch/i.test(broken),
+      lang === "zh" ? /本次派发指定的工作位置/.test(disciplineText) : /working location named by the dispatch/i.test(disciplineText),
+      true,
+      `${lang}：前置——修好的纪律正文必须含中性措辞`,
+    );
+    const brokenDiscipline = renderExecutionDiscipline("minimal", { goal: RENDER_ARGS.goal, attempt: RENDER_ARGS.attempt }, lang)
+      .split(lang === "zh" ? "本次派发指定的工作位置" : "working location named by the dispatch")
+      .join(lang === "zh" ? "dispatch 指定的 worktree" : "worktree named by the dispatch");
+    assert.equal(
+      lang === "zh" ? /本次派发指定的工作位置/.test(brokenDiscipline) : /working location named by the dispatch/i.test(brokenDiscipline),
       false,
       `${lang}：负向对照必须真的把中性措辞替换掉`,
     );

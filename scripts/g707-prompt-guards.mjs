@@ -191,27 +191,28 @@ export const SIGNATURE_SOURCES_BY_PROFILE = {
  *  en 产物在这些签名上天然为 0，故本表**不**对 en 成立——en 侧的守卫是 g-708 的
  *  `workLocationGuard`（位置形态判定，语言中性），不是 G2 签名表）。
  * **必须按「是否有 worktree 块」再分一层**：
- *   · 有 worktreeBlock（S2–S7）：zh 实测 minimal=8 / standard=8 / guided=10
+ *   · 有 worktreeBlock（S2–S7）：zh 实测 minimal=9 / standard=9 / guided=10
  *     （v1.4.0 之前 guided 段把隔离纪律逐步写成 5 步，故比 standard 多 3 行 = 12；
  *      指令冲突修正把「工作位置」从 guided 的硬编码步骤拆回**不可变原则**，具体步骤
  *      改由第三层「条件性约束」按真实派发事实给出 ⇒ guided 只比 standard 多 2 行 = 10。
  *      **这是契约变更，不是「约束被删」**：guided 段的条目数仍是 8 条、五条不可裁剪项齐全，
  *      且第三层在隔离派发上真的给出 `git worktree list` / `cd <绝对路径>` 等真实步骤。）
- *   · 无 worktreeBlock（S1 这类 `worktree:false` 样本）：zh 实测 minimal=4 / standard=4 / guided=6
+ *   · 无 worktreeBlock（S1 这类 `worktree:false` 样本）：zh 实测 minimal=5 / standard=5 / guided=6
  *     —— 无块时只剩纪律正文与第三层「共享工作区保护」里的少量提及，基线不能沿用 8，
  *        否则 S1 会被误判为「约束被删」。guided 多出的 2 行是「工作位置由本条件决定、不由 profile 决定」
  *        与第三层运行时事实的呼应（契约变更，非重复）。
  *
  * ## g-708 att-002 阻断 4 的同型教训：**表本身也可能漂，而没人看得见**
  *
- * att-001 的 `withoutBlock` 写 minimal=5/standard=5/guided=6，而当时 zh 实测 minimal=5/standard=4/guided=6
- * —— `standard` 那一格**从来没有任何测试覆盖**（g-707 只测 withBlock 三档，measure 只在 standard 档用本表），
- * 于是错值静默存活。现口径：本表的**每一格**都由 `core/tests/execution-guards-g707.test.ts` 的
- * 「withoutBlock 覆盖」用例拿真实渲染产物逐格核对（minimal/standard/guided × 有无块共 6 格）。
+ * 本表此前**只有 withBlock 三档**被测试覆盖（g-707 只测 withBlock，measure 的 S1 只在 standard 档走
+ * withoutBlock）⇒ 另外几格一旦漂移就没人看得见：g-708 att-002 改措辞时 withBlock 的 minimal/standard
+ * 就曾从 9 掉到 8，全靠本表才发现。现口径：本表的**每一格**都由
+ * `core/tests/execution-guards-g707.test.ts` 的「G2 基线表覆盖」用例拿真实渲染产物逐格核对
+ * （minimal/standard/guided × 有无块共 6 格），漂一格即点名。
  */
 const WORKTREE_LINE_COUNT = {
-  withBlock: { minimal: 8, standard: 8, guided: 10 },
-  withoutBlock: { minimal: 4, standard: 4, guided: 6 },
+  withBlock: { minimal: 9, standard: 9, guided: 10 },
+  withoutBlock: { minimal: 5, standard: 5, guided: 6 },
 };
 
 /** 组装某档的签名表（返回带 `max`/`min` 的完整清单）。未知档返回 `null`。 */
@@ -1094,11 +1095,10 @@ export function parseMinimalSavesByteClaims(markdown, sectionHeading) {
   const collect = (re, pick = 1) => {
     for (const m of sec.matchAll(re)) claims.push(Number(m[pick]));
   };
-  // 视觉：1 = 盘符（`**` 后紧跟整数），把格式说明里出现的老数字也一起抓进来
-  collect(/省\s*\*\*(\\d+)\s*B\*\*/g);
-  collect(/当前档间差为\s*\*\*(\\d+)\s*B\*\*/g);
-  collect(/`(\\d+)\s*B`\s*是唯一当前值/g);
-  collect(/minimalSavesTier2Bytes`?\s*同为\s*`?(\\d+)/g);
+  collect(/省\s*\*\*(\d+)\s*B\*\*/g);
+  collect(/当前档间差为\s*\*\*(\d+)\s*B\*\*/g);
+  collect(/`(\d+)\s*B`\s*是唯一当前值/g);
+  collect(/minimalSavesTier2Bytes`?\s*同为\s*`?(\d+)/g);
   if (claims.length === 0) return null;
   return [...new Set(claims)];
 }
