@@ -178,35 +178,114 @@ export function evidenceDivisionGuard(text: string, lang: "zh" | "en" = "zh") {
  *   · `fixedPrinciplesPresent`：五条不可裁剪项齐全（防「删掉隔离条目」这种假通过）。
  *
  * 只判第二层（`## 执行要求` → `## 条件性约束`）：第三层**本就该**按真实派发事实给出步骤。
+ *
+ * ## g-708 att-002 阻断 1+3：守卫必须能发现**新**残留形态，而不只是旧的「第 3 步」
+ *
+ * att-001 删掉了 guided 的「第 3 步建树」，却把**同一批具体步骤**搬进了同一个第 2 层条目：
+ *   「先核实它在哪——跑 `git worktree list` 确认…之后每条命令先 `cd <该绝对路径>` 或对 git 用 `git -C <绝对路径>`」
+ * 旧守卫只认 `第 N 步…worktree` 与 `.worktrees/g-<goal>-att-<NN>` ⇒ 测试全绿却漏判。
+ * 现在把「**纪律正文给出具体位置步骤**」本身当违规：出现下列任一形态即红（zh/en 都要）：
+ *   · `git worktree list`（核实位置的命令）；
+ *   · `cd <`（`cd` 后跟占位式绝对路径）；
+ *   · `git -C`；
+ *   · `.worktrees/`（任何形态的隔离树路径）。
+ * 「具体步骤只由第三层给」是契约，不是措辞偏好 —— 纪律正文给一次，就等于在共享派发里
+ * 要求执行者去核实一棵不存在的树。
+ *
+ * **判据范围是「纪律正文」，不是整个「## 执行要求」段**：该段里还混着派发的**运行时事实块**
+ * （`【强制 worktree 隔离】` / `【本次未启用 worktree 隔离】` / `【如何核实】` / `【操作纪律】`，
+ * en 侧同义段落），那些**本就该**按真实派发给出 `git worktree list` / `cd <绝对路径>`。
+ * 把它们判红是**假红**：会把「如实告知运行时事实」变成违规。
+ * 而且 zh/en 的相对位置相反（实测：zh 的运行时块在纪律正文之前，en 在之后），
+ * 故用纪律资产的**真实渲染结果**在产物里定位那一段；定位失败即 fail-closed 判红。
  */
-export function workLocationGuard(text: string, lang: "zh" | "en" = "zh") {
+/**
+ * 在「第二层」整段里定位**纪律正文**（该档纪律资产的真实渲染结果）并返回该区段。
+ *
+ * 口径：以纪律正文的**首行与末行**为界（两端各自要求逐字命中，中间不再逐行核对）。
+ *   · 不受「zh 的运行时事实块在纪律正文之前、en 在之后」的差异影响，
+ *     也不受资产里的空行排版影响；
+ *   · 中间某一行被改动（例如把证据条改成旧措辞）时，**区段仍然定位得住** ——
+ *     否则「注入 ② ⇒ 守卫 w 也变红」，三条对照就互相连坐，红就不再指向真实原因。
+ * 首行或末行找不到 ⇒ `null`（调用方据此 fail-closed 判红）。
+ */
+export function locateDiscipline(tier2Whole: string, discipline: string): string | null {
+  const hay = String(tier2Whole ?? "").split("\n");
+  const hayIdx: number[] = [];
+  for (let i = 0; i < hay.length; i++) if (hay[i].trim().length > 0) hayIdx.push(i);
+  const want = String(discipline ?? "").split("\n").filter((l) => l.trim().length > 0);
+  if (want.length === 0) return null;
+  const head = want[0].trim();
+  const tail = want[want.length - 1].trim();
+  const startIdx = hayIdx.findIndex((i) => hay[i].trim().startsWith(head.slice(0, Math.min(40, head.length))));
+  if (startIdx < 0) return null;
+  const startAbs = hayIdx[startIdx];
+  const endIdx = hayIdx.findIndex((i) => i >= startAbs && hay[i].trim().startsWith(tail.slice(0, Math.min(40, tail.length))));
+  if (endIdx < 0) return null;
+  return hay.slice(startAbs, hayIdx[endIdx] + 1).join("\n");
+}
+
+export function workLocationGuard(text: string, lang: "zh" | "en" = "zh", tier2Profile: string | null = null) {
   const t = String(text ?? "");
   const tier2Start = lang === "zh" ? t.indexOf("\n## 执行要求") : t.indexOf("\n## Execution requirements");
   const tier3Start = lang === "zh" ? t.indexOf("\n## 条件性约束") : t.indexOf("\n## Conditional constraints");
-  const tier2 = tier2Start >= 0 ? t.slice(tier2Start, tier3Start > tier2Start ? tier3Start : undefined) : t;
+  const tier2End = tier3Start > tier2Start ? tier3Start : undefined;
+  const tier2Whole = tier2Start >= 0 ? t.slice(tier2Start, tier2End) : t;
+  // 只判**纪律正文**那一段（理由见函数头注释）：用该档纪律资产的真实渲染结果在产物里定位。
+  // 定位失败 ⇒ 记 `disciplineLocated:false` 并判红（fail-closed），不退回「整段判」——
+  // 否则「把资产改坏让定位失效」反而能把守卫弄绿。
+  const discipline = tier2Profile
+    ? renderExecutionDiscipline(tier2Profile, { goal: RENDER_ARGS.goal, attempt: RENDER_ARGS.attempt }, lang)
+    : "";
+  const located = locateDiscipline(tier2Whole, discipline);
+  const disciplineLocated = located !== null;
+  const tier2 = located ?? "";
   const hardcoded = lang === "zh"
     ? [/第\s*\d\s*步[^\n]{0,40}worktree/, /\.worktrees\/g-<goal>-att-<NN>/]
     : [/step\s*\d[^\n]{0,40}worktree/i, /\.worktrees\/g-<goal>-att-<NN>/];
   const hardcodeHits = hardcoded.map((re) => re.exec(tier2)?.[0]).filter(Boolean) as string[];
+  // 「纪律正文给出了具体工作位置步骤」的形态（命令本身语言中性，zh/en 同一套判定）。
+  // 逐行判，而不是全文「关键词出现」：判的是「把某动作写成本轮要执行的事」，不是「提到了这个词」。
+  const CONCRETE_STEP_FORMS: Array<{ id: string; re: RegExp }> = [
+    { id: "git-worktree-list", re: /git\s+worktree\s+list/ },
+    { id: "cd-absolute-placeholder", re: /`?cd\s*</ },
+    { id: "git-dash-C", re: /git\s+-C\b/ },
+    { id: "worktrees-path", re: /\.worktrees\// },
+  ];
+  const concreteStepHits: string[] = [];
+  for (const line of tier2.split("\n")) {
+    for (const { id, re } of CONCRETE_STEP_FORMS) {
+      if (re.test(line)) concreteStepHits.push(`${id}: ${line.trim().slice(0, 100)}`);
+    }
+  }
   // 「工作位置由运行时事实决定」在三档里的**合法表述**只有这两种：
   //   · 「工作位置…由第三层/派发/运行时事实决定」（guided 显式解耦声明）；
-  //   · 「只在 **dispatch 指定的** worktree/工作位置内工作」（minimal/standard 的委派式表述——
-  //     它同样把位置交给派发事实，而不是交给档位）。
-  // 两种都不出现 ⇒ 第二层在自行决定位置（例如把命名约定写成必须遵守的步骤）⇒ 红。
+  //   · 「只在**本次派发指定的工作位置**内工作」/「working location named by the dispatch」
+  //     （minimal/standard 的委派式表述——它同样把位置交给派发事实，而不是交给档位）。
+  //
+  // ⚠️ g-708 att-002 阻断 2：att-001 此处**主动放行**了「dispatch 指定的 worktree」这一写法，
+  // 于是 minimal/standard 在共享派发下仍称呼一棵不存在的 worktree，而守卫判绿。
+  // 现口径只认**位置中性**措辞（工作位置 / working location）；「worktree」不再是可接受的落点名词，
+  // 也不再是「已把位置交给派发事实」的凭据。
   const zhDeferred = [
     /工作位置[^\n]{0,80}(?:第三层|派发|运行时事实|条件性约束)/,
-    /dispatch 指定的[^\n]{0,40}(?:worktree|工作位置)/,
     /本次派发指定的工作位置/,
   ];
   const enDeferred = [
     /working location[^\n]{0,120}(?:tier-3|dispatch|runtime facts?|conditional constraints?)/i,
-    /worktree named by the dispatch/i,
     /working location this dispatch named/i,
   ];
   const locationDeferred = (lang === "zh" ? zhDeferred : enDeferred).some((re) => re.test(tier2));
   // 五条不可裁剪项直接复用 core 的真源判定（不另写一份名单）。
   const fixedPrinciplesPresent = missingExecutionProfileCoreItems(tier2).length === 0;
-  return { ok: hardcodeHits.length === 0 && locationDeferred && fixedPrinciplesPresent, hardcodeHits, locationDeferred, fixedPrinciplesPresent };
+  return {
+    ok: disciplineLocated && hardcodeHits.length === 0 && concreteStepHits.length === 0 && locationDeferred && fixedPrinciplesPresent,
+    disciplineLocated,
+    hardcodeHits,
+    concreteStepHits,
+    locationDeferred,
+    fixedPrinciplesPresent,
+  };
 }
 
 /* ==========================================================================
@@ -278,7 +357,7 @@ test("g-708 判据 3 负向对照：恢复「结果只报单行 evidence」⇒ �
 
 test("g-708 判据 5：三档 × zh/en 的第二层都不把工作位置写死成独立 worktree，且明确交由运行时事实决定", () => {
   for (const r of RENDERED) {
-    const g = workLocationGuard(r.text, r.lang as "zh" | "en");
+    const g = workLocationGuard(r.text, r.lang as "zh" | "en", r.profile);
     assert.equal(g.ok, true, `${r.id} 第二层仍在硬编码工作位置：${JSON.stringify(g)}`);
     assert.equal(g.fixedPrinciplesPresent, true, `${r.id} 五条不可裁剪项必须齐全（不得靠删条目通过）`);
   }
@@ -320,27 +399,173 @@ test("g-708 判据 5：Profile 档位不影响工作位置文字——第三层�
 
 test("g-708 判据 5 负向对照：把「第 3 步：命名约定 .worktrees/…」塞回第二层 ⇒ 守卫点名 hardcode", () => {
   const r = RENDERED.find((x) => x.profile === "guided" && x.lang === "zh" && x.shape === "shared")!;
-  assert.equal(workLocationGuard(r.text, "zh").ok, true, "前置：修好的 guided 产物为绿");
-  const tier2 = "## 执行要求";
-  const i = r.text.indexOf(tier2);
-  assert.ok(i >= 0, "前置：必须能定位第二层");
-  const broken = `${r.text.slice(0, i + tier2.length)}\n\n   - 第 3 步：命名约定 \`.worktrees/g-<goal>-att-<NN>\`，分支同名。${r.text.slice(i + tier2.length)}`;
-  const g = workLocationGuard(broken, "zh");
+  assert.equal(workLocationGuard(r.text, "zh", "guided").ok, true, "前置：修好的 guided 产物为绿");
+  // 注入点必须在**纪律正文区段内**（守卫只判那一段；落在区段外的注入是空转对照）。
+  const broken = injectDiscipline(r.text, "   - 第 3 步：命名约定 `.worktrees/g-<goal>-att-<NN>`，分支同名。", "zh", "guided");
+  assert.notEqual(broken, r.text, "前置：注入必须真的命中纪律正文");
+  const g = workLocationGuard(broken, "zh", "guided");
   assert.equal(g.ok, false, "把 worktree 硬编码步骤塞回第二层后守卫必须变红");
   assert.ok(g.hardcodeHits.length > 0, "必须点名命中的硬编码形态");
-  assert.equal(workLocationGuard(r.text, "zh").ok, true, "还原后必须复绿");
+  assert.equal(workLocationGuard(r.text, "zh", "guided").ok, true, "还原后必须复绿");
 });
 
 /* ==========================================================================
  * 判据 6：三条对照互不连坐（红的只有被注入的那一条）
  * ========================================================================== */
 
+/* ─────────────────────────────────────────────────────────────────────────
+ * 判据 4 之二 / 阻断 3：**新残留形态**的负向对照
+ *
+ * att-001 的失败模式值得写进注释：它删掉了旧形态（「第 3 步」），却把同一批具体步骤
+ * 原样搬进了同一纪律条目的另一行（`git worktree list` / `cd <该绝对路径>` / `git -C <绝对路径>`）。
+ * 守卫只认旧形态 ⇒ 全绿。故这里的注入**逐字取自 att-001 的真实残留**，而不是随手造的字符串：
+ * 只有「注入原样残留 ⇒ 必须红」，才能证明守卫真的能发现这一类漂移。
+ * ───────────────────────────────────────────────────────────────────────── */
+
+/** att-001 guided 纪律正文的残留行（zh：`prompts/execution-profile-discipline.zh.md:31` @ a904564）。 */
+const ATT001_RESIDUAL_ZH =
+  "   - 严格遵守**本次派发指定的工作位置**：先核实它在哪——跑 `git worktree list` 确认本次 goal/attempt 对应的树与分支（**不要**假定路径，**只用 shell 命令**：极简模式的放行列表里没有任何 worktree 管理工具）；之后每条命令先 `cd <该绝对路径>` 或对 git 用 `git -C <绝对路径>`，读写的文件也用绝对路径。";
+
+/** att-001 guided 纪律正文的残留行（en：`prompts/execution-profile-discipline.en.md:31` @ a904564）。 */
+const ATT001_RESIDUAL_EN =
+  "   - Strictly obey the **working location this dispatch named**, and first verify where it is: run `git worktree list` to confirm the tree and branch for this goal/attempt (**do not** assume a path, and **use the shell command only** - in minimal mode no worktree management tool is allow-listed); then `cd <that absolute path>` first for every command or use `git -C <absolute path>` for git, and read and write files by absolute paths too.";
+
+/**
+ * 把一行注入**纪律正文区段内**（插在该档纪律正文首行之后）。
+ *
+ * 必须插在区段内：守卫只判纪律正文那一段（运行时事实块本就该给出具体步骤，不判它）。
+ * 注入到区段外，守卫按口径根本不看它 —— 那样的「注入 ⇒ 红」是空转对照。
+ * 插在首行之后 = 纪律正文确实含这一行，与 att-001 的真实形态（该行就在 guided 纪律条目里）等价。
+ */
+function injectDiscipline(text: string, line: string, lang: "zh" | "en", profile: string): string {
+  const discipline = renderExecutionDiscipline(profile, { goal: RENDER_ARGS.goal, attempt: RENDER_ARGS.attempt }, lang);
+  const first = discipline.split("\n").find((l) => l.trim().length > 0);
+  assert.ok(first, `前置：纪律正文必须非空（${profile}/${lang}）`);
+  const i = text.indexOf(first!);
+  assert.ok(i >= 0, `前置：必须能在产物里定位纪律正文首行（${profile}/${lang}）`);
+  const at = i + first!.length;
+  return `${text.slice(0, at)}\n${line}${text.slice(at)}`;
+}
+
+test("g-708 判据 4 之二（阻断 3）：注入 att-001 的**原样残留行** ⇒ workLocationGuard 必须红，还原即绿", () => {
+  for (const lang of LANGS) {
+    const residual = lang === "zh" ? ATT001_RESIDUAL_ZH : ATT001_RESIDUAL_EN;
+    for (const shape of SHAPES) {
+      const r = RENDERED.find((x) => x.lang === lang && x.profile === "guided" && x.shape === shape)!;
+      assert.equal(workLocationGuard(r.text, lang, "guided").ok, true, `${r.id} 前置：修好的产物为绿`);
+      const broken = injectDiscipline(r.text, residual, lang, "guided");
+      assert.notEqual(broken, r.text, `${r.id}：注入必须真的改动了产物`);
+      const g = workLocationGuard(broken, lang, "guided");
+      assert.equal(g.ok, false, `${r.id}：注入 att-001 原样残留后守卫必须变红（这是 att-001 漏掉的形态）`);
+      const ids = new Set(g.concreteStepHits.map((h) => h.split(":")[0]));
+      for (const required of ["git-worktree-list", "cd-absolute-placeholder", "git-dash-C"]) {
+        assert.ok(ids.has(required), `${r.id}：必须点名 ${required}（实测 ${JSON.stringify(g.concreteStepHits)}）`);
+      }
+      assert.equal(workLocationGuard(r.text, lang, "guided").ok, true, `${r.id}：还原后必须复绿`);
+    }
+  }
+});
+
+test("g-708 判据 4 之二：四种具体位置形态逐条单独注入都必须红（不是只有整行才红）", () => {
+  const r = RENDERED.find((x) => x.profile === "guided" && x.lang === "zh" && x.shape === "shared")!;
+  assert.equal(workLocationGuard(r.text, "zh", "guided").ok, true, "前置：修好的产物为绿");
+  const forms: Array<[string, string, string]> = [
+    ["git-worktree-list", "   - 先跑 `git worktree list` 确认本次 goal/attempt 的树与分支。", "git-worktree-list"],
+    ["cd-absolute-placeholder", "   - 之后每条命令先 `cd <该绝对路径>` 再执行。", "cd-absolute-placeholder"],
+    ["git-dash-C", "   - 对 git 用 `git -C <绝对路径>`。", "git-dash-C"],
+    ["worktrees-path", "   - 改动只落在 `.worktrees/g-708-att-01` 内。", "worktrees-path"],
+  ];
+  for (const [label, line, expectedId] of forms) {
+    const g = workLocationGuard(injectDiscipline(r.text, line, "zh", "guided"), "zh", "guided");
+    assert.equal(g.ok, false, `${label}：单独注入也必须红`);
+    assert.ok(
+      g.concreteStepHits.some((h) => h.startsWith(`${expectedId}:`)),
+      `${label}：必须点名 ${expectedId}（实测 ${JSON.stringify(g.concreteStepHits)}）`,
+    );
+    assert.equal(workLocationGuard(r.text, "zh", "guided").ok, true, `${label}：还原后必须复绿`);
+  }
+});
+
+test("g-708 判据 4（阻断 2）：三档 × zh/en 的纪律正文都**位置中性**，不再称呼 worktree", () => {
+  for (const r of RENDERED) {
+    const lang = r.lang as "zh" | "en";
+    const discipline = renderExecutionDiscipline(r.profile, { goal: RENDER_ARGS.goal, attempt: RENDER_ARGS.attempt }, lang);
+    // 「工作树隔离 / worktree isolation」锚点必须保留（五条不可裁剪项靠它，不得因改措辞而丢）。
+    assert.deepEqual(missingExecutionProfileCoreItems(discipline), [], `${r.id}：五条不可裁剪项必须齐全`);
+    assert.match(discipline, lang === "zh" ? /工作树隔离/ : /worktree isolation/i, `${r.id}：必须保留锚点标题`);
+    // 位置中性措辞必须在场（minimal/standard 的第 1 条、guided 的第 1 条）。
+    assert.match(
+      discipline,
+      // en 侧三种中性表述并存（minimal/standard 用 "named by the dispatch"，guided 用 "this dispatch named"），
+      // 它们共同点是把落点交给派发事实、而不写死成 worktree —— 判的正是这一点。
+      lang === "zh" ? /本次派发指定的工作位置/ : /working location (?:named by the dispatch|this dispatch named)/i,
+      `${r.id}：纪律正文必须用位置中性措辞`,
+    );
+    // 旧措辞（把落点直接写成 worktree）必须消失：共享派发下它称呼的是一棵不存在的树。
+    assert.equal(
+      /(?:dispatch 指定的 worktree|worktree named by the dispatch)/.test(discipline), false,
+      `${r.id}：纪律正文不得再写「dispatch 指定的 worktree」（位置中性措辞已取代它）`,
+    );
+  }
+});
+
+test("g-708 判据 4 之二（阻断 2 负向对照）：把位置委派措辞换回「dispatch 指定的 worktree」 ⇒ 守卫必须红", () => {
+  // 负向对照必须**替换**掉位置中性措辞（不是旁边追加一行噪音）：修好后的纪律正文仍有
+  // 「工作位置…由第三层/运行时事实决定」这条解耦声明，故要证伪的是「位置委派写成了 worktree」。
+  for (const lang of LANGS) {
+    const r = RENDERED.find((x) => x.lang === lang && x.profile === "minimal" && x.shape === "shared")!;
+    assert.equal(workLocationGuard(r.text, lang, "minimal").ok, true, `${r.id} 前置：修好的产物为绿`);
+    const broken = lang === "zh"
+      ? r.text
+        .replace("本次派发指定的工作位置内改代码", "dispatch 指定的 worktree 内改代码")
+        .replace("（位置由派发事实决定，不由档位决定）", "")
+      : r.text
+        .replace("working location named by the dispatch", "worktree named by the dispatch")
+        .replace(" (the location is decided by the dispatch facts, not by the profile)", "")
+        .replace(" (decided by the dispatch facts, not by the profile)", "");
+    assert.notEqual(broken, r.text, `${lang}：替换必须命中（否则对照空转）`);
+    assert.equal(
+      lang === "zh" ? /本次派发指定的工作位置/.test(broken) : /working location named by the dispatch/i.test(broken),
+      false,
+      `${lang}：负向对照必须真的把中性措辞替换掉`,
+    );
+    const g = workLocationGuard(broken, lang, "minimal");
+    assert.equal(g.ok, false, `${lang}：位置委派只剩「worktree」措辞时守卫必须红（旧正则主动放行它，现已收紧）`);
+    assert.equal(g.locationDeferred, false, `${lang}：必须点名 locationDeferred=false`);
+    assert.equal(workLocationGuard(r.text, lang, "minimal").ok, true, `${lang}：还原后必须复绿`);
+  }
+});
+
+test("g-708 判据 4 之三（阻断 1）：guided × 共享的第 2 层只剩不可变原则，不再给具体位置步骤", () => {
+  for (const lang of LANGS) {
+    const r = RENDERED.find((x) => x.profile === "guided" && x.lang === lang && x.shape === "shared")!;
+    const t3 = lang === "zh" ? "\n## 条件性约束" : "\n## Conditional constraints";
+    const tier2Whole = r.text.slice(
+      r.text.indexOf(lang === "zh" ? "\n## 执行要求" : "\n## Execution requirements"),
+      r.text.indexOf(t3),
+    );
+    // 前置：共享形态的运行时事实确实在场（否则「不矛盾」也可能是因为根本没讲隔离）。
+    assert.ok(
+      lang === "zh" ? tier2Whole.includes("本次未启用 worktree 隔离") : /Worktree isolation not enabled/i.test(tier2Whole),
+      `${r.id}：前置——第二层必须真的出现「未启用 worktree 隔离」的运行时事实`,
+    );
+    // 纪律正文不得出现任何具体位置步骤（att-001 的漏点：只删了「第 3 步」，步骤仍在）。
+    const g = workLocationGuard(r.text, lang, "guided");
+    assert.deepEqual(g.concreteStepHits, [], `${r.id}：纪律正文不得含具体位置步骤（实测 ${JSON.stringify(g.concreteStepHits)}）`);
+    // 第三层必须**仍然**给出共享落点约束（不是靠「什么都不说」达成不矛盾）。
+    const tier3 = r.text.slice(r.text.indexOf(t3));
+    // en 侧原句是 `**do not** create a \`.worktrees/\` subdirectory`（粗体包住 do not）。
+    assert.match(tier3, lang === "zh" ? /不要\*\*建 `\.worktrees\/`/ : /\*\*do not\*\* create a `\.worktrees\/`/i,
+      `${r.id}：第三层必须给出共享工作区的落点约束`);
+  }
+});
+
 test("g-708 判据 6：注入 ①/②/③ 之一时，只有对应守卫变红，另外两条仍绿", () => {
   const base = RENDERED.find((x) => x.profile === "guided" && x.lang === "zh" && x.shape === "shared")!;
   const allGreen = (t: string) => {
     const s = startTransitionGuard(t, "zh").ok;
     const e = evidenceDivisionGuard(t, "zh").ok;
-    const w = workLocationGuard(t, "zh").ok;
+    const w = workLocationGuard(t, "zh", "guided").ok;
     return { s, e, w };
   };
   assert.deepEqual(allGreen(base.text), { s: true, e: true, w: true }, "前置：基线三条全绿");
@@ -357,9 +582,17 @@ test("g-708 判据 6：注入 ①/②/③ 之一时，只有对应守卫变红�
   assert.deepEqual(allGreen(inj2), { s: true, e: false, w: true }, "② 注入只应让证据分工守卫红");
 
   // ③ 注入 worktree 硬编码：只有 w 红。
-  const inj3 = base.text.replace("## 执行要求", "## 执行要求\n\n   - 第 3 步：命名约定 `.worktrees/g-<goal>-att-<NN>`。");
-  assert.notEqual(inj3, base.text, "③ 注入必须真的命中第二层");
+  // 注入点必须在**纪律正文区段内**（否则守卫按口径根本不看那段文本，对照就是空转）。
+  const inj3 = injectDiscipline(base.text, "   - 第 3 步：命名约定 `.worktrees/g-<goal>-att-<NN>`。", "zh", "guided");
+  assert.notEqual(inj3, base.text, "③ 注入必须真的命中纪律正文");
   assert.deepEqual(allGreen(inj3), { s: true, e: true, w: false }, "③ 注入只应让工作位置守卫红");
+
+  // ③' 注入 att-001 的**新残留形态**（同一批步骤换了个位置）：仍然只有 w 红。
+  // 这是 att-001 的教训落地：修好旧形态之后，守卫必须同样认得「换了位置的具体步骤」，
+  // 且不得因认得它而连带把 ① / ② 弄红（不连坐）。
+  const inj3b = injectDiscipline(base.text, ATT001_RESIDUAL_ZH, "zh", "guided");
+  assert.notEqual(inj3b, base.text, "③' 注入必须真的命中纪律正文");
+  assert.deepEqual(allGreen(inj3b), { s: true, e: true, w: false }, "③' 注入新残留形态也只应让工作位置守卫红");
 });
 
 /* ==========================================================================

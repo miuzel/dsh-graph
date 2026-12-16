@@ -60,7 +60,7 @@ import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
-import { formatAttemptPrompt, dropUnavailableWorktreeTools } from "../../dist/index.js";
+import { formatAttemptPrompt, dropUnavailableWorktreeTools, resolveWorktreeGuide } from "../../dist/index.js";
 import {
   DEFAULT_EXECUTION_PROFILE,
   EXECUTION_PROFILES,
@@ -89,11 +89,13 @@ import {
   parseDeltaRow,
   parseTierRow,
   parseMinimalSavesBytes,
+  parseMinimalSavesByteClaims,
   sectionText,
   parseSnapshotLine,
   parseTableInt,
   runAllGuards,
   signaturesForProfile,
+  signatureLineCount,
 } from "../../scripts/g707-prompt-guards.mjs";
 
 const repoRoot = join(import.meta.dirname, "../..");
@@ -257,6 +259,67 @@ for (const profile of EXECUTION_PROFILES) {
   });
 }
 
+/* ─────────────────────────────────────────────────────────────────────────
+ * g-708 att-002 阻断 4（顺带修）：`withoutBlock` 的 **minimal / guided（以及 standard）** 必须被覆盖
+ *
+ * g-707 只测 withBlock 三档，measure 的 S1（`worktree:false`）只在 standard 档走本表 ⇒ 其它格**零覆盖**。
+ * 结果：`withoutBlock` 的 `standard=5` 与当时 zh 实测 `4` 不符，从来没人发现；
+ * g-708 att-002 改措辞后 `withBlock` 的 minimal/standard 从 9 变 8，也**只有**这条用例才发现得了。
+ * 现口径：本表 6 格全部由**真实渲染产物**逐格核对（不是抄表）。
+ * ───────────────────────────────────────────────────────────────────────── */
+for (const profile of EXECUTION_PROFILES) {
+  for (const withBlock of [true, false]) {
+    test(`G2 基线表覆盖（profile=${profile}，hasWorktreeBlock=${withBlock}）：worktree 行数 == 签名表的 min/max`, () => {
+      // 真实派发形状：有块 = bug + 隔离；无块 = chore + 共享（S1 同形，走 `minor-task` 引导）。
+      const guide = withBlock
+        ? resolveWorktreeGuide("bug", true, "zh")
+        : resolveWorktreeGuide("chore", false, "zh");
+      const prompt = formatAttemptPrompt({
+        ...BASE_ARGS,
+        taskType: withBlock ? "fix" : null,
+        isWorktree: withBlock,
+        worktreeBlock: guide,
+        cardsSection: "",
+        executionProfile: profile,
+      });
+      const sigs = signaturesForProfile(profile, { hasWorktreeBlock: withBlock });
+      const sig = sigs!.find((x: any) => x.id === "worktree-isolation")!;
+      const actual = signatureLineCount(prompt, "worktree");
+      assert.equal(
+        actual, sig.min,
+        `profile=${profile} hasWorktreeBlock=${withBlock}：实测 worktree 行数 ${actual}，签名表 ${sig.min} ⇒ 表与产物不符（改表或改资产，不要放宽）`,
+      );
+      // 反向：用该表跑完整 G2 必须为绿，且其余签名逐条存在（不是只有 worktree 一条在动）。
+      const r = checkG2NoDuplicateConstraints(prompt, sigs);
+      assert.equal(r.ok, true, `G2（withoutBlock=${!withBlock}, ${profile}）必须为绿：${JSON.stringify(r.over.concat(r.under as any))}`);
+      for (const s2 of sigs!) {
+        assert.ok(r.counts[s2.id] > 0, `签名 ${s2.id} 在 profile=${profile}/hasWorktreeBlock=${withBlock} 必须真的出现`);
+      }
+      // 负向对照：把表里的 worktree 数字改错，判定器必须立刻点名（证明上面的相等断言真的在承重）。
+      const tampered = sigs!.map((x: any) => x.id === "worktree-isolation" ? { ...x, min: x.min + 1, max: x.max + 1 } : x);
+      const bad = checkG2NoDuplicateConstraints(prompt, tampered);
+      assert.equal(bad.ok, false, "把 worktree 基线改错 1 行后 G2 必须判红（不得恒绿）");
+      assert.deepEqual(bad.under.map((u: any) => u.id), ["worktree-isolation"], "必须点名 worktree-isolation 不足");
+    });
+  }
+}
+
+test("G2 基线表本身：withoutBlock 三档数值来自实测（不是抄来的占位）", () => {
+  // 直接把表展示出来并逐档与真实产物比对：任何一格漂移都会在这里点名，
+  // 而不是等到某次 measure 只有 standard 档时才偶然发现（att-001 正是这样漏掉 standard=5 的）。
+  const measured = EXECUTION_PROFILES.map((profile) => {
+    const prompt = formatAttemptPrompt({
+      ...BASE_ARGS, taskType: null, isWorktree: false,
+      worktreeBlock: resolveWorktreeGuide("chore", false, "zh"), cardsSection: "", executionProfile: profile,
+    });
+    return signatureLineCount(prompt, "worktree");
+  });
+  const table = EXECUTION_PROFILES.map((p) => signaturesForProfile(p, { hasWorktreeBlock: false })!.find((x: any) => x.id === "worktree-isolation")!.min);
+  assert.deepEqual(table, measured, `withoutBlock 三档表 ${JSON.stringify(table)} 与实测 ${JSON.stringify(measured)} 必须一致`);
+  // 前置：三档不得同值（否则「表」等于一个常数，覆盖边际失效）。
+  assert.ok(new Set(measured).size > 1, "withoutBlock 三档实测不应全同（guided 应高于 minimal/standard）");
+});
+
 test("G2 负向对照：把同一条约束再写一遍 ⇒ 判定器必须点名 over", () => {
   const base = renderZh();
   const sigs = signaturesForProfile("standard");
@@ -311,8 +374,10 @@ test("G3 负向对照（纪律正文）：真实派发不过滤纪律正文，�
   // 故「过滤函数能摘掉工具名」并不能证明产物干净 —— 判定器必须直接扫全文。
   const disciplineZh = asset("execution-profile-discipline.zh.md");
   const guidedSlice = disciplineZh.split("<!-- dsh-graph:phrase:guided -->")[1].split("<!--")[0];
-  assert.ok(guidedSlice.includes("**只用 shell 命令**"), "前置：guided 片段含该锚点");
-  const pollutedSlice = guidedSlice.replace("**只用 shell 命令**", "**只用 shell 命令或 graph_list_worktrees**");
+  // g-708 att-002：guided 第 2 层不再写具体位置步骤（`**只用 shell 命令**` 那段随「具体步骤只由第三层给」
+  // 一起移出了纪律正文），故锚点换成 guided 仍然承重的一句「不自行假定、不自行替换它」。
+  assert.ok(guidedSlice.includes("不自行假定、不自行替换它"), "前置：guided 片段含该锚点");
+  const pollutedSlice = guidedSlice.replace("不自行假定、不自行替换它", "不自行假定、不自行替换它（可用 graph_list_worktrees 先查）");
   assert.notEqual(pollutedSlice, guidedSlice, "前置：替换必须命中");
 
   // ① 过滤函数本身不区分来源：它对**纪律正文**同样生效（实测：`graph_list_worktrees` 被摘掉）。
@@ -1139,6 +1204,59 @@ test("冻结值解析器自证：§7.6.4 的 minimal 省字节解析器非空转
   // 负向对照 D：同一节出现两次 ⇒ 歧义 ⇒ null（不得挑第一个）。
   const duplicated = docText.replace(`纯净口径下 \`minimal\` 省 **${real} B**`, `纯净口径下 \`minimal\` 省 **${real} B**，另处约省 **${real - 3} B**`);
   assert.equal(parseMinimalSavesBytes(duplicated, "### 7.6.4"), null, "同一节出现两处时必须判歧义（null）");
+});
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * g-708 att-002 阻断 4：**解析器的绑定范围**必须覆盖「唯一当前值」「当前档间差为」等表述
+ *
+ * att-001 只把 `省 **N B**` 这一种写法绑进测试，同一节的另外两处（`:651` 的「`1458 B` 是唯一当前值」、
+ * `:655` 的「当前档间差为 **1458 B**」）写成了另一个数，`pass / fail 0` —— **同一节自相矛盾却全绿**。
+ * 这是本系列反复踩的同一个坑：守住一处，漏掉旁边两处。
+ * 现口径：本节**所有**「当前值」形态都收进同一集合，集合必须恰为 `{实测值}` 一个元素。
+ * ───────────────────────────────────────────────────────────────────────── */
+
+test("冻结值解析器范围：§7.6.4 的全部「当前值」表述必须一致，且都等于实测档间差（阻断 4 之二）", () => {
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  const claims = parseMinimalSavesByteClaims(docText, "### 7.6.4");
+  assert.ok(claims !== null, "§7.6.4 必须至少解析出一处「当前值」表述（读不到即红）");
+  const payload = measurePayload();
+  const diffs = payload.profileMatrix!.map((r: any) => r.rows.standard.tier2Bytes - r.rows.minimal.tier2Bytes);
+  assert.equal(new Set(diffs).size, 1, `tier2Bytes 档间差必须是同一常数（实测 ${JSON.stringify(diffs)}）`);
+  assert.deepEqual(
+    claims, [diffs[0]],
+    `§7.6.4 的「当前值」表述实测 ${JSON.stringify(claims)}，measure 实测档间差 ${diffs[0]} B ⇒ 本节必须少而一致`,
+  );
+  // 另两种形态必须**真的存在**（否则「一致」可能只是因为只有一种写法，回到只绑一行的老坑）。
+  const sec = sectionText(docText, "### 7.6.4") ?? "";
+  assert.match(sec, /`\d+\s*B`\s*是唯一当前值/, "前置：本节必须含「`<N> B` 是唯一当前值」这一形态（att-001 的漏点之一）");
+  assert.match(sec, /当前档间差为\s*\*\*\d+\s*B\*\*/, "前置：本节必须含「当前档间差为 **<N> B**」这一形态（att-001 的漏点之二）");
+});
+
+test("冻结值解析器范围负向对照：把 §7.6.4 任一处改成别的值 ⇒ 集合出现两个值（必须红）", () => {
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  const claims = parseMinimalSavesByteClaims(docText, "### 7.6.4")!;
+  assert.equal(claims.length, 1, "前置：修好的文档只有一个「当前值」");
+  const real = claims[0];
+  // 逐一篡改**每一种**形态：只要漏掉其中任一种，该形态的篡改就检测不到（= att-001 的坑）。
+  const templates = [
+    [`省 **${real} B**`, "省 **1666 B**", "粗体「省 N B」"],
+    [`当前档间差为 **${real} B**`, "当前档间差为 **1458 B**", "「当前档间差为 N B」"],
+    [`\`${real} B\` 是唯一当前值`, "`1458 B` 是唯一当前值", "「N B 是唯一当前值」"],
+    [`\`minimalSavesTier2Bytes\` 同为 ${real}`, "`minimalSavesTier2Bytes` 同为 1458", "「minimalSavesTier2Bytes 同为 N」"],
+  ] as const;
+  for (const [from, to, label] of templates) {
+    const tampered = docText.replace(from, to);
+    assert.notEqual(tampered, docText, `前置：篡改 ${label} 必须命中当前文档`);
+    const got = parseMinimalSavesByteClaims(tampered, "### 7.6.4");
+    assert.notEqual(got, null, `${label}：篡改后仍须解析得出`);
+    assert.equal(got!.length, 2, `${label}：篡改后必须出现两个不同的「当前值」⇒ 判红（实测 ${JSON.stringify(got)}）`);
+    assert.ok(got!.includes(real), `${label}：必须仍含真实值 ${real}`);
+    // 还原 ⇒ 恢复唯一值（证明上面那条红确实是篡改带来的）。
+    assert.deepEqual(parseMinimalSavesByteClaims(docText, "### 7.6.4"), [real], `${label}：还原后必须复绿`);
+  }
+  // 边界：小节不存在 ⇒ null；整节无「当前值」形态 ⇒ null（不得返回默认值蒙混）。
+  assert.equal(parseMinimalSavesByteClaims(docText, "### 不存在的小节"), null, "小节缺失时必须返回 null");
+  assert.equal(parseMinimalSavesByteClaims("### 7.6.4\n\n本节什么都没写。\n\n### 下一节\n", "### 7.6.4"), null, "无可解析形态时必须返回 null");
 });
 
 test("冻结值解析器自证：三档表与降幅表解析器非空转（读不到必须 null）", () => {

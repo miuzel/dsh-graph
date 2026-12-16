@@ -1,5 +1,5 @@
 <!-- dsh-graph:phrase:minimal -->
-1. **Worktree isolation**: change code, run tests, and commit only inside the worktree named by the dispatch; **never** create/switch branches yourself and **never** touch main or any other target branch.
+1. **Worktree isolation**: change code, run tests, and commit only inside the working location named by the dispatch (an isolated worktree when isolated, the shared workspace when shared; the location is decided by the dispatch facts, not by the profile); **never** create/switch branches yourself and **never** touch main or any other target branch.
 2. **Criteria integrity**: implement to the brief and criteria; never add, drop, or reinterpret criteria; stop and report on any criteria conflict.
 3. **No test weakening**: **never** delete, skip, or loosen existing assertions, and never lower gates or human gates; tests are not skipped because a change looks "lightweight".
 4. **Delivery evidence**: report **test evidence** as one line per suite `evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n> diff=<files>f/+<a>/-<d> commit=<sha7>`; give the **final delivery note** as the report skeleton items in this prompt's tail (different jobs - supply both); turn runtime invariants into automated assertions and never dump raw logs.
@@ -7,7 +7,7 @@
 6. **State transitions**: **this dispatch already moved the goal to `in_progress`, so do not move the goal to `in_progress` again** - an unchanged state is rejected by the state machine (`state unchanged`) and wastes a call; on a blocker `to="blocked"` with a one-line reason, and when the round is done `to="review"`; report only at the three milestones start / pivot-or-blocker / done, never step by step for ordinary reads, edits, and tests, and **never manufacture progress descriptions just to keep the board active**.
 7. **Never** call `timeline_*`: report progress and blockers to the supervisor only through `graph_report_status`.
 <!-- dsh-graph:phrase:standard -->
-[Worktree isolation / criteria integrity] work only inside the worktree named by the dispatch, with main read-only; implement to the brief and criteria.
+[Worktree isolation / criteria integrity] work only inside the working location named by the dispatch (an isolated worktree when isolated, the shared workspace when shared; decided by the dispatch facts, not by the profile), with main read-only; implement to the brief and criteria.
 
 Board lanes and the status line are yours to maintain; they must reflect real progress:
 1. Lane migration (Human Gate constraint):
@@ -28,10 +28,10 @@ Board lanes and the status line are yours to maintain; they must reflect real pr
 5. **Timeline boundary**: regardless of `supervisor.timeline`, never call `timeline_*`; this is the host mask's behavioral boundary, not an error-handling fallback. Report progress/blockers to the supervisor only through `graph_report_status`; the timeline tree is never project state, a criterion, or delivery evidence.
 <!-- dsh-graph:phrase:guided -->
 1. **Worktree isolation (working location, immutable principles)**:
-   - Strictly obey the **working location this dispatch named**, and first verify where it is: run `git worktree list` to confirm the tree and branch for this goal/attempt (**do not** assume a path, and **use the shell command only** - in minimal mode no worktree management tool is allow-listed); then `cd <that absolute path>` first for every command or use `git -C <absolute path>` for git, and read and write files by absolute paths too.
+   - Strictly obey the **working location this dispatch named**: never assume or substitute one yourself - **where that location is, is decided by the runtime facts in the tier-3 conditional constraints and in the worktree notes above**; this profile explains the principles only and gives no concrete steps.
    - **Never** switch branches yourself, **never** create or pull a tree yourself, **never** change the isolation mode (isolated <-> shared), and **never** modify another goal's results.
    - **main is a read-only released branch**; never modify main or any other target branch, and never bypass isolation citing a "simple change".
-   - Which working location this dispatch uses (an isolated worktree or the shared workspace) is decided by the runtime facts in the tier-3 conditional constraints and the worktree notes above - the profile decides explanation density only, never the working location, and never changes these principles.
+   - Which working location this dispatch uses (an isolated worktree or the shared workspace) is decided by the runtime facts in the tier-3 conditional constraints and the worktree notes above - the profile decides explanation density only, never the working location, and never changes these principles; how to verify the location and how to run inside it are **concrete steps given by the tier-3 constraints only**: never repeated here, and never given here first.
    - Changes, tests, and generated files stay in the working location this dispatch named; when done commit there and wait for supervisor review; merging into the integration branch is the supervisor's action, **not** yours.
    - Caution: isolation is **working-location isolation, not permission isolation**; sibling trees and the main tree stay writable, so "no error" does not mean "no crossing the line" - you hold the commit boundary.
 2. **Criteria integrity (check item by item)**:
