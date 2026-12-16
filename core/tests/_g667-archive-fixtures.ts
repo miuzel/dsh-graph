@@ -9,7 +9,8 @@
  *
  * ⚠️ 这里**不是**测试文件（不以 `.test.ts` 结尾）⇒ 不参与分层全集，也不会被门禁 glob 展开。
  */
-import { mkdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { adoptChannelAuthority, closeBoardNotes } from "../board-notes.ts";
@@ -24,6 +25,122 @@ export interface G667ArchiveFixtures {
   seedCompleted(root: string, count: number, goal: string): string[];
   /** 收尾：关闭全部权威、删掉**自己这棵**临时根。调用方在 `test.after` 里调一次。 */
   close(): void;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// g-714：租约目录（`requests/.authorities/`）的**独立观察点**
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 生产端租约目录的**相对路径字面量**。
+ *
+ * ⚠️ 这里**故意不复用**生产端的路径函数（`RequestAuthority` 的 `#path()` / `#leasePath()` 都是私有的，
+ * 测试侧也没有同义导出）：若预期值与实现共用同一个路径来源，**两边一起改错时断言仍会绿**（同源同错）。
+ * 字面量是独立真源；它一旦与生产端不一致，用例里的**磁盘物证前置断言**会当场判红
+ * （`RequestAuthority` 构造后必须在该路径下真的写出 `<id>.json`，见 archive ⑩ / intents ⑪）。
+ *
+ * 依据（人工核对）：`core/requests.ts` 的 `#path()` 为 `join(root, "requests", dir)`、
+ * `#leasePath()` 为 `join(#path(".authorities"), id + ".json")`。
+ */
+export const LEASE_DIR_LITERAL = ["requests", ".authorities"] as const;
+
+/** 租约目录的绝对路径（只用上面那条字面量拼，不经任何生产端函数）。 */
+export function leaseDirOf(root: string): string {
+  return join(root, ...LEASE_DIR_LITERAL);
+}
+
+/**
+ * 租约目录观察点的一次快照：**只记文件名与内容摘要（sha256 前 12 位）**。
+ *
+ * 为什么只用摘要而不是原文：租约里有 HMAC 会话相关的运行态标识，测试**不得打印租约内容**；
+ * 摘要足以区分「同名文件被改写」，又不会把内容泄进日志或断言失败消息。
+ * 允许目录不存在的场景 ⇒ `present=false` 且文件表为空，调用方据此**单列**断言。
+ */
+export interface LeaseSnapshot {
+  readonly present: boolean;
+  /** `文件名 → sha256 前 12 位`，按文件名排序（Map 保留插入顺序，构造时已 sort）。 */
+  readonly files: ReadonlyMap<string, string>;
+}
+
+/** 读一次租约目录（不存在 ⇒ `present=false`，不抛错）。 */
+export function snapshotLeaseDir(root: string): LeaseSnapshot {
+  const dir = observedLeaseDir(root);
+  if (!existsSync(dir)) return { present: false, files: new Map() };
+  const files = new Map<string, string>();
+  for (const name of readdirSync(dir).sort()) {
+    const buf = readFileSync(join(dir, name));
+    files.set(name, createHash("sha256").update(buf).digest("hex").slice(0, 12));
+  }
+  return { present: true, files };
+}
+
+/**
+ * 人读却**不含内容**的形态：`present` 或 `absent`，后跟 `名:摘要` 列表。
+ * 只给文件名与 12 位摘要 ⇒ 失败消息里不会出现租约正文。
+ */
+export function describeLeaseSnapshot(snap: LeaseSnapshot): string {
+  if (!snap.present) return "absent";
+  return `present[${[...snap.files].map(([n, h]) => `${n}:${h}`).join(", ")}]`;
+}
+
+/**
+ * **负向对照开关**（g-714 第 ② 步）：把租约观察点改回「漏写 `requests`」的错误形态。
+ *
+ * 错误发生在**观测点**（快照函数看错了目录），**不是**生产端路径 —— 生产端自始至终是对的。
+ * 打开后 `snapshotLeaseDir` 退回图根上的 `.authorities`（那里不存在），
+ * 即治理文档 §3 P0-B 描述的真实缺陷形态：前后两次比较都得到 `<absent>`。
+ *
+ * 由环境变量驱动而不是写死，是为了让「改坏 → 变红 → 还原 → 复绿」四步可以**用同一条命令**
+ * 完成闭环（`G714_LEASE_WATCH_BUG=1 node scripts/run-tests.mjs …`），不必改文件再改回来。
+ */
+const LEASE_WATCH_BUG = process.env.G714_LEASE_WATCH_BUG === "1";
+
+/** 观察点目录：正常 = `requests/.authorities`；缺陷形态 = 图根 `.authorities`（少一层）。 */
+function observedLeaseDir(root: string): string {
+  return LEASE_WATCH_BUG ? join(root, ".authorities") : leaseDirOf(root);
+}
+
+/**
+ * 两次租约快照的差异（只给文件名与种类，**不含内容**）。
+ * 返回形如 `新增：<名>` / `删除：<名>` / `内容变化：<名>` / `目录由 absent 变为 present` 的字符串数组，
+ * 排序后返回 ⇒ 断言可用 `deepEqual` 精确表达「哪种变化被看到了」。
+ */
+export function diffLeaseSnapshots(before: LeaseSnapshot, after: LeaseSnapshot): string[] {
+  const out: string[] = [];
+  if (before.present !== after.present) out.push(`目录存在性：${before.present ? "present" : "absent"}→${after.present ? "present" : "absent"}`);
+  for (const [name, hash] of after.files) {
+    const prev = before.files.get(name);
+    if (prev === undefined) out.push(`新增：${name}`);
+    else if (prev !== hash) out.push(`内容变化：${name}`);
+  }
+  for (const name of before.files.keys()) if (!after.files.has(name)) out.push(`删除：${name}`);
+  return out.sort();
+}
+
+/** 租约目录里的文件名列表（不存在 ⇒ 空数组）。仅用于「夹具中确实存在预期租约」的前置断言。 */
+export function listLeaseFiles(root: string): string[] {
+  const dir = observedLeaseDir(root);
+  return existsSync(dir) ? readdirSync(dir).sort() : [];
+}
+
+/** 在夹具副本上**增加**一个租约文件（内容自定，本用例只比摘要、不读正文）。 */
+export function addLeaseFile(root: string, name: string): void {
+  const dir = leaseDirOf(root);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), `${JSON.stringify({ authority_id: name.replace(/\.json$/, ""), note: "g714-injected" })}\n`, "utf8");
+}
+
+/** 在夹具副本上**改写**一个同名租约文件（内容必须与原来不同）。 */
+export function rewriteLeaseFile(root: string, name: string): void {
+  const path = join(leaseDirOf(root), name);
+  const prev = readFileSync(path);
+  // 追加一个字节 ⇒ 内容摘要必然改变。不改动原有字段（不引入解析/重序列化，避免额外依赖）。
+  writeFileSync(path, Buffer.concat([prev, Buffer.from([0x0a])]), { flag: "w" });
+}
+
+/** 在夹具副本上**移除**一个租约文件。 */
+export function removeLeaseFile(root: string, name: string): void {
+  rmSync(join(leaseDirOf(root), name), { force: true });
 }
 
 /**

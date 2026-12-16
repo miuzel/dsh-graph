@@ -27,6 +27,10 @@ import test from "node:test";
 
 import { adoptChannelAuthority, archiveBoardNotes, closeBoardNotes, readBoardNotes } from "../board-notes.ts";
 import { createG667ArchiveFixtures } from "./_g667-archive-fixtures.ts";
+import {
+  addLeaseFile, describeLeaseSnapshot, leaseDirOf, listLeaseFiles,
+  removeLeaseFile, rewriteLeaseFile, snapshotLeaseDir, diffLeaseSnapshots,
+} from "./_g667-archive-fixtures.ts";
 import { RequestAuthority, requestRootFingerprint } from "../requests.ts";
 import { appendEvent } from "../events.ts";
 import { createGoal, writeSupervisorSession } from "../ops.ts";
@@ -60,6 +64,30 @@ test("g667-archive ① 只作用于 done/：未完成 / 不在 done 的一律拒
   assert.ok(existsSync(join(root, "requests", "todo", `${pending.id}.md`)), "被拒的纸条必须原样留在 todo/");
   assert.equal(readFileSync(join(root, "events.jsonl"), "utf8"), before, "被拒的归档不得写任何事件");
   assert.ok(!readdirSync(join(root, "requests")).includes("archive"), "被拒时不得创建 archive/ 目录");
+  closeBoardNotes(root);
+});
+
+test("g667-archive ⑩' 允许租约目录不存在的场景（单列）：全新看板上读投影后仍不存在", () => {
+  // 「目录不存在」是一种**合法形态**（`init()` 不建 `requests/`，`RequestAuthority` 也从未构造过），
+  // 但它必须与 ⑩ 的「应当有租约」场景**分开断言** —— 否则一个空目录就能同时满足两边，
+  // 又把盲区盖回去。这里显式走「无权威 ⇒ 纯只读折叠」路径，断言读后依然 absent。
+  const root = makeRoot("lease-absent");
+  const goal = createGoal(root, { title: "无租约", version: "v1", actor: ROOT_TAG });
+  assert.ok(goal);
+
+  const dir = leaseDirOf(root);
+  assert.ok(!existsSync(dir), `前提：本场景在读取前租约目录必须不存在（${dir}）`);
+  const before = snapshotLeaseDir(root);
+  assert.equal(before.present, false, "前提：快照必须如实报 absent（不是把错误路径当成「空」）");
+  assert.equal(before.files.size, 0);
+
+  // 多次只读：`requests/` 若被投影顺手建出来，租约目录也会跟着出现 —— 那就是副作用。
+  for (let i = 0; i < 3; i++) readBoardNotes(root, { fresh: true });
+  const after = snapshotLeaseDir(root);
+  assert.equal(after.present, false, `只读投影不得凭空创建租约目录（实际 ${describeLeaseSnapshot(after)}）`);
+  assert.deepEqual(diffLeaseSnapshots(before, after), [], "「不存在」必须保持「不存在」（含目录本身）");
+  assert.ok(!existsSync(dir), "读取后租约目录仍不得存在");
+
   closeBoardNotes(root);
 });
 
@@ -185,16 +213,27 @@ test("g667-archive ⑦ 旧权威遗留纸条：不得被判死/删除，也不�
   const viewer = trackAuthority(root, new RequestAuthority(root, "serve"));
   adoptChannelAuthority(root, viewer);
 
-  // 只读 GET 连续多次：必须**零副作用**（不追加事件、不动 .authorities）。
-  // 注：`.authorities/` 可能在投影从未建租约时**根本不存在** —— 那本身就是「零副作用」的最强形态，
-  // 故用「存在则列名、不存在记空」的快照口径，而不是假定它一定存在。
-  const authDir = join(root, ".authorities");
-  const authSnapshot = () => (existsSync(authDir) ? readdirSync(authDir).sort().join(",") : "<absent>");
-  const before = { events: readFileSync(join(root, "events.jsonl"), "utf8"), auth: authSnapshot() };
+  // 只读 GET 连续多次：必须**零副作用**（不追加事件、不动租约）。
+  //
+  // ⚠️ g-714：这里原本快照的是 `join(root, ".authorities")` —— **少了 `requests` 一层**。
+  // 生产端租约写在 `join(root, "requests", ".authorities")`（见 `core/requests.ts` 的 `#path`/`#leasePath`），
+  // 所以快照读的是一个永远不存在的目录，前后两次都得到 `<absent>` ⇒「租约不变化」是**数学上必然**的，
+  // 断言看着绿、其实什么都没观测。现在改为观测真正的租约目录，并**先证明它非空**。
+  //
+  // 本场景（`serve` 形态的 viewer 已构造）**应当有租约**：`RequestAuthority` 构造即写 `<id>.json`。
+  // 故「目录不存在」在这里是**用例自身失效**，不是允许的形态 —— 允许缺席的形态单列在 ⑩。
+  const authDir = leaseDirOf(root);
+  assert.ok(existsSync(authDir), `本用例应当有租约目录（${authDir}）`);
+  const leaseFiles = listLeaseFiles(root);
+  assert.ok(leaseFiles.length > 0, `前置：夹具中必须确实存在预期租约（否则又是比对空目录），实际=${leaseFiles.length}`);
+  assert.ok(leaseFiles.includes(`${viewer.id}.json`), `前置：必须有本用例 viewer 的租约 ${viewer.id}.json，实际=${leaseFiles.join(",")}`);
+
+  const before = { events: readFileSync(join(root, "events.jsonl"), "utf8"), leases: snapshotLeaseDir(root) };
   for (let i = 0; i < 3; i++) readBoardNotes(root, { fresh: true });
-  const after = { events: readFileSync(join(root, "events.jsonl"), "utf8"), auth: authSnapshot() };
+  const after = { events: readFileSync(join(root, "events.jsonl"), "utf8"), leases: snapshotLeaseDir(root) };
   assert.equal(after.events, before.events, "只读投影不得追加/改写任何事件");
-  assert.equal(after.auth, before.auth, "只读投影不得增删 .authorities 下的租约文件");
+  assert.equal(describeLeaseSnapshot(after.leases), describeLeaseSnapshot(before.leases),
+    "只读投影不得增删/改写租约文件（文件名与内容摘要都必须逐字不变）");
 
   const events = before.events;
   const rejectedLines = events.split("\n").filter((l) => l.includes(note.id) && l.includes("request.rejected"));
@@ -279,5 +318,60 @@ test("g667-archive ⑨ 纵深对称（残留文件）：done/ 里遗留已归档
   for (const lane of ["todo", "doing", "done", "rejected"] as const) {
     assert.deepEqual(foldView[lane].map((n) => n.id), view[lane].map((n) => n.id), `${lane} 归类必须与权威路径逐条一致`);
   }
+  closeBoardNotes(root);
+});
+
+test("g667-archive ⑩ 租约观察点非空壳：读投影零改动，且副本上「增加/改写/移除」三种变化均可见", () => {
+  const root = makeRoot("lease-watch");
+  const goal = createGoal(root, { title: "租约观察点", version: "v1", actor: ROOT_TAG });
+  const [id] = seedCompleted(root, 1, goal);
+  assert.ok(id);
+
+  // ── 判据 2：先证明夹具中**确实存在**预期租约 ──────────────────────────────
+  // 这一条是「防再次比对空目录」的核心：若以后有人把观察点改回少一层 `requests`，
+  // 下面这三条会立刻红 —— 因为图根上根本没有 `.authorities`。
+  const dir = leaseDirOf(root);
+  assert.ok(existsSync(dir), `租约目录必须真实存在：${dir}`);
+  const files = listLeaseFiles(root);
+  // `seedCompleted` 恰好构造**一个**真实 `RequestAuthority`（通道所有者），构造即写 `<id>.json`。
+  // 期望值精确到「那一个文件」，不是 `length > 0` —— 否则换成一个无关文件也能满足。
+  assert.equal(files.length, 1, `本场景应当恰好有 1 条租约（seedCompleted 的通道所有者），实际=${files.length}：${files.join(",")}`);
+  assert.match(files[0]!, /^auth-[0-9a-f]{12}\.json$/, `租约文件名形态必须符合生产端 ${files[0]}`);
+  // 只打印**文件名**，不打印内容（租约正文是运行态凭据）。
+  assert.ok(!/heartbeat_at|root_fingerprint/.test(files.join(",")), "文件名列表不得夹带租约内容");
+
+  const base = snapshotLeaseDir(root);
+  assert.equal(base.present, true);
+  assert.equal(base.files.size, files.length);
+
+  // ── 判据 6：正常读取不改变租约、事件和纸条 ───────────────────────────────
+  const notesBefore = readFileSync(join(root, "requests", "done", `${id}.md`), "utf8");
+  const eventsBefore = readFileSync(join(root, "events.jsonl"), "utf8");
+  for (let i = 0; i < 3; i++) readBoardNotes(root, { fresh: true });
+  assert.equal(readFileSync(join(root, "events.jsonl"), "utf8"), eventsBefore, "只读投影不得改写事件流");
+  assert.equal(readFileSync(join(root, "requests", "done", `${id}.md`), "utf8"), notesBefore, "只读投影不得改写纸条原件");
+  const readOnly = snapshotLeaseDir(root);
+  assert.deepEqual(diffLeaseSnapshots(base, readOnly), [], `只读投影不得改动租约（${describeLeaseSnapshot(readOnly)}）`);
+
+  // ── 判据 5：三种变化都必须**可见**（在夹具副本上做，用同一个观察点）────────
+  // ① 增加租约：新增一个此前不存在的文件名。
+  addLeaseFile(root, "auth-aaaaaaaaaaaa.json");
+  const increased = snapshotLeaseDir(root);
+  assert.deepEqual(diffLeaseSnapshots(base, increased), ["新增：auth-aaaaaaaaaaaa.json"], "「增加租约」必须被观察点看到");
+
+  // ② 改写同名文件：文件名不变、内容摘要变。
+  const victim = files[0]!;
+  rewriteLeaseFile(root, victim);
+  const rewritten = snapshotLeaseDir(root);
+  const rewriteDiff = diffLeaseSnapshots(increased, rewritten);
+  assert.deepEqual(rewriteDiff, [`内容变化：${victim}`], `「改写同名文件」必须被观察点看到（实际 ${JSON.stringify(rewriteDiff)}）`);
+  assert.equal(rewritten.files.size, increased.files.size, "改写不得改变文件数");
+
+  // ③ 移除租约：删掉一个真实租约。
+  removeLeaseFile(root, victim);
+  const removed = snapshotLeaseDir(root);
+  assert.deepEqual(diffLeaseSnapshots(rewritten, removed), [`删除：${victim}`], "「移除租约」必须被观察点看到");
+  assert.ok(!removed.files.has(victim));
+
   closeBoardNotes(root);
 });
