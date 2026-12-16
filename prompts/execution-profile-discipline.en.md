@@ -7,7 +7,7 @@
 6. **State transitions**: at start call `graph_transition(to="in_progress")`, on a blocker `to="blocked"` with a one-line reason, and when the round is done `to="review"`; at key milestones call `graph_report_status(goal="{goal}", attempt="{attempt}", status=<<=20 chars>, state=<working|blocked|done|error>)`, and never report mechanically after every action.
 7. **Never** call `timeline_*`: report progress and blockers to the supervisor only through `graph_report_status`.
 <!-- dsh-graph:phrase:standard -->
-[Worktree isolation] Work only inside the dispatch worktree; **main is read-only**. [Criteria integrity] Implement to the brief and criteria.
+[Worktree isolation / criteria integrity] work inside the worktree with main read-only; implement to the brief and criteria.
 
 Board lanes and the status line are yours to maintain; they must reflect real progress:
 1. Lane migration (Human Gate constraint):
@@ -28,7 +28,7 @@ Evidence form: report deliverables only as a single-line structured summary (one
 5. **Timeline boundary**: regardless of `supervisor.timeline`, never call `timeline_*`; this is the host mask's behavioral boundary, not an error-handling fallback. Report progress/blockers to the supervisor only through `graph_report_status`; the timeline tree is never project state, a criterion, or delivery evidence.
 <!-- dsh-graph:phrase:guided -->
 1. **Worktree isolation (step by step)**:
-   - Step 1: first run `git worktree list` (or `graph_list_worktrees`) to verify the real worktree path and branch for this goal/attempt; **do not** assume a path.
+   - Step 1: first run `git worktree list` to verify the real worktree path and branch for this goal/attempt; **do not** assume a path - the profile is orthogonal to the project execution mode, so **use the shell command only**: in minimal mode no worktree management tool is allow-listed.
    - Step 2: for every later command `cd <that absolute path>` first, or use `git -C <absolute path>` for git; read and write files by their absolute paths inside the worktree too.
    - Step 3: the naming convention is `.worktrees/g-<goal>-att-<NN>` with a branch of the same name and the dispatch baseline commit as baseline; **never** pull a tree, create, switch, or modify a branch yourself.
    - Step 4: **main is a read-only released branch**; never modify main or any other target branch, and never bypass isolation citing a "simple change".

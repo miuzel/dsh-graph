@@ -47,7 +47,12 @@ const DISCIPLINE_INCREMENT_MARKERS = [
   // 已登记的增量、四个阈值一字不改」把它们排除在 g-239 的收缩比之外，同时它们在真实 prompt
   // 里逐字存在。可裁剪性另有守卫：这两条属于「不可裁剪五项」，由 core/tests/execution-profile-g689.test.ts
   // 逐档断言齐全，且缺失即由派发侧 fail-closed 拒绝。
-  "【工作树隔离】",
+  // v1.4.0-C（g-704）：原登记项 `【工作树隔离】只在 dispatch 的 worktree 内工作，**main 只读**。
+  // 【判据完整性】按 brief 与判据实现。` 是 1.4-B 骨架加进来的一行摘要，与同一第二层里的
+  // 看板协同段重复；att-002 把它改成同一组不可裁剪项的**标题形态**
+  // `【工作树隔离 / 判据完整性】`（`core/ops.ts` 的 EXECUTION_PROFILE_CORE_ANCHORS 认这两个锚点），
+  // 语义未变、仍是新增内容，故按本文件既定方式**就地更新登记项首行**（不新增、不删减登记条目）。
+  "【工作树隔离 / 判据完整性】",
 ] as const;
 
 /** g-326 的登记项（保留单数名以兼容既有引用；多条目请用 DISCIPLINE_INCREMENT_MARKERS）。 */

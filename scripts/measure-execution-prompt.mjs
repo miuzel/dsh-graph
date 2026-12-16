@@ -66,7 +66,11 @@
  *    profile 只决定第二层密度，第一层任何字节都不该随档变化；
  *  · 第三层（`## 条件性约束`）字节**三档逐字相同**（profile 不得干预第三层）；
  *  · 第二层字节严格递增 minimal < standard < guided（密度真的不同，不是同名不同文）；
- *  · 五条不可裁剪项在三档 × zh/en 下都齐全（`missingExecutionProfileCoreItems`）。
+ *  · 五条不可裁剪项在三档 × zh/en 下都齐全（`missingExecutionProfileCoreItems`）；
+ *  · **矩阵路径的工具面**（g-704 rev-att-001-01 阻断 2）：`projectMode:"minimal"` 的样本
+ *    （S7）在**每一档**的产物里都不得提及极简放行列表之外的工具（`unavailableTools`）。
+ *    这条曾经漏测：`minimalMode.unavailableToolsMentioned` 只扫主循环 S7 的 standard 档，
+ *    于是 guided 档仍写 `graph_list_worktrees` 却自报 `[]`。现在两条路径都进总账。
  *
  * 三档必须在**完全相同的项目配置**下比较：`dispatchSample` 每个样本派发前快照、
  * `finally` 里恢复 `project.yaml` 的 `executor.mode` 与 supervisor 样本键，
@@ -1154,14 +1158,14 @@ function tierSplit(text) {
  * 每个样本对 minimal / guided 各**显式派发一次**（standard 复用主流程那次结果），
  * 走的都是真实 `graph_start_attempt` 工具入口 ⇒ 覆盖「profile 插槽在真实渲染路径生效」。
  */
-async function profileMatrix(samples, standardResults) {
+async function profileMatrix(samples, standardResults, allowedTools) {
   const rows = [];
   const assertions = [];
   for (const sample of samples) {
     if (/\s变体$/.test(sample.id)) continue; // 变体不参与矩阵
     const std = standardResults.get(sample.id);
     if (!std) continue;
-    const per = { standard: std.tiers };
+    const per = { standard: { ...std.tiers, prompt: std.prompt } };
     for (const profile of ["minimal", "guided"]) {
       const r = await dispatchSample(sample, { execution_profile: profile });
       // 请求的档必须就是实际生效的档（防「接收了但没接线」——这是本目标返工的核心缺陷）。
@@ -1172,6 +1176,7 @@ async function profileMatrix(samples, standardResults) {
       }
       per[profile] = tierSplit(r.prompt);
       per[profile].totalBytes = bytes(r.prompt);
+      per[profile].prompt = r.prompt;
     }
     // 三档都必须真派到；缺档就是**断言失败**（不是抛栈）——负向对照要报红而不是崩。
     const missingProfiles = ["minimal", "standard", "guided"].filter(
@@ -1224,10 +1229,33 @@ async function profileMatrix(samples, standardResults) {
       minimalSavesBytes: per.minimal && per.standard ? per.standard.totalBytes - per.minimal.totalBytes : null,
       minimalSavesTier2Bytes: per.minimal ? std.tiers.tier2Bytes - per.minimal.tier2Bytes : null,
     });
+    // 极简模式（项目级 `executor.mode: minimal`）**与 profile 正交**：S7 在 guided 档派发时，
+    // 工具面仍是极简模式的 6 件，故该行同样不得提及未放行的 `graph_*` 工具。
+    // 历史缺陷（g-704 rev-att-001-01 阻断 2）：`minimalMode.unavailableToolsMentioned` 只扫主循环
+    // （S7 的 standard 档）那一行，pair 到 guided 档的产物**从未被扫过**，于是
+    // `prompts/execution-profile-discipline.*.md` 的 guided 片段仍写着 `graph_list_worktrees`，
+    // 自报却是 `[]`。这与 g-689「S7 projectMode 污染 S1–S6」是同一类：**测量只覆盖主路径**。
+    const minimalMode = sample.projectMode === "minimal";
+    const unavailableToolsByProfile = {};
+    for (const profile of ["minimal", "standard", "guided"]) {
+      const prompt = per[profile]?.prompt ?? "";
+      if (!prompt) continue;
+      unavailableToolsByProfile[profile] = minimalMode
+        ? Object.keys(toolMentions(prompt)).filter((t) => !allowedTools.includes(t))
+        : [];
+    }
+    const unavailableTools = minimalMode
+      ? [...new Set(Object.values(unavailableToolsByProfile).flat())]
+      : [];
+
     assertions.push({
       sample: sample.id,
       profilesDispatchable: missingProfiles.length === 0,
       missingProfiles,
+      // 矩阵路径的工具面（仅 projectMode=minimal 的样本非空口径）。
+      projectModeMinimal: minimalMode,
+      unavailableToolsByProfile,
+      unavailableTools,
       tier1IdenticalAcrossProfiles: sameTier1,
       // 留证：三档 tier1 实测字节（断言为真时三者相等）。泄漏会把差值直接暴露在这里。
       tier1BytesByProfile: {
@@ -1268,7 +1296,7 @@ async function main() {
     const total = bytes(prompt);
     const segs = segments(prompt);
     const tiers = { ...tierSplit(prompt), totalBytes: total };
-    standardTiers.set(sample.id, { tiers, res: r.res });
+    standardTiers.set(sample.id, { tiers, res: r.res, prompt });
     // 默认档（未配置任何 profile）必须真是 standard —— 否则「基线锚点 = standard」不成立。
     // ⚠️ 这条只校验**配置来源**（档位 = standard、来源 = default），**不校验字节**：
     // 骨架导致的 +563 B 内容漂移它照过。字节对账见 `baselineAnchor` 注释与
@@ -1422,7 +1450,7 @@ async function main() {
       }
     : null;
 
-  // 极简模式工具可用性对照
+  // 极简模式工具可用性对照（主循环路径）
   const minimal = [];
   for (const r of results.filter((x) => x.mode === "minimal")) {
     for (const tool of Object.keys(r.toolMentions)) {
@@ -1432,7 +1460,17 @@ async function main() {
 
   // ── profile 维度（仅 `--profiles` 时产出；默认口径不受影响）──
   const withProfiles = argv.includes("--profiles");
-  const profileRun = withProfiles ? await profileMatrix(SAMPLES, standardTiers) : null;
+  const profileRun = withProfiles ? await profileMatrix(SAMPLES, standardTiers, allowedTools) : null;
+
+  // 矩阵路径的工具面并入总账（g-704 rev-att-001-01 阻断 2）：
+  // `minimalMode.unavailableToolsMentioned` 原本只扫主循环，**漏掉 profileMatrix 的 guided 行**，
+  // 于是 S7 在 guided 档仍提及 `graph_list_worktrees` 却自报 `[]`。现在两条路径都进总账，
+  // 每条附 `via` 说明它来自哪条路径（可核实、可归因，而不是一个合并后的黑盒数字）。
+  for (const a of profileRun?.assertions ?? []) {
+    for (const [profile, tools] of Object.entries(a.unavailableToolsByProfile ?? {})) {
+      for (const tool of tools) minimal.push({ sample: a.sample, tool, via: `profileMatrix:${profile}` });
+    }
+  }
 
   const payload = {
     generatedBy: "scripts/measure-execution-prompt.mjs",
@@ -1476,7 +1514,9 @@ async function main() {
     ? profileRun.assertions.every(
         (a) => a.profilesDispatchable && a.tier1IdenticalAcrossProfiles
           && a.tier3IdenticalAcrossProfiles
-          && a.tier2StrictlyIncreasing && a.coreItemsComplete,
+          && a.tier2StrictlyIncreasing && a.coreItemsComplete
+          // 矩阵路径同样不得提及极简模式放行列表之外的工具（S7 的 minimal/guided 行）。
+          && (a.unavailableTools ?? []).length === 0,
       )
     : true);
   if (outPath) {
@@ -1552,7 +1592,7 @@ function renderHuman(payload) {
     L.push("→ 极简模式 prompt 中**未**出现不可用工具名。");
   } else {
     for (const h of payload.minimalMode.unavailableToolsMentioned) {
-      L.push(`→ ⚠️ ${h.sample} 提及不可用工具：${h.tool}`);
+      L.push(`→ ⚠️ ${h.sample} 提及不可用工具：${h.tool}${h.via ? `（${h.via}）` : ""}`);
     }
   }
   L.push("");
@@ -1583,7 +1623,9 @@ function renderHuman(payload) {
     for (const a of payload.profileAssertions) {
       // 留证字段（`tier1BytesByProfile`）压成一行实测，读表就能看出泄漏有没有。
       const { tier1BytesByProfile: t1, ...rest } = a;
-      const parts = Object.entries(rest).filter(([k]) => k !== "sample").map(([k, v]) => `${k}=${v}`);
+      // 值可能是对象/数组（如 `unavailableToolsByProfile`）：用 JSON 形态如实入表，不要打出 `[object Object]`。
+      const show = (v) => (v && typeof v === "object" ? JSON.stringify(v) : `${v}`);
+      const parts = Object.entries(rest).filter(([k]) => k !== "sample").map(([k, v]) => `${k}=${show(v)}`);
       if (t1) parts.push(`tier1=${t1.minimal}/${t1.standard}/${t1.guided}`);
       L.push(`- ${a.sample}: ${parts.join(" ")}`);
     }

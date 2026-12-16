@@ -107,7 +107,9 @@ const ISOLATED_ELEMENTS = {
     cwdNotPermit: "绝不代表可以在主工作树改代码",
     pathConvention: ".worktrees/g-<goal-number>-att-<NN>",
     verifyGit: "git worktree list",
-    verifyTool: "graph_list_worktrees",
+    // v1.4.0-C（g-704 att-002）：已隔离指引不再点名任何具体 graph_* 工具（点名会让极简模式派发
+    // 教子代理做一件做不到的事，见 g-704 判据 3）。锚点改为「同名管理工具」这句可选替代的写法本身。
+    verifyTool: "同名的管理工具",
     disciplineCd: "cd <绝对路径>",
     disciplineGitC: "git -C <绝对路径>",
     disciplineForbidMain: "禁止在主工作树产生任何代码改动",
@@ -119,7 +121,7 @@ const ISOLATED_ELEMENTS = {
     cwdNotPermit: "never means you may change code in the main worktree",
     pathConvention: ".worktrees/g-<goal-number>-att-<NN>",
     verifyGit: "git worktree list",
-    verifyTool: "graph_list_worktrees",
+    verifyTool: "a tool with the same name",
     disciplineCd: "cd <absolute path>",
     disciplineGitC: "git -C <absolute path>",
     disciplineForbidMain: "Producing any code change in the main worktree is forbidden",
@@ -140,7 +142,7 @@ test("g-283 att-005：已隔离指引（zh/en）必须齐备 cwd 声明 / 路径
       // (b) 工作树位置 / 核实方式
       assert.ok(guide.includes(e.pathConvention), `${tag} 必须给出工作树命名约定（可拼绝对路径）`);
       assert.ok(guide.includes(e.verifyGit), `${tag} 必须要求 git worktree list 核实`);
-      assert.ok(guide.includes(e.verifyTool), `${tag} 必须要求 graph_list_worktrees 核实`);
+      assert.ok(guide.includes(e.verifyTool), `${tag} 必须要求用可用的 worktree 管理工具核实（不点名具体 graph_* 工具）`);
       // (c) 操作纪律：cd / git -C 绝对路径 + 禁止主树改动
       assert.ok(guide.includes(e.disciplineCd), `${tag} 必须给出 cd <绝对路径> 纪律`);
       assert.ok(guide.includes(e.disciplineGitC), `${tag} 必须给出 git -C <绝对路径> 纪律`);

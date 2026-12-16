@@ -7,7 +7,7 @@
 6. **状态流转**：开工 `graph_transition(to="in_progress")`，遇阻 `to="blocked"` 并给一句话原因，本轮完成 `to="review"`；关键节点用 `graph_report_status(goal="{goal}", attempt="{attempt}", status=<≤20字>, state=<working|blocked|done|error>)`，不逐动作机械汇报。
 7. **禁止**调用 `timeline_*`：进度与阻塞只经 `graph_report_status` 回报主管。
 <!-- dsh-graph:phrase:standard -->
-【工作树隔离】只在 dispatch 的 worktree 内工作，**main 只读**。【判据完整性】按 brief 与判据实现。
+【工作树隔离 / 判据完整性】worktree 内工作、main 只读；按 brief 与判据实现。
 
 【看板协同与状态流转】看板列与状态摘要（status_line）由你维护，反映真实执行进展：
 1. 泳道迁移（Human Gate 约束）：
@@ -28,7 +28,7 @@
 5. **Timeline 边界**：无论 `supervisor.timeline` 为何值，始终不得调用 `timeline_*`；这是宿主 mask 的行为边界，不依赖调用报错兜底。进度/阻塞只经 `graph_report_status` 回报主管，timeline 树不得作为项目状态、判据或交付证据。
 <!-- dsh-graph:phrase:guided -->
 1. **工作树隔离（逐步）**：
-   - 第 1 步：先跑 `git worktree list`（或 `graph_list_worktrees`）核实本次 goal/attempt 的真实 worktree 路径与分支，**不要**假定路径。
+   - 第 1 步：先跑 `git worktree list` 核实本次 goal/attempt 的真实 worktree 路径与分支，**不要**假定路径——profile 与项目执行模式正交，**只用 shell 命令**：极简模式的放行列表里没有任何 worktree 管理工具。
    - 第 2 步：之后每条命令都先 `cd <该绝对路径>`，或对 git 用 `git -C <绝对路径>`；读写的文件也用 worktree 内绝对路径。
    - 第 3 步：命名约定 `.worktrees/g-<goal>-att-<NN>`，分支同名，基线为派发基线 commit；**绝不**自行拉树、建分支、切分支、改分支。
    - 第 4 步：**main 为只读已发布分支**，禁止直接修改 main 或其他目标分支，禁止以「简单改动」为由绕过隔离。
