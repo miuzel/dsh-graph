@@ -7,7 +7,7 @@
 6. **State transitions**: **this dispatch already moved the goal to `in_progress`, so do not move the goal to `in_progress` again** - an unchanged state is rejected by the state machine (`state unchanged`) and wastes a call; on a blocker `to="blocked"` with a one-line reason, and when the round is done `to="review"`; report only at the three milestones start / pivot-or-blocker / done, never step by step for ordinary reads, edits, and tests, and **never manufacture progress descriptions just to keep the board active**.
 7. **Never** call `timeline_*`: report progress and blockers to the supervisor only through `graph_report_status`.
 <!-- dsh-graph:phrase:standard -->
-[Worktree isolation / criteria integrity] work inside the worktree with main read-only; implement to the brief and criteria.
+[Worktree isolation / criteria integrity] work only inside the worktree named by the dispatch, with main read-only; implement to the brief and criteria.
 
 Board lanes and the status line are yours to maintain; they must reflect real progress:
 1. Lane migration (Human Gate constraint):

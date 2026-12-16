@@ -7,7 +7,7 @@
 6. **状态流转**：**本次派发已完成开工状态迁移（目标已是 `in_progress`），不要再调 `graph_transition` 到 `in_progress` 一次**——状态未变化会被状态机拒（`状态未变化`）并白耗一次调用；遇阻 `to="blocked"` 并给一句话原因，本轮完成 `to="review"`；汇报只在【开始】【转向/阻塞】【完成】三类节点进行，正常读取/编辑/测试无需逐步汇报，**不为「保持活跃」造进展描述**。
 7. **禁止**调用 `timeline_*`：进度与阻塞只经 `graph_report_status` 回报主管。
 <!-- dsh-graph:phrase:standard -->
-【工作树隔离 / 判据完整性】worktree 内工作、main 只读；按 brief 与判据实现。
+【工作树隔离 / 判据完整性】只在 dispatch 指定的工作位置内工作、main 只读；按 brief 与判据实现。
 
 【看板协同与状态流转】看板列与状态摘要（status_line）由你维护，反映真实执行进展：
 1. 泳道迁移（Human Gate 约束）：
