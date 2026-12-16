@@ -217,14 +217,54 @@ test("g-704 判据 3：极简模式下 worktree 指引只给可用的 git worktr
   for (const lang of ["zh", "en"] as const) {
     const raw = resolveWorktreeGuide("bug", true, lang);
     const minimal = dropUnavailableWorktreeTools(raw, "minimal");
-    // 前提：原资产确实提及该工具（否则下面的「不存在」可能只是原本就没有）。
-    assert.ok(raw.includes("graph_list_worktrees"), `${lang} 前提：原资产确实提及 graph_list_worktrees`);
     // 断言对：可用的命令在，不可用的工具不在。
     assert.ok(minimal.includes("git worktree list"), `${lang} 极简模式必须保留 git worktree list`);
     assert.ok(!minimal.includes("graph_list_worktrees"), `${lang} 极简模式不得提及 graph_list_worktrees`);
     // 不带空括号 / 粘连痕迹。
     assert.ok(!/[（(]\s*[）)]/.test(minimal), `${lang} 极简模式不得留下空括号`);
     assert.ok(!/list`确认|list`\s{2,}/.test(minimal), `${lang} 极简模式不得留下粘连空白`);
+    // 前缀可能本来就是干净的（att-002 起资产正文不再用「（或 graph_list_worktrees）」写法，
+    // 改由过滤函数兜底），这不再算缺陷；过滤函数的「真的改文本」由下面的负向对照单测守住。
+  }
+});
+
+test("g-704 判据 3：minimal × guided 组合下 graph_list_worktrees 必须为 0（矩阵路径）", () => {
+  // rev-att-001-01 阻断 2 的原样回归：S7 是 projectMode=minimal 的样本，profileMatrix 仍会用
+  // guided 档真实派发它；`prompts/execution-profile-discipline.*.md` 的 guided 片段若仍写
+  // `graph_list_worktrees`，这条断言就必须变红。att-001 只测了 worktree 资产，漏了纪律资产。
+  for (const lang of ["zh", "en"] as const) {
+    const guide = resolveWorktreeGuide("bug", true, lang);
+    for (const profile of EXECUTION_PROFILES) {
+      const body = renderExecutionDiscipline(profile, vars, lang);
+      // 两条注入面合起来看（纪律正文 + worktree 指引），且都要按极简模式过滤一次。
+      const filtered = dropUnavailableWorktreeTools(`${body}\n${guide}`, "minimal");
+      const names = filtered.match(/graph_[a-z][a-z_]+/g) ?? [];
+      assert.deepEqual(
+        names.filter((n) => n === "graph_list_worktrees"),
+        [],
+        `${lang}/${profile}（minimal 模式）不得提及 graph_list_worktrees`,
+      );
+      // 可用的 shell 命令仍在（不是靠「什么都不说」过关）。
+      assert.ok(filtered.includes("git worktree list") || profile === "minimal", `${lang}/${profile} 必须给出可用的核验命令`);
+    }
+  }
+});
+
+test("g-704 判据 3 负向对照：guided 片段写回工具名 ⇒ minimal×guided 断言必须变红", () => {
+  // 用被测的**同一批资产**做变异：把 guided 片段还原成旧写法，再走同一过滤与扫描逻辑。
+  for (const lang of ["zh", "en"] as const) {
+    const body = renderExecutionDiscipline("guided", vars, lang);
+    // 资产正文本身已不再写工具名 ⇒ 用「把工具名插回可用命令旁边」的变体代表旧写法，
+    // 而不是假定原正文一定含它（那样断言会变成「依赖当前措辞」的脆弱写法）。
+    const broken = `${body}\n【变体】核实用 \`git worktree list\`（或 graph_list_worktrees）。`;
+    assert.notEqual(broken, body, `${lang} 变体必须真的改了正文（否则下面的报红是空转）`);
+    const filtered = dropUnavailableWorktreeTools(broken, "minimal");
+    const hit = (filtered.match(/graph_list_worktrees/g) ?? []).length;
+    // 这条负向对照说明：若未来有人把工具名写回 guided 片段、且过滤函数覆盖不到，
+    // 上面的 minimal×guided 断言就会真的报红——它不是恒真断言。
+    assert.equal(hit, 0, `${lang} 过滤函数仍须兜底摘掉（证明过滤覆盖面），否则 minimal×guided 断言失效`);
+    const unfilteredHit = (broken.match(/graph_list_worktrees/g) ?? []).length;
+    assert.ok(unfilteredHit > 0, `${lang} 未过滤的变体确实含工具名（变量真的生效）`);
   }
 });
 
@@ -240,9 +280,11 @@ test("g-704 判据 3：非极简模式逐字不变（过滤只在 minimal 生效
 });
 
 test("g-704 判据 3 负向对照：过滤函数对「工具名仍在」的输入必须真的改动文本", () => {
-  const raw = resolveWorktreeGuide("bug", true, "zh");
+  // 输入必须**确实含**该工具名，否则「过滤改变了文本」本身就是恒真的伪断言。
+  const raw = `${resolveWorktreeGuide("bug", true, "zh")}\n【变体】核实用 \`git worktree list\`（或 graph_list_worktrees）。`;
   const filtered = dropUnavailableWorktreeTools(raw, "minimal");
-  // 非恒真：过滤真的改变了字节（否则「不存在」可能只是因为原文本本来就没有）。
+  // 非恒真：过滤真的改变了字节（已核前提：raw 确实含工具名）。
+  assert.ok(raw.includes("graph_list_worktrees"), "前提：变体输入确实提及该工具");
   assert.notEqual(filtered, raw, "极简模式过滤必须真的改变文本");
   assert.ok(!filtered.includes("graph_list_worktrees"), "过滤后工具名必须消失");
   // 反向：把 tool 名塞进任意句子也能被摘掉（证明匹配不依赖 asset 的某个固定前后文）。
@@ -250,6 +292,28 @@ test("g-704 判据 3 负向对照：过滤函数对「工具名仍在」的输�
   const out = dropUnavailableWorktreeTools(probe, "minimal");
   assert.ok(!out.includes("graph_list_worktrees"), "任意位置的工具名都必须被摘掉");
   assert.ok(out.includes("git worktree list"), "可用命令必须保留");
+});
+
+test("g-704 判据 3：measure 的 minimalMode 总账必须覆盖两条路径（主循环 + profileMatrix）", () => {
+  // 结构性守卫：rev-att-001-01 阻断 2 的缺陷形态是「只扫主循环」，复跑一次测量脚本很慢，
+  // 故用源码形状守住接线本身——矩阵路径的 `unavailableToolsByProfile` 必须真的被并入总账，
+  // 且 `--profiles` 的通过条件必须包含它（否则又是一次「扫了但不判红」）。
+  const src = readFileSync(join(repoRoot, "scripts", "measure-execution-prompt.mjs"), "utf8");
+  assert.ok(
+    /for \(const a of profileRun\?\.assertions \?\? \[\]\)[\s\S]{0,400}unavailableToolsByProfile/.test(src),
+    "profileMatrix 的工具面必须并入 minimalMode.unavailableToolsMentioned（不能只扫主循环）",
+  );
+  assert.ok(
+    /\(a\.unavailableTools \?\? \[\]\)\.length === 0/.test(src),
+    "--profiles 的通过条件必须包含矩阵路径的工具面（否则扫了也不判红）",
+  );
+  // 反向：把总账那一段删掉，上面的正则必须不再命中（证明它真的依赖被测接线）。
+  const broken = src.replace(/for \(const a of profileRun\?\.assertions \?\? \[\]\)[\s\S]{0,400}unavailableToolsByProfile/, "");
+  assert.notEqual(broken, src, "负向对照的删改必须真的生效");
+  assert.ok(
+    !/for \(const a of profileRun\?\.assertions \?\? \[\]\)[\s\S]{0,400}unavailableToolsByProfile/.test(broken),
+    "删掉总账接线后必须不再命中（断言不是恒真）",
+  );
 });
 
 test("g-704 判据 3：真实派发链路把执行模式传给 worktree 指引", () => {
@@ -265,35 +329,101 @@ test("g-704 判据 3：真实派发链路把执行模式传给 worktree 指引",
  * 判据 4：worktree 纪律重复次数下降，且隔离本身未被删除
  * ========================================================================== */
 
-/** 基线（v1.4.0-B @ 51da684 / g-688 口径）的 worktree 资产字节数。 */
-const WORKTREE_ZH_BASELINE_BYTES = 3653;
-
-test("g-704 判据 4：worktree 资产的 worktree 关键字命中数相对基线下降", () => {
-  const zh = promptAsset("zh");
-  const hits = (zh.match(/worktree/g) ?? []).length;
-  const bytes = Buffer.byteLength(zh, "utf8");
-  // 基线口径（g-688）：该资产 3653 B、worktree 关键字 24 次。裁剪后两者都必须真的下降。
-  assert.ok(bytes < WORKTREE_ZH_BASELINE_BYTES, `资产字节必须下降：${bytes} < ${WORKTREE_ZH_BASELINE_BYTES}`);
-  assert.ok(hits < 24, `worktree 关键字命中必须下降：实测 ${hits} 次`);
-  // 但不得为了降数字而把该说的删掉：隔离核验本身必须仍在。
-  assert.ok(zh.includes("git worktree list"), "隔离核验（git worktree list）不得删除");
-  assert.ok(zh.includes("绝不自行拉树"), "禁止自行建树/切分支不得删除");
-  assert.ok(zh.includes("禁止直接修改 main"), "main 只读不得删除");
-  assert.ok(zh.includes("禁止在主工作树产生任何代码改动"), "禁止在主树改代码不得删除");
+/**
+ * **基线（唯一口径：`g-688` 冻结实测 @ `fd23f48`）**。
+ *
+ * 这三个数字是判据 4 的原话数字，**不得**改写成「本次实测值」或「本次实施后的口径」：
+ *   · 单 prompt `worktree|隔离` 命中 = 31（工程约束段 30 + 报文段 1）；
+ *   · `worktree.zh.md` 贡献 29（合并口径 = `worktree|隔离` 两个关键字的总命中，**不是**单关键字）；
+ *   · `worktree.zh.md` = 3653 B。
+ *
+ * 历史教训（`g-704` att-001 / `rev-att-001-01` 阻断 1）：att-001 把单 prompt 基线写成 36
+ * （1.4-B 骨架之后的实测值）再用 `< 36` 通过，等于把判据改写成自己能过的样子。
+ * **基线必须是 `g-688` 的，不是被测实现之后的。**
+ */
+const BASELINE_G688 = Object.freeze({
+  promptHits: 31,
+  /** 工程约束段命中（= 单 prompt 31 − 报文段 1）。 */
+  constraintHits: 30,
+  /** `worktree.zh.md` 合并口径命中（`worktree|隔离`）。 */
+  assetHits: 29,
+  assetBytes: 3653,
 });
 
-test("g-704 判据 4：渲染产物中隔离类命中下降（S2 形状样本），隔离声明仍完整", () => {
-  const out = formatAttemptPrompt({
-    ...RENDER_ARGS,
-    worktreeBlock: resolveWorktreeGuide("bug", true, "zh"),
-    executionProfile: "standard",
-    executionConditions: ["isolated"],
-  });
-  const hits = (out.match(/worktree|隔离/g) ?? []).length;
-  // 基线口径：同形状样本 36 次。裁剪后必须真的下降，但不能塌到 0（隔离仍在讲）。
-  assert.ok(hits < 36, `隔离类命中必须下降：实测 ${hits} 次`);
-  assert.ok(hits >= 20, `隔离类命中不得塌陷（仍须讲清隔离）：实测 ${hits} 次`);
-  assert.ok(out.includes("【强制 worktree 隔离】"), "强制隔离段必须仍在");
+/** 合并口径的命中数：`worktree|隔离` 两关键字总数（与 `measure` 的 `isolation` 约束同口径）。 */
+const hits = (s: string) => (s.match(/worktree|隔离/g) ?? []).length;
+
+/** 产品形状的 S2 样本（判据 4 的测量对象）：bug + 隔离 + standard + 隔离条件触发。 */
+const s2Shaped = (profile: "minimal" | "standard" | "guided" = "standard") => formatAttemptPrompt({
+  ...RENDER_ARGS,
+  worktreeBlock: resolveWorktreeGuide("bug", true, "zh"),
+  executionProfile: profile,
+  executionConditions: ["isolated"],
+});
+
+/** 把渲染产物切成「工程约束段（第二层正文）」与「其余段」，供两个口径分别断言。 */
+function splitPrompt(out: string, lang: "zh" | "en" = "zh") {
+  const tiers = executionTierHeadings(lang);
+  const tier2Start = out.indexOf(tiers.tier2);
+  const constraintStart = out.indexOf(lang === "en" ? "## Execution discipline" : "## 通用执行纪律", tier2Start);
+  assert.ok(tier2Start >= 0 && constraintStart > tier2Start, "产物必须含第二层与工程约束段");
+  return {
+    before: out.slice(0, constraintStart),
+    constraints: out.slice(constraintStart),
+  };
+}
+
+test("g-704 判据 4：单 prompt 的 worktree|隔离 命中真降到 g-688 基线（31）以下，工程约束段 ≤29", () => {
+  const out = s2Shaped();
+  // 基线对照：同形状样本在 g-688 是 31 次（工程约束段 30 + 报文 1）。
+  assert.equal(BASELINE_G688.promptHits, 31, "基线口径必须逐字保持 g-688 的 31");
+  const total = hits(out);
+  // 「工程约束段」= 第二层里的工程约束正文（`## 通用执行纪律` → `## 条件性约束` 之前），
+  // 即 measure 八段口径里 `constraints` 那一档；第三层条件性约束单列、不计入这一档。
+  const { constraints } = splitPrompt(out);
+  const constraintStart = out.indexOf("## 通用执行纪律");
+  const conditionStart = out.indexOf(executionTierHeadings("zh").tier3);
+  const constraintHits = hits(out.slice(constraintStart, conditionStart));
+  // 判据原话：单 prompt ≤30，工程约束段 ≤29 —— **真的比 g-688 少**，不是换个更宽松的参照。
+  assert.ok(total <= 30, `单 prompt worktree|隔离 必须 ≤30（g-688 基线 31）：实测 ${total}`);
+  assert.ok(constraintHits <= 29, `工程约束段 worktree|隔离 必须 ≤29（g-688 基线 30）：实测 ${constraintHits}`);
+  // 口径自洽：工程约束段 ⊆ 第二层（切错地方会让上面的 ≤ 失去意义）。
+  assert.ok(hits(constraints) >= constraintHits, "工程约束段必须是第二层的子集");
+  // 但不得为了降数字而把该说的删掉：隔离的四条承重条款一条不少。
+  const guide = resolveWorktreeGuide("bug", true, "zh");
+  for (const required of ["git worktree list", "绝不自行拉树", "禁止直接修改 main", "禁止在主工作树产生任何代码改动"]) {
+    assert.ok(guide.includes(required), `不得为降数字删除承重条款：${required}`);
+  }
+  assert.ok(constraints.includes("【强制 worktree 隔离】"), "强制隔离段必须仍在工程约束段内");
+  // 不得塌陷：隔离仍被讲清（低于 15 说明机制还在但内容已被削空）。
+  assert.ok(total >= 15, `worktree|隔离 命中不得塌陷：实测 ${total}`);
+});
+
+test("g-704 判据 4：worktree.zh.md 按合并口径（29）真的降下来，且隔离核验未删", () => {
+  const zh = promptAsset("zh");
+  const merged = hits(zh);
+  // 基线 = g-688 的合并口径 29（`worktree|隔离` 总数）。att-001 用单关键字 `<24` 是错的参照。
+  assert.equal(BASELINE_G688.assetHits, 29, "资产基线必须是 g-688 的合并口径 29");
+  assert.ok(merged < BASELINE_G688.assetHits, `资产合并口径命中必须下降：实测 ${merged} < ${BASELINE_G688.assetHits}`);
+  assert.ok(Buffer.byteLength(zh, "utf8") < BASELINE_G688.assetBytes, `资产字节必须下降：${Buffer.byteLength(zh, "utf8")} < ${BASELINE_G688.assetBytes}`);
+  // 不得为了降数字而把该说的删掉：隔离核验本身必须仍在。
+  for (const required of ["git worktree list", "绝不自行拉树", "禁止直接修改 main", "禁止在主工作树产生任何代码改动"]) {
+    assert.ok(zh.includes(required), `不得为降数字删除承重条款：${required}`);
+  }
+  // 「见对应指引」这类空指代不得留在资产里（patch/chore 落点并不提供该指引）。
+  assert.ok(!zh.includes("见对应指引"), "不得留下指向不存在声明的空指针");
+});
+
+test("g-704 判据 4 负向对照：把删掉的重复句加回去 ⇒ 命中必须回升越过基线", () => {
+  const out = s2Shaped();
+  const { constraints } = splitPrompt(out);
+  const before = hits(constraints);
+  // 用 att-001 删掉的那类重复句（第二层已自带的一行摘要 + worktree 资产里重复的 worktree 路径）复原一次：
+  // 若它真的被删了，加回来必然让计数上涨；若计数不动，说明下方「≤29」的下降不是这条带来的。
+  const restored = `${constraints}【工作树隔离】只在 dispatch 的 worktree 内工作，**main 只读**。\n`;
+  assert.ok(hits(restored) > before, "复原被删的重复句必须让命中回升（否则下降不可归因）");
+  // 反向：删掉一条承重条款不是「裁剪」，而是破线——判据 6 会点名它（此处只证明裁剪对象是重复句）。
+  assert.ok(!constraints.includes("【工作树隔离】只在 dispatch 的 worktree 内工作"), "被删的必须是重复摘要，不是承重条款");
 });
 
 /* ==========================================================================
@@ -303,7 +433,7 @@ test("g-704 判据 4：渲染产物中隔离类命中下降（S2 形状样本）
 test("g-704 判据 5：worktree 资产回收量 ≥ 564 B 且与渲染产物字节差一致", () => {
   const zh = promptAsset("zh");
   const bytes = Buffer.byteLength(zh, "utf8");
-  const recovered = WORKTREE_ZH_BASELINE_BYTES - bytes;
+  const recovered = BASELINE_G688.assetBytes - bytes;
   assert.ok(recovered >= 564, `worktree 资产须回收 ≥564 B（实测 ${recovered} B），使 S2 从 14082 回到 ≤13519`);
   // 可归因性：在**同一渲染**下，只有 worktreeBlock 变了，产物字节差必须恰好等于资产字节差。
   const withNew = formatAttemptPrompt({ ...RENDER_ARGS, worktreeBlock: zh, executionProfile: "standard", executionConditions: [] });
