@@ -268,7 +268,13 @@ export class RequestAuthority {
           h.revoked = event; break;
         // g-667：归档是**终态之后**的显式清理，记进 last 以便幂等判定；不改变 created/acked 的语义。
         // 归档之后可能再作废（「作废可删除已 delivered 目标的相关记录」的审计底线正是靠这里的先后次序守住）。
-        case "request.archived": if (!h.acked && !h.rejected) continue; h.archived = event; break;
+        // g-672：与 `request.revoked` 分支同口径补上 `terminal(h)` 守卫 —— 归档**不得**覆盖 cleaned /
+        // gc_reclaimed / revoked 这些真终态。缺这一条时，合成的乱序序列 `rejected → revoked → archived`
+        // 会把 `last` 改成 archived，看板投影（`foldEvents` 的 `f.archived` 先于 `f.revoked` 分流）
+        // 随即把**已作废**的纸条从 `revoked` 桶里隐藏掉。公开 API 侧 `archiveDoneRequest` 对
+        // `last.event === "request.revoked"` 早已返回 `already_revoked`，故这是纵深对称加固，
+        // 不改任何可达的行为；archived 仍是「终态之后」的记录（acked/rejected 的前提不变）。
+        case "request.archived": if (terminal(h) || (!h.acked && !h.rejected)) continue; h.archived = event; break;
         default: continue;
       }
       h.last = event;

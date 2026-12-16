@@ -292,7 +292,14 @@ function foldEvents(events: GraphEvent[]): Map<string, Fold> {
         if (!f.acked && !f.archived && !f.revoked && f.last?.event !== "request.cleaned") f.revoked = event;
         break;
       // g-667：归档是终态之后的显式清理（原件已移入 requests/archive/）⇒ 只标记不改变终态语义。
-      case "request.archived": f.archived = event; break;
+      // g-672：与核心 `#history` 的 `request.archived` 分支同口径 —— 真终态（cleaned / gc_reclaimed /
+      // revoked）不得被 archived 覆盖。缺这一条时，合成的乱序序列 `rejected → revoked → archived`
+      // 会同时置上 `f.revoked` 与 `f.archived`，而下方两条投影都**先**按 `f.archived` 分流（`continue`
+      // 且不进三态）⇒ 已作废纸条被隐藏，用户看不见它曾被作废。守卫放在折叠处而非投影处，是因为
+      // 「终态不可被覆盖」是折叠语义，两条投影路径（权威 / foldOnly）必须同源，不能各写一份。
+      case "request.archived":
+        if (!f.revoked && !f.gc) f.archived = event;
+        break;
     }
     f.last = event;
   }
