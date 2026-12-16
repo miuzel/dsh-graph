@@ -630,8 +630,14 @@ S1–S6 的两档 prompt 各**多带 231 B**「## 子代理执行模式（minima
 
 ### 7.6.4 1.4-F 回归守卫应断言什么
 
+> **g-707 att-002 订正**：本节初版的锚点行是 **1.4-B/1.4-C 时代的旧值**（`S1=11103`、`S7=14189`，
+> 现已全部替换为当前实测），与 §7.6.2 的闸门基准**互相矛盾**，而当时只有 §7.6.2 被测试解析，
+> 所以那行过期数字**永久绿**。现在本节锚点行由
+> `core/tests/execution-guards-g707.test.ts` 的「§7.6.4 的回归守卫锚点行与实测一致」逐项比对，
+> 七项必须写全、且逐项等于 measure 实测 —— 改一个数字就变红。
+
 1. **锚点对齐「骨架后快照」**：不带 `--profiles` 的默认口径逐项等于 §7.6.2 的
-   1.4-F 闸门基准（`S1=11103 S2=14082 S3=14080 S4=14448 S5=14896 S6=15295 S7=14189`），
+   1.4-F 闸门基准（`S1=11238 S2=13220 S3=13218 S4=13586 S5=14381 S6=14843 S7=13327`），
    且每样本 `execution_profile === "standard"` / `source === "default"`。
    **不要**拿 §7.1 的骨架前冻结值做相等断言 —— 一落地就红（见 §7.6.2）。
 2. **三档可切且不等**：`--profiles` 下每样本 `profilesDispatchable`、
@@ -1175,6 +1181,41 @@ Roadmap 写「普通任务固定管理 Prompt 较 **v1.3.0** 降低 35%–50%」
 不变式全部成立（`profileAssertions` 逐样本）：`profilesDispatchable` / `tier1IdenticalAcrossProfiles` /
 `tier3IdenticalAcrossProfiles` / `tier2StrictlyIncreasing` / `coreItemsComplete` 均为 true，
 `unavailableTools` 三档全部为 `[]`。
+
+### 7.9.10 att-002 返工：四处「守卫看着在守、实际没守」的订正
+
+> `rev-att-001-01` 判 **BLOCK**，指出的都是**同类**问题：断言存在，但不依赖被测逻辑。
+> 本节记录修法与**实测对照**；数字仍全部来自 measure，不手抄。
+
+| # | 原缺陷 | 现在的口径 | 判别力证据 |
+|---|---|---|---|
+| 1 | **G5 在 measure 侧恒真**：非返工样本写死 `ok: true`（7 个样本里 5 个），返工样本只查 `cards[0]` 整段不在产物里，**从不调用共用判定器**。非返工形态的判定器也只查 marker 位置 + **调用方传入的布尔** `cardBodyInjected` —— 那是「断言先帮被测代码做判断」。 | 删除恒真分支；对**真实 `r.prompt`** 调 `checkG5CurrentVsHistory`；判定器改为**位置断言**：历史材料正文的每一次出现都必须落在历史区内（历史段标题起至第二层起点）。`cardBodyInjected` 参数**已删除**。 | 把卡片正文抄进 `## 当前任务`：修前判定器返回 `{"ok":true,"anchorsFound":true,"mode":"plain","markerAt":60}`；修后返回 `ok:false, reason:"history-body-outside-history-zone"`。measure 侧负向开关 `--plant-card-body-in-current` 使 **7/7 样本 G5 判红、`exit=1`**；不带开关 `exit=0`。 |
+| 2 | **G6 不扫真实派发产物**：判的是 `ops.renderExecutionDiscipline(...)` 重新渲染的纪律正文。 | 对捕获的真实 `r.prompt` 判 `checkG6BoundariesPreserved`；并**逐条**构造性对照：从真实产物里裁掉每个本档边界签名，判定器必须点名它。对照结果进 `guardsV14F.failed` 总账（「裁了还绿」= 红）。 | 真实产物 S2：干净 `ok=true`；裁掉 `main 只读` ⇒ `ok=false, missing=["isolation:main 只读"]`；`worktree` / `"delivered"` / `review` / `判据` 四条同样逐条变红。 |
+| 3 | **门禁外部 JSON 依赖 = 两个方向的坏**：缺 `G707_MEASURE_JSON` ⇒ 6 用例 skip ⇒ 门禁红，而全仓没有自动生成该 env 的入口；反向，JSON 无 commit 绑定 ⇒ 旧候选 JSON 只要数值对就全绿。 | 测试**自己跑 measure**（无 env 也自证）；JSON 写入 `binding{commit, dirty, promptsDigest}`，测试校验当前 HEAD + `dist/prompts/` 摘要，**过期即判红**（不是跳过）。 | `unset G707_MEASURE_JSON` 下 `node scripts/test-tier.mjs shakedown` = **2996 pass / 0 fail / 0 skipped / exit=0**；本套件 54/54 全绿。改 commit 或改 prompts 摘要的 JSON ⇒ 判红并点名。 |
+| 4 | **文档只修一半**：§7.6.4 仍是旧锚点 `S1=11103 … S7=14189`；§7.9.9 三档表与 §7.9.8 降幅表**没有任何测试绑定**。 | §7.6.4 锚点改为实测值并由测试逐项比对；§7.9.9 逐行逐列、§7.9.8 逐行（基线 / 实测 / **由字节算出的百分数**）与 measure 输出比对。 | 把 `9505`→`9500`、`+5.31%`→`+9.99%`：修前 `pass 44 / fail 0 / exit 0`；修后 **`fail 2`** 并分别点名「§7.9.9 的 S1 行」与「§7.9.8 的 S1 降幅」。 |
+
+**新增的 3 条负向对照**（都落在日常层 `shakedown`，不进一次性变异套件）：
+卡片正文抄进 `## 当前任务`、抄写后锚点不再唯一（钉住「不能靠看不见所以绿」）、
+历史卡片整段被删掉（钉住「不能靠删掉背景通过」）。
+
+> ⚠️ **如实记录一个取舍**：历史区取「历史段标题起 → 第二层起点止」的**连续区间**。
+> 这样做是因为真实产物里历史材料**自带二级标题**（`## 已收集上下文卡片成果`、卡片正文的
+> `## 渲染路径溯源`），而「紧跟段头的二级标题属于本段内容」无法用空行可靠判断 —— 用空行猜
+> 会把「抄进框架说明行之前的正文」误当成内容块开头，位置断言反而判绿（已实测复现）。
+> 代价是「历史段与第二层之间」的任何位置都不算越界；那一段本来就是历史段自己的装配区间
+> （另有 `history-zone-after-tier2` 断言守着「不得跨过第二层」）。
+
+### 7.9.11 未被本轮修掉、但已如实登记的残余
+
+- **G1 的 `activeConditions` 仍是启发式推断**（measure 按 brief 正则 / goalType / worktree 推断），
+  不等于派发实际触发的条件集合。正确做法是让派发结果暴露 `executionConditions`（白名单登记），
+  这属于**产品契约变更**，不在本轮「加守卫」范围内。
+- **G3 矩阵扫描对 minimal/guided 用的是 minimal 白名单**：非 minimal 配置下这些工具可能可用，
+  未来可能误红。当前 7 个样本在 3 档下实测 `unavailableTools` 全为 `[]`，暂无误报。
+- **原生 `node --test` 不会因 skip 判红**，只有 `scripts/run-tests.mjs` 会。本轮已把
+  「缺 env 就 skip」整体删除，故该差异不再影响本套件。
+- **measure 侧 `guardsV14F` 每行求值 G1–G6**（G7 是跨语言对，单语样本上不求值）；
+  测试标题已按实情写为「七样本 × 六条（+G6 构造性对照）逐条为绿」，G7 由专属用例覆盖。
 
 ## 7.10 来自 1.4-E 的三项待办的处置（g-707 att-001）
 

@@ -355,36 +355,201 @@ export function sectionHeadings(prompt) {
  * ⚠️ 本函数不猜测：找不到任一锚点时 `anchorsFound=false`，调用方必须判红
  * ——「找不到边界」不能让守卫**安静地**变绿。
  *
+ * ## g-707 att-002：从「调用方传布尔」改为「在产物上做位置断言」
+ *
+ * att-001 的非返工分支只查三件事：`backgroundMarker` 在不在、在不在第二层之前、以及
+ * **调用方传进来的 `cardBodyInjected`** 是否为真。第三条是最坏的一种断言形态：
+ * **判定器让被测方（调用方）替它做判断**。调用方只要按「产物里有没有正文」算这个布尔，
+ * 判定器就永远无法发现「正文其实抄进了 `## 当前任务`」—— 因为它根本没看过位置。
+ * 复核实测：把历史卡片正文抄进 `## 当前任务`、保留历史段标记与顺序后，
+ * `checkG5CurrentVsHistory(...)` 返回 `{"ok":true,"anchorsFound":true,"mode":"plain","markerAt":60}`。
+ *
+ * 现在的口径（**只看产物本身**）：
+ *   · 历史材料正文（每段历史材料的**独有锚点**）的**每一次出现**，位置必须落在「历史区」内
+ *     —— 历史区 = 历史段 / 参考区的标题起、到下一个 `## ` 标题（或第二层起点）止；
+ *     落在这一区间之外的任何位置都判红；
+ *   · 非返工形态额外要求：历史段带 `【历史约束·仅供理解，非任务】` 标记、位于第二层之前、
+ *     且**至少一次**真的承载了正文（防「把卡片整段删掉当作通过」）。
+ *   · 返工形态使用同一套位置断言（正文出现即红），另加「参考区必须在第二层之前」。
+ *
  * @param {string} prompt 真实渲染产物
- * @param {{ tier1Heading: string, tier2Heading: string, referenceMarkers: string[],
- *           backgroundMarker: string, rework: boolean, cardBodyInjected: boolean }} spec
- *        `backgroundMarker` = 非返工形态「历史卡片」段的框架标记（`【历史约束·仅供理解，非任务】`）。
+ * @param {{ tier1Heading?: string, tier2Heading: string,
+ *           historyHeadings?: string[], referenceMarkers?: string[],
+ *           backgroundMarker: string, rework: boolean,
+ *           historyAnchors?: string[] }} spec
+ *        `historyHeadings`  = 历史段标题（`## 历史卡片` / `## 历史 handoff`）；
+ *        `referenceMarkers` = 参考区标题（`## 可选参考资料`）；
+ *        `historyAnchors`   = 本次派发注入的历史材料**独有正文片段**（见 `historyBodyAnchors`）。
+ *        **不再接受** `cardBodyInjected` —— 那等于让被测方替判定器做判断。
  */
-export function checkG5CurrentVsHistory(prompt, { tier1Heading, tier2Heading, referenceMarkers, backgroundMarker, rework, cardBodyInjected }) {
+export function checkG5CurrentVsHistory(prompt, spec) {
   const text = String(prompt ?? "");
-  const tier1At = text.indexOf(tier1Heading);
-  const tier2At = text.indexOf(tier2Heading);
-  const anchorsFound = tier1At >= 0 && tier2At > tier1At;
-  if (!anchorsFound) return { ok: false, anchorsFound: false, mode: rework ? "rework" : "plain", reason: "missing-tier-anchors" };
+  const {
+    tier1Heading = "",
+    tier2Heading,
+    historyHeadings = [],
+    referenceMarkers = [],
+    backgroundMarker,
+    rework,
+    historyAnchors = [],
+  } = spec ?? {};
+  const mode = rework ? "rework" : "plain";
+  const tier1At = tier1Heading ? text.indexOf(tier1Heading) : 0;
+  const tier2At = text.indexOf(String(tier2Heading ?? ""));
+  const anchorsFound = tier2At >= 0 && (!tier1Heading || (tier1At >= 0 && tier2At > tier1At));
+  if (!anchorsFound) return { ok: false, anchorsFound: false, mode, reason: "missing-tier-anchors" };
 
-  if (rework) {
-    // 返工形态：卡片正文不得出现在产物里（哪怕是参考区），只许摘要进参考区。
-    if (cardBodyInjected) return { ok: false, anchorsFound, mode: "rework", reason: "card-body-inlined" };
-    let refAt = -1;
-    for (const marker of referenceMarkers ?? []) {
-      const at = text.indexOf(marker);
-      if (at >= 0 && (refAt < 0 || at < refAt)) refAt = at;
+  // ── 历史区 ──────────────────────────────────────────────────────────────
+  //
+  // 历史区 = **从第一个历史段 / 参考区标题起，到第二层（`## 执行要求`）起点止**的连续区间。
+  //
+  // 为什么是「连续到第二层」而不是「每个历史段各自到下一个二级标题」：
+  // 真实产物里历史材料**自带二级标题**（`## 已收集上下文卡片成果`、卡片正文的
+  // `## 渲染路径溯源`），而紧跟段头的那个二级标题与之后那些无法用「空行」可靠区分
+  // —— 用「段头与首标题之间只有框架行」来猜，会把**抄进帧行之前的正文**误当成「本段内容块开头」，
+  // 于是整段以下的内容都被算进历史区（实测：把正文插在 `【历史约束…】` 之前，位置断言判绿）。
+  //
+  // 历史段本来就在第二层之前（这是 1.4-B 的装配契约，另一条断言 `history-zone-after-tier2`
+  // 也在守它），所以「连续到第二层」既不放宽也不收紧真正要守的东西：
+  //   · 落在**第一层 / 当前要求区**（历史段之前）的历史正文 ⇒ 判红（这就是要抓的形态）；
+  //   · 落在历史段与第二层之间 ⇒ 本来就是历史段自己的工作区，绿是正确语义。
+  const zoneStarts = [];
+  for (const heading of [...historyHeadings, ...referenceMarkers]) {
+    const at = text.indexOf(heading);
+    if (at >= 0) zoneStarts.push(at);
+  }
+  const historyStart = zoneStarts.length ? Math.min(...zoneStarts) : -1;
+  const zones = historyStart >= 0 ? [[historyStart, tier2At]] : [];
+  const inHistoryZone = (i) => zones.some(([s, e]) => i >= s && i < e);
+
+  // 位置断言：历史材料正文的**每一次**出现都必须在历史区内。
+  const misplaced = [];
+  const anchorsSeen = [];
+  for (const anchor of historyAnchors) {
+    const a = String(anchor ?? "").trim();
+    if (!a) continue;
+    let seen = false;
+    for (let at = text.indexOf(a); at >= 0; at = text.indexOf(a, at + 1)) {
+      seen = true;
+      if (!inHistoryZone(at)) {
+        misplaced.push({ anchor: a.slice(0, 60), at, inHistoryZone: false });
+        break;
+      }
     }
-    if (refAt < 0 || refAt > tier2At) return { ok: false, anchorsFound, mode: "rework", reason: "reference-zone-missing-or-late" };
-    return { ok: true, anchorsFound, mode: "rework", referenceAt: refAt };
+    if (seen) anchorsSeen.push(a.slice(0, 60));
   }
 
-  // 非返工形态：卡片段必须带「非任务」标记，且整段必须落在第二层之前（不得侵入纪律段）。
-  const markAt = text.indexOf(backgroundMarker);
-  if (markAt < 0) return { ok: false, anchorsFound, mode: "plain", reason: "history-marker-missing" };
-  if (markAt > tier2At) return { ok: false, anchorsFound, mode: "plain", reason: "history-zone-after-tier2" };
-  if (!cardBodyInjected) return { ok: false, anchorsFound, mode: "plain", reason: "card-body-dropped" };
-  return { ok: true, anchorsFound, mode: "plain", markerAt: markAt };
+  const markAt = text.indexOf(String(backgroundMarker ?? ""));
+  const refBeforeTier2 = referenceMarkers.some((m) => {
+    const at = text.indexOf(m);
+    return at >= 0 && at < tier2At;
+  });
+  // 「历史段真的承载了正文」：声明了锚点就必须至少命中一次（删掉卡片不能算通过）。
+  // 「历史段真的承载了正文」必须按**锚点逐条**判定：只要有一条声明的历史正文在产物里
+  // 一次都找不到，就是「背景被删掉」——不能因为别的行还在就判绿。
+  const missing = historyAnchors
+    .map((a) => String(a ?? "").trim())
+    .filter((a) => a && !anchorsSeen.some((seen) => a.startsWith(seen)));
+  const carried = missing.length === 0;
+  const anchorsDeclared = historyAnchors.filter((a) => String(a ?? "").trim()).length > 0;
+
+  let reason = null;
+  if (misplaced.length) reason = "history-body-outside-history-zone";
+  else if (rework && !refBeforeTier2) reason = "reference-zone-missing-or-late";
+  else if (!rework && markAt < 0) reason = "history-marker-missing";
+  else if (!rework && markAt >= tier2At) reason = "history-zone-after-tier2";
+  else if (anchorsDeclared && !carried) reason = "card-body-dropped";
+
+  return {
+    ok: reason === null,
+    anchorsFound,
+    mode,
+    ...(reason ? { reason } : {}),
+    misplaced,
+    anchorsSeen,
+    missing,
+    ...(markAt >= 0 ? { markerAt: markAt } : {}),
+  };
+}
+
+/* ==========================================================================
+ * G5 的输入构造：从「真实派发产物」里取出历史材料正文锚点
+ *
+ * ⚠️ 这里只做**结构化**（把历史段里的正文行摘出来），**不做**任何合规判断——
+ * 判断在 `checkG5CurrentVsHistory` 里。职责分离是本目标的要求：判定器不能既当运动员又当裁判。
+ * ========================================================================== */
+
+/** 取某个 `## ` 段落的正文行（去掉标题行、到下一个 `## ` 标题为止）。标题必须逐字匹配。 */
+export function sectionBodyLines(prompt, heading) {
+  const lines = String(prompt ?? "").split("\n");
+  const start = lines.findIndex((l) => l === heading || l.startsWith(`${heading} `));
+  if (start < 0) return [];
+  // ⚠️ 段内**可以**有更深的标题（移位后的产物里，卡片正文自带 `## 渲染路径溯源` 等），
+  // 只有**同级或更浅**的 `## ` 才是段落边界。早期实现按「任意 `## `」切段，于是有正文的卡片
+  // 段会在第一行自带标题处被截断，锚点集合为空 ⇒ 位置断言「没什么可判」而恒绿 ——
+  // 这正是「守卫看着在守、实际没守」。用二层及以上（`^##` 或 `^#`）判定。
+  // ⚠️ 段内**可以**有更深的标题（卡片正文自带 `## 渲染路径溯源` 等），只有**同级或更浅**的
+  // `^## ` / `^# ` 才是段落边界 —— 早期实现按「任意 `## `」切段，有正文的卡片段会在第一个
+  // 自带标题处被截断，锚点集合为空 ⇒ 位置断言「没什么可判」而恒绿（守卫看着在守、实际没守）。
+  // 另：历史段的第一行正文可能是内容自带的二级标题（真实产物里 `## 历史卡片` 紧跟
+  // `## 已收集上下文卡片成果`），它属于**本段内容**而不是边界，故跳过紧跟的那个标题行继续找。
+  const isBoundary = (l) => /^#{1,2}\s+\S/.test(l);
+  // 「本段内容」= 非空、且不是历史段框架说明行（框架行是段落自带的说明，不是内容块）。
+  const isContent = (l) => Boolean(l.trim()) && !G5_FRAME_LINES.has(l.trim());
+  let end = lines.findIndex((l, i) => i > start && isBoundary(l));
+  if (end >= 0 && lines.slice(start + 1, end).every((l) => !isContent(l))) {
+    // 段头与第一个二级标题之间只有框架行/空行 ⇒ 该标题是本段内容的第一块，继续找下一个边界。
+    // ⚠️ 这**只用于「摘锚点」**（宁多勿少），不用于划定历史区 —— 历史区用的是
+    // `checkG5CurrentVsHistory` 里的「连续到第二层」口径（见那里的注释，含误解法反例）。
+    end = lines.findIndex((l, i) => i > end && isBoundary(l));
+  }
+  return lines.slice(start + 1, end < 0 ? lines.length : end);
+}
+
+/** 历史段的框架说明行（不是「历史材料正文」，不参与位置断言）。 */
+const G5_FRAME_LINES = new Set([
+  "【历史约束·仅供理解，非任务】",
+  "本段不改变本次任务，仅解释候选为何如此设计。",
+  "（无：context_cards 为空或没有 filled/reviewed 卡片，无需复用，直接按目标描述/判据执行）",
+  "（无：当前目标没有已确认 handoff，故不注入历史 handoff 区块）",
+]);
+
+/**
+ * 从真实产物里抽出「历史材料正文锚点」：历史段内、非框架行、且**全文唯一**的正文行。
+ *
+ * 为什么要求唯一：锚点要在全文里定位**每一次**出现，若某行在别处天然也会出现
+ * （例如卡片里的 `- worktree` 与纪律正文同形），位置断言会把它误判成「正文跑进当前要求」。
+ * 唯一性是锚点的构造前提，不是放宽条件 —— 抄进 `## 当前任务` 会产生**第二次**出现，
+ * 此时该行已不是唯一行，故另有一条**直接**对照（见测试里的「抄进当前任务」用例：
+ * 它用显式锚点，不依赖唯一性），且 measure 的 `--plant-card-body-in-current` 会把被抄行
+ * 显式补回锚点集合。
+ *
+ * ## 段落边界（口径必须与 `checkG5CurrentVsHistory` 的区间终点**同一条规则**）
+ *
+ * 段落 = 从标题行起，到下一个 `^## ` 或 `^# ` 标题止。**一级/二级都算边界**，三级 `### ` 不算。
+ *
+ * 为什么取这一条（这是个**如实记录的取舍**）：
+ *   · 产物里卡片正文自带的 `## 渲染路径溯源` 这类标题是二级的，按「只认 `## 当前任务`/`## 执行要求`」
+ *     切段才能把它算进历史段正文；但那样就得在判定器里硬编码全部小节标题白名单，
+ *     白名单本身又会随产品演进漂移（§7.9.5 的教训）。
+ *   · 代之以「一级/二级都是边界」：卡片正文若自带二级标题，其**标题之后**的行不算锚点，
+ *     但标题**之前**的正文行（含 id/digest 行、正文首段）仍参与断言。
+ *   · 副作用：把正文抄进 `## 当前任务` 时，若抄写位置在 `## 当前任务` 标题之后、下一个二级标题之前，
+ *     位置断言照常判红；两条直接对照（单测 + measure 负向开关）都已实测变红。
+ */
+export function historyBodyAnchors(prompt, headings) {
+  const text = String(prompt ?? "");
+  const out = [];
+  for (const heading of headings ?? []) {
+    for (const raw of sectionBodyLines(text, heading)) {
+      const line = raw.trim();
+      if (line.length < 8) continue;
+      if (G5_FRAME_LINES.has(line)) continue;
+      if (text.split(line).length - 1 !== 1) continue;
+      out.push(line);
+    }
+  }
+  return out;
 }
 
 /* ==========================================================================
@@ -581,6 +746,103 @@ export function parseTableInt(markdown, rowLabel, columnIndex = 1) {
     return Number(m[1].replace(/,/g, ""));
   }
   return null;
+}
+
+/* ==========================================================================
+ * 文档 → 实测：**表格与降幅表**的解析（g-707 att-002 阻断 4）
+ *
+ * att-001 只把 §7.6.2 的一行锚点绑进了测试，于是 §7.6.4 的旧锚点
+ * （`S1=11103 … S7=14189`）、§7.9.9 的三档表、§7.9.8 的降幅表**都没有任何测试绑定**。
+ * 复核实证：把 `| S1 | 2856 | 9505 / 4301 |` 改成 `9500`、`+5.31%` 改成 `+9.99%`，
+ * 测试仍 `pass 44 / fail 0 / exit 0`。
+ *
+ * 这里给出三组**无归一化**解析器（解析不出来返回 `null`，由上层判红）：
+ *   · `parseTierRow`     —— §7.9.9 的 `| S1 | 2856 | 9505 / 4301 | 11238 / 6034 | …`；
+ *   · `parseDeltaRow`    —— §7.9.8 的 `| S1 简单文案 | 10671 | **11238** | **+5.31%**（涨） |`；
+ *   · `computeDeltaPct`  —— 由基线/实测**算出**降幅，与文档写的百分数比较（±0.005 以内）。
+ * ========================================================================== */
+
+/** 取 markdown 里某个 `## ` 小节的正文（到下一个同级或更高级标题为止）。 */
+export function sectionText(markdown, heading) {
+  const text = String(markdown ?? "");
+  const at = text.indexOf(heading);
+  if (at < 0) return null;
+  const rest = text.slice(at + heading.length);
+  const next = rest.search(/\n#{2,3} /);
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
+/**
+ * §7.9.9 的一行：`| S1 | 2856 | 9505 / 4301 | 11238 / 6034 | 12799 / 7595 | 2348 |`
+ * @returns {{ tier1Bytes:number, minimal:{totalBytes,tier2Bytes}, standard:{...},
+ *             guided:{...}, tier3Bytes:number } | null}
+ */
+export function parseTierRow(markdown, sampleKey) {
+  const lines = String(markdown ?? "").split("\n");
+  const line = lines.find((l) => new RegExp(`^\\|\\s*${sampleKey}\\s*\\|`).test(l));
+  if (!line) return null;
+  const cells = line.split("|").slice(1, -1).map((c) => c.trim());
+  const int = (s) => {
+    const m = /^(\d+)$/.exec(s.replace(/\*/g, ""));
+    return m ? Number(m[1]) : null;
+  };
+  const pair = (s) => {
+    const m = /^(\d+)\s*\/\s*(\d+)$/.exec(s.replace(/\*/g, ""));
+    return m ? { totalBytes: Number(m[1]), tier2Bytes: Number(m[2]) } : null;
+  };
+  if (cells.length < 6) return null;
+  const tier1 = int(cells[1]);
+  const minimal = pair(cells[2]);
+  const standard = pair(cells[3]);
+  const guided = pair(cells[4]);
+  const tier3 = int(cells[5]);
+  if (tier1 === null || !minimal || !standard || !guided || tier3 === null) return null;
+  return { tier1Bytes: tier1, minimal, standard, guided, tier3Bytes: tier3 };
+}
+
+/**
+ * §7.9.8 的一行：`| S1 简单文案 | 10671 | **11238** | **+5.31%**（涨） |`
+ * @returns {{ baselineBytes:number, measuredBytes:number, documentedPct:number,
+ *             measured:boolean } | null} `measured` ≈ measure 实测，需外部传入判定
+ */
+export function parseDeltaRow(markdown, sampleKey) {
+  const lines = String(markdown ?? "").split("\n");
+  // ⚠️ 不能用 `\b` 收尾：`S1 简单文案` 里 `1` 与 `简` 之间**没有**词边界（CJK 不算 `\w`），
+  // 于是 `^\|\s*S1\b` 对 `| S1 简单文案 |` 恒不匹配 —— 而这正是「解析器静默读不到 ⇒ 判红」
+  // 的典型形态。改为「键后必须紧跟空白或竖线」。
+  //
+  // ⚠️ 另一个坑：必须**挑出真正的降幅行**，不能取第一个 `| S1 …` 行。样例文本里
+  // `| S1 | 2856 | 9505 / 4301 | …`（三档表行）也以 `| S1 ` 开头，取第一个会解析失败返回 null
+  // （本文件的自证用例就是这么抓到它的 —— 解析器不能依赖「文档里行的先后顺序恰好正确」）。
+  const keyRe = new RegExp(`^\\|\\s*${sampleKey}(?=[\\s|])`);
+  const cellsOf = (l) => l.split("|").slice(1, -1).map((c) => c.trim().replace(/\*/g, ""));
+  // 候选行必须**同时**满足「键匹配 + 列数够 + 三列都是整数/百分数」才算数 ——
+  // 只按键挑会选中三档表行（`| S1 | 2856 | 9505 / 4301 |`），随后被列数检查整行丢掉。
+  const sameKey = lines.filter((l) => l.trim().startsWith("|") && keyRe.test(l.trim()) && cellsOf(l).length >= 4);
+  const line = sameKey.find((l) => {
+    const c = cellsOf(l);
+    return /^(\d+)$/.test(c[1]) && /^(\d+)$/.test(c[2]) && /^([+\u2212-]?)(\d+(?:\.\d+)?)%/.test(c[3]);
+  });
+  if (!line) return null;
+  const cells = cellsOf(line);
+  const bm = /^(\d+)$/.exec(cells[1]);
+  const mm = /^(\d+)$/.exec(cells[2]);
+  const pm = /^([+\u2212-]?)(\d+(?:\.\d+)?)%/.exec(cells[3]);
+  const sign = pm[1] === "-" || pm[1] === "\u2212" ? -1 : 1;
+  return {
+    baselineBytes: Number(bm[1]),
+    measuredBytes: Number(mm[1]),
+    documentedPct: sign * Number(pm[2]),
+  };
+}
+
+/**
+ * 相对降幅（%），**带符号**（负数 = 下降）。保留到 2 位小数，与文档的写法一致；
+ * 比较时用 `Math.abs(a-b) <= 0.005` 吸收 ±0.01 的取整差（不做四舍五入到整数）。
+ */
+export function computeDeltaPct(baselineBytes, measuredBytes) {
+  if (!(baselineBytes > 0)) return null;
+  return Number((((measuredBytes - baselineBytes) / baselineBytes) * 100).toFixed(2));
 }
 
 /** 读仓库里的文档（相对仓库根）。 */
