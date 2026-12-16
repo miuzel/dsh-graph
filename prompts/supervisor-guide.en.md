@@ -375,9 +375,17 @@ concurrency (the brief hits concurrency keywords), isolated worktree (an isolate
 | `standard` | default | full discipline (criteria gate, tiered testing, evidence format, state transitions) |
 | `guided` | weak model / high risk | explicit steps, item-by-item self-check, boundary warnings |
 
-**How to switch** (highest priority first): `graph_start_attempt(execution_profile=...)` per-dispatch override > `executor.execution_profile` in `project.yaml` > global settings > built-in default (`standard`). Invalid values are always rejected (no guessing, no fallback to the nearest profile); an invalid project/global value is reported truthfully as `malformed` and falls back.
-The dispatch response carries `execution_profile` and `execution_profile_source`,
-so you can confirm which profile actually took effect.
+**How to switch** (highest priority first) - every level below has a real entry point, not just a rung on the ladder:
+
+| Level | Entry point | Reported as |
+|---|---|---|
+| per-dispatch (highest) | `graph_start_attempt(execution_profile="minimal")`, or `execution_profile` in the body of `POST /api/dsh-graph/start-execution` | `override` |
+| project | `graph_update_settings({patch:{executor:{execution_profile:"guided"}}})` (writes `executor.execution_profile` in `project.yaml`) | `project` |
+| global | the `executionProfile` field in the host settings form (declared in both settings schemas) | `global` |
+| built-in default | nothing configured | `default` (= `standard`) |
+
+Invalid values are always rejected (no guessing, no fallback to the nearest profile); an invalid project/global value reports `source: "malformed"` plus `malformed` (which sources were rejected) and `effective` (which level was actually used), so bad configuration stays visible.
+The dispatch response carries `execution_profile` and `execution_profile_source`,so you can confirm which profile actually took effect.
 
 **Five non-negotiable items** must be complete under every profile - worktree isolation, criteria integrity, no test weakening, delivery evidence requirement, human adjudication boundary.
 "How it is said" may vary; "what is said" may not:

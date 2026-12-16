@@ -1185,32 +1185,53 @@ export type ExecutionProfileCoreItem = typeof EXECUTION_PROFILE_CORE_ITEMS[numbe
  *  与 `resolveSubagentMode` 同形（同样回传 `source`，使「这档从哪来」可观测、可断言）。
  *  **非法值不兜底**：override 非法 ⇒ 直接抛错（派发失败即停，零副作用）；
  *  project/global 非法 ⇒ 记为 `malformed` 来源并回落到下一级——配置写错不能让整批派发瘫痪，
- *  但也不能静默假装成用户想要的那一档（`malformed` 会在派发返回里如实回传）。 */
+ *  但也不能静默假装成用户想要的那一档（`malformed` 会在派发返回里如实回传）。
+ *
+ *  ## malformed 的如实上报（勿再退化）
+ *
+ *  历史缺陷：project 非法 + global 合法时返回 `{ profile: "minimal", source: "global" }`，
+ *  把「项目级配置写坏了」这件事**整条丢掉**——运维从返回值看不出有任何配置是坏的。
+ *  现口径：**只要**有任一级被拒，`source` 就为 `malformed`，并额外回传：
+ *   · `malformed`: 被拒来源清单（`project` / `global`），供排障定位；
+ *   · `effective`: 实际生效档从哪来（`project` / `global` / `default`）——
+ *     它依然是**可用**值里优先级最高的那一级，不是被静默改写的档位。
+ *  即「坏得如实、用得不改」：解析行为不变，但坏配置必定可见。
+ */
 export function resolveExecutionProfile(input: {
   override?: unknown;
   project?: unknown;
   global?: unknown;
-} = {}): { profile: ExecutionProfile; source: "override" | "project" | "global" | "default" | "malformed" } {
+} = {}): {
+  profile: ExecutionProfile;
+  source: "override" | "project" | "global" | "default" | "malformed";
+  effective?: "project" | "global" | "default";
+  malformed?: Array<"project" | "global">;
+} {
   const { override, project, global } = input;
   const hasOverride = override !== undefined && override !== null && override !== "";
   if (hasOverride) {
     const ov = normalizeExecutionProfile(override);
     if (!ov) throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}（收到：${String(override)}）`);
-    return { profile: ov, source: "override" };
+    return { profile: ov, source: "override", effective: "default" };
   }
   const hasProject = project !== undefined && project !== null && project !== "";
+  const hasGlobal = global !== undefined && global !== null && global !== "";
+  const rejected: Array<"project" | "global"> = [];
+  let profile: ExecutionProfile | null = null;
+  let effective: "project" | "global" | "default" = "default";
   if (hasProject) {
     const pr = normalizeExecutionProfile(project);
-    if (pr) return { profile: pr, source: "project" };
+    if (pr) { profile = pr; effective = "project"; } else rejected.push("project");
   }
-  const hasGlobal = global !== undefined && global !== null && global !== "";
-  if (hasGlobal) {
+  if (!profile && hasGlobal) {
     const gl = normalizeExecutionProfile(global);
-    if (gl) return { profile: gl, source: "global" };
+    if (gl) { profile = gl; effective = "global"; } else rejected.push("global");
   }
   // 走到这里说明没有**可用**的高优先级值；若存在被拒的非法配置，如实标 malformed。
-  if (hasProject || hasGlobal) return { profile: DEFAULT_EXECUTION_PROFILE, source: "malformed" };
-  return { profile: DEFAULT_EXECUTION_PROFILE, source: "default" };
+  if (rejected.length) {
+    return { profile: profile ?? DEFAULT_EXECUTION_PROFILE, source: "malformed", effective, malformed: rejected };
+  }
+  return { profile: profile ?? DEFAULT_EXECUTION_PROFILE, source: effective };
 }
 
 /**
@@ -1248,7 +1269,7 @@ export type ExecutionCondition = typeof EXECUTION_CONDITIONS[number];
 /**
  * v1.4.0-B：渲染第二层「执行纪律」正文（**profile 决定密度**）。
  *
- * 三档正文真源 = `prompts/execution-profile-discipline.<lang>.md`，按 `<!-- dsh-graph:profile:X -->`
+ * 三档正文真源 = `prompts/execution-profile-discipline.<lang>.md`，按 `<!-- dsh-graph:phrase:X -->`
  * 定界切分。`{{goal}}` / `{{attempt}}` 回填为本次 attempt 的实际 id（与既有纪律模板同口径）。
  * 读取失败 fail-closed（抛错），绝不静默降级为内置文本或空串——空纪律段是最危险的静默失效。
  */
@@ -3391,6 +3412,22 @@ export function writeProjectConfig(root: string, patch: any, actor: string): voi
     if ("model" in patch.executor) setScalar(["executor", "model"], patch.executor.model ?? "");
     if ("mode" in patch.executor) setScalar(["executor", "mode"], patch.executor.mode ?? "");
     if ("reasoning_effort" in patch.executor) setScalar(["executor", "reasoning_effort"], patch.executor.reasoning_effort ?? "");
+    // v1.4.0-B：项目级 profile 插槽必须**真正落盘**。
+    // 历史缺陷：schema 允许写该键，但这里没有分支 ⇒ `graph_update_settings` 返回 ok、
+    // 值却被静默丢弃（只有手改 project.yaml 才生效）。「声称成功但没做」比报错更糟。
+    // 写入前再归一一次：非三档值直接拒绝（不落盘坏值，也不兜底成默认档）。
+    if ("execution_profile" in patch.executor) {
+      const raw = patch.executor.execution_profile;
+      if (raw === null || raw === undefined || raw === "") {
+        setScalar(["executor", "execution_profile"], "");
+      } else {
+        const normalized = normalizeExecutionProfile(raw);
+        if (!normalized) {
+          throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}（收到：${String(raw)}）`);
+        }
+        setScalar(["executor", "execution_profile"], normalized);
+      }
+    }
   }
   if (patch.defaults) {
     const d = patch.defaults ?? {};

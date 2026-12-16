@@ -6352,6 +6352,10 @@ function buildGraphSettingsSchema(z) {
     supervisorCare: z.union(["", "on", "off"]).default(""),
     supervisorCareThresholdSeconds: z.string().default(""),
     supervisorCareRecheckSeconds: z.string().default(""),
+    // v1.4.0-B：全局执行上下文 profile（三档闭集；"" = 未配置 ⇒ 解析链回落默认档）。
+    // 保留字符串形态（不是 boolean）：要能区分「未配置」与「配置了非法值」，后者由
+    // resolveExecutionProfile 标 malformed 如实上报。
+    executionProfile: z.union(["", "minimal", "standard", "guided"]).default(""),
   });
 }
 
@@ -6375,6 +6379,9 @@ function buildGraphSettingsConfigSchema(z) {
     supervisorCare: live(z.union(["", "on", "off"]).default("")),
     supervisorCareThresholdSeconds: live(z.string().default("")),
     supervisorCareRecheckSeconds: live(z.string().default("")),
+    // v1.4.0-B：全局执行上下文 profile —— 与 buildGraphSettingsSchema 同名同域，
+    // 新宿主据此把该字段投影进设置表单（缺声明 ⇒ 文档宣称的「全局 settings」一级不可用）。
+    executionProfile: live(z.union(["", "minimal", "standard", "guided"]).default("")),
   });
 }
 // g-351：schemastery 是**可选** peer，插件不得硬依赖它。宿主部署形态不同，可解析的基准也不同
@@ -13152,7 +13159,7 @@ export function apply(ctx, config) {
         try {
           if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
           const body = await readBody(req);
-          const { goal, provider, model, reasoning_effort, mode, worktree, attempt_brief, task_type, baseline_commit, source_attempt, acceptance_items } = body;
+          const { goal, provider, model, reasoning_effort, mode, worktree, attempt_brief, task_type, baseline_commit, source_attempt, acceptance_items, execution_profile } = body;
           if (!goal) return json(res, 400, { error: "missing goal" });
           const rRoot = rootForReq(req, body);
           const ws = workspaceOf(req, body) ?? dirname(rRoot);
@@ -13178,6 +13185,9 @@ export function apply(ctx, config) {
             model,
             reasoning_effort,
             mode,
+            // v1.4.0-B：委派级 profile 插槽。历史缺陷：响应回传了 execution_profile，
+            // 但请求侧未接收 ⇒ 客户端以为传进去了，实际按默认档渲染。接收与回传必须成对。
+            execution_profile,
             worktree,
             force: body.force === true,
             child_id: body.child_id,

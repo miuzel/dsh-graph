@@ -1,4 +1,4 @@
-<!-- dsh-graph:profile:minimal -->
+<!-- dsh-graph:phrase:minimal -->
 1. **工作树隔离**：只在 dispatch 指定的 worktree 内改代码、跑测试、提交；**绝不**自行建树/切分支，**绝不**改 main 或其他目标分支。
 2. **判据完整性**：按 brief 与判据实现，不擅自增删或重新解释判据；判据冲突即停并报告。
 3. **不削弱测试**：**绝不**删除、跳过或放宽既有断言，也不降低门禁与人工 gate；测试不因改动「轻量」而省略。
@@ -6,7 +6,7 @@
 5. **人工裁决边界**：最多迁到 `review` 停轮等待裁决；**绝不**自行迁 `delivered`，**绝不**自行合并、发布或打 tag。
 6. **状态流转**：开工 `graph_transition(to="in_progress")`，遇阻 `to="blocked"` 并给一句话原因，本轮完成 `to="review"`；关键节点用 `graph_report_status(goal="{goal}", attempt="{attempt}", status=<≤20字>, state=<working|blocked|done|error>)`，不逐动作机械汇报。
 7. **禁止**调用 `timeline_*`：进度与阻塞只经 `graph_report_status` 回报主管。
-<!-- dsh-graph:profile:standard -->
+<!-- dsh-graph:phrase:standard -->
 【工作树隔离】只在 dispatch 的 worktree 内工作，**main 只读**。【判据完整性】按 brief 与判据实现。
 
 【看板协同与状态流转】看板列与状态摘要（status_line）由你维护，反映真实执行进展：
@@ -26,7 +26,7 @@
    - 绝不因「轻量/文案」跳过、删改或削弱既有测试，也不降低判据门禁与人工 gate。
 4. 证据形式：交付证据只写单行结构化概要（一套件一行、单条 ≤160 字符），格式为 `evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n> diff=<files>f/+<a>/-<d> commit=<sha7>`，并给出断言命令与结论；禁止倾倒多行 JSON、DOM dump、切片数据、原始日志与围栏代码块；运行态不变式一律沉淀为自动化断言，仅 UI 视觉层保留轻量截图核验。
 5. **Timeline 边界**：无论 `supervisor.timeline` 为何值，始终不得调用 `timeline_*`；这是宿主 mask 的行为边界，不依赖调用报错兜底。进度/阻塞只经 `graph_report_status` 回报主管，timeline 树不得作为项目状态、判据或交付证据。
-<!-- dsh-graph:profile:guided -->
+<!-- dsh-graph:phrase:guided -->
 1. **工作树隔离（逐步）**：
    - 第 1 步：先跑 `git worktree list`（或 `graph_list_worktrees`）核实本次 goal/attempt 的真实 worktree 路径与分支，**不要**假定路径。
    - 第 2 步：之后每条命令都先 `cd <该绝对路径>`，或对 git 用 `git -C <绝对路径>`；读写的文件也用 worktree 内绝对路径。

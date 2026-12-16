@@ -50,6 +50,24 @@
  *   node scripts/measure-execution-prompt.mjs --dump-dir tmp/dump  # 落盘原始渲染产物（人工核验）
  *   node scripts/measure-execution-prompt.mjs --no-variant      # 跳过 brief 加长变体（更快）
  *   node scripts/measure-execution-prompt.mjs --break-handoff-claim  # 负向对照，**期望 exit=1**
+ *   node scripts/measure-execution-prompt.mjs --profiles        # 追加三档 profile 对比矩阵
+ *
+ * ## profile 维度（v1.4.0-B / 判据 6）
+ *
+ * 默认口径（不带参）测的是**默认档 `standard`**——这就是 1.4-F 的**基线锚点**：
+ * 锚点必须是一个「没做任何配置也该能复现」的档，`standard` 是未配置时的实际默认
+ * （`DEFAULT_EXECUTION_PROFILE`），也是与 g-688 冻结基线同口径的档。以 `minimal` 作锚
+ * 会把「用户主动切换后才出现的更省」混进基线，`guided` 同理会把主动加码算成回归。
+ *
+ * 带 `--profiles` 时，对每个样本再以 `graph_start_attempt(execution_profile=…)` 显式派发
+ * `minimal` / `guided` 各一次，产出三档对照矩阵，并断言：
+ *  · 同一样本三档都能真实派发（覆盖判据 3）；
+ *  · 第三层（`## 条件性约束`）字节**三档逐字相同**（profile 不得干预第三层）；
+ *  · 第二层字节严格递增 minimal < standard < guided（密度真的不同，不是同名不同文）；
+ *  · 五条不可裁剪项在三档 × zh/en 下都齐全（`missingExecutionProfileCoreItems`）。
+ *
+ * profile 矩阵的数字**不进** `samples[]`（那会改变冻结基线的可复现口径），单列
+ * `profileMatrix` 字段；默认模式完全不产生该字段 ⇒ 既有 `--json` 输出逐字节不变。
  *
  * 退出码：0 = 全部样本渲染成功且不变式成立；1 = 任一断言失败。
  *
@@ -301,7 +319,7 @@ function goalKeyOf(sample) {
  * 派发一个样本并捕获最终 prompt。
  * 返回 `{ prompt, attemptId, goalId, attempts, meta }`；`attempts` 记录**真实调用**了哪些工具。
  */
-async function dispatchSample(sample) {
+async function dispatchSample(sample, overrides = {}) {
   const version = versionSlug(sample);
   const root = H.root;
   H.ensureVersionBranch(version);
@@ -367,8 +385,11 @@ async function dispatchSample(sample) {
     );
   }
 
+  // `overrides` 只用于 profile 矩阵：以委派级 `graph_start_attempt(execution_profile=…)` 显式派发，
+  // 不改样本自身声明（故基础样本的 projectMode 等配置不受影响）。
+  // 注意：样本的「前序轮次」派发**不带** override —— 那是历史事实，不是本轮要测的档位。
   const before = H.activations.length;
-  const res = await runTool(goal, sample.args);
+  const res = await runTool(goal, { ...sample.args, ...overrides });
   const spec = H.activations[before];
   if (!spec) throw new Error(`样本 ${sample.id} 未捕获到 startActivation 调用`);
   const captured = activationPrompt(spec);
@@ -389,6 +410,8 @@ async function dispatchSample(sample) {
     goalId: goal,
     goalDir,
     meta,
+    // 真实派发返回的生效档与来源（判据 7 的可观测面）。
+    res,
     // 真实调用：白名单返回里没有 prompt（见文件头），故只记录本次工具调用的实参概要。
     actualCalls: ["graph_start_attempt"],
     versionSlug: version,
@@ -998,8 +1021,134 @@ async function briefCarriedVerbatim(sample, baseTotal) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 主流程
+// profile 维度：三层各自的字节（v1.4.0-B / 判据 6）
 // ─────────────────────────────────────────────────────────────────────────────
+
+/** 三层标题（zh）—— 与 `prompts/execution-tier-headings.zh.md` 同源，运行时从产物定位。 */
+const TIER_MARKS = {
+  tier1: assetSlice("execution-tier-headings", "tier1"),
+  tier2: assetSlice("execution-tier-headings", "tier2"),
+  tier3: assetSlice("execution-tier-headings", "tier3"),
+};
+
+/** 读取任一 prompt 资产的 `<!-- dsh-graph:phrase:<key> -->` 片段（首个命中行）。 */
+function assetSlice(name, key) {
+  const text = asset(name);
+  const head = `<!-- dsh-graph:phrase:${key} -->`;
+  const i = text.indexOf(head);
+  if (i < 0) throw new Error(`${name}.zh.md 缺 phrase:${key}`);
+  const s = i + head.length + 1;
+  const e = text.indexOf("\n", s);
+  return text.slice(s, e < 0 ? text.length : e);
+}
+
+/**
+ * 把渲染产物切成三层，返回各层字节。
+ *
+ * 口径（可复现、不靠人眼）：
+ *   · `tier1` = 产物起点 → `## 执行要求` 之前；
+ *   · `tier2` = `## 执行要求` → `## 条件性约束` 之前（无第三层时到末尾）；
+ *   · `tier3` = `## 条件性约束` 起点 → 末尾（无第三层时为 0）。
+ *
+ * 注意：第三层在装配顺序上位于纪律段之后、尾注警告与报文骨架之前，
+ * 故此处「到末尾」包含尾注两段；三档对照时这两段恒定，不影响**档间差分**，
+ * 且 `tier3Bytes` 的跨档相等断言因此比「只算条件条目」更严格（不是空转）。
+ */
+function tierSplit(text) {
+  const i2 = text.indexOf(TIER_MARKS.tier2);
+  const i3 = text.indexOf(TIER_MARKS.tier3);
+  if (text.indexOf(TIER_MARKS.tier1) < 0) throw new Error("产物缺第一层标题 `## 当前任务`");
+  if (i2 < 0) throw new Error("产物缺第二层标题 `## 执行要求`");
+  const tier1 = text.slice(0, i2);
+  const tier2 = text.slice(i2, i3 < 0 ? text.length : i3);
+  const tier3 = i3 < 0 ? "" : text.slice(i3);
+  return {
+    tier1Bytes: bytes(tier1),
+    tier2Bytes: bytes(tier2),
+    tier3Bytes: bytes(tier3),
+    tier3Present: i3 >= 0,
+    tier1, tier2, tier3,
+  };
+}
+
+/**
+ * 三档 profile 对照矩阵（`--profiles`）。
+ *
+ * 每个样本对 minimal / guided 各**显式派发一次**（standard 复用主流程那次结果），
+ * 走的都是真实 `graph_start_attempt` 工具入口 ⇒ 覆盖「profile 插槽在真实渲染路径生效」。
+ */
+async function profileMatrix(samples, standardResults) {
+  const rows = [];
+  const assertions = [];
+  for (const sample of samples) {
+    if (/\s变体$/.test(sample.id)) continue; // 变体不参与矩阵
+    const std = standardResults.get(sample.id);
+    if (!std) continue;
+    const per = { standard: std.tiers };
+    for (const profile of ["minimal", "guided"]) {
+      const r = await dispatchSample(sample, { execution_profile: profile });
+      // 请求的档必须就是实际生效的档（防「接收了但没接线」——这是本目标返工的核心缺陷）。
+      if (r.res.execution_profile !== profile) {
+        throw new Error(
+          `${sample.id} 请求 profile=${profile}，派发实际生效 ${r.res.execution_profile}（来源 ${r.res.execution_profile_source}）`,
+        );
+      }
+      per[profile] = tierSplit(r.prompt);
+      per[profile].totalBytes = bytes(r.prompt);
+    }
+    // 三档都必须真派到；缺档就是**断言失败**（不是抛栈）——负向对照要报红而不是崩。
+    const missingProfiles = ["minimal", "standard", "guided"].filter(
+      (p) => !per[p] || typeof per[p].tier2Bytes !== "number",
+    );
+    const std3 = std?.tiers?.tier3 ?? null;
+    const sameTier3 = per.minimal && per.guided && std3 !== null
+      && per.minimal.tier3 === std3 && per.guided.tier3 === std3;
+    const increasing = Boolean(
+      per.minimal && per.guided
+        && per.minimal.tier2Bytes < std.tiers.tier2Bytes
+        && std.tiers.tier2Bytes < per.guided.tier2Bytes,
+    );
+    // 五条不可裁剪项：三档 × zh/en 都必须齐全（定义域唯一真源在 core）。
+    const coreMissing = [];
+    for (const profile of ["minimal", "standard", "guided"]) {
+      for (const lang of ["zh", "en"]) {
+        const body = ops.renderExecutionDiscipline(profile, { goal: "g-000", attempt: "att-000" }, lang);
+        const miss = ops.missingExecutionProfileCoreItems(body);
+        if (miss.length) coreMissing.push(`${profile}/${lang}:${miss.join(",")}`);
+      }
+    }
+    rows.push({
+      id: sample.id,
+      goalType: sample.goalType,
+      generations: sample.rounds > 0 ? "rework" : "fresh",
+      worktree: sample.args.worktree !== false,
+      rows: Object.fromEntries(
+        ["minimal", "standard", "guided"].map((p) => [
+          p,
+          {
+            totalBytes: per[p]?.totalBytes ?? null,
+            tier1Bytes: per[p]?.tier1Bytes ?? null,
+            tier2Bytes: per[p]?.tier2Bytes ?? null,
+            tier3Bytes: per[p]?.tier3Bytes ?? null,
+            tier3Present: per[p]?.tier3Present ?? false,
+          },
+        ]),
+      ),
+      minimalSavesBytes: per.minimal && per.standard ? per.standard.totalBytes - per.minimal.totalBytes : null,
+      minimalSavesTier2Bytes: per.minimal ? std.tiers.tier2Bytes - per.minimal.tier2Bytes : null,
+    });
+    assertions.push({
+      sample: sample.id,
+      profilesDispatchable: missingProfiles.length === 0,
+      missingProfiles,
+      tier3IdenticalAcrossProfiles: sameTier3,
+      tier2StrictlyIncreasing: increasing,
+      coreItemsComplete: coreMissing.length === 0,
+      coreItemsMissing: coreMissing,
+    });
+  }
+  return { rows, assertions };
+}
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -1016,12 +1165,18 @@ async function main() {
   const allowedTools = minimalAllowedTools();
   const results = [];
   const assertions = [];
+  /** 基础样本的 standard 档三层切分（供 profile 矩阵复用，避免重派）。 */
+  const standardTiers = new Map();
 
   for (const sample of SAMPLES) {
     const r = await dispatchSample(sample);
     const prompt = r.prompt;
     const total = bytes(prompt);
     const segs = segments(prompt);
+    const tiers = { ...tierSplit(prompt), totalBytes: total };
+    standardTiers.set(sample.id, { tiers, res: r.res });
+    // 默认档（未配置任何 profile）必须真是 standard —— 否则「基线锚点 = standard」不成立。
+    const stdAnchorOk = r.res.execution_profile === "standard" && r.res.execution_profile_source === "default";
 
     const metric = (key, name) => {
       const body = segs[key];
@@ -1103,11 +1258,19 @@ async function main() {
       goal: `.dsh-graph/versions/${r.versionSlug}/goals/${goalKeyOf(sample)}/goal.md`,
       attempt: r.attemptId,
       mode: r.meta.mode ?? null,
+      executionProfile: r.res.execution_profile ?? null,
+      executionProfileSource: r.res.execution_profile_source ?? null,
       worktree: Boolean(r.meta.worktree),
       taskType: sample.args.task_type ?? null,
       totalBytes: total,
       totalTokens: estimateTokens(prompt),
       segments: segMetrics,
+      tiers: {
+        tier1Bytes: tiers.tier1Bytes,
+        tier2Bytes: tiers.tier2Bytes,
+        tier3Bytes: tiers.tier3Bytes,
+        tier3Present: tiers.tier3Present,
+      },
       coverage: {
         segmentBytes,
         separatorBytes: sepBytes,
@@ -1136,6 +1299,7 @@ async function main() {
       droppedInputs: integrity.dropped.length,
       droppedBytes: integrity.dropped.reduce((n, d) => n + d.bytes, 0),
       xiaosan: splitOk,
+      standardAnchor: stdAnchorOk,
       ...(carried ? { briefVerbatim: carried.verbatim } : {}),
     });
 
@@ -1169,12 +1333,19 @@ async function main() {
     }
   }
 
+  // ── profile 维度（仅 `--profiles` 时产出；默认口径不受影响）──
+  const withProfiles = argv.includes("--profiles");
+  const profileRun = withProfiles ? await profileMatrix(SAMPLES, standardTiers) : null;
+
   const payload = {
     generatedBy: "scripts/measure-execution-prompt.mjs",
     // 不写 REPO_ROOT（绝对路径随机器变化）—— 只留稳定标识。
     sourceTree: "dsh-graph",
     tokenModel: "cjk-char=1 token, other=4 bytes/token",
+    // 1.4-F 基线锚点：默认档 = standard（未配置 profile 时的实际默认）。
+    baselineAnchor: { profile: "standard", source: "default", rationale: "未配置 profile 时的实际默认；与 g-688 冻结基线同口径" },
     samples: results.map(({ prompt, ...rest }) => rest),
+    ...(profileRun ? { profileMatrix: profileRun.rows, profileAssertions: profileRun.assertions } : {}),
     marginal,
     minimalMode: { allowedTools, unavailableToolsMentioned: minimal },
     constraintPatterns: CONSTRAINT_PATTERNS.map((p) => ({ id: p.id, label: p.label, source: p.re.source })),
@@ -1182,9 +1353,14 @@ async function main() {
   };
 
   const allOk = assertions.every(
-    (a) => a.coveredExact && a.marksPresent && a.everyInputAttributed && a.xiaosan
+    (a) => a.coveredExact && a.marksPresent && a.everyInputAttributed && a.xiaosan && a.standardAnchor
       && (a.briefVerbatim === undefined || a.briefVerbatim),
-  );
+  ) && (profileRun
+    ? profileRun.assertions.every(
+        (a) => a.profilesDispatchable && a.tier3IdenticalAcrossProfiles
+          && a.tier2StrictlyIncreasing && a.coreItemsComplete,
+      )
+    : true);
   if (outPath) {
     mkdirSync(dirname(resolve(outPath)), { recursive: true });
     writeFileSync(resolve(outPath), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
@@ -1271,6 +1447,25 @@ function renderHuman(payload) {
       parts.push(`DROPPED=${dropped.map((d) => `${d.source}:${d.bytes}B`).join(",") || "(none)"}`);
     }
     L.push(`- ${a.sample}: ${parts.join(" ")}`);
+  }
+  if (payload.profileMatrix) {
+    L.push("");
+    L.push(`## profile 三档对照（基线锚点 = ${payload.baselineAnchor.profile}，来源 ${payload.baselineAnchor.source}）`);
+    L.push("");
+    L.push("| 样本 | minimal 总/二层 | standard 总/二层 | guided 总/二层 | 三层字节（三档同一） | minimal 省 |");
+    L.push("|---|---|---|---|---|---|");
+    for (const row of payload.profileMatrix) {
+      const c = (p) => `${row.rows[p]?.totalBytes ?? "-"} / ${row.rows[p]?.tier2Bytes ?? "-"}`;
+      L.push(
+        `| ${row.id} | ${c("minimal")} | ${c("standard")} | ${c("guided")} | ${row.rows.standard?.tier3Bytes ?? "-"} | ${row.minimalSavesBytes ?? "-"} |`,
+      );
+    }
+    L.push("");
+    L.push("## profile 断言");
+    for (const a of payload.profileAssertions) {
+      const parts = Object.entries(a).filter(([k]) => k !== "sample").map(([k, v]) => `${k}=${v}`);
+      L.push(`- ${a.sample}: ${parts.join(" ")}`);
+    }
   }
   return L.join("\n");
 }

@@ -375,9 +375,17 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
 | `standard` | 默认 | 完整纪律（判据门槛、分级测试、证据格式、状态流转） |
 | `guided` | 弱模型 / 高风险 | 显式步骤、逐条自检、边界警示 |
 
-**切换方式**（优先级从高到低）：`graph_start_attempt(execution_profile=...)` 委派级覆盖 >
-`project.yaml` 的 `executor.execution_profile` 项目级 > 全局 settings > 内置默认（`standard`）。
-非法值一律拒绝（不猜、不兜底成最近档位）；项目级/全局值非法时按 `malformed` 如实上报并回落。
+**切换方式**（优先级从高到低）——四级的**实际入口**都必须真的接上，不只是写在链上：
+
+| 级别 | 入口 | 生效表现 |
+|---|---|---|
+| 委派级（最高） | `graph_start_attempt(execution_profile="minimal")`，或 REST `POST /api/dsh-graph/start-execution` 的请求体 `execution_profile` | 来源 `override` |
+| 项目级 | `graph_update_settings({patch:{executor:{execution_profile:"guided"}}})`（落 `project.yaml` 的 `executor.execution_profile`） | 来源 `project` |
+| 全局 | 宿主设置表单的 `executionProfile` 字段（两个设置 schema 均已声明） | 来源 `global` |
+| 内置默认 | 未配置 | 来源 `default`（= `standard`） |
+
+非法值一律拒绝（不猜、不兜底成最近档位）；项目级/全局值非法时 `source` 报 `malformed`
+并额外回传 `malformed`（哪些来源被拒）与 `effective`（实际采用了哪一级），坏配置必定可见。
 派发返回里带 `execution_profile` 与 `execution_profile_source`，据此确认实际生效的是哪一档。
 
 **五条不可裁剪项**在任何档位都必须完整存在——工作树隔离、判据完整性、不削弱测试、交付证据要求、

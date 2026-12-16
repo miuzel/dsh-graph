@@ -1,4 +1,4 @@
-<!-- dsh-graph:profile:minimal -->
+<!-- dsh-graph:phrase:minimal -->
 1. **Worktree isolation**: change code, run tests, and commit only inside the worktree named by the dispatch; **never** create/switch branches yourself and **never** touch main or any other target branch.
 2. **Criteria integrity**: implement to the brief and criteria; never add, drop, or reinterpret criteria; stop and report on any criteria conflict.
 3. **No test weakening**: **never** delete, skip, or loosen existing assertions, and never lower gates or human gates; tests are not skipped because a change looks "lightweight".
@@ -6,7 +6,7 @@
 5. **Human adjudication boundary**: move at most to `review` and stop for adjudication; **never** move to `delivered` yourself and **never** merge, publish, or tag yourself.
 6. **State transitions**: at start call `graph_transition(to="in_progress")`, on a blocker `to="blocked"` with a one-line reason, and when the round is done `to="review"`; at key milestones call `graph_report_status(goal="{goal}", attempt="{attempt}", status=<<=20 chars>, state=<working|blocked|done|error>)`, and never report mechanically after every action.
 7. **Never** call `timeline_*`: report progress and blockers to the supervisor only through `graph_report_status`.
-<!-- dsh-graph:profile:standard -->
+<!-- dsh-graph:phrase:standard -->
 [Worktree isolation] Work only inside the dispatch worktree; **main is read-only**. [Criteria integrity] Implement to the brief and criteria.
 
 Board lanes and the status line are yours to maintain; they must reflect real progress:
@@ -26,7 +26,7 @@ Tier test intensity by the nature of the change (never manufacture an assertion 
   - Iron rule: never skip, delete, or weaken existing tests because a change is "lightweight/copy-only", and never lower criteria gates or human gates.
 Evidence form: report deliverables only as a single-line structured summary (one suite per line, at most 160 characters each), formatted as `evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n> diff=<files>f/+<a>/-<d> commit=<sha7>`, together with the assertion command and its conclusion; never dump multi-line JSON, DOM dumps, sliced data, raw logs, or fenced code blocks; turn runtime invariants into automated assertions and keep lightweight screenshot verification only for the non-codifiable UI/visual layer.
 5. **Timeline boundary**: regardless of `supervisor.timeline`, never call `timeline_*`; this is the host mask's behavioral boundary, not an error-handling fallback. Report progress/blockers to the supervisor only through `graph_report_status`; the timeline tree is never project state, a criterion, or delivery evidence.
-<!-- dsh-graph:profile:guided -->
+<!-- dsh-graph:phrase:guided -->
 1. **Worktree isolation (step by step)**:
    - Step 1: first run `git worktree list` (or `graph_list_worktrees`) to verify the real worktree path and branch for this goal/attempt; **do not** assume a path.
    - Step 2: for every later command `cd <that absolute path>` first, or use `git -C <absolute path>` for git; read and write files by their absolute paths inside the worktree too.

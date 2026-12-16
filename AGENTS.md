@@ -30,7 +30,7 @@
 - 第一层 `## 当前任务`（brief / 判据 / 覆盖声明）、第二层 `## 执行要求`（纪律正文，**profile 决定密度**）、第三层 `## 条件性约束`（**任务特征决定**，未触发则不出现）。
 - 改纪律措辞只改 `prompts/execution-profile-discipline.<lang>.md` 的对应档位；改标题只改 `prompts/execution-tier-headings.<lang>.md`；改条件条目只改 `prompts/execution-conditional.<lang>.md`。三者都是 zh/en 双资产，受 `prompt-i18n-parity` 的行数/标题数/占位符/技术记号四重相等约束。
 - **五条不可裁剪项**（工作树隔离、判据完整性、不削弱测试、交付证据要求、人工裁决边界）在每个档位都必须完整存在；三档枚举与校验的唯一真源是 `core/ops.ts` 的 `EXECUTION_PROFILES` 与 `missingExecutionProfileCoreItems`。缺任一条时派发 fail-closed 拒绝——**不要**为通过测试而删掉某档的某条，也不要放宽该校验。
-- 切换：`graph_start_attempt(execution_profile=...)` > `project.yaml` 的 `executor.execution_profile` > 全局 settings > 默认 `standard`；非法值一律拒绝，不猜不兜底。
+- 切换：`graph_start_attempt(execution_profile=...)` > `project.yaml` 的 `executor.execution_profile`（用 `graph_update_settings` 写，会真正落盘） > 宿主设置表单的 `executionProfile` > 默认 `standard`；非法值一律拒绝，不猜不兜底。解析结果的 `source` 为 `malformed` 时同时回传 `malformed`（被拒来源）与 `effective`（实际采用级）。
 
 ## 3. 测试分层：按改动选范围，不做机械全量
 

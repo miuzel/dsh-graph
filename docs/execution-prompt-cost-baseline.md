@@ -540,6 +540,59 @@
 
 ---
 
+## 7.6 profile 口径与 1.4-F 基线锚点（v1.4.0-B / g-689 追加）
+
+> 本节由 1.4-B 追加，**不改动 §2–§7 的 g-688 冻结数字**：那些数字仍然是「未经任何配置」
+> 的默认档实测值，只是现在被明确定义为「`standard` 档」。
+
+### 7.6.1 为什么必须有 profile 维度
+
+三层骨架落地后，第二层（执行纪律）的密度由 `execution_profile` 三档决定：
+`minimal` / `standard` / `guided`。只测默认档会得出一个**片面结论**——
+骨架让默认档涨了 563 B（+17 一层标题 +17 二层标题 +131 标准纪律前缀 +398 三层 isolated），
+却看不到 `minimal` 档实际**省了 1446 B**。只报涨不报降，等于把「可切换」这个核心卖点测丢。
+
+### 7.6.2 基线锚点 = `standard`（定死）
+
+| 项 | 值 | 理由 |
+|---|---|---|
+| 锚点档位 | **`standard`** | ① 它是未配置 `execution_profile` 时的**实际默认**（`DEFAULT_EXECUTION_PROFILE`），任何用户不配置也能复现；② 它与 g-688 冻结基线**同口径**（g-688 测量时还没有 profile 开关，产出的就是现在的 standard）；③ 以 `minimal` 作锚会把「用户主动切换后才有的更省」混进基线，以 `guided` 作锚会把主动加码算成回归。|
+| 锚点来源 | `dispatch` 返回的 `execution_profile_source === "default"` | 脚本对每个样本**断言**这一点（`standardAnchor`），锚点被配置漂移污染即判红。 |
+| 锚点数字 | §7.1 全部冻结值（S1=10671…S6=14566） | g-688 的冻结表逐字沿用，不重算。 |
+
+### 7.6.3 三档实测（`--profiles`，7 样本 × zh，单位 B）
+
+| 样本 | minimal 总/二层 | standard 总/二层 | guided 总/二层 | 三层（三档逐字相同） | minimal 省 |
+|---|---|---|---|---|---|
+| S1 简单文案 | 9657 / 4222 | 11103 / 5899 | 12581 / 7146 | 2348 | 1446 |
+| S2 普通 Bug | 12636 / 7002 | 14082 / 8679 | 15560 / 9926 | 2479 | 1446 |
+| S3 小型功能 | 12634 / 7002 | 14080 / 8679 | 15558 / 9926 | 2479 | 1446 |
+| S4 核心模块 | 13002 / 7002 | 14448 / 8679 | 15926 / 9926 | 2693 | 1446 |
+| S5 首次返工 | 13450 / 7002 | 14896 / 8679 | 16374 / 9926 | 2645 | 1446 |
+| S6 多轮返工 | 13849 / 7002 | 15295 / 8679 | 16773 / 9926 | 2645 | 1446 |
+| S7 极简对照 | 12512 / 7002 | 14189 / 8679 | 15436 / 9926 | 2479 | 1677 |
+
+读法：
+- 第二层字节 = 第一层/第二层/第三层三段切分中的 `## 执行要求` 段，三档**严格递增**
+  （7002 → 8679 → 9926，S1 因无 worktree 块略低），证明密度真的不同而不是同名不同文。
+- 「三层」列是 `## 条件性约束` 起至末尾的字节，**三档逐字相同**（脚本断言）：profile 不得干预第三层。
+- `minimal` 省的 1446 B 稳定来自第二层（S7 省 1677 B 是因为它额外挂 minimal 工具面策略段）。
+- 三档 × zh/en 的五条不可裁剪项均由 `missingExecutionProfileCoreItems` 断言齐全。
+
+### 7.6.4 1.4-F 回归守卫应断言什么
+
+1. **锚点不动**：不带 `--profiles` 的默认口径逐项等于 §7.1 冻结值，且每样本
+   `execution_profile === "standard"` / `source === "default"`。
+2. **三档可切且不等**：`--profiles` 下每样本 `profilesDispatchable`、
+   `tier2StrictlyIncreasing`、`tier3IdenticalAcrossProfiles`、`coreItemsComplete` 全为真。
+3. **只比 `tier2Bytes` 的档间差**，不要用 `totalBytes` 差跨版本对账（第一/三层变动会混进来）。
+
+> profile 矩阵只写入 `profileMatrix` / `profileAssertions` 两个顶层字段，
+> 默认模式（不带 `--profiles`）**完全不产生**这两个字段 ⇒ 既有 `--json` 输出逐字节不变。
+
+
+---
+
 ## 8. 测量脚本
 
 `scripts/measure-execution-prompt.mjs`
@@ -557,6 +610,8 @@ node scripts/measure-execution-prompt.mjs --dump-dir tmp/dump
 node scripts/measure-execution-prompt.mjs --no-variant
 # 负向对照 D：禁用 handoff 认领（**期望 exit=1**，S5/S6 各报 droppedBytes=340）
 node scripts/measure-execution-prompt.mjs --no-variant --break-handoff-claim
+# 三档 profile 对照矩阵（v1.4.0-B；见 §7.6）
+node scripts/measure-execution-prompt.mjs --no-variant --profiles
 ```
 
 脚本设计要点（供 1.4-F 复用与维护）：

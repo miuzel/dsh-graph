@@ -23,9 +23,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { formatAttemptPrompt } from "../../dist/index.js";
+import { tmpdir } from "node:os";
+import { apply, formatAttemptPrompt } from "../../dist/index.js";
 import {
   EXECUTION_PROFILES,
   DEFAULT_EXECUTION_PROFILE,
@@ -36,7 +37,38 @@ import {
   renderExecutionConditions,
   executionTierHeadings,
   missingExecutionProfileCoreItems,
+  init,
+  createGoal,
+  setCriteria,
+  moveGoal,
+  readExecutorModel,
+  writeProjectConfig,
 } from "../ops.ts";
+import { handlerFor, ownerConnectionStub, createRegisterStub, OWNER_HEADER } from "./_http-auth-harness.ts";
+
+/**
+ * 真实宿主装配夹具：`apply(ctx)` 注册全部工具与 REST 路由，`callTool` 走真实工具入口。
+ * 与 g435 / g342 同款（读 `dist/index.js`，运行前需 `bash scripts/build.sh`）。
+ */
+function hostHarness(root: string) {
+  const registered: any[] = [];
+  const stub = createRegisterStub();
+  const ctx: any = {
+    get: (name: string) =>
+      name === "webServer" ? stub.webServer
+        : name === "connection" ? ownerConnectionStub()
+        : name === "sandboxPolicy" ? { workspaceRoot: root }
+        : undefined,
+    effect: (fn: () => unknown) => fn(),
+    webServer: stub.webServer,
+    tools: { register: (d: any) => { registered.push(d); return () => {}; }, get: () => ({}) },
+  };
+  apply(ctx, { root });
+  const byName = new Map(registered.map((d: any) => [d.name, d]));
+  const exec = { agent: undefined, signal: new AbortController().signal };
+  const callTool = (name: string, args: Record<string, unknown> = {}) => byName.get(name)!.execute(args, exec);
+  return { byName, routeDefs: stub.routes, callTool };
+}
 
 const repoRoot = join(import.meta.dirname, "../..");
 
@@ -327,4 +359,176 @@ test("g-689 判据 8：新增提示词资产不含目标编号，中英结构对
     // 英文资产零汉字（英文派发路径既有硬约束）
     assert.doesNotMatch(en, /[\u3400-\u9fff]/, `${name}.en.md 不得含汉字`);
   }
+});
+
+/* ==========================================================================
+ * 返工 A 组：**配置切换通道**的端到端存在性
+ *
+ * 复核阻断的共性不是「某个函数写错了」，而是「接口存在、实现没接上」——
+ * `graph_update_settings` 返回 ok 却不落盘、settings schema 不声明字段、
+ * REST 接收了却不透传。这类缺陷**不会**让任何渲染层单测变红（渲染层始终收到
+ * 一个合法档位），只有「写入 → 读回」的端到端往返能抓到。
+ *
+ * 故本组每条都用**真实入口**取证：
+ *   · ①  真正调用 `graph_update_settings` 工具 → 读回 project.yaml + readExecutorModel；
+ *   · ②  真正调用宿主 apply() → 读回 `Config` 的字段声明（新宿主设置表单来源）；
+ *   · ③  真正走 REST handler（含鉴权门禁）→ 请求带 profile → 响应与生效一致；
+ *   · ④  `resolveExecutionProfile` 纯函数：坏配置必须**可见**而非被吞。
+ * ========================================================================== */
+
+/** 在仓库外干净根下建一个最小看板（与其它套件同款：避开仓库祖先链里的真实看板）。 */
+function cleanRoot() {
+  const base = join(realpathSync(tmpdir()), "dsh-graph-clean-sandbox");
+  mkdirSync(base, { recursive: true });
+  const root = mkdtempSync(join(base, "g689-channels-"));
+  init(root);
+  return root;
+}
+
+test("g-689 通道①：graph_update_settings 真正落盘 executor.execution_profile 并读回一致", async () => {
+  const root = cleanRoot();
+  try {
+    const { callTool } = hostHarness(root);
+    const res = await callTool("graph_update_settings", {
+      patch: { executor: { execution_profile: "guided" } },
+    });
+    assert.notEqual(res?.ok, false, `graph_update_settings 不得返回失败：${JSON.stringify(res)}`);
+    // 读回 1：project.yaml 原文里必须真有该键（历史缺陷就在这里被静默丢弃）
+    const yaml = readFileSync(join(root, "project.yaml"), "utf8");
+    assert.match(yaml, /execution_profile:\s*guided/, "project.yaml 必须真的写入 execution_profile: guided");
+    // 读回 2：解析链读到的项目级值必须一致
+    assert.equal(readExecutorModel(root).execution_profile, "guided", "读回必须与写入一致");
+    // 读回 3：解析器据此给出 source=project
+    assert.deepEqual(
+      resolveExecutionProfile({ project: readExecutorModel(root).execution_profile }),
+      { profile: "guided", source: "project" },
+      "落盘的值必须被解析链真正采用",
+    );
+
+    // 再改一档（覆盖写），确保不是「只写一次就对」
+    await callTool("graph_update_settings", { patch: { executor: { execution_profile: "minimal" } } });
+    assert.equal(readExecutorModel(root).execution_profile, "minimal", "覆盖写后读回必须同步");
+
+    // 清空 ⇒ 回到未配置（不写坏值）
+    await callTool("graph_update_settings", { patch: { executor: { execution_profile: null } } });
+    assert.ok(
+      !readExecutorModel(root).execution_profile,
+      "清空后读回不得再是某一档（未配置 = 回落默认）",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("g-689 通道①：非法 profile 经工具入口被拒绝且零副作用（不落坏值）", async () => {
+  const root = cleanRoot();
+  try {
+    const { callTool } = hostHarness(root);
+    const before = existsSync(join(root, "project.yaml")) ? readFileSync(join(root, "project.yaml"), "utf8") : "";
+    await assert.rejects(
+      () => callTool("graph_update_settings", { patch: { executor: { execution_profile: "strict" } } }),
+      /execution_profile|校验失败/,
+      "第四档 strict 必须被拒绝",
+    );
+    const after = existsSync(join(root, "project.yaml")) ? readFileSync(join(root, "project.yaml"), "utf8") : "";
+    assert.equal(after, before, "拒绝必须零副作用（不落坏值）");
+    // 直接调用底层写入口同样拒绝（不依赖工具层的 schema 先挡）
+    assert.throws(
+      () => writeProjectConfig(root, { executor: { execution_profile: "strict" } }, "human:test"),
+      /execution_profile|校验失败/,
+      "writeProjectConfig 自身也必须拒绝非法档位",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("g-689 通道②：全局 executionProfile 在两个设置 schema 中都声明（新宿主表单可见）", () => {
+  const src = readFileSync(join(repoRoot, "dsh-graph-host/index.js"), "utf8");
+  for (const fn of ["buildGraphSettingsSchema", "buildGraphSettingsConfigSchema"]) {
+    const start = src.indexOf(`function ${fn}(z)`);
+    assert.ok(start >= 0, `宿主必须导出 ${fn}`);
+    const end = src.indexOf("\n}", start);
+    const body = src.slice(start, end);
+    assert.ok(
+      /executionProfile:\s*(live\()?z\.union\(\["", "minimal", "standard", "guided"\]\)\.default\(""\)/.test(body),
+      `${fn} 必须声明 executionProfile 三档枚举（缺声明 ⇒ 设置表单里没有该字段）`,
+    );
+  }
+  // 反向对照：两份 schema 的字段集必须一致（只声明一个 = 一半宿主不可用）
+  const keysOf = (fn) => {
+    const start = src.indexOf(`function ${fn}(z)`);
+    const body = src.slice(start, src.indexOf("\n}", start));
+    return [...body.matchAll(/^\s{4}(\w+):/gm)].map((m) => m[1]).sort();
+  };
+  assert.deepEqual(keysOf("buildGraphSettingsSchema"), keysOf("buildGraphSettingsConfigSchema"),
+    "两个 schema 的全局字段集必须一致");
+});
+
+test("g-689 通道③：REST start-execution 接收并透传 execution_profile（响应与生效一致）", async () => {
+  const root = cleanRoot();
+  try {
+    // 临时看板自带的假宿主不提供真实子代理服务 ⇒ 派发会在「找不到子代理」处失败；
+    // 但 profile 解析发生在**子代理探测之前**（早于任何副作用），故只要请求体被接收，
+    // 失败信息与响应体就能反证「档位是否真进了解析链」。这里用**真实目标**把前置条件补全。
+    const goal = createGoal(root, { title: "rest profile fixture", actor: "t" });
+    setCriteria(root, goal, ["profile 透传生效 ✅已验"], "t");
+    moveGoal(root, goal, { to: "standalone", actor: "t" });
+    const { routeDefs } = hostHarness(root);
+    const handler = handlerFor(routeDefs);
+    assert.ok(handler, "start-execution 必须经唯一门禁入口可见");
+    const req: any = {
+      headers: { [OWNER_HEADER]: "1" },
+      method: "POST",
+      url: "/api/dsh-graph/start-execution",
+      _l: {} as Record<string, (v?: any) => void>,
+      on(ev: string, cb: (v?: any) => void) { req._l[ev] = cb; },
+    };
+    const res: any = { _code: 0, _body: null };
+    res.writeHead = (code: number) => { res._code = code; };
+    res.end = (s: string) => { res._body = s ? JSON.parse(s) : null; };
+    const p = handler(req, res);
+    req._l.data?.(JSON.stringify({
+      goal,
+      execution_profile: "guided",
+      worktree: false,
+      attempt_brief: "REST profile 透传用例",
+    }));
+    req._l.end?.();
+    await p;
+    const body = res._body ?? {};
+    // 这条路径的「实际生效」只可能来自请求体（project/global 都没配）：若 REST 未接收，
+    // 生效档必然是 default/standard —— 断言 guided 即可区分「透传了」与「只是回显」。
+    assert.equal(body.execution_profile, "guided",
+      `响应必须回传请求指定的档位（实际生效 guided），收到 ${JSON.stringify(body.execution_profile)} / source=${body.execution_profile_source} / err=${body.error}`);
+    assert.equal(body.execution_profile_source, "override",
+      "来源必须是 override（证明请求值真的进了解析链，而不是被默认档顶掉)");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  // 结构性反向对照：请求侧必须显式解构并传参（只回传不接收 = 本轮阻断的原始形态）
+  const src = readFileSync(join(repoRoot, "dsh-graph-host/index.js"), "utf8");
+  const ep = src.slice(src.indexOf('path: "/api/dsh-graph/start-execution"'));
+  const handlerBody = ep.slice(0, ep.indexOf("g-436"));
+  assert.match(handlerBody, /acceptance_items,\s*execution_profile\s*\}\s*=\s*body/,
+    "REST 必须从请求体解构 execution_profile");
+  assert.match(handlerBody, /mode,\s*(?:\/\/[^\n]*\n\s*)*execution_profile,/,
+    "REST 必须把 execution_profile 传给 dispatchExecutionAttempt");
+});
+
+test("g-689 通道④：project 非法 + global 合法时必须如实上报 malformed（不吞）", () => {
+  const r = resolveExecutionProfile({ project: "strict", global: "minimal" });
+  assert.equal(r.source, "malformed", "有任一级被拒 ⇒ source 必须为 malformed（不得报成 global）");
+  assert.deepEqual(r.malformed, ["project"], "必须点名被拒的来源");
+  assert.equal(r.effective, "global", "必须同时如实说明实际生效档从哪来");
+  assert.equal(r.profile, "minimal", "解析行为不变：仍然采用可用的最低级值");
+  // 两级都坏
+  const both = resolveExecutionProfile({ project: "strict", global: "nope" });
+  assert.equal(both.source, "malformed");
+  assert.deepEqual(both.malformed, ["project", "global"]);
+  assert.equal(both.effective, "default");
+  // 阳性对照：全合法时不得误报 malformed
+  assert.equal(resolveExecutionProfile({ project: "guided", global: "minimal" }).source, "project");
+  assert.equal(resolveExecutionProfile({ global: "minimal" }).source, "global");
+  assert.deepEqual(resolveExecutionProfile({}), { profile: DEFAULT_EXECUTION_PROFILE, source: "default" });
 });
