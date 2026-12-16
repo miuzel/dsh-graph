@@ -187,14 +187,19 @@ export const SIGNATURE_SOURCES_BY_PROFILE = {
 };
 
 /**
- * `worktree` 在产物里的行数实测（v1.4.0-F）。**必须按「是否有 worktree 块」再分一层**：
- *   · 有 worktreeBlock（S2–S7）：minimal=9 / standard=9 / guided=12
- *     （guided 段把隔离纪律逐步写成 5 步，故多 3 行）
+ * `worktree` 在产物里的行数实测（v1.4.0-F；v1.4.0 指令冲突修正在 guided 档另记一次）。
+ * **必须按「是否有 worktree 块」再分一层**：
+ *   · 有 worktreeBlock（S2–S7）：minimal=9 / standard=9 / guided=10
+ *     （v1.4.0 之前 guided 段把隔离纪律逐步写成 5 步，故比 standard 多 3 行 = 12；
+ *      指令冲突修正把「工作位置」从 guided 的硬编码步骤拆回**不可变原则**，具体步骤
+ *      改由第三层「条件性约束」按真实派发事实给出 ⇒ guided 只比 standard 多 1 行 = 10。
+ *      **这是契约变更，不是「约束被删」**：guided 段的条目数仍是 8 条、五条不可裁剪项齐全，
+ *      且第三层在隔离派发上真的给出 `git worktree list` / `cd <绝对路径>` 等真实步骤。）
  *   · 无 worktreeBlock（S1 这类 `worktree:false` 样本）：三档都是 4
  *     —— 无块时只剩纪律正文里的少量提及，基线不能沿用 9，否则 S1 会被误判为「约束被删」。
  */
 const WORKTREE_LINE_COUNT = {
-  withBlock: { minimal: 9, standard: 9, guided: 12 },
+  withBlock: { minimal: 9, standard: 9, guided: 10 },
   withoutBlock: { minimal: 4, standard: 4, guided: 4 },
 };
 
