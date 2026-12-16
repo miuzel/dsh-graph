@@ -166,6 +166,7 @@ import {
   notCollected,
   isCollected,
   isNotCollected,
+  isNotCollectedMarker,
   renderCollected,
   collectionSummary,
   COLLECTION_KEYS,
@@ -10394,6 +10395,342 @@ export function parsePmReportGoalId(report: string): string | null {
   return match?.[1] ?? null;
 }
 
+/* ============================================================================
+ * g-695：紧凑评审输入 —— 已采集证据 × 执行者自述 × 候选一致性
+ *
+ * roadmap v1.5.0 Goal 1.5-F 的双重约束：评审代理**不应该花大量精力重新发现执行者已经确认的
+ * 基本信息**（⇒ 机器采集事实原样进输入，评审者不必重跑一遍 git/测试），**也不能直接相信执行者的
+ * 结论**（⇒ 执行者文本一律呈现为「执行者声称 X」，且与采集值**逐项对账**，冲突两值并列）。
+ *
+ * 三条结构保证（不是运行期检查，而是函数签名决定的）：
+ *  1. 本区块**只渲染**，不采集：所有机器事实都来自调用方实测传入的 {@link AttemptFactsCollection}
+ *     与候选绑定值；函数签名里没有「让评审者/作者告知某个值」的入口 ⇒ 自述永远进不了事实行。
+ *  2. 事实行**逐条标注来源与采集方式**（`source=machine:git` / `machine:runtime` /
+ *     `machine:host-adapter` / `machine:attempt-record`）⇒ 读取方能分辨机器事实与自述。
+ *  3. 执行者文本**只**出现在 {@link renderReviewExecutorClaims} 的「执行者声称」行里，
+ *     并由 {@link reviewCandidateConsistency} 与候选逐字比对 —— 绝不以结论句形式出现。
+ *
+ * 诚实地讲清楚边界：本区块**不判断**「声称的测试是否真的跑过」（那需要宿主结构化观测），
+ * 也不替评审者回答「实现是否正确」。它只做两件事：把机器事实摆整齐，把自述标成自述并给出对账。
+ * ========================================================================== */
+
+/**
+ * 评审输入里**单值**的呈现上限（字符）。超出即截断并标记 `…[截断]`。
+ *
+ * 为什么要有上限：评审输入是**紧凑**输入，一个超长值（整段日志、整段正文）会挤占判据与候选
+ * 绑定的预算。截断**不丢事实的语义**——被截断的值仍标明来自哪里、完整值可在哪个文件/命令复查。
+ */
+export const REVIEW_EVIDENCE_VALUE_MAX_CHARS = 240;
+
+/**
+ * 采集项 → 机器来源标签（**闭集**；判据 2 的「标注来源与采集方式」的唯一真源）。
+ *
+ * 标签回答的是「这个值是谁、用什么方式得到的」，不是「它可不可信」：
+ * 全部分支都是机器采集，区别只在采集器与通道不同。
+ */
+export const REVIEW_EVIDENCE_SOURCES: Readonly<Record<CollectionKey, string>> = Object.freeze({
+  "git.baseline_commit": "machine:attempt-record",
+  "git.worktree": "machine:attempt-record",
+  "git.candidate_commit": "machine:git",
+  "git.changed_paths": "machine:git",
+  "git.change_scale": "machine:git",
+  "run.started_at": "machine:runtime",
+  "run.ended_at": "machine:runtime",
+  "host.exit_code_capability": "machine:host-probe",
+  "host.test_command": "machine:host-adapter",
+  "host.test_stats": "machine:host-adapter",
+});
+
+/** 采集方式的短说明（「怎么采到的」，与 {@link REVIEW_EVIDENCE_SOURCES} 一一对应）。 */
+export const REVIEW_EVIDENCE_METHODS: Readonly<Record<CollectionKey, string>> = Object.freeze({
+  "git.baseline_commit": "attempt.md 的 baseline_commit 字段",
+  "git.worktree": "attempt.md 的 worktree 字段",
+  "git.candidate_commit": "执行树 git rev-parse HEAD（回落 attempt.md 的 commit）",
+  "git.changed_paths": "git diff --numstat -z <baseline> <candidate>（修改文件数）",
+  "git.change_scale": "git diff --numstat -z <baseline> <candidate>（增删行数）",
+  "run.started_at": "attempt.started 事件时间戳",
+  "run.ended_at": "attempt 收尾事件时间戳",
+  "host.exit_code_capability": "宿主结构化退出码能力探测",
+  "host.test_command": "宿主适配器记录的命令与退出码",
+  "host.test_stats": "宿主适配器记录的统计",
+});
+
+/** 测试类采集键（判据 3 的负向对照关注点：这些键的**缺席**必须显式说明）。 */
+export const REVIEW_TEST_FACT_KEYS: readonly CollectionKey[] = ["host.test_command", "host.test_stats"];
+
+/**
+ * 「本次没有采集结果」的显式空集合：每个键都是 `not_collected(<reason>)`。
+ *
+ * 为什么要它：评审输入在调用方没提供采集结果时**不能省略证据段**，也不能渲染成
+ * 「一切正常」；用同一套「逐键 `NOT_COLLECTED: <原因>`」形态表达，读取方看到的就是
+ * 「这十项都没采到」，而不是「这十项不存在」。
+ */
+function emptyFactsCollection(reason: string): AttemptFactsCollection {
+  const items = {} as Record<CollectionKey, Collected<unknown>>;
+  for (const key of COLLECTION_KEYS) items[key] = notCollected(reason);
+  return {
+    items,
+    capability: hostCapabilityNotProbed(),
+    summary: collectionSummary(items),
+    tree: null,
+  };
+}
+
+/** 单值渲染：未采集写成 `NOT_COLLECTED: <原因>`（与结果文件同一标记），超长截断并标记。 */
+function renderReviewEvidenceValue(c: Collected<unknown> | null | undefined): string {
+  if (!c) return `${NOT_COLLECTED_MARKER}: 该项未纳入本次采集`;
+  if (c.status === "not_collected") return `${NOT_COLLECTED_MARKER}: ${c.reason ?? ""}`.trim();
+  const raw = c.value === null || c.value === undefined ? "" : String(c.value);
+  const flat = raw.replace(/\s+/g, " ").trim();
+  if (flat === "") return "";
+  return flat.length > REVIEW_EVIDENCE_VALUE_MAX_CHARS
+    ? `${flat.slice(0, REVIEW_EVIDENCE_VALUE_MAX_CHARS)}…[截断]`
+    : flat;
+}
+
+/** 已采集证据的一段渲染（`# 已采集证据` 的正文；不含标题）。 */
+export interface ReviewCollectedFactsInput {
+  /** g-691 采集结果（**实测**；调用方从原子真源采得，本函数不采）。 */
+  facts: AttemptFactsCollection;
+  /** 采集时间（四要素之一；渲染进「采集方式」行，便于判断证据新鲜度）。 */
+  collected_at: string;
+}
+
+/**
+ * 渲染评审输入里的「已采集证据」段（判据 1/2）。
+ *
+ * 结构：
+ *
+ * ```text
+ * - 采集方式：机器采集（引擎），采集时间 <ISO>；本段每条都写明来源与采集方式。
+ * - [collected] key=git.candidate_commit source=machine:git method=git rev-parse（执行树 HEAD） value=<sha>
+ * - [not_collected] key=host.test_stats source=machine:host-adapter method=... value=NOT_COLLECTED: <原因>
+ * - 汇总：采到 N 项 / 未采集 M 项（共 10 项）
+ * ```
+ *
+ * 每个键**都出现**（采不到也写一行 `NOT_COLLECTED`）：让「没有测试事实」是**显式的**，
+ * 而不是「没写所以看不见」——后者正是自述冒充事实的温床。
+ */
+export function renderReviewCollectedFacts(input: ReviewCollectedFactsInput): string {
+  const lines: string[] = [];
+  const at = String(input.collected_at ?? "").trim();
+  lines.push(
+    `- 采集方式：引擎机器采集（读 attempt 记录 / Git / Runtime 事件流 / 宿主适配器）；采集时间 ${at || "未知"}。`,
+  );
+  for (const key of COLLECTION_KEYS) {
+    const item = input.facts.items[key];
+    const state = item && item.status === "collected" ? "collected" : "not_collected";
+    lines.push(
+      `- [${state}] key=${key} source=${REVIEW_EVIDENCE_SOURCES[key]} method=${REVIEW_EVIDENCE_METHODS[key]} value=${renderReviewEvidenceValue(item)}`,
+    );
+  }
+  const s = input.facts.summary;
+  lines.push(`- 汇总：采到 ${s.collected.length} 项 / 未采集 ${s.not_collected.length} 项（共 ${s.total} 项）。`);
+  const missingTests = REVIEW_TEST_FACT_KEYS.filter((k) => {
+    const it = input.facts.items[k];
+    return !it || it.status !== "collected";
+  });
+  if (missingTests.length > 0) {
+    lines.push(
+      `- 测试类事实未采集（${missingTests.join(" / ")}）：本次**没有任何机器测试事实**。执行者关于测试的陈述只能算「执行者声称」，不是本文档确认的事实。`,
+    );
+  }
+  return lines.join("\n");
+}
+
+/**
+ * 执行者自述 → 评审输入的「执行者声称」行（判据 3 的呈现层）。
+ *
+ * 唯一允许执行者文本进入评审输入的位置。三条规则：
+ *  - 每行**必须**以「执行者声称」开头 ⇒ 文本无论怎么写，在输入里都不会以结论句形貌出现；
+ *  - 文本里的 `#` 行首、指向评审输入的伪造标题等一律走 {@link neutralizeReviewClaimText}
+ *    （逐行加引用前缀），防止自述伪造小节边界；
+ *  - 本函数**不做语义判断**（不解析、不提炼、不重排），只加前缀——把提炼权留给评审者。
+ */
+export function renderReviewExecutorClaims(opts: {
+  /** 执行者自述原文（旧报文全文 / 三段报文 / 主管给的自述）；空 ⇒ 返回「未提供」一行。 */
+  text?: string | null;
+  /** 自述出处说明（例如 `results-att-001.md 报文段`）；缺省写「执行者本人提供」。 */
+  origin?: string | null;
+  /** 每行最多显示多少字符（超过截断，并提示去原文件看全文）。 */
+  maxLineChars?: number;
+}): string {
+  const raw = String(opts.text ?? "").replace(/\r\n?/g, "\n").trim();
+  const origin = String(opts.origin ?? "").trim() || "执行者本人提供";
+  if (!raw) {
+    return "- 执行者声称（本项执行者未提供任何自述）：（无执行者文本）\n- 说明：全文未提供**不等于**「没有风险」或「没有改动」。";
+  }
+  const max = Number.isFinite(Number(opts.maxLineChars)) && Number(opts.maxLineChars) > 0
+    ? Math.floor(Number(opts.maxLineChars))
+    : 400;
+  const lines: string[] = [`- 自述出处：${origin}（这是执行者写的文本，不是机器采集结果）。`];
+  for (const line of raw.split("\n")) {
+    const t = neutralizeReviewClaimText(line);
+    if (!t) continue;
+    const shown = t.length > max ? `${t.slice(0, max)}…[截断]` : t;
+    lines.push(`  - 执行者声称「${shown}」`);
+  }
+  lines.push("- 以上均为执行者声称——**不是事实**；是否成立由评审者独立核对代码与关键证据后自行判断。");
+  return lines.join("\n");
+}
+
+/**
+ * 中和自述里的结构伪装：行首 `#`（伪标题）、行首列表符、以及评审输入标记名。
+ *
+ * 评审输入的每个小节都是**机器渲染**的；执行者文本若能写出 `# 已采集证据` 或伪造一条
+ * `- [collected] key=… value=不认识` 的事实行，就等于给自己造了一个「机器事实槽位」。
+ * 所以这里把它们降级成普通文字（前缀 `\`），而不是删除——删掉就看不见执行者到底写了什么。
+ */
+function neutralizeReviewClaimText(line: string): string {
+  let s = String(line ?? "").replace(/\r\n?/g, " ").replace(/[\u2028\u2029]/g, " ").trim();
+  if (!s) return "";
+  s = s.split("<!--").join("[marker]");
+  // 伪造事实行：`- [collected] key=…` / `- [facts] …` ⇒ 方括号降级为普通文字（不再是机器事实槽位）
+  s = s.replace(/^([-*+])\s*\[([A-Za-z_]+)\]/, "$1 [tag:$2]");
+  // 伪标题：`## 已采集证据` ⇒ `\## 已采集证据`
+  s = s.replace(/^(#{1,6})\s/, "\\$1 ");
+  return s;
+}
+
+/** 一致性判定（闭集；`mismatch` 才是「不一致」，其余三种各有独立含义，不得合并）。 */
+export const REVIEW_CANDIDATE_VERDICTS = ["match", "mismatch", "not_collected", "unknown"] as const;
+export type ReviewCandidateVerdict = (typeof REVIEW_CANDIDATE_VERDICTS)[number];
+
+/** 一次「候选 ↔ 证据」比对的结论（判据 5 的机读形态）。 */
+export interface ReviewCandidateConsistency {
+  /** 评审指向的候选 commit（调用方从 Git 解析；可能是完整 SHA）。 */
+  review_candidate: string | null;
+  /** 证据记录里记下的候选（来自采集/证据段，**原样**）。 */
+  evidence_candidate: string | null;
+  /** 逐字段判定：两个值是否逐字相同（未做任何归一化）。 */
+  commit_identity: "same" | "different" | "unknown";
+  /** 综合判定（含前后缀兼容：`abc1234` 与全长同源 commit 视为 `match`）。 */
+  verdict: ReviewCandidateVerdict;
+  /** 供评审者阅读的一句话说明（不含任何「已确认」类措辞）。 */
+  note: string;
+}
+
+/**
+ * 候选一致性判定（纯函数；判据 5）。
+ *
+ * 为什么既要 `commit_identity` 又要 `verdict`：前者是**逐字**比对（评审者可以自己再核一遍），
+ * 后者容忍 `abc1234` 与全长 SHA 指同一提交这种**正常差异**。两者分列，读取方不会把
+ * 「逐字不同但同源」误读成「证据与候选不一致」，也不会把真正的 `mismatch` 静默合进 `match`。
+ */
+export function reviewCandidateConsistency(opts: {
+  /** 评审指向的候选（`graph_start_review` 解析出的 commit）。 */
+  reviewCandidate?: string | null;
+  /** 证据记录的候选：a) 证据段的 `candidate=<base>..<cand>`；b) 采集事实的 `git.candidate_commit`。 */
+  evidenceCandidate?: string | null;
+}): ReviewCandidateConsistency {
+  const rev = String(opts.reviewCandidate ?? "").trim();
+  const evRaw = String(opts.evidenceCandidate ?? "").trim();
+  const review_candidate = rev || null;
+  const evidence_candidate = evRaw || null;
+  if (!rev || !evRaw) {
+    return {
+      review_candidate,
+      evidence_candidate,
+      commit_identity: "unknown",
+      verdict: "unknown",
+      note: "候选或证据记录的候选缺失，无法比对（缺失是「未知」，不等于「一致」）。",
+    };
+  }
+  if (isNotCollectedMarker(evRaw) || /^unknown$/i.test(evRaw)) {
+    return {
+      review_candidate,
+      evidence_candidate,
+      commit_identity: "unknown",
+      verdict: "not_collected",
+      note: "证据记录没有采集到候选 commit，无法比对（未采集不等于一致）。",
+    };
+  }
+  // 证据段的候选标签形如 `<baseline>..<candidate>`：取右半才能与评审候选逐字比对。
+  const evCand = evRaw.includes("..") ? evRaw.split("..").pop()!.trim() : evRaw;
+  const a = rev.toLowerCase();
+  const b = evCand.toLowerCase();
+  const shaLike = /^[0-9a-f]{7,40}$/;
+  const sameSource = shaLike.test(a) && shaLike.test(b) && (a.startsWith(b) || b.startsWith(a));
+  if (a === b) {
+    return {
+      review_candidate, evidence_candidate, commit_identity: "same", verdict: "match",
+      note: "证据记录的候选与本次评审的候选逐字相同。",
+    };
+  }
+  if (sameSource) {
+    return {
+      review_candidate, evidence_candidate, commit_identity: "different", verdict: "match",
+      note: `证据记录的候选（${b}）与评审候选（${a}）逐字不同，但互为同一提交的前缀/全长形态（同一提交）；请评审者自行确认这一点。`,
+    };
+  }
+  return {
+    review_candidate, evidence_candidate, commit_identity: "different", verdict: "mismatch",
+    note: `⚠️ 证据记录的候选（${b}）与本次评审的候选（${a}）不是同一个提交：随附证据可能来自另一个候选，不得直接用于本候选的结论。`,
+  };
+}
+
+/** 渲染候选一致性行（评审输入「已采集证据」段的末三条）。 */
+export function renderReviewCandidateConsistency(c: ReviewCandidateConsistency): string {
+  return [
+    `- 候选逐字比对：review_candidate=${c.review_candidate ?? "(缺失)"} evidence_candidate=${c.evidence_candidate ?? "(缺失)"} commit_identity=${c.commit_identity} verdict=${c.verdict}`,
+    `- 说明：${c.note}`,
+  ].join("\n");
+}
+
+/**
+ * 「需要独立判断」段的**固定四项**（roadmap 原文；唯一文案源）。
+ *
+ * 为什么钉死在这里而不写进资产：这四项是**产品行为**（判据 4/5 的落点），且必须逐字稳定，
+ * 评审输入由代码渲染 ⇒ 资产改写不会让它们悄悄消失。最后一条「不得视为无需复核」是同一条
+ * 纪律的正向表述：本段是**待核实的材料**，不是已确认的结论。
+ */
+export const REVIEW_INDEPENDENT_JUDGMENT_ITEMS: readonly string[] = [
+  "实现是否满足判据（逐条给出结论与证据）；",
+  "是否存在遗漏的边界条件（未覆盖的输入、错误分支、兼容路径）；",
+  "证据是否与候选一致（上段的对账与候选逐字比对是否成立，自行复核）；",
+  "是否存在回归风险（既有行为、其他目标、发布面）。",
+];
+
+/** 「需要独立判断」段的固定尾句：本段材料**不是**结论，评审仍须自己查。 */
+export const REVIEW_INDEPENDENT_JUDGMENT_NOTE =
+  "本节材料是**待核实的输入**，不是评审结论：请自行检查代码与关键证据（git 差异、测试、判据对应），不要仅凭本节下判。";
+
+/** 渲染完整的「已采集证据」+「需要独立判断」两段（评审输入的可复用单元）。 */
+export function renderReviewEvidenceInput(opts: {
+  facts: AttemptFactsCollection;
+  collected_at: string;
+  reviewCandidate?: string | null;
+  /** 证据记录的候选：优先传证据段的 `candidate=` 标签；无证据段时传 `git.candidate_commit` 的采集值。 */
+  evidenceCandidate?: string | null;
+  claimsText?: string | null;
+  claimsOrigin?: string | null;
+  /** 采集失败/无采集结果时的显式说明（此时 facts 仍须给出「未采集」形态，绝不用空代替）。 */
+  unavailableReason?: string | null;
+}): string {
+  const lines: string[] = [];
+  const why = String(opts.unavailableReason ?? "").trim();
+  lines.push("## 已采集证据", "");
+  if (why) lines.push(`- ${NOT_COLLECTED_MARKER}: ${why}`, "");
+  lines.push(renderReviewCollectedFacts({ facts: opts.facts, collected_at: opts.collected_at }), "");
+  lines.push("### 执行者自述（不是事实）", "");
+  lines.push(renderReviewExecutorClaims({ text: opts.claimsText ?? null, origin: opts.claimsOrigin ?? null }), "");
+  lines.push("### 候选一致性", "");
+  lines.push(
+    renderReviewCandidateConsistency(
+      reviewCandidateConsistency({
+        reviewCandidate: opts.reviewCandidate ?? null,
+        evidenceCandidate: opts.evidenceCandidate ?? null,
+      }),
+    ),
+    "",
+  );
+  lines.push("## 需要独立判断", "");
+  for (const item of REVIEW_INDEPENDENT_JUDGMENT_ITEMS) lines.push(`- ${item}`);
+  lines.push("");
+  lines.push(REVIEW_INDEPENDENT_JUDGMENT_NOTE);
+  return lines.join("\n");
+}
+
 /**
  * 生成只读复核子代理 (Reviewer) 提示词（g-242；g-436 扩展为「无作者偏见」的独立评审材料包）。
  *
@@ -10401,9 +10738,12 @@ export function parsePmReportGoalId(report: string): string | null {
  * 1. **绑定到明确候选**：`candidateSha` / `baselineSha` / `reviewWorkspace` / `changedPaths` 由调用方
  *    （真实入口）从 Git 解析后注入——评审对象是**某个 commit**，不是「最新代码」这种无锚点描述。
  * 2. **不 fork 作者上下文**：只主动注入目标定义与负责人约束原文、判据原文、候选/基线 SHA、审查范围
- *    与报告骨架。**不注入**作者的 attempt prompt、作者结果（`results-att-*.md`）、作者自报 PASS、
- *    评论与返工叙事；因此旧版「请读整个 goal.md」的隐含做法被替换为把定义正文内联进来
+ *    与报告骨架，外加（g-695）**已采集证据**与**执行者自称**两段。**不注入**作者的 attempt prompt、
+ *    目标评论与返工叙事；因此旧版「请读整个 goal.md」的隐含做法被替换为把定义正文内联进来
  *    （`goal.md` 的评论小节含作者/主管讨论，读取即等于注入作者上下文）。
+ *    g-695 对「作者结果」的注入是**受限的**：结果文件只以两种形貌进入输入——机器采集的 Facts
+ *    （带 `source=` / `method=`）与明确标注「执行者声称」的自述（见 {@link renderReviewExecutorClaims}），
+ *    作者自报的 PASS 绝不以结论句出现。
  *
  * 诚实边界：工具白名单（role=reviewer）与本文的纪律文字都是**正常工具通道**的约束，
  * 不是 shell 沙箱，也不能阻止有本地权限的进程绕行；安全边界遵循单用户 owner-trusted 模型。
@@ -10430,6 +10770,34 @@ export function formatReviewPrompt(opts: {
   reviewWorkspace?: string | null;
   /** g-436：审查范围（`git diff --name-only <baseline> <candidate>` 的文件清单）。 */
   changedPaths?: string[] | null;
+  /**
+   * g-695：**已采集证据**（紧凑评审输入的第一半）。
+   *
+   * 由调用方从原子真源实测采得（`collectAttemptFacts`）；本函数**只渲染**，不采集、不推断。
+   * 缺省（旧调用方）⇒ 渲染一行显式 `NOT_COLLECTED: 本次派发未提供已采集证据`，
+   * **绝不用空白或「无问题」代替**——「没提供」与「没有证据」必须长得不一样。
+   */
+  evidence?: {
+    facts: AttemptFactsCollection;
+    collected_at: string;
+    /** 采集失败时的显式原因（非空 ⇒ 首行写 `NOT_COLLECTED: <原因>`）。 */
+    unavailable_reason?: string | null;
+  } | null;
+  /**
+   * g-695：证据记录里记下的候选（判据 5 的比对对象）。
+   *
+   * 优先传证据段的 `candidate=<baseline>..<candidate>` 标签；无证据段时传采集事实的
+   * `git.candidate_commit`。与 `candidateSha` 逐字比对，不一致即 `verdict=mismatch`。
+   */
+  evidenceCandidate?: string | null;
+  /**
+   * g-695：执行者自述原文（判据 3：**只**以「执行者声称 X」形貌出现）。
+   *
+   * 传 `null`/省略 ⇒ 渲染「本项执行者未提供任何自述」；绝不把缺失当「无风险」。
+   */
+  executorClaims?: string | null;
+  /** 自述出处说明（例如 `results-att-001.md 的执行报文段`）。 */
+  executorClaimsOrigin?: string | null;
 }): string {
   const candidate = opts.candidateSha?.trim() || null;
   const baseline = opts.baselineSha?.trim() || null;
@@ -10478,6 +10846,29 @@ export function formatReviewPrompt(opts: {
   const guidanceBlock = opts.guidance?.trim()
     ? block(isEn ? `**Review guidance**: ${opts.guidance.trim()}` : `**复核指导**：${opts.guidance.trim()}`)
     : "";
+  // ---- g-695：紧凑评审输入（已采集证据 + 需要独立判断）----
+  // 放在判据/范围/指导之后：候选绑定与判据在前，证据与对账紧随，评审者先看到「评什么」再看到「凭什么」。
+  // 采集缺失（旧调用方 / 采集失败）不省略整块：渲染为显式 `NOT_COLLECTED: <原因>` 行。
+  const evidenceInput = opts.evidence?.facts
+    ? renderReviewEvidenceInput({
+      facts: opts.evidence.facts,
+      collected_at: opts.evidence.collected_at,
+      reviewCandidate: candidate,
+      evidenceCandidate: opts.evidenceCandidate?.trim() || null,
+      claimsText: opts.executorClaims ?? null,
+      claimsOrigin: opts.executorClaimsOrigin ?? null,
+      unavailableReason: opts.evidence.unavailable_reason ?? null,
+    })
+    : renderReviewEvidenceInput({
+      facts: emptyFactsCollection("本次派发未提供已采集证据"),
+      collected_at: "",
+      reviewCandidate: candidate,
+      evidenceCandidate: opts.evidenceCandidate?.trim() || null,
+      claimsText: opts.executorClaims ?? null,
+      claimsOrigin: opts.executorClaimsOrigin ?? null,
+      unavailableReason: "本次派发未提供已采集证据（调用方未注入采集结果）——凡未在此列出的事项均为未知。",
+    });
+  const evidenceBlock = block(evidenceInput);
 
   // ---- 固定正文（材料边界 / 报告骨架 / 只读审查纪律与工具权限）= 资产唯一真源。
   //  `{{conclusionExamples}}` 取自 REVIEW_CONCLUSION_EXAMPLE_*（与 parseReviewConclusion 同源，
@@ -10495,6 +10886,7 @@ export function formatReviewPrompt(opts: {
     criteriaBlock,
     scopeBlock,
     guidanceBlock,
+    evidenceBlock,
     conclusionExamples: isEn ? REVIEW_CONCLUSION_EXAMPLE_EN : REVIEW_CONCLUSION_EXAMPLE_ZH,
     shellTool,
   });

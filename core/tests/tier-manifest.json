@@ -259,7 +259,8 @@
         "g677-github-completeness.test.ts",
         "g690-evidence-model.test.ts",
         "g691-auto-collect.test.ts",
-        "g692-executor-report.test.ts"
+        "g692-executor-report.test.ts",
+        "g695-review-evidence-input.test.ts"
       ]
     },
     "integration": {

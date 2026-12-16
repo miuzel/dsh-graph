@@ -328,6 +328,11 @@ import {
   resolveCareDisciplineText,
   makeCareAuditEntry,
   formatCareAudit,
+  // g-695：紧凑评审输入的材料装配 —— 采集与结果文件投影都复用既有真源（不另起一套采集）。
+  collectAttemptFacts,
+  attemptRunTiming,
+  goalResults,
+  isCollected,
 } from "./core/ops.js";
 import {
   careCooldownActive,
@@ -10479,6 +10484,59 @@ export function apply(ctx, config) {
     } catch { return []; }
   };
 
+  // ---- g-695：紧凑评审输入的材料装配 ----
+  //
+  // 评审者不重复整理基础事实（判据 1）：机器事实由 g-691 采集器现采（与结果文件同一条
+  // `collectAttemptFacts` 真源，而不是让主管手写背景说明）；执行者文本单独进「执行者声称」
+  // （判据 3）；候选一致性用证据记录里的候选与本次评审候选逐字比对（判据 5）。
+  //
+  // 采集**失败不阻断派发**（评审本身仍要做）：失败时渲染显式 `NOT_COLLECTED: <原因>`，
+  // 绝不用空白或「无问题」顶替 ——「没采到」与「没有」必须长得不一样。
+  const reviewEvidenceBundle = (root, goal, attempt) => {
+    const collected_at = new Date().toISOString();
+    try {
+      const goalFile = findGoalFile(root, goal);
+      const attFile = join(dirname(goalFile), "attempts", String(attempt), "attempt.md");
+      const meta = existsSync(attFile) ? (loadGoal(attFile).meta ?? {}) : {};
+      const timing = attemptRunTiming(root, goal, String(attempt));
+      const facts = collectAttemptFacts(root, goal, String(attempt), {
+        meta,
+        startedAt: timing.started_at,
+        endedAt: timing.ended_at,
+        collectedAt: collected_at,
+      });
+      // 执行者自述 + 证据记录的候选：都取自**本次 attempt 的结果文件**（不是作者对话/评论）。
+      // 旧文件（无证据段/无报文段）⇒ 整份正文作为自述、候选缺失 ⇒ 一致性判定为 unknown。
+      const view = goalResults(root, goal).attempts.find((v) => String(v.attempt ?? "") === String(attempt)) ?? null;
+      const evidenceCandidate = view?.evidence?.record
+        ? (view.evidence.record.facts.find((f) => String(f.key ?? "") === "git.candidate_commit")?.candidate ?? null)
+        : (isCollected(facts.items["git.candidate_commit"]) ? String(facts.items["git.candidate_commit"].value) : null);
+      const reportSections = view?.report_block?.present ? view.report_block.sections : null;
+      const claimsText = reportSections
+        ? ([reportSections.result, reportSections.verification, reportSections.risk]
+          .filter((s) => typeof s === "string" && s.trim()).join("\n\n") || null)
+        : (view?.body?.trim() || null);
+      // 出处**只写位置不写文件名**：g-436 判据 3 守卫要求评审输入不出现作者结果文件名
+      // （文件名是作者上下文的入口线索）；这里保留「来自本次 attempt 的结果文件」这一事实即可。
+      return {
+        evidence: { facts, collected_at, unavailable_reason: null },
+        evidenceCandidate,
+        executorClaims: claimsText,
+        executorClaimsOrigin: view
+          ? `本次 attempt 的结果文件（${reportSections ? "执行报文段" : "正文"}；${reportSections ? "三段自述" : "全文自述"}）`
+          : "本次 attempt 的结果文件（未找到，自述缺失）",
+      };
+    } catch (e) {
+      const why = String(e?.message ?? e ?? "").replace(/\s+/g, " ").trim() || "未知错误";
+      return {
+        evidence: { facts: null, collected_at, unavailable_reason: `机器采集失败：${why}` },
+        evidenceCandidate: null,
+        executorClaims: null,
+        executorClaimsOrigin: null,
+      };
+    }
+  };
+
   // g-436：评审派发的统一返回构造。
   // 措辞如实（F5）：这里是**行为字段映射**（缺省值 + 条件展开），**不是**手写白名单裁剪 ——
   // 工具入口直通本函数的返回值，`output.schema = {type:"object"}` 不做字段裁剪；HTTP 入口
@@ -10588,10 +10646,13 @@ export function apply(ctx, config) {
       });
     }
 
-    // 材料包：只含目标定义+负责人约束、判据原文、候选/基线 SHA、审查范围与报告骨架；
-    // 不注入作者对话/结果/自报 PASS/评论/返工叙事（见 formatReviewPrompt 的「评审材料边界」）。
+    // 材料包：只含目标定义+负责人约束、判据原文、候选/基线 SHA、审查范围、已采集证据与执行者自述；
+    // 不注入作者对话/评论/返工叙事（见 formatReviewPrompt 的「评审材料边界」）。
+    // g-695：机器事实与执行者自述分别是**已采集证据**与**执行者声称**两段——评审者不必亲自
+    // 重跑 git/整理基础事实，但这些材料仍然都要他自己判断（输入里没有任何「已确认」措辞）。
     const detail = goalDetail(root, goal);
     const reviewerToolCap = toolCapabilityFor(parentAgent);
+    const bundle = reviewEvidenceBundle(root, goal, attempt);
     const prompt = formatReviewPrompt({
       goalId: goal,
       attemptId: String(attempt),
@@ -10604,6 +10665,10 @@ export function apply(ctx, config) {
       baselineSha,
       reviewWorkspace,
       changedPaths,
+      evidence: bundle.evidence,
+      evidenceCandidate: bundle.evidenceCandidate,
+      executorClaims: bundle.executorClaims,
+      executorClaimsOrigin: bundle.executorClaimsOrigin,
       language: resolvePromptLanguage(readGraphSettings().promptLanguage, ctx),
       // g-473：评审只读 shell 权限点名「本组合实际解析出的 shell」，不硬编码 bash。
       shellTool: resolveShellTool(reviewerToolCap).name,
