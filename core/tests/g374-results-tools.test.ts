@@ -357,21 +357,41 @@ test("g-374 F3-b：四个提示面 + 文档镜像都告知两个新工具，且�
   // g-495 改判：help.zh/en 不再逐条列工具（改判为功能模块清单 + 当前开关状态），
   // 故这两个面从「必须含工具名 + 场景」改判为「必须声明承载该能力的**模块**归属」
   // （memory 模块，见 MODULE_TOOL_NAMES）；工具级告知由其余**四个**承载面 + schema 注入承担。
-  const faces = [
-    ["discipline.zh.md", promptPath("discipline.zh.md"), "无子代理"],
-    ["discipline.en.md", promptPath("discipline.en.md"), "no subagent"],
-    ["guide-hint.zh.md", promptPath("guide-hint.zh.md"), "主管自做无子代理"],
-    ["guide-hint.en.md", promptPath("guide-hint.en.md"), "no subagent"],
-    ["usage.zh.md", promptPath("usage.zh.md"), "无子代理"],
-    ["usage.en.md", promptPath("usage.en.md"), "subagent-less"],
-  ] as const;
-  for (const [label, path, scenarioNeedle] of faces) {
+  // g-718 判据四整改：场景原为单个字面子串（`"主管自做无子代理"` / `"no subagent"`），
+  // 一句**语义等价**的合法改写就能让它判红 —— 那是锁措辞，不是锁产品行为。
+  // 产品行为是「工具名与适用场景必须在同一行」（否则只是清单里的名字，agent 不知道何时用），
+  // 场景概念是「这次改动是主管自己做的 / 没有派子代理」。故改为**语义锁定**：
+  // 每面给一组等价说法，命中任一即通过 —— 措辞可变，概念不可丢。
+  const faces: ReadonlyArray<readonly [string, string, readonly RegExp[]]> = [
+    ["discipline.zh.md", promptPath("discipline.zh.md"), [/无子代理/, /未派子代理/, /主管(?:自己|亲手)/]],
+    ["discipline.en.md", promptPath("discipline.en.md"), [/no subagent/i, /without\s+(?:\w+\s+){0,2}subagent/i, /subagent-less/i]],
+    ["guide-hint.zh.md", promptPath("guide-hint.zh.md"), [/无子代理/, /未派子代理/, /主管(?:自己|亲手)/]],
+    ["guide-hint.en.md", promptPath("guide-hint.en.md"), [/no subagent/i, /without\s+(?:\w+\s+){0,2}subagent/i, /subagent-less/i]],
+    ["usage.zh.md", promptPath("usage.zh.md"), [/无子代理/, /未派子代理/, /主管(?:自己|亲手)/]],
+    ["usage.en.md", promptPath("usage.en.md"), [/no subagent/i, /without\s+(?:\w+\s+){0,2}subagent/i, /subagent-less/i]],
+  ];
+  for (const [label, path, scenarioForms] of faces) {
     const text = readFileSync(path, "utf8");
     assert.ok(text.includes("graph_write_results"), `${label} 必须告知 graph_write_results`);
     assert.ok(text.includes("graph_refresh_results"), `${label} 必须告知 graph_refresh_results`);
     // 场景必须与工具名**同一行**（否则只是清单里的名字，agent 不知道何时用）
     const line = text.split("\n").find((l) => l.includes("graph_write_results") || l.includes("graph_refresh_results"))!;
-    assert.ok(line.includes(scenarioNeedle), `${label} 的工具说明行必须点明场景「${scenarioNeedle}」：${line.slice(0, 80)}`);
+    // 负向对照（内存变异）：把**该面全部**等价说法整段替换成无意义的「场景」二字，
+    // 场景概念被彻底删掉后必须判红——证明本断言守的是「场景概念仍在同一行」，不是恒真。
+    // （注意：必须一次替换掉所有等价说法；只删一种说法会留下另一种，前提就没被满足。）
+    const stripped = line
+      .replace(/主管自做无子代理|无子代理|未派子代理|主管亲手完成|主管亲手|主管自己/g, "场景")
+      .replace(/no subagent/gi, "scenario")
+      .replace(/without\s+(?:\w+\s+){0,2}subagent/gi, "scenario")
+      .replace(/subagent-less/gi, "scenario");
+    assert.ok(
+      !scenarioForms.some((re) => re.test(stripped)),
+      `${label} 负向对照失效：删掉场景概念后断言仍未判红（「${stripped.slice(0, 60)}」）`,
+    );
+    assert.ok(
+      scenarioForms.some((re) => re.test(line)),
+      `${label} 的工具说明行必须点明「主管自做 / 无子代理」场景（任一等价说法）：${line.slice(0, 80)}`,
+    );
   }
   // help 面（agent 侧）改判：这两个结果工具**不属于任何可裁剪模块**（常驻工具，见
   // MODULE_TOOL_NAMES 中不存在它们）⇒ agent 面必须声明「模块只管被裁剪的工具组」这一前提，
