@@ -210,6 +210,7 @@
         "execution-conditional-g704.test.ts",
         "execution-guards-g707.test.ts",
         "execution-conflicts-g708.test.ts",
+        "execution-conditions-g709.test.ts",
         "plugin.test.ts",
         "postpone-goal.test.ts",
         "prompt-discipline-g239.test.ts",

@@ -7693,27 +7693,114 @@ function stripZoneCarriedLines(block, zones, shellLines, language = "zh", source
   return kept.join("\n").replace(/\n{3,}/g, "\n\n");
 }
 
-/** v1.4.0-B：执行上下文**三层结构**的第三层——按**任务特征**触发（profile 不得干预）。
+/** g-709：第三层条件的**两个正交维度**——任务性质 vs 工程风险。
  *
- *  触发条件全部来自**真实派发事实**，不按名字猜：
- *   · rework      ⇒ 本次派发带已确认 handoff（`historyNotice` 为『前序 attempt 已确认 handoff』）
- *   · integration ⇒ `task_type === "merge"`
- *   · contract    ⇒ 目标类型属于契约/核心面（improvement），或 brief 命中契约关键词
- *   · concurrency ⇒ brief/判据命中并发关键词
+ *  旧实现让 `integration` 与 `contract` **互斥**（`if (!active.includes("integration") && …)`）：
+ *  合并任务因此永远拿不到契约约束，而「合并变更，修改 schema 并确保兼容」恰恰最需要兼容性要求。
+ *
+ *  现在拆成两个维度：
+ *   · 任务性质（task nature）：`integration`（task_type=merge）——互斥语义确实成立，一个派发只有一种性质；
+ *   · 工程风险（engineering risk）：`contract` / `concurrency`——**多个可同时生效**，互不排斥。
+ *  「不得为了减少 Prompt 字节数而强行使必要约束互斥」——字节数由 profile 做减法，
+ *  不是靠漏掉必要约束来省。
+ *
+ *  ⚠️ 词表规模纪律（g-712 要做减法）：判定优先用**结构化手段**——英文一律 `\b` 词边界、
+ *  中英各一组等价关键词、否定语义用统一的前缀否定守卫，而不是靠堆词表提高召回。 */
+
+/** 英文关键词表：整表统一加 `\b` 词边界。
+ *  旧实现 `/race|CAS/i` 不带边界 ⇒ `trace` 命中 `race`、`case` 命中 `cas`（真缺陷，已实测：
+ *  「Fix letter case in README」「Update trace label」均被误判为并发）。
+ *  用词干（`concurren` / `compatib`）而不是逐个枚举形态，避免词表越拉越长。 */
+const CONCURRENCY_EN = ["concurren", "race condition", "mutex", "deadlock", "atomic", "lock", "cas", "state machine"];
+const CONTRACT_EN = ["schema", "compatib", "return structure", "config key"];
+
+/** 构造带 `\b` 边界的整表正则：避免逐条手写 `\b…\b` 时漏写一个就重新引入子串误判。
+ *  词表里可能自带连字符/空格（`race condition`），`\b` 只锚两端，中间部分原样匹配。 */
+function boundedAlternation(words) {
+  return new RegExp(`\\b(?:${words.join("|")})\\b`, "i");
+}
+
+/** 中文关键词表（与英文表**逐语义对偶**；测试里逐对断言两侧结论一致）。 */
+const CONCURRENCY_ZH = /并发|竞态|互斥锁|锁|死锁|原子|状态机/i;
+const CONTRACT_ZH = /契约|兼容|schema|SCHEMA\.md|core\/schema|返回结构|配置键|提示词资产/i;
+
+const CONCURRENCY_RE = boundedAlternation(CONCURRENCY_EN);
+const CONTRACT_RE = boundedAlternation(CONTRACT_EN);
+
+/** 否定守卫：命中项**紧前方**若出现否定词，则该次命中不算数。
+ *
+ *  旧实现直接 `concurrencyRe.test(brief)` ⇒「不涉及并发」「无需契约变更」反而触发对应风险。
+ *  做法不是删关键词，而是给命中加前缀否定守卫：中英各一组否定词，允许中间夹少量修饰语
+ *  （「本次**不**涉及并发」「这次**无需**契约变更」）。用有界量词 `{0,6}` 而非 `.*`，
+ *  避免跨句吞掉后文真正的风险描述。否定词按长度降序排列，保证「不涉及」优先于「不」。 */
+const NEGATION_GUARD = new RegExp(
+  "(?:不涉及|不需要|无需|无须|毋须|没有|不会|未见|不含|不|非|未|无|no need for|free of|without|never|not|no)" +
+  "[^，。；！？,.;!?]{0,6}$",
+  "i",
+);
+
+/** 关键词在文本里的出现情况：`affirmed` = 至少一次未被否定的出现；
+ *  `negated` = 有出现且**全部**被否定（用于区分「没提」与「明确说不需要」）。 */
+function scanTerm(text, re) {
+  const global = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  let hits = 0;
+  for (const m of text.matchAll(global)) {
+    hits += 1;
+    // 只看**紧邻**命中前 12 个字符，避免跨句否定误伤后文的真实风险。
+    const before = text.slice(Math.max(0, m.index - 12), m.index);
+    if (!NEGATION_GUARD.test(before)) return { affirmed: true, negated: false };
+  }
+  return { affirmed: false, negated: hits > 0 };
+}
+
+/** 两表合并：任一表出现**未被否定**的命中即算该风险存在。 */
+function mergeScan(a, b) {
+  return { affirmed: a.affirmed || b.affirmed, negated: a.negated && b.negated };
+}
+
+/** 两个**工程风险**维度的判定（多个可同时为真，互斥是被禁止的旧行为）。
+ *  中英两张表任一命中即算风险存在：输入可能是混排，**对称性**要求同一语义的中英输入结论一致。
+ *  `*ExplicitlyNegated` 只有在「提到了该语义但全被否定」时为真——「明确说不需要」要真的压住
+ *  由目标类型带来的弱兜底，而「压根没提」不能（那正是兜底该生效的情形）。 */
+function detectEngineeringRisks(briefText) {
+  const text = String(briefText ?? "");
+  const contract = mergeScan(scanTerm(text, CONTRACT_RE), scanTerm(text, CONTRACT_ZH));
+  const concurrency = mergeScan(scanTerm(text, CONCURRENCY_RE), scanTerm(text, CONCURRENCY_ZH));
+  return {
+    contract: contract.affirmed,
+    contractExplicitlyNegated: contract.negated,
+    concurrency: concurrency.affirmed,
+    concurrencyExplicitlyNegated: concurrency.negated,
+  };
+}
+
+/** v1.4.0-B（g-709 重写）：执行上下文**三层结构**的第三层——按**任务特征**触发（profile 不得干预）。
+ *
+ *  触发条件全部来自**真实派发事实**，不按名字猜。**任务性质**与**工程风险**是正交两维：
+ *   · 任务性质 integration ⇒ `task_type === "merge"`（互斥：一个派发只有一种性质）
+ *   · 工程风险 contract    ⇒ brief/判据命中契约语义（**与 integration 可同时为真**）
+ *   · 工程风险 concurrency ⇒ brief/判据命中并发语义（可与 contract 同时为真）
+ *   · rework      ⇒ 本次派发带已确认 handoff
  *   · isolated    ⇒ 本次真的建了隔离树（`worktreeBlock` 非空且 `isWorktree`）
  *   · shared      ⇒ 本次非隔离执行（且非 mode 豁免路径）
  *   · owner       ⇒ 存在负责人补充指令（`subagentPromptSection` 非空）
  *  返回闭集里的触发项，顺序固定（避免产物随判定顺序漂移）。 */
 function resolveExecutionConditions({ hasHandoff, taskType, goalType, isWorktree, hasWorktreeBlock, briefText, hasOwnerInstruction }) {
   const exec = String(taskType ?? "").toLowerCase();
-  const brief_ = String(briefText ?? "");
-  const contractRe = /契约|兼容|schema|SCHEMA\.md|core\/schema|返回结构|配置键|提示词资产/i;
-  const concurrencyRe = /并发|竞态|race|状态机|CAS|锁|死锁|原子/i;
+  // g-709：「任务性质」只由 task_type 决定；goal_type 不再是风险类型的替身。
+  // 旧实现 `goalType === "improvement" ⇒ 一律 contract` 过于宽泛：improvement 只说明是改进，
+  // 不说明改了对外契约，实测会把纯文档改进也塞进契约约束。
+  // 保留它作为**弱兜底**：只有 brief 里读不出任何契约语义时，才按目标类型的契约核心面兜底；
+  // brief 一旦给出了自己的风险结论，就以 brief 为准（判据 4「目标类型不再自动等价于风险类型」）。
+  const goalImpliesContract = String(goalType ?? "").toLowerCase() === "improvement";
+  const risks = detectEngineeringRisks(briefText);
   const active = [];
   if (hasHandoff) active.push("rework");
+  // 任务性质维度：互斥成立（一个派发只有一种性质），但**不再压制**任何风险维度。
   if (exec === "merge") active.push("integration");
-  if (!active.includes("integration") && (String(goalType ?? "").toLowerCase() === "improvement" || contractRe.test(brief_))) active.push("contract");
-  if (concurrencyRe.test(brief_)) active.push("concurrency");
+  // 工程风险维度：各自独立求值，可任意组合（contract 与 integration 可同时为真）。
+  if (risks.contract || (goalImpliesContract && !risks.contractExplicitlyNegated)) active.push("contract");
+  if (risks.concurrency) active.push("concurrency");
   if (isWorktree === true && hasWorktreeBlock) active.push("isolated");
   if (isWorktree !== true && hasWorktreeBlock) active.push("shared");
   if (hasOwnerInstruction) active.push("owner");
