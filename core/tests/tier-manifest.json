@@ -256,7 +256,8 @@
         "worktree-isolation-g283.test.ts",
         "worktree.test.ts",
         "settings-form-field-parity-g720.test.ts",
-        "g677-github-completeness.test.ts"
+        "g677-github-completeness.test.ts",
+        "g690-evidence-model.test.ts"
       ]
     },
     "integration": {

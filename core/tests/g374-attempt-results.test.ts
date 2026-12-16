@@ -299,7 +299,11 @@ test("g-374 F1：截断——默认 64 KiB、不切坏多字节字符、文件�
   const dirBefore = dirEntries(dir);
   const res = writeAttemptResults(root, { goal, attempt, source: "subagent/end", childId: "c1", stopReason: "completed", text: body, maxBytes: 2000 });
   assert.equal(res.truncated, true);
-  assert.equal(res.bytes, Buffer.byteLength(readFileSync(join(dir, `results-${attempt}.md`), "utf8").split("## " + attempt + " 完成摘要\n\n")[1].trimEnd(), "utf8"));
+  // g-690：摘要标题之后先有证据段（机器采集的事实），正文在其后 —— 只取正文段做字节比对。
+  const bodyAfterTitle = readFileSync(join(dir, `results-${attempt}.md`), "utf8")
+    .split("## " + attempt + " 完成摘要\n\n")[1]
+    .split("<!-- dsh-graph:evidence:end -->\n\n")[1];
+  assert.equal(res.bytes, Buffer.byteLength(bodyAfterTitle.trimEnd(), "utf8"));
   assert.ok(res.original_bytes > 2000);
 
   const raw = readFileSync(join(dir, `results-${attempt}.md`), "utf8");

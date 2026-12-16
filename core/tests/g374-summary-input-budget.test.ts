@@ -98,19 +98,34 @@ test("g-374 F7：digest 单 attempt——恰好 8 KiB 报文本体不截、8193 
   setCriteria(root, goal, ["判据 1"], "human:gui");
   const exact = startAttempt(root, goal, { executor: "agent:e", actor: "human:gui" });
   // 写入器会在正文前加机器说明 ⇒ 先量出「读回的报文本体」的真实开销，再对齐 8 KiB 边界。
-  writeAttemptResults(root, { goal, attempt: exact, source: "subagent/end", childId: "c1", stopReason: "completed", text: ascii(1000) });
+  writeAttemptResults(root, { goal, attempt: exact, source: "subagent/end", childId: "c1", stopReason: "completed", text: ascii(1000), evidence: false });
   const probeBody = goalResultsDigest(goalDetail(root, goal)).attempts[0].result_full ?? "";
   const overhead = bytes(probeBody) - 1000;
   assert.ok(overhead > 0, "写入器必须给报文本体加机器说明");
 
-  writeAttemptResults(root, { goal, attempt: exact, source: "subagent/end", childId: "c1", stopReason: "completed", text: ascii(8192 - overhead) });
+  // g-690：证据段里含 `bytes` 等**每次写入都会变**的机器事实，开销不再是常量 ⇒ 用迭代逼近
+  // 让「读回的报文本体」恰好落在 8 KiB 边界上（边界用例的前提，而不是假设开销恒定）。
+  const settleTo = (target: number): number => {
+    let size = target - overhead;
+    if (size < 0) size = 0;
+    for (let i = 0; i < 6; i += 1) {
+      // 本用例标定的是「正文 = 报文本体」的字节边界 ⇒ 显式关闭 g-690 证据段（见写入器选项）
+      writeAttemptResults(root, { goal, attempt: exact, source: "subagent/end", childId: "c1", stopReason: "completed", text: ascii(size), evidence: false });
+      const got = bytes(goalResultsDigest(goalDetail(root, goal)).attempts[0].result_full ?? "");
+      if (got === target) return size;
+      size += target - got;
+    }
+    // 6 轮仍不收敛 ⇒ 让断言给出可诊断的现场（而不是静默返回一个错尺寸）
+    throw new Error(`settleTo(${target}) 未收敛：最后读回 ${bytes(goalResultsDigest(goalDetail(root, goal)).attempts[0].result_full ?? "")} 字节（正文请求 ${size} 字节）`);
+  };
+  settleTo(8192);
   const d1 = goalResultsDigest(goalDetail(root, goal));
   assert.equal(bytes(d1.attempts[0].result_full ?? ""), 8192, "边界用例前置：读回的报文本体必须恰好 8 KiB");
   const r1 = renderGoalResultsDigestWithBudget(d1, 1);
   assert.equal(r1.omitted_bytes, 0, "恰好 8 KiB 不省略");
   assert.ok(r1.text.includes("交付报文（全文）"));
 
-  writeAttemptResults(root, { goal, attempt: exact, source: "subagent/end", childId: "c1", stopReason: "completed", text: ascii(8193 - overhead) });
+  settleTo(8193);
   const d2 = goalResultsDigest(goalDetail(root, goal));
   assert.equal(bytes(d2.attempts[0].result_full ?? ""), 8193, "边界用例前置：读回的报文本体必须恰好 8193 字节");
   const r2 = renderGoalResultsDigestWithBudget(d2, 1);

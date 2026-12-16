@@ -99,7 +99,8 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-689: 执行提示词三层结构新增三个提示词资产族（execution-profile-discipline /
 //        execution-conditional / execution-tier-headings，各 zh+en）(+6) ⇒ 127 + 6 = 133.
 // g-705: 返工四类分区新增提示词资产族 execution-rework-zones（zh+en）(+2) ⇒ 133 + 2 = 135.
-const DIST_FILE_COUNT = 135;
+// g-690: 统一机器证据模型编译到 dist/core/domain/evidence.js（+1）⇒ 135 + 1 = 136.
+const DIST_FILE_COUNT = 136;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）

@@ -139,6 +139,49 @@ export {
   type ProofProblem,
   type ProofProblemCode,
 } from "./domain/proof.ts";
+// g-690：统一机器证据模型（Facts / Assessment / Decision 三类互不冒充）。
+// 解析/渲染/判词的唯一真源在 domain/evidence.ts（纯函数、零 fs）；本文件只做
+// **从原子真源映射**（attempt meta + 事件流 + 评审记录）并注入到结果文件与 results.md。
+import {
+  parseEvidenceBlock,
+  renderEvidenceBlock,
+  assessmentFactCollisions,
+  criteriaVerifiedByFacts,
+  exitCodeVsCriteria,
+  summarizeEvidence,
+  EVIDENCE_KINDS,
+  EVIDENCE_KIND_LABELS,
+  EVIDENCE_REQUIRED_FIELDS,
+  EVIDENCE_HARD_RULES,
+  EVIDENCE_BLOCK_BEGIN,
+  EVIDENCE_BLOCK_END,
+  type EvidenceItem,
+  type EvidenceKind,
+  type EvidenceRecord,
+  type EvidenceParseResult,
+} from "./domain/evidence.ts";
+export {
+  parseEvidenceBlock,
+  renderEvidenceBlock,
+  renderEvidenceLine,
+  assessmentFactCollisions,
+  criteriaVerifiedByFacts,
+  exitCodeVsCriteria,
+  summarizeEvidence,
+  EVIDENCE_KINDS,
+  EVIDENCE_KIND_LABELS,
+  EVIDENCE_REQUIRED_FIELDS,
+  EVIDENCE_HARD_RULES,
+  EVIDENCE_BLOCK_BEGIN,
+  EVIDENCE_BLOCK_END,
+  EVIDENCE_BLOCK_TITLE,
+  EVIDENCE_SECTION_TITLES,
+  type EvidenceItem,
+  type EvidenceKind,
+  type EvidenceProvenance,
+  type EvidenceRecord,
+  type EvidenceParseResult,
+} from "./domain/evidence.ts";
 export const ATTEMPT_STATUS_STATES = ["working", "blocked", "done", "error"] as const;
 export type AttemptStatusState = (typeof ATTEMPT_STATUS_STATES)[number];
 
@@ -12479,6 +12522,8 @@ export interface WriteAttemptResultsOptions {
   maxBytes?: number;
   /** true 时若结果文件已存在则保留原文件（仅记事件）——用于不覆盖已截获的真实输出。 */
   keepExisting?: boolean;
+  /** g-690：默认嵌入三类证据段；显式 false 时不嵌（占位文件 / 精确字节用例）。 */
+  evidence?: boolean;
 }
 
 export interface AttemptResultsWriteResult {
@@ -12525,7 +12570,7 @@ function attemptResultsPlaceholderBody(source: string, reason: string | null, st
 /** g-374：结果文件全文（机器头 + 覆盖说明 + 摘要正文）。
  *  所有字段值经 {@link sanitizeResultsHeaderValue} 折叠为单行——机器头**不可能**被调用方传入的
  *  换行注入伪字段（F1 复核注记②必修项）。 */
-function renderAttemptResultsFile(h: AttemptResultsHeader, body: string, warnLine: string | null): string {
+function renderAttemptResultsFile(h: AttemptResultsHeader, body: string, warnLine: string | null, evidenceBlock: string | null = null): string {
   const head = [
     RESULTS_HEADER_BEGIN,
     `generated_at: ${sanitizeResultsHeaderValue(h.generated_at)}`,
@@ -12549,7 +12594,10 @@ function renderAttemptResultsFile(h: AttemptResultsHeader, body: string, warnLin
     notes.push(`> ✍️ 人工写入（source=\`manual\`）；写入者：\`${sanitizeResultsHeaderValue(h.actor) || "unknown"}\`（非子代理输出）。`);
   }
   if (warnLine) notes.push(warnLine);
-  return `${head.join("\n")}\n\n${notes.join("\n")}\n\n## ${sanitizeResultsHeaderValue(h.attempt)} 完成摘要\n\n${body}\n`;
+  // g-690：证据段插在**摘要标题之后、正文之前**——机器头仍逐字节位于文件开头（既有解析器、
+  // 事件与客户端全部按此消费），正文本身逐字不动，三类证据对旧读取方是透明追加。
+  const evidence = evidenceBlock ? `${evidenceBlock}\n\n` : "";
+  return `${head.join("\n")}\n\n${notes.join("\n")}\n\n## ${sanitizeResultsHeaderValue(h.attempt)} 完成摘要\n\n${evidence}${body}\n`;
 }
 
 /**
@@ -12604,11 +12652,29 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       stop_reason: stopReason, truncated: cut.truncated, placeholder, reason, actor,
       bytes: cut.bytes, original_bytes: cut.original_bytes,
     };
-    const content = renderAttemptResultsFile(
+    // g-690：证据段由原子真源映射（Facts ≠ Assessment ≠ Decision），渲染在摘要标题与正文之间。
+    // 采集失败 = 不写证据段（而不是写一条编造的），落盘退化为既有格式。
+    // 调用方可显式关闭（`evidence: false`）：占位文件、或需要"正文即全文"的精确字节用例。
+    let evidenceBlock: string | null = null;
+    if (opts.evidence !== false) try {
+      const { record } = collectAttemptEvidence(root, goalId, attempt, {
+        assessmentText: hasText ? cut.text : null,
+        includeWriterFacts: true,
+        writerFacts: {
+          bytes: cut.bytes, placeholder, truncated: cut.truncated, source,
+        },
+        collectedAt: generatedAt,
+      });
+      evidenceBlock = renderEvidenceBlock(record);
+    } catch {
+      evidenceBlock = null;
+    }
+    const contentWithEvidence = renderAttemptResultsFile(
       header, cut.text,
       abnormal && hasText
         ? `> ⚠️ 子代理终止异常（stop_reason: \`${stopReason}\`）：以下为截获到的部分输出。`
         : null,
+      evidenceBlock,
     );
     const keepExisting = opts.keepExisting === true;
 
@@ -12649,7 +12715,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     }
     // 事件已先行；写失败只补记失败事件，绝不抛出（不得打断 attempt 生命周期）。
     try {
-      atomicWrite(file, content);
+      atomicWrite(file, contentWithEvidence);
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       try {
@@ -12668,6 +12734,237 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
   } catch (e) {
     return fail("error: " + String((e as Error)?.message ?? e));
   }
+}
+
+/* ============================================================================
+ * g-690：统一机器证据模型 —— 从**原子真源**映射三类证据
+ *
+ * 为什么必须从这里映射、而不是「解析摘要文本再分类」：本目标的三条硬规则禁止的是
+ * **冒充路径**。只要 Facts 由解析自由文本得到，智能体在 Assessment 里写一句
+ * 「我跑了 node --test，全绿」就可能被提升成事实条目。因此：
+ *   - Facts      ← attempt.md 的 meta（baseline_commit / commit）+ 事件流（results_written 等）
+ *                   —— **不含任何智能体文本**；
+ *   - Assessment ← 智能体写的那段正文（原样，不解析语义）；
+ *   - Decision   ← 评审记录（review.completed 重放）+ accept 事件（review.passed / 迁移）。
+ * 三类里没有一条是由调用方「声称」出来的。
+ * ========================================================================== */
+
+/** 一条 attempt 记录里的 Git 事实（只取机器落盘字段，取不到就如实写 unknown）。 */
+export interface AttemptEvidenceGitFacts {
+  baseline_commit: string | null;
+  candidate_commit: string | null;
+  worktree: string | null;
+}
+
+/** 证据来源闭集（ASCII 键；中文展示名由客户端 i18n 渲染，不在 core 硬编码映射表）。
+ *
+ *  - `machine:git`            引擎/派发期采集的 Git 真源
+ *  - `machine:results-writer` 结果文件写入器采集的落盘事实（字节数、是否占位）
+ *  - `agent:assessment`       智能体自述（**只进 Assessment**）
+ *  - `decision:review`        评审记录（Reviewer 结论）
+ *  - `decision:accept`        accept 路线（Supervisor 核验 / Human Verdict）
+ */
+export const EVIDENCE_SOURCE_KEYS = [
+  "machine:git",
+  "machine:results-writer",
+  "agent:assessment",
+  "decision:review",
+  "decision:accept",
+] as const;
+export type EvidenceSourceKey = (typeof EVIDENCE_SOURCE_KEYS)[number];
+
+/**
+ * 得出 Git 事实（只读 attempt meta + **实际执行树**；缺失即 null，绝不按目录名猜、绝不回退主树）。
+ *
+ * 候选 pick 顺序（每一档都是机器值，没有一档来自调用方自报）：
+ *   ① meta.commit / meta.candidate_sha（写入器曾落盘的值）
+ *   ② 实际执行树的 `HEAD`（meta.worktree.path 是派发时落盘的真实路径，缺失则 `worktree:false` 的工作区仓库）
+ *   ③ `attempt.started` 事件里的 `worktree.head`（派发那一刻的引擎采集快照）
+ * 取不到就写 `unknown` —— 「未采集」必须可判定，不得编造。
+ */
+export function attemptGitFacts(
+  attemptMeta: Record<string, any> | null | undefined,
+  opts: { gitTruth?: AttemptEvidenceGitFacts | null } = {},
+): AttemptEvidenceGitFacts {
+  const m = attemptMeta && typeof attemptMeta === "object" ? attemptMeta : {};
+  const pick = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const truth = opts.gitTruth ?? null;
+  return {
+    baseline_commit: pick(m.baseline_commit) ?? truth?.baseline_commit ?? null,
+    candidate_commit: pick(m.commit) ?? pick(m.candidate_sha) ?? truth?.candidate_commit ?? null,
+    worktree: pick(m.worktree) ?? truth?.worktree ?? null,
+  };
+}
+
+/** 从原子真源采集「本次 attempt 的 Git 事实」（只读）。 */
+function collectAttemptGitFacts(
+  root: string,
+  goalId: string,
+  attempt: string,
+  meta: Record<string, any> | null,
+): AttemptEvidenceGitFacts {
+  const dirs: string[] = [];
+  const wt = meta?.worktree;
+  if (wt && typeof wt === "object" && typeof (wt as any).path === "string" && (wt as any).path.trim()) {
+    dirs.push(String((wt as any).path).trim());
+  } else if (wt === false) {
+    dirs.push(resolve(dirname(root)));
+  }
+  let head: string | null = null;
+  for (const d of dirs) {
+    try {
+      head = readRepoHead(d);
+    } catch {
+      head = null;
+    }
+    if (head) break;
+  }
+  let startedHead: string | null = null;
+  try {
+    for (const ev of readEvents(root)) {
+      if (ev.event !== "attempt.started" || ev.goal !== goalId) continue;
+      if (String((ev.details as any)?.attempt ?? "") !== String(attempt)) continue;
+      const h = (ev.details as any)?.worktree?.head;
+      if (typeof h === "string" && /^[0-9a-f]{7,40}$/.test(h.trim())) startedHead = h.trim();
+    }
+  } catch {
+    startedHead = null;
+  }
+  const fromMeta = attemptGitFacts(meta, { gitTruth: { baseline_commit: null, candidate_commit: head, worktree: null } });
+  return { ...fromMeta, candidate_commit: fromMeta.candidate_commit ?? startedHead };
+}
+
+/** `candidate` 四要素写法：`<baseline>..<candidate>`（两端都是机器采集值）。 */
+function evidenceCandidateLabel(git: AttemptEvidenceGitFacts): string {
+  const b = git.baseline_commit ?? "unknown";
+  const c = git.candidate_commit ?? "unknown";
+  return `${b}..${c}`;
+}
+
+function evidenceItem(
+  kind: EvidenceKind,
+  prov: { source_key: EvidenceSourceKey; attempt: string; candidate: string; collected_at: string },
+  payload: { key?: string | null; value?: string | null; text?: string | null },
+): EvidenceItem {
+  return {
+    kind,
+    source_key: prov.source_key,
+    attempt: prov.attempt,
+    candidate: prov.candidate,
+    collected_at: prov.collected_at,
+    key: payload.key ?? null,
+    value: payload.value ?? null,
+    text: payload.text ?? null,
+  };
+}
+
+export interface CollectAttemptEvidenceOptions {
+  /** 智能体自述正文（原样进 Assessment；不做任何语义解析）。 */
+  assessmentText?: string | null;
+  /** 结果文件写入器的落盘事实（字节数 / 占位 / 来源）；缺省不记。 */
+  writerFacts?: {
+    bytes?: number | null;
+    placeholder?: boolean | null;
+    truncated?: boolean | null;
+    source?: string | null;
+  } | null;
+  /** 采集时间（调用方传入，避免同一份记录里出现两个时间戳）。 */
+  collectedAt?: string | null;
+  /** 是否为本次写入新采集（写入器路径 = true；读取投影路径 = false ⇒ 不记 writer 事实）。 */
+  includeWriterFacts?: boolean;
+}
+
+/**
+ * 从**原子真源**采集一份 attempt 的三类证据（纯读；不写盘、不改状态）。
+ *
+ * 适用范围（判据 6）：执行 attempt、review attempt（review 记录以 `reviewer:<id>` 为来源
+ * 出现在 Decision）、supervisor 自做改动（同一 attempt 上，Facts 为 Git 事实、
+ * Assessment 为主管正文）**三条来源共用本函数**，区别只在传进来的 attempt 与正文。
+ *
+ * 旧目标/旧 attempt（无 baseline/commit）不报错：Fact 值写 `unknown`，四要素仍齐全
+ * （`candidate` 形如 `unknown..unknown` 是**可判定的「未采集」**，不是编造）。
+ */
+export function collectAttemptEvidence(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: CollectAttemptEvidenceOptions = {},
+): { record: EvidenceRecord; git: AttemptEvidenceGitFacts; attempt_meta: Record<string, any> | null } {
+  const attFile = join(dirname(findGoalFile(root, goalId)), "attempts", String(attempt), "attempt.md");
+  let meta: Record<string, any> | null = null;
+  if (/^att-[0-9]+$/.test(String(attempt)) && existsSync(attFile)) {
+    try {
+      meta = loadGoal(attFile).meta as Record<string, any>;
+    } catch {
+      meta = null; // 坏 attempt 文件：按「未采集」处理，绝不抛错打断结果落盘
+    }
+  }
+  // Git 事实：per-attempt 记录的候选字段；缺失时由实际执行树的 HEAD / 派发快照补（见 collectAttemptGitFacts）。
+  const git = collectAttemptGitFacts(root, goalId, String(attempt), meta);
+  const candidate = evidenceCandidateLabel(git);
+  const collectedAt = typeof opts.collectedAt === "string" && opts.collectedAt.trim()
+    ? opts.collectedAt.trim()
+    : nowIsoMs();
+  const prov = { attempt: String(attempt), candidate, collected_at: collectedAt };
+  const record: EvidenceRecord = { kind: "record", facts: [], assessment: [], decision: [] };
+
+  // ── Facts：Git 真源（引擎/派发期采集，不是自报）──────────────────────────
+  const gitProv = { ...prov, source_key: "machine:git" as const };
+  record.facts.push(evidenceItem("facts", gitProv, { key: "git.baseline_commit", value: git.baseline_commit ?? "unknown" }));
+  record.facts.push(evidenceItem("facts", gitProv, { key: "git.candidate_commit", value: git.candidate_commit ?? "unknown" }));
+  record.facts.push(evidenceItem("facts", gitProv, { key: "git.worktree", value: git.worktree ?? "unknown" }));
+
+  // ── Facts：结果写入器落盘事实（字节/占位/来源）──────────────────────────
+  if (opts.includeWriterFacts === true && opts.writerFacts) {
+    const w = opts.writerFacts;
+    const wProv = { ...prov, source_key: "machine:results-writer" as const };
+    if (typeof w.bytes === "number" && Number.isFinite(w.bytes)) {
+      record.facts.push(evidenceItem("facts", wProv, { key: "results.bytes", value: String(w.bytes) }));
+    }
+    if (typeof w.placeholder === "boolean") {
+      record.facts.push(evidenceItem("facts", wProv, { key: "results.placeholder", value: String(w.placeholder) }));
+    }
+    if (typeof w.truncated === "boolean") {
+      record.facts.push(evidenceItem("facts", wProv, { key: "results.truncated", value: String(w.truncated) }));
+    }
+    if (typeof w.source === "string" && w.source.trim()) {
+      record.facts.push(evidenceItem("facts", wProv, { key: "results.source", value: w.source.trim() }));
+    }
+  }
+
+  // ── Assessment：智能体自述（原样；**永不**提升为 Facts）──────────────────
+  const text = typeof opts.assessmentText === "string" ? opts.assessmentText.trim() : "";
+  if (text) {
+    record.assessment.push(evidenceItem("assessment", { ...prov, source_key: "agent:assessment" }, { text }));
+  }
+
+  // ── Decision：评审记录（replay 真源）─────────────────────────────────────
+  for (const rv of reviewRecordViews(root, goalId)) {
+    // 只取与本次 attempt 相关的评审（source_attempt = 本次 attempt）。
+    if (String(rv.source_attempt) !== String(attempt)) continue;
+    const dProv = { ...prov, source_key: "decision:review" as const, collected_at: rv.created_at || collectedAt };
+    record.decision.push(evidenceItem("decision", dProv, {
+      key: `review.${rv.review_id}`,
+      value: `${rv.conclusion ?? "UNVERIFIED"}/${rv.status}`,
+    }));
+  }
+
+  // ── Decision：accept 路线（Supervisor 核验 / Human Verdict）──────────────
+  // accept 是**目标级**裁决事实，三条来源（执行/review/supervisor 自做）共用同一条目；
+  // 采集时间取事件真实 `ts`（不改写），读取方凭 collected_at 判断先后。
+  for (const ev of readEvents(root)) {
+    if (ev.goal !== goalId) continue;
+    const isFastTrack = ev.event === "review.fast_track";
+    const isPassed = ev.event === "review.passed";
+    const isObjected = ev.event === "review.objected";
+    if (!isFastTrack && !isPassed && !isObjected) continue;
+    const dProv = { ...prov, source_key: "decision:accept" as const, collected_at: String(ev.ts ?? collectedAt) };
+    const key = isFastTrack ? "accept.fast_track" : isPassed ? "accept.review_passed" : "accept.review_objected";
+    const by = String((ev as any).actor ?? "unknown");
+    record.decision.push(evidenceItem("decision", dProv, { key, value: by }));
+  }
+
+  return { record, git, attempt_meta: meta };
 }
 
 export interface AttemptResultsView {
@@ -12693,6 +12990,8 @@ export interface AttemptResultsView {
   text: string;
   /** 头之后的可读正文（覆盖说明 + 摘要）。 */
   body: string;
+  /** g-690：证据段解析结果。旧格式文件 ⇒ `present:false`（调用方按既有行为消费，绝不报错）。 */
+  evidence: EvidenceParseResult;
   /** 非 null ⇒ 读取期降级（oversized / unparsable-header / read-failed）。 */
   degraded: string | null;
 }
@@ -12731,6 +13030,7 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
       truncated: false, placeholder: false, reason: null,
       source_hash: null, content_hash: null, fallback_reason: null,
       bytes: Buffer.byteLength(raw, "utf8"), text: raw, body: raw,
+      evidence: { present: false, record: null, problems: [], raw: null },
       degraded: oversized ? "oversized" : null,
     };
     const begin = raw.indexOf(RESULTS_HEADER_BEGIN);
@@ -12761,6 +13061,9 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
       }
     }
     view.body = raw.slice(end + RESULTS_HEADER_END.length).replace(/^\s*\n/, "");
+    // g-690：证据段解析**全量不抛错**——旧格式（无标记）⇒ present:false，调用方零改动；
+    // 段落只在全文里出现，故在整份 raw 上解析（body 只是视图切片的展示副本）。
+    view.evidence = parseEvidenceBlock(raw);
     if (!view.attempt && attempt) view.attempt = attempt;
     return view;
   } catch {
@@ -12971,7 +13274,17 @@ function truncateChars(text: string, max: number): string {
 
 /** 结果摘要正文里的「首句」：跳过覆盖说明（`>`）与标题行后的第一行实质文本。 */
 function goalResultsFirstLine(body: unknown): string | null {
-  for (const raw of String(body ?? "").split("\n")) {
+  // g-690：证据段是机器采集的结构化事实，不是"成果摘要"——摘要首行必须是正文里的第一句人话。
+  // 因此跳过整个证据段（起止标记之间的内容），否则交付快照会显示 `<!-- dsh-graph:evidence ...`。
+  const source = String(body ?? "");
+  const begin = source.indexOf(EVIDENCE_BLOCK_BEGIN);
+  const hide = (() => {
+    if (begin === -1) return source;
+    const end = source.indexOf(EVIDENCE_BLOCK_END, begin);
+    if (end === -1) return source.slice(0, begin);
+    return source.slice(0, begin) + source.slice(end + EVIDENCE_BLOCK_END.length);
+  })();
+  for (const raw of hide.split("\n")) {
     const line = raw.trim();
     if (!line || line.startsWith(">") || line.startsWith("#") || line.startsWith("<!--")) continue;
     return truncateChars(line, 160);
@@ -13458,6 +13771,8 @@ export function refreshGoalResults(
   opts: {
     actor?: string; maxBytes?: number; stamp?: string;
     content?: string | null; source?: string | null; fallbackReason?: string | null;
+    /** g-690：显式要求在本份 `results.md` 里嵌入三类证据段（默认不嵌，见下方说明）。 */
+    evidence?: boolean;
   } = {},
 ): GoalResultsWriteResult {
   const fail = (reason: string, file = "", extra: Partial<GoalResultsWriteResult> = {}): GoalResultsWriteResult => ({
@@ -13564,9 +13879,37 @@ export function refreshGoalResults(
       fallback_reason: fallbackReason, input_budget: budget,
       truncated: cut.truncated, bytes: cut.bytes, original_bytes: cut.original_bytes,
     }, cut.text, tx.value.archive);
+    // g-690 格式演进策略（第二落点 = `results.md`）：**证据只在 attempt 结果文件里常驻**。
+    // `results.md` 是目标级的**派生摘要**（可反复 refresh/归档），若每次都在这里再嵌一份证据段，
+    // 会让每个目标的历史摘要都多出一段会漂移的机器事实（仓库实测：既有 g-374/g-504 的
+    // "终态交付取自 attempt 结果文件" 断言即因摘要正文多出证据行而失配）。
+    // 故这里只在调用方**显式要求**时嵌入（`evidence: true`），默认逐字维持既有形态。
+    let summaryEvidence: string | null = null;
+    if (opts.evidence === true) {
+      try {
+        const latestAttempt = (Array.isArray(detail?.attempts) ? detail.attempts : [])
+          .map((a: any) => String(a?.id ?? ""))
+          .filter((x: string) => /^att-[0-9]+$/.test(x))
+          .sort()
+          .pop();
+        if (latestAttempt) {
+          const { record } = collectAttemptEvidence(root, id, latestAttempt, {
+            assessmentText: built.body,
+            collectedAt: generatedAt,
+          });
+          summaryEvidence = renderEvidenceBlock(record);
+        }
+      } catch {
+        summaryEvidence = null;
+      }
+    }
+    // 证据段与 attempt 结果文件同构：摘要标题之后、正文之前（机器头仍在文件开头）。
+    const contentWithEvidence = summaryEvidence
+      ? content.replace(/(\n## [^\n]*完成摘要\n\n)/, `$1${summaryEvidence}\n\n`)
+      : content;
     // 事件已先行；本体写失败只补记失败事件，绝不抛出（不打断调用方）。
     try {
-      atomicWrite(file, content);
+      atomicWrite(file, contentWithEvidence);
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       try {
