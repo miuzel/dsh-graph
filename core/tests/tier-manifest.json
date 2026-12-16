@@ -27,6 +27,7 @@
         "execution-conflicts-g708.test.ts",
         "execution-conditions-g709.test.ts",
         "execution-guards-g707.test.ts",
+        "execution-rule-block-g710.test.ts",
         "execution-profile-g689.test.ts",
         "execution-rework-zones-g705.test.ts",
         "g207-integration.test.ts",
