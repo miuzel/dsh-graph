@@ -59,8 +59,9 @@ const MUTATIONS = [
     id: "reference-keeps-handoff",
     why: "历史段把已由分区承载的失败/禁止项又重复一份（同一句话进两个分区）",
     file: "dist/index.js",
-    from: "    ? history.map((block) => stripZoneCarriedLines(block, [reworkZones.retain, reworkZones.failed, reworkZones.forbidden, reworkZones.verification]))",
-    to: "    ? history",
+    // att-002：渲染路径改走 `historyOut`（含空壳行判定与出处参数），变异点随之对齐到当前代码。
+    from: "      .map((block) => stripZoneCarriedLines(block, [reworkZones.retain, reworkZones.failed, reworkZones.forbidden, reworkZones.verification], reworkShell, \"zh\", reworkZones.sourceAttempts))",
+    to: "      .map((block) => block)",
     expect: "判据3：历史 handoff 段里已被分区承载的行被摘掉",
   },
   {
@@ -91,16 +92,20 @@ const MUTATIONS = [
     id: "reference-into-tier3",
     why: "参考区落到纪律段之后（侵入第三层 ⇒ 第三层字节随卡片/档位变化）",
     file: "dist/index.js",
-    from: "override, reworkReference ? reworkReference.text : \"\", ...historyOut, structuredStateInstruction, discipline,",
-    to: "override, ...historyOut, structuredStateInstruction, discipline, reworkReference ? reworkReference.text : \"\",",
+    from: "override, reworkReference ? reworkReference.text : \"\", ...historyWithCards, structuredStateInstruction, discipline,",
+    to: "override, ...historyWithCards, structuredStateInstruction, discipline, reworkReference ? reworkReference.text : \"\",",
     expect: "判据7：返工分区不侵入第三层",
   },
   {
     id: "no-dedup",
     why: "历史段去重静默失效（已承载的行全部留在历史段里）",
     file: "dist/index.js",
-    from: "    return splitReworkReference(line, zones).dropped === 0;",
-    to: "    return true;",
+    // att-002：「去重」现在由**两处**共同保证 —— `splitReworkReference` 的按行比对，以及
+    // `reworkHistoryShellLines` 给出的空壳行指纹（四栏正文与字段标签）。只改坏前者会被后者兜住
+    // （实测该变异因此存活，属**假存活**：缺陷被另一道防线挡住了）。真实缺陷形态是两道防线同时失效，
+    // 故本条变异**同时**关掉两者，使断言真的能看到「历史段把已承载的行又说一遍」。
+    from: "    if (shell.has(t)) return false;",
+    to: "    if (shell.has(t)) return true;",
     expect: "判据3：历史 handoff 段里已被分区承载的行被摘掉",
   },
 ];

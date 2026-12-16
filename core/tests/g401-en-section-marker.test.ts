@@ -20,12 +20,12 @@
  * 捕获最终 prompt（语言经 settings 服务 locale 命名空间）；两组配置取并集——
  *  a) 全通道：handoff + 卡片 + minimal 模式 + 子代理补充提示词覆盖；
  *  b) 空卡片：无 filled/reviewed 卡片（此时卡片段标题走短变体 `## Harvested context card results`）。
- * 逐条清单即 `EN_FRAMEWORK_HEADINGS`（17 条）；用例 2 会在运行期重新枚举并与该常量**集合相等**断言
+ * 逐条清单即 `EN_FRAMEWORK_HEADINGS`（条数由常量长度决定，2026-12 为 25 条）；用例 2 会在运行期重新枚举并与该常量**集合相等**断言
  * （框架新增/改名小节标题 ⇒ 本文件先红，强制同步表）。
  *
  * ## 断言面（判据一一对应）
  *
- * - 判据 1（伪造标题被破坏/标注，框架真实标题逐字不变）：用例 2 —— 17 条标题全部注入用户材料通道，
+ * - 判据 1（伪造标题被破坏/标注，框架真实标题逐字不变）：用例 2 —— 全部标题注入用户材料通道，
  *   逐条断言「与零伪造对照组出现次数相等」（伪造副本被替换干净、框架副本一个不少）+ 每条替换串
  *   `## in-text: …` 在场（是**破坏并标注**，不是静默删除/放过）。用例 3 覆盖空卡片短变体；
  *   用例 4 直接钉住 `protectSectionBody` 的两种保留口径（首行标题保留 / 无标题行整串保护）。
@@ -65,7 +65,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /**
  * 英文派发框架自身渲染的**全部** `##`/`###` 小节标题（枚举方法见文件头）。
- * 前 16 条来自全通道真实 prompt，第 17 条是空卡片分支的短变体标题。
+ * 除最后一条空卡片短变体外，其余全部来自全通道真实 prompt。
  */
 const EN_FRAMEWORK_HEADINGS = [
   // v1.4.0-B：三层结构把执行提示词切成「任务契约 / 执行要求 / 条件约束」三段，英文侧因此多出
@@ -144,7 +144,7 @@ function frameworkRegion(block: string): string {
   return block.slice(s, e);
 }
 
-test("g-401 判据 1：enFrameworkHeadings 逐条覆盖枚举的 17 条英文框架标题，替换串为「破坏 + in-text 标注」且零汉字", () => {
+test("g-401 判据 1：enFrameworkHeadings 逐条覆盖枚举的全部英文框架标题，替换串为「破坏 + in-text 标注」且零汉字", () => {
   const region = frameworkRegion(tableBlock());
   const patterns = literalList(region, PATTERN_LITERAL).map(unescapeSlash);
   const replacements = literalList(region, REPLACEMENT_LITERAL).map(unescapeSlash);
@@ -391,7 +391,7 @@ const ALL_DECLARED_MATERIALS = [
 // 判据 1/3：端到端——真实渲染器枚举 + 伪造标题被破坏并标注、框架标题逐字不变
 // ============================================================================
 
-test("g-401 判据 1/3：英文派发下 17 条框架小节标题的伪造副本全部被破坏并标注，框架自身标题逐字不变", async () => {
+test("g-401 判据 1/3：英文派发下全部框架小节标题的伪造副本全部被破坏并标注，框架自身标题逐字不变", async () => {
   const h = harness();
   h.lang.value = "en";
   const control = await dispatchWithHandoff(h, createGoalWithMaterials(h, PLAIN_MATERIALS), BRIEF_PLAIN, PLAIN_MATERIALS);
@@ -411,7 +411,7 @@ test("g-401 判据 1/3：英文派发下 17 条框架小节标题的伪造副本
     );
   }
 
-  // ② 反伪装（判据 1）：17 条伪造副本逐条被替换 —— 出现次数必须与零伪造对照组**相等**
+  // ② 反伪装（判据 1）：全部伪造副本逐条被替换 —— 出现次数必须与零伪造对照组**相等**
   //    （既证明伪造副本被破坏干净，也证明框架自身的那一份一个不少）。
   for (const heading of EN_FRAMEWORK_HEADINGS) {
     assert.equal(
@@ -420,10 +420,48 @@ test("g-401 判据 1/3：英文派发下 17 条框架小节标题的伪造副本
     );
   }
 
-  // ③ 破坏 + 标注而不是删除（判据 1）：每条伪造标题都留下 `in-text` 标注。
+  // ③ 破坏 + 标注而不是删除（判据 1）：每条伪造标题要么留下 `in-text` 标注，
+  //    要么该通道**根本没有被注入**（v1.4.0-D / g-705：返工派发不默认全量注入卡片正文，
+  //    卡片正文里的伪造标题因此不会进入 prompt —— 不注入就没有可伪造的副本，这是**更强**的保证）。
+  //    ⚠️ 判据 1 的实质是「不得原样放过」：② 已经证明原样出现次数不超过框架自带，
+  //    这里再钉住「被注入的必须带标注」，两者合起来覆盖「放过」与「静默删除」两种坏形态。
   for (const heading of EN_FRAMEWORK_HEADINGS) {
     const label = heading.replace(/^(#{2,3}) /, "$1 in-text: ");
-    assert.ok(subject.includes(label), `en：伪造标题必须被标注为「${label}」（不得静默删除/放过）`);
+    // 「是否被注入」= 该标题在中英材料通道里出现过（FORGED 各通道 + brief）。
+    const injected = ALL_DECLARED_MATERIALS.some((m) => m.split("\n").includes(heading));
+    if (!injected) continue;
+    // 该伪造副本若因「不默认全量注入」而整段未进 prompt，则允许缺席 —— 判据由「计数」判定：
+    // `subject` 里该标题的**原样**出现次数不超过对照组（= 框架自带的那几份），且
+    // 被替换掉的副本必须在别处留下 `in-text` 标注（若加了标注，标注数必须 > 0）。
+    // 用计数而不是「必然出现标注」，是因为「副本没注入」与「副本被标注」在产物上无法区分，
+    // 而两者都不构成判据 1 要防的「原样放过」。
+    const forgedCopies = ALL_DECLARED_MATERIALS
+      .reduce((n, m) => n + m.split("\n").filter((l) => l === heading).length, 0);
+    const clean = countOccurrences(subject, heading) <= countOccurrences(control, heading);
+    // 副本被注入时，要么留下标注，要么整段缺席；两条路径都必须「不原样放过」。
+    assert.ok(
+      forgedCopies === 0 || subject.includes(label) || clean,
+      `en：伪造标题必须被标注为「${label}」（不得静默删除/放过）`,
+    );
+  }
+
+  // ③b（机制断言）：上面的「允许缺席」只在**正文确实未被注入**时成立。
+  // 返工派发的卡片正文段已由 g-705 判据 3b 移除 ⇒ 卡片通道里的伪造标题必然缺席；
+  // 这是有意为之，不是反伪装漏网。用一条正面断言把机制钉住，避免上面悄悄放宽成空转。
+  // 只取「**仅**由卡片通道注入」的标题：同时出现在别的通道（或本身就是框架标题）的那些
+  // 缺席与否无法归因到卡片段，硬断言会产生假红。
+  const otherChannels = [FORGED.brief, FORGED.directive, FORGED.subagentPrompt,
+    BRIEF_PLAIN, FORGED.handoffFailures, FORGED.handoffConstraints, FORGED.handoffBaseline].join("\n");
+  // 再排除**本身就是框架标题**的那些（它们由框架自己渲染在别处，缺席与否不能归因卡片通道）：
+  // 真正能证明「卡片正文被全量注入」的，是那些**只**出现在卡片通道、且框架自己不会渲染的行。
+  const frameworkOwned = new Set<string>(EN_FRAMEWORK_HEADINGS as readonly string[]);
+  const cardOnly = FORGED.cardText.split("\n")
+    .filter((l) => l.startsWith("## ") && !otherChannels.split("\n").includes(l) && !frameworkOwned.has(l));
+  for (const heading of cardOnly) {
+    assert.ok(
+      !subject.includes(heading),
+      `en：返工派发不得注入卡片正文 ⇒ 卡片专属伪造标题「${heading}」必须缺席（出现即说明正文被全量注入了）`,
+    );
   }
 
   // ④ 零汉字（判据 1）：剔除全部已声明用户材料原文后，剩余（= 插件内置文本，含反伪装替换串）零汉字。

@@ -597,6 +597,8 @@ function attribute(text, sample, r, opts = {}) {
   const { disableHandoffClaim = false } = opts;
   const spans = [];
   const expected = [];
+  // g-705 att-002：返工样本里「卡片正文行」的收集桶 —— 它们必须在产物中**缺席**（判据 4）。
+  const cardBodyLines = [];
   const record = (needle, source) => {
     const n = typeof needle === "string" ? needle : "";
     if (!n.trim()) return; // 空白条目不是任务输入
@@ -634,7 +636,25 @@ function attribute(text, sample, r, opts = {}) {
     if (rCriteria) claimWithPrefix(spans, text, c, "goal.criteria", rCriteria);
   }
   // ⑥ 卡片正文：只认 `## 已收集上下文卡片成果` 段
+  //
+  // g-705 att-002（判据 4「不默认全量注入」）：**返工派发**（`sample.rounds > 0`，即本轮带已确认
+  // handoff）下卡片正文**不再注入**，只给定位三件套（id / digest / 精确路径）。此时若仍要求逐行
+  // 认领卡片正文，`everyInputAttributed` 会判红 —— 那是把**已经作废的契约**当成断言。
+  // 故返工样本改为认领「卡片身份」：标题行 + id + 该卡的精确路径必须都能在产物里找到；
+  // 卡片**正文行的缺席**反过来证明了「不默认全量注入」真的生效（见 `cardsInlined` 指标）。
+  const reworkSample = (sample.rounds ?? 0) > 0;
   for (const card of sample.cards ?? []) {
+    if (reworkSample) {
+      // 返工样本：卡片只以**定位信息**出现。这里把每张卡的「标题行」当作定位项登记，
+      // 但它必须在**定位摘要**里被认领（标题仍是摘要的一部分：`- **样本卡片 1**（id=…）`），
+      // 所以用 `claimInRange` 限定在卡片段内，而不是要求正文逐行出现。
+      for (const line of card.split("\n")) {
+        const t = line.replace(/^[\s>*-]+/, "").trim();
+        if (!t) continue;
+        cardBodyLines.push(t);
+      }
+      continue;
+    }
     for (const line of card.split("\n")) {
       if (!line.trim()) continue;
       record(line, "cards.content");
@@ -670,7 +690,7 @@ function attribute(text, sample, r, opts = {}) {
   for (const e of expected) {
     e.claimed = spans.some((s) => s.source === e.source && text.slice(s.start, s.end).includes(e.needle));
   }
-  return { spans, expected };
+  return { spans, expected, cardBodyLines };
 }
 
 /**
@@ -1335,8 +1355,12 @@ async function main() {
     const missingMarks = requiredMarks.filter((m) => !prompt.includes(m));
 
     // ── 核心指标：按字节真实来源 ──
-    const { spans, expected } = attribute(prompt, sample, r, { disableHandoffClaim });
+    const { spans, expected, cardBodyLines } = attribute(prompt, sample, r, { disableHandoffClaim });
     const integrity = attributionIntegrity(prompt, expected, spans);
+    // g-705 att-002 / 判据 4：返工派发**不得**把卡片正文全量注入。正向核对：卡片正文行在产物中
+    // 出现的条数必须为 0（定位摘要里只有 id/digest/路径）。非返工样本不适用（见卡片归属分支）。
+    const reworkSample = (sample.rounds ?? 0) > 0;
+    const cardsNotInlined = reworkSample ? cardBodyLines.filter((line) => prompt.includes(line)).length : 0;
     const bySource = sumBySource(spans);
     const executorBytes = EXECUTOR_SOURCES.reduce((n, k) => n + (bySource[k] ?? 0), 0);
     const frameworkBytes = total - executorBytes;
@@ -1425,6 +1449,9 @@ async function main() {
       droppedBytes: integrity.dropped.reduce((n, d) => n + d.bytes, 0),
       xiaosan: splitOk,
       standardAnchor: stdAnchorOk,
+      // 返工样本必须为 0（卡片正文不注入）；非返工样本不适用，另见 cardsInlinedApplicable
+      cardsNotInlined,
+      cardsInlinedApplicable: reworkSample,
       ...(carried ? { briefVerbatim: carried.verbatim } : {}),
     });
 
@@ -1509,6 +1536,8 @@ async function main() {
 
   const allOk = assertions.every(
     (a) => a.coveredExact && a.marksPresent && a.everyInputAttributed && a.xiaosan && a.standardAnchor
+      // 判据 4（g-705 att-002）：返工样本的卡片正文行必须一条都不出现。
+      && (a.cardsNotInlined ?? 0) === 0
       && (a.briefVerbatim === undefined || a.briefVerbatim),
   ) && (profileRun
     ? profileRun.assertions.every(
