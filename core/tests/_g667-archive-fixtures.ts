@@ -64,7 +64,7 @@ export interface LeaseSnapshot {
 
 /** 读一次租约目录（不存在 ⇒ `present=false`，不抛错）。 */
 export function snapshotLeaseDir(root: string): LeaseSnapshot {
-  const dir = observedLeaseDir(root);
+  const dir = leaseDirOf(root);
   if (!existsSync(dir)) return { present: false, files: new Map() };
   const files = new Map<string, string>();
   for (const name of readdirSync(dir).sort()) {
@@ -83,22 +83,18 @@ export function describeLeaseSnapshot(snap: LeaseSnapshot): string {
   return `present[${[...snap.files].map(([n, h]) => `${n}:${h}`).join(", ")}]`;
 }
 
-/**
- * **负向对照开关**（g-714 第 ② 步）：把租约观察点改回「漏写 `requests`」的错误形态。
+/*
+ * g-717：此处曾有 `G714_LEASE_WATCH_BUG` 常驻开关，把观察点改回「漏写 `requests`」的错误形态
+ * （`join(root, ".authorities")`，那里从不存在 ⇒ 前后两次快照都是 `<absent>`，断言恒真）。
  *
- * 错误发生在**观测点**（快照函数看错了目录），**不是**生产端路径 —— 生产端自始至终是对的。
- * 打开后 `snapshotLeaseDir` 退回图根上的 `.authorities`（那里不存在），
- * 即治理文档 §3 P0-B 描述的真实缺陷形态：前后两次比较都得到 `<absent>`。
+ * 它是**负向对照**，不该常驻主线：夹具里留着「如何制造 bug」的知识、成了永不执行的死路径，
+ * 还会被 shell 残留导出误触。判别力的正确承载方式是 g-644 一次性变异套件 ——
+ * `core/tests/mutations/g667-lease-watch.mut.ts` 的 `M1.lease-dir-missing-requests` 把
+ * `LEASE_DIR_LITERAL` 少一层，由 archive ⑩ / intents ⑪ 的非空前置当场判红。
+ * 持久守卫本就不依赖该开关（⑩/⑪ 的「必须真的有条租约」前置仍在）。
  *
- * 由环境变量驱动而不是写死，是为了让「改坏 → 变红 → 还原 → 复绿」四步可以**用同一条命令**
- * 完成闭环（`G714_LEASE_WATCH_BUG=1 node scripts/run-tests.mjs …`），不必改文件再改回来。
+ * 移除后观察点与写入侧统一走 `leaseDirOf`，不再有两套路径来源。
  */
-const LEASE_WATCH_BUG = process.env.G714_LEASE_WATCH_BUG === "1";
-
-/** 观察点目录：正常 = `requests/.authorities`；缺陷形态 = 图根 `.authorities`（少一层）。 */
-function observedLeaseDir(root: string): string {
-  return LEASE_WATCH_BUG ? join(root, ".authorities") : leaseDirOf(root);
-}
 
 /**
  * 两次租约快照的差异（只给文件名与种类，**不含内容**）。
@@ -119,7 +115,7 @@ export function diffLeaseSnapshots(before: LeaseSnapshot, after: LeaseSnapshot):
 
 /** 租约目录里的文件名列表（不存在 ⇒ 空数组）。仅用于「夹具中确实存在预期租约」的前置断言。 */
 export function listLeaseFiles(root: string): string[] {
-  const dir = observedLeaseDir(root);
+  const dir = leaseDirOf(root);
   return existsSync(dir) ? readdirSync(dir).sort() : [];
 }
 

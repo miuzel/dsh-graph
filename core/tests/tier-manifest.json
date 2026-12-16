@@ -570,6 +570,13 @@
         "files": [
           "g705-rework-zones.mut.ts"
         ]
+      },
+      "g667-lease-watch": {
+        "class": "validation-mutation",
+        "description": "g-717 / g-714 复核：租约观察点负向对照（原常驻 env 开关 G714_LEASE_WATCH_BUG 的替代承载）。把测试夹具独立真源 LEASE_DIR_LITERAL 少一层 `requests`（join(root, \".authorities\")，即治理文档 §3 P0-B 的真实缺陷形态）后，g667-note-archive + g667-note-intents 的「夹具中必须真的存在租约」非空前置必红；还原后必须复绿。入口 scripts/g667-lease-watch-mutation-check.mjs；变异对象是测试夹具、不改生产端 core/requests.ts。",
+        "files": [
+          "g667-lease-watch.mut.ts"
+        ]
       }
     }
   },
