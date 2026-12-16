@@ -1494,15 +1494,24 @@ CLI 端到端（`node scripts/report-prompt-cost.mjs`）：
 | 输入 | 退出码 |
 |---|---|
 | 完整且与当前一致 | `0` |
-| **缺 `--binding`** | **`2`**（用法错误；修前是 `0` 且放过 —— 本目标阻断 2 的原形） |
-| 绑定错候选（`candidate.commit` 不符） | **`1`**，`mismatches` 点名 `candidate.commit` |
+| **不带 `--binding`**（g-719 起的常态） | **`0`** —— 绑定自采；修前此行为 `2` |
+| 外部 `--binding` 与自采值不符 | **`1`**，`declaredBinding.mismatches` 点名 |
+| 产物缺 `sourceBinding`（旧产物） | **`1`**，`missing` 点名十项；**不**回落到 `--binding` 文件 |
+| 绑定错候选（`candidate.commit` 不符） | **`1`**，点名 `candidate.commit` |
 | digest 不符（`build.promptsDigest` / `artifactsDigest`） | **`1`**，点名对应字段 |
-| 十项里缺一项（如 `host.env`） | **`1`**，`missing` 点名 |
+| 十项里缺一项（如 `host.env`） | **`1`**，点名 |
 | `measure.scriptDigest` / `measure.samplesDigest` 不符 | **`1`**，点名对应字段（**att-003 新腿**：修前这两项从未对账） |
 | `--expect-args` 与 payload 登记的参数不符 | **`1`**，点名 `params.argv`（**att-003 新腿**：修前是拿 binding 自己比） |
+| payload 内部矛盾（`binding.commit` ≠ `sourceBinding.candidate.commit`） | **`1`**，点名（g-719） |
 
 测试里**不使用占位 digest**：断言四项摘要都是可独立复算的 sha256（`promptsDigest` 与 `artifactsDigest`
 由测试自己重算比对，必须相等），且四项**互不相同**、字符多样性足够。
+
+> **g-719：绑定为什么从「必填输入」变成「自采」**。修前 `--binding` 必填，调用方要先把 measure
+> 输出里的 `sourceBinding` **手工提取**成文件（实测 3 条命令）。漏填一项会被拒，但**填错**一项查不出来：
+> 校验只说「binding ↔ **当前仓库**」，从不说「binding ↔ **这一次测量**」—— 构造性实证是把 payload
+> 里的 `sourceBinding.params.argv` 改掉而 binding 文件保持正确，修前 `exit=0` 且 `mismatches=[]`。
+> 现在绑定的唯一真源是 payload 自带的那份，`--binding` 降为可选的外部声明，给了就必须逐项相等。
 
 ### 10.4 测量进程数：**每个测量口径各一次**，且 brief 承载不再靠参数复用
 
@@ -1613,7 +1622,10 @@ CLI 端到端（`node scripts/report-prompt-cost.mjs`）：
 
 ### 10.7 写回机制：**改一句普通措辞不再手改表**
 
-`node scripts/report-prompt-cost.mjs --measure <m.json> --binding <b.json> --write-doc docs/execution-prompt-cost-baseline.md`
+`node scripts/report-prompt-cost.mjs --measure <m.json> --write-doc docs/execution-prompt-cost-baseline.md`
+
+> g-719 起不再需要 `--binding`：来源绑定直接取自 measure 产物自采值（见 §10.3 末注）。
+> 手工流程由 **3 条命令降到 2 条**（measure → report），且第 2 条不需要任何提取/组装步骤。
 
 `writeBackDocument()` 把 `renderReportTable()` 的结果**替换进** §7.9.9 的表格块（只动表头两行 + 七个样本行），
 表后的说明段原样保留；写回成功后 CLI **立刻复算比对**并作为退出码的一部分。
