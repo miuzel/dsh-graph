@@ -13411,6 +13411,13 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         }),
         // 主管显式写入（manual）本身即「本轮已交付」；子代理交付只认 subagent/end。
         turn_ended: source === "subagent/end" ? true : (source === "manual" || activity.turn_ended_seen),
+        // g-696：同样把结束**性质**写给归档 —— 否则落盘说 reviewable、事后重读说 incomplete
+        // （或反过来），就又是「两套口径」。与 g-693 的生命周期段共用同一个 classifyTurnEnd。
+        turn_end: source === "manual"
+          ? "completed"
+          : (source === "subagent/end"
+            ? classifyTurnEnd(stopReason)
+            : (activity.turn_ended_seen ? classifyTurnEnd(activity.stop_reason) : "indeterminate")),
       });
       const acquired = [
         ...(facts.evidence_present ? ["证据段（Facts / Assessment / Decision）"] : []),
@@ -14271,6 +14278,12 @@ export function attemptArchive(
     collected,
     delivery: checkDeliveryCompleteness(archiveDeliveryInput(root, goalId, attempt, facts, opts.transitionLegal)),
     turn_ended: activity.turn_ended_seen || (facts.present && facts.source === "manual"),
+    // g-696：结束**性质**与结束**事实**一起传，归档才可能区分「正常收尾」与「崩溃」。
+    // 口径直接复用 g-693 的 `classifyTurnEnd`（`attemptActivityFacts` 已按同一规则给出 stop_reason）：
+    // 主管显式写入（manual）本身即正常收尾；否则按子代理的真实 stop_reason 归类，缺失 ⇒ indeterminate。
+    turn_end: facts.present && facts.source === "manual"
+      ? "completed"
+      : (activity.turn_ended_seen ? classifyTurnEnd(activity.stop_reason) : "indeterminate"),
   });
 }
 

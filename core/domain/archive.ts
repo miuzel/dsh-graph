@@ -67,12 +67,18 @@
  * **零 fs、零抛错、纯函数**，不 import 宿主服务 / Node 内置 / SDK / GUI / 提示词资产。
  */
 
-import { checkDeliveryCompleteness, type DeliveryCheck, type DeliveryGap } from "./lifecycle.ts";
+import { checkDeliveryCompleteness, type DeliveryCheck, type DeliveryGap, type TurnEndKind } from "./lifecycle.ts";
 import {
   isNotCollectedMarker,
   isNotCollected,
   type Collected,
 } from "./collection.ts";
+// g-696：补写槽位必须与**写入器真正落盘的标记**同源。此前 `report` 槽位在这里手写了一份
+// `dsh-graph:report:*` 字面量，而 `renderAttemptResultsFile` 实际写的是
+// `dsh-graph:executor-report:*` —— 于是「补差额」把**已存在**的报文段当成缺失并重复追加，
+// 直接违反判据 6（只补缺失、不改写已有证据）。改为直接引用 {@link REPORT_BLOCK_BEGIN}
+// 的单一真源，标记与写入器在结构上不可能再漂移。
+import { REPORT_BLOCK_BEGIN, REPORT_BLOCK_END } from "./report.ts";
 
 /* ============================================================================
  * 一、五态闭集 + 进入条件
@@ -131,6 +137,8 @@ export const ARCHIVE_GAPS = [
   "delivery_gaps",
   /** 自述与采集值冲突（未裁决）。 */
   "reconciliation_conflict",
+  /** g-696：本轮回合**异常结束**（aborted / error / max-tokens / refusal）或以未知原因结束。 */
+  "abnormal_turn_end",
 ] as const;
 export type ArchiveGap = (typeof ARCHIVE_GAPS)[number];
 
@@ -146,6 +154,7 @@ export const ARCHIVE_GAP_LABELS: Readonly<Record<ArchiveGap, string>> = Object.f
   not_collected: "有采集项未采到（NOT_COLLECTED）",
   delivery_gaps: "交付完整性检查未通过（g-693 三项）",
   reconciliation_conflict: "自述与机器采集值存在未裁决冲突",
+  abnormal_turn_end: "本轮回合异常结束（aborted / error / max-tokens / refusal）或结束原因未知",
 });
 
 /** 机器可读的缺项编码（与 {@link ARCHIVE_GAPS} 的槽位一一对应；闭集）。 */
@@ -160,6 +169,7 @@ export const ARCHIVE_CODES = Object.freeze({
   NOT_COLLECTED: "not_collected",
   DELIVERY_GAPS: "delivery_gaps",
   RECONCILIATION_CONFLICT: "reconciliation_conflict",
+  ABNORMAL_TURN_END: "abnormal_turn_end",
 } as const);
 
 /**
@@ -263,6 +273,16 @@ export interface ArchiveInput {
   delivery: DeliveryCheck | null;
   /** 是否已观察到本轮结束（`subagent/end` 来源的落盘 / 主管显式写入）；false ⇒ 不前进到 reviewable。 */
   turn_ended: boolean;
+  /**
+   * g-696：本轮回合的**结束性质**（复用 g-693 的 `classifyTurnEnd`，不在本模块重算）。
+   *
+   * 为什么必须有它：`turn_ended` 只回答「回合结束了没有」，而**异常退出也结束了回合**。
+   * 只凭 `turn_ended=true` 就放行到 `reviewable`，会把 `aborted` / `error` / `max-tokens` /
+   * `refusal` 的崩溃结果判成「可以评审」——与 g-693 的 `phase=aborted`、`canEnterReview=false`
+   * 直接矛盾（同一份事实两套结论）。因此只有 `completed` 才允许 `reviewable`；
+   * `abnormal` 停在 `incomplete` 并计入缺项；缺省（`indeterminate`，旧调用方）按「未证明正常结束」处理。
+   */
+  turn_end?: TurnEndKind;
 }
 
 /** 由归档输入推导出的**归档读数**。 */
@@ -387,6 +407,18 @@ export function projectArchive(input: ArchiveInput | null | undefined): ArchiveV
   if (notCollected.length > 0) gaps.push(gapItem(ARCHIVE_CODES.NOT_COLLECTED, notCollected.join(",")));
   const conflicts = [...new Set((results.reconciliation_conflicts ?? []).map((s) => String(s ?? "").trim()).filter(Boolean))].sort();
   if (conflicts.length > 0) gaps.push(gapItem(ARCHIVE_CODES.RECONCILIATION_CONFLICT, conflicts.join(",")));
+  // g-696：**异常结束的回合不得被当作可评审**。`turn_ended=true` 只说「回合结束了」，
+  // 而 aborted/error/max-tokens/refusal 同样结束了回合 —— 只凭它放行会把崩溃结果判成
+  // reviewable，与 g-693 的 `phase=aborted` / `canEnterReview=false` 自相矛盾。
+  // 判定口径直接消费 g-693 的 `classifyTurnEnd` 结论（`input.turn_end`），不在此重算。
+  const turnEnd: TurnEndKind = input?.turn_end ?? "indeterminate";
+  const abnormalEnd = (input?.turn_ended === true && turnEnd !== "completed") || turnEnd === "abnormal";
+  if (abnormalEnd) {
+    gaps.push(gapItem(
+      ARCHIVE_CODES.ABNORMAL_TURN_END,
+      turnEnd === "abnormal" ? "stop_reason 非 completed" : "结束原因未采集（indeterminate）",
+    ));
+  }
   // g-693 的 gaps **原样**进本模块的缺项清单（消费，不重算口径）。
   if (input?.delivery && input.delivery.ok !== true) {
     gaps.push(gapItem(ARCHIVE_CODES.DELIVERY_GAPS, [...input.delivery.gaps].sort().join(",")));
@@ -489,12 +521,10 @@ export interface ArchiveFillResult {
  */
 export const ARCHIVE_SLOTS: Readonly<Record<string, { begin: string; end: string }>> = Object.freeze({
   evidence: { begin: "<!-- dsh-graph:evidence:begin -->", end: "<!-- dsh-graph:evidence:end -->" },
-  report: { begin: "<!-- dsh-graph:report:begin -->", end: "<!-- dsh-graph:report:end -->" },
+  // g-696：与写入器同源（见文件头 import 说明），不再手写字面量。
+  report: { begin: REPORT_BLOCK_BEGIN, end: REPORT_BLOCK_END },
   lifecycle: { begin: "<!-- dsh-graph:lifecycle:begin -->", end: "<!-- dsh-graph:lifecycle:end -->" },
   archive: { begin: "<!-- dsh-graph:archive:begin -->", end: "<!-- dsh-graph:archive:end -->" },
-  assessment: { begin: "<!-- dsh-graph:section:assessment:begin -->", end: "<!-- dsh-graph:section:assessment:end -->" },
-  verification: { begin: "<!-- dsh-graph:section:verification:begin -->", end: "<!-- dsh-graph:section:verification:end -->" },
-  risk: { begin: "<!-- dsh-graph:section:risk:begin -->", end: "<!-- dsh-graph:section:risk:end -->" },
 });
 
 /**

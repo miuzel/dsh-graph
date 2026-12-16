@@ -43,6 +43,14 @@ absent" (the host simply has no such channel: reported, not a gap) and a real mi
 collection (a gap) - collapsing the two either makes every result permanently
 incomplete or silently swallows a genuine miss.
 
+g-696 tightened two contracts after end-to-end integration found real defects:
+`ArchiveInput.turn_end` (g-693's `classifyTurnEnd`, never a second rule) gates
+`reviewable` - an aborted/error/max-tokens/refusal turn ends the turn but must not be
+"reviewable", which previously contradicted `projectLifecycle`. And `ARCHIVE_SLOTS`
+now imports `REPORT_BLOCK_BEGIN/END` from `report.ts` instead of a hand-copied
+literal, so a fill can no longer treat a present report block as missing and append a
+duplicate. Both changes only ever add gaps; nothing became easier to pass.
+
 Existing consumers keep importing `core/model.ts` and `core/machine.ts`. Those
 facades re-export the same objects (including error constructors). The build
 copies compiled domain modules alongside the facades under `dist/core/domain/`.

@@ -155,6 +155,9 @@ function input(over: Partial<ArchiveInput> = {}): ArchiveInput {
     collected: {},
     delivery: deliveryOk(),
     turn_ended: true,
+    // g-696：默认夹具模拟**正常收尾**（stop_reason=completed）。结束性质必须显式给出，
+    // 否则「回合结束了但不知为何结束」会被 fail-closed 当作缺项（abnormal_turn_end）。
+    turn_end: "completed",
     ...over,
   };
 }
@@ -378,15 +381,17 @@ test("g-694 判据 3：补写只补缺失差额，已采集项逐字不变（逐
     "已采集的正文：改动 3 个文件。",
     "",
   ].join("\n");
-  // 只补**缺失**的两项：报文段与风险段；证据/正文已经存在，必须原样保留。
+  // 只补**缺失**的两项：报文段与归档段；证据/正文已经存在，必须原样保留。
+  // g-696：标记必须与**写入器真正落盘的**标记逐字一致（`executor-report` 而非 `report`），
+  // 否则「已存在的段」会被误判成缺失并重复追加 —— 本用例此前手写了不存在的标记，掩盖了该缺陷。
   const fill = {
-    report: "<!-- dsh-graph:report:begin -->\n## 执行报文\n- format: structured\n<!-- dsh-graph:report:end -->",
-    risk: "<!-- dsh-graph:section:risk:begin -->\n## 风险与裁决\n\n- 无已知风险。\n<!-- dsh-graph:section:risk:end -->",
+    report: "<!-- dsh-graph:executor-report:begin -->\n## 执行报文\n- format: structured\n<!-- dsh-graph:executor-report:end -->",
+    archive: "<!-- dsh-graph:archive:begin -->\n## 结果归档状态\n\n- state: reviewable\n<!-- dsh-graph:archive:end -->",
     // 已存在的槽位：即便调用方传了内容，也必须被跳过（不重填）。
     evidence: "<!-- dsh-graph:evidence:begin -->\n被篡改的证据\n<!-- dsh-graph:evidence:end -->",
   };
   const merged = mergeArchiveFill({ text: original, fill });
-  assert.deepEqual(merged.filled, ["report", "risk"], "只补了两项");
+  assert.deepEqual(merged.filled, ["report", "archive"], "只补了两项");
   assert.deepEqual(merged.skipped.sort(), ["evidence"], "已存在的证据段被跳过");
   // ① 已采集项**逐字节**不变：原文是补写结果的前缀。
   assert.ok(merged.text.startsWith(original), "既有全文（含已采集段与正文）必须是补写结果的前缀");
@@ -395,7 +400,7 @@ test("g-694 判据 3：补写只补缺失差额，已采集项逐字不变（逐
   assert.ok(!merged.text.includes("被篡改的证据"), "已存在段落绝不被重填");
   // ③ 新补的小节确实进去了。
   assert.ok(merged.text.includes("## 执行报文"));
-  assert.ok(merged.text.includes("## 风险与裁决"));
+  assert.ok(merged.text.includes("## 结果归档状态"));
 
   // ④ **负向对照**：重填整份的实现会改变已采集项的字节 —— 两条结论必须不同。
   const naive = naiveRefillAll(original, fill);

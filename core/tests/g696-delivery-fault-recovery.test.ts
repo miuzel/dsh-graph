@@ -1,0 +1,569 @@
+/**
+ * g-696：交付链路**故障恢复与回归验证**（roadmap v1.5.0 Goal 1.5-G 收口）。
+ *
+ * > v1.5.0 改的是**交付链路本身**——如果链路坏了，工程记录就是错的。
+ *
+ * ## 本套件测什么（与 g690–g695 的分工）
+ *
+ * 前置六个目标各测**自己的判据**（证据模型 / 自动采集 / 三段报文 / 生命周期 / 归档状态机 /
+ * 评审输入）。本套件**不重测**它们，只回答一个它们单独都回答不了的问题：
+ * **这些模块组合起来，是否真的防住了那四种交付故障？**
+ *
+ * 因此每一段都走**真实写入器**（`writeAttemptResults`）产出真实结果文件、再由
+ * **真实读取入口**（`attemptArchive` / `attemptLifecycle`）判读 —— 不构造「假故障」，
+ * 也不另造一套判定口径：所有结论都来自既有域模块，本文件只做**串联与断言**。
+ *
+ * ## 五项验收指标 → 判据映射（判据 5 要求各有一条自动化断言）
+ *
+ * | 指标 | 判据 | 断言位置 |
+ * |---|---|---|
+ * | 候选与证据错误绑定 = 0 | 判据 2 | 判据 2：错绑可检测（`mismatch`，不静默接受） |
+ * | 异常退出误判完成 = 0 | 判据 3 | 判据 3：异常退出不呈现为完成/待审 |
+ * | 验收门禁弱化 = 0 | 判据 5 | 判据 5：门禁六个失败面各自仍拦得住 |
+ * | 旧版结果记录可继续读取 | 判据 4 | 判据 4：真实 v1.3.x 样本可完整读取 |
+ *
+ * 判据 1（断链可识别 + 可执行恢复路径）与判据 6（只补缺失、不改写已有证据）见「判据 1 / 判据 6」两段。
+ *
+ * ## 本套件在整合中**真的抓到**的缺陷（判据 6）
+ *
+ * `ARCHIVE_SLOTS.report` 此前手写了 `dsh-graph:report:*` 标记，而写入器实际落盘的是
+ * `dsh-graph:executor-report:*`。后果：一次「补差额」会把**已存在**的报文段当成缺失并重复追加，
+ * 正是判据 6 明令禁止的「改写已有证据」。g-694 的单测没抓到它——它用的是手写夹具，
+ * 而夹具里的标记恰好也写错了（等于用错的样本验证错的常量）。
+ * 本套件的「判据 6」段在**真实写入器产出的文件**上断言，因此必然抓到。
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import {
+  init,
+  createGoal,
+  moveGoal,
+  setCriteria,
+  startAttempt,
+  findGoalFile,
+  loadGoal,
+  saveGoal,
+  writeAttemptResults,
+  attemptArchive,
+  attemptLifecycle,
+  attemptResultsFile,
+  // g-694 归档原语（恢复路径的「只补差额」）
+  mergeArchiveFill,
+  isCapturedOutput,
+  ARCHIVE_BLOCK_BEGIN,
+  // g-693 交付完整性（门禁的唯一口径）
+  checkDeliveryCompleteness,
+  // g-692 报文解析（旧格式识别）
+  parseExecutorReportBlock,
+  // g-695 候选一致性（错绑的唯一判定点）
+  reviewCandidateConsistency,
+  // g-690 证据段
+  parseEvidenceBlock,
+  EVIDENCE_BLOCK_BEGIN,
+  REPORT_BLOCK_BEGIN,
+  LIFECYCLE_BLOCK_BEGIN,
+  emptyResultsFacts,
+} from "../ops.ts";
+
+/* ============================================================================
+ * 夹具：真实看板 + 真实 git 仓库 + 真实 attempt（与 g-694 同构）
+ * ========================================================================== */
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8" });
+}
+
+function realRepo(ws: string) {
+  const repo = join(ws, "repo");
+  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  git(repo, ["config", "user.email", "test@example.invalid"]);
+  git(repo, ["config", "user.name", "g696-test"]);
+  writeFileSync(join(repo, "a.txt"), "l1\n");
+  git(repo, ["add", "."]);
+  git(repo, ["commit", "-qm", "base"]);
+  const base = git(repo, ["rev-parse", "HEAD"]).trim();
+  writeFileSync(join(repo, "a.txt"), "l1\nl2\n");
+  git(repo, ["add", "."]);
+  git(repo, ["commit", "-qm", "cand"]);
+  const cand = git(repo, ["rev-parse", "HEAD"]).trim();
+  return { repo, base, cand };
+}
+
+function setup(prefix = "g696") {
+  const ws = mkdtempSync(join(tmpdir(), `dsh-graph-${prefix}-`));
+  const root = join(ws, ".dsh-graph");
+  init(root);
+  const goal = createGoal(root, { title: "g696 交付故障恢复", actor: "human:gui" });
+  moveGoal(root, goal, { to: "standalone", actor: "human:gui" });
+  setCriteria(root, goal, ["判据 1：故障场景真实可构造 ✅已验"], "human:gui");
+  const repo = realRepo(ws);
+  const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui" });
+  const goalDir = dirname(findGoalFile(root, goal));
+  const attFile = join(goalDir, "attempts", attempt, "attempt.md");
+  const doc = loadGoal(attFile);
+  doc.meta.baseline_commit = repo.base;
+  doc.meta.worktree = { path: repo.repo, branch: `${goal}-att-01`, head: repo.cand };
+  saveGoal(attFile, doc);
+  return { ws, root, goal, goalDir, attempt, attFile, repo, base: repo.base, cand: repo.cand };
+}
+
+/** 一份**三段齐全**的真实执行者报文（能让归档走到 assembled 之后）。 */
+const FULL_REPORT = [
+  "## 结果",
+  "",
+  "改完了 A 模块。",
+  "",
+  "## 验证与未验证",
+  "",
+  "跑了 focused 测试。",
+  "",
+  "## 风险与裁决",
+  "",
+  "无阻塞。",
+].join("\n");
+
+/* ============================================================================
+ * 判据 2（指标①：候选与证据错误绑定 = 0）
+ * ========================================================================== */
+
+test("g-696 判据2：候选错绑可被检测（证据记 A、实际候选 B ⇒ mismatch，不静默接受）", () => {
+  const s = setup("g696-misbind");
+  try {
+    // **真实构造**：先由真实写入器产出证据段（其中记录的候选 = 执行树 HEAD 的采集值 cand）。
+    const res = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end",
+      childId: "c1", stopReason: "completed", text: FULL_REPORT,
+    });
+    assert.equal(res.written, true);
+    const raw = readFileSync(res.file, "utf8");
+    const ev = parseEvidenceBlock(raw);
+    assert.equal(ev.present, true, "真实写入器必须产出证据段（否则本用例测不到东西）");
+    // 证据条目挂在 `record.facts` 上；每条都带四要素（含 `candidate` 溯源）。
+    const candidateFact = ev.record?.facts?.find((i) => i.key === "git.candidate_commit");
+    assert.ok(candidateFact, "证据段必须记录 git.candidate_commit");
+    const evidenceCandidate = String(candidateFact?.value ?? "");
+    assert.equal(evidenceCandidate, s.cand, "证据段记录的候选必须是真实执行树 HEAD");
+    assert.ok(String(candidateFact?.candidate ?? "").includes(s.cand), "四要素里的 candidate 也必须指向同一提交");
+
+    // ① 一致：评审指向同一候选 ⇒ match（不是 mismatch）。
+    const same = reviewCandidateConsistency({ reviewCandidate: s.cand, evidenceCandidate });
+    assert.equal(same.verdict, "match", "候选一致时必须判 match");
+
+    // ② **错绑**：证据来自 A attempt，评审却针对另一个候选 B —— 必须判 mismatch。
+    //    这是本目标最重要的防线：证据随附给了错误的候选，评审不能被它误导。
+    //    B 用真实 `commit-tree` 造出一个**确实存在、但不同**的提交（不是随手写的假 SHA）。
+    const other = git(s.repo.repo, [
+      "-c", "user.email=test@example.invalid",
+      "-c", "user.name=g696-test",
+      "commit-tree", "-p", s.base, "-m", "other", "HEAD^{tree}",
+    ]).trim();
+    assert.match(other, /^[0-9a-f]{40}$/, "对照候选必须是真实提交号");
+    assert.notEqual(other, s.cand, "对照候选必须与证据记录的候选不同");
+    const mis = reviewCandidateConsistency({ reviewCandidate: other, evidenceCandidate });
+    assert.equal(mis.verdict, "mismatch", "证据候选与评审候选不同源 ⇒ 必须判 mismatch");
+    assert.equal(mis.commit_identity, "different");
+    assert.ok(/不是同一个提交/.test(mis.note), "说明必须点明证据可能来自另一个候选");
+
+    // ③ 静默接受 = 事故：断言偷懒实现（永远返回 match）会与本判定不同。
+    assert.notEqual(naiveAlwaysMatch().verdict, mis.verdict, "「永远 match」的实现必须与本判定不一致");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/** 判据 2 的负向对照实现：不做任何比对，直接宣称一致（= 静默接受错绑）。 */
+function naiveAlwaysMatch() {
+  return { verdict: "match" as const };
+}
+
+test("g-696 判据2：候选缺失/未采集时判 unknown，不冒充一致", () => {
+  // 缺失 ⇒ unknown（「缺」不等于「一致」）。
+  assert.equal(reviewCandidateConsistency({ reviewCandidate: "abc1234", evidenceCandidate: null }).verdict, "unknown");
+  assert.equal(reviewCandidateConsistency({ reviewCandidate: null, evidenceCandidate: "abc1234" }).verdict, "unknown");
+  // 未采集标记 ⇒ not_collected（不是 match）。
+  assert.equal(
+    reviewCandidateConsistency({ reviewCandidate: "abc1234", evidenceCandidate: "NOT_COLLECTED: 读不到 HEAD" }).verdict,
+    "not_collected",
+  );
+  // 短/全长前缀同源 ⇒ match（正常差异，不算错绑）。
+  assert.equal(
+    reviewCandidateConsistency({ reviewCandidate: "c9758b72a506b992c501268d3f9b3d026d8daef6", evidenceCandidate: "base..c9758b7" }).verdict,
+    "match",
+  );
+  // 四种含义互不冒充：match / mismatch / not_collected / unknown 各自独立。
+  assert.equal(reviewCandidateConsistency({ reviewCandidate: "aaaaaaaa1", evidenceCandidate: "aaaaaaaa1" }).verdict, "match");
+  assert.equal(reviewCandidateConsistency({ reviewCandidate: "aaaaaaaa1", evidenceCandidate: "bbbbbbbb2" }).verdict, "mismatch");
+  assert.equal(reviewCandidateConsistency({ reviewCandidate: "aaaaaaaa1", evidenceCandidate: "NOT_COLLECTED: x" }).verdict, "not_collected");
+  assert.equal(reviewCandidateConsistency({ reviewCandidate: "aaaaaaaa1", evidenceCandidate: null }).verdict, "unknown");
+});
+
+/* ============================================================================
+ * 判据 3（指标②：异常退出误判完成 = 0）
+ * ========================================================================== */
+
+/** 宿主闭集里的异常终止取值（与 `HOST_ABNORMAL_STOP_REASONS` 同源）。 */
+const ABNORMAL_STOPS = ["aborted", "error", "max-tokens", "refusal"] as const;
+
+test("g-696 判据3：异常退出的 attempt 不呈现为完成或待审（含「有部分输出」的危险形态）", () => {
+  for (const stop of ABNORMAL_STOPS) {
+    const s = setup(`g696-abn-${stop}`);
+    try {
+      // 真实构造：**故意给足正文**，模拟「模型崩溃前写了大半段」——最危险的形态。
+      const res = writeAttemptResults(s.root, {
+        goal: s.goal, attempt: s.attempt, source: "subagent/end",
+        childId: "c1", stopReason: stop, text: FULL_REPORT,
+      });
+      assert.equal(res.written, true, `${stop}：部分输出仍要落盘（它是证据，不是完成）`);
+      assert.equal(res.placeholder, false, `${stop}：本用例刻意给足正文（最危险形态）`);
+
+      const raw = readFileSync(res.file, "utf8");
+      assert.ok(raw.includes(LIFECYCLE_BLOCK_BEGIN), `${stop}：落盘必须带生命周期段`);
+
+      // 独立重新判读（不依赖渲染文本）：结论必须一致。
+      const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+      assert.equal(life.phase, "aborted", `${stop}：必须标记为执行异常`);
+      assert.notEqual(life.phase, "awaiting_review", `${stop}：不得呈现为待审`);
+      assert.equal(life.canEnterReview, false, `${stop}：不得具备进入待审的条件`);
+      assert.equal(life.turn_end, "abnormal");
+
+      // 归档侧同样不得把它算成可评审。
+      const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+      assert.notEqual(archive.state, "reviewable", `${stop}：异常退出不得被判为 reviewable`);
+
+      // **负向对照**：只看「文件在且有正文」的偷懒实现会放行 —— 与本判定必须不同。
+      assert.equal(naiveAnyOutputIsDone(true, true).done, true, "偷懒实现会判为完成");
+      assert.notEqual(life.canEnterReview, naiveAnyOutputIsDone(true, true).done, `${stop}：本判定必须与偷懒实现不同`);
+    } finally {
+      rmSync(s.ws, { recursive: true, force: true });
+    }
+  }
+});
+
+/** 判据 3 的负向对照实现：只要有文件且有正文就算完成（正是本目标要防的误判）。 */
+function naiveAnyOutputIsDone(present: boolean, hasText: boolean) {
+  return { done: present && hasText };
+}
+
+test("g-696 判据3：正常完成的对照——同一正文、stopReason=completed ⇒ 具备待审条件", () => {
+  // 与上一条用例**只差 stop_reason**：证明「aborted」结论来自异常事实，而非正文不足。
+  const s = setup("g696-abn-control");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end",
+      childId: "c1", stopReason: "completed", text: FULL_REPORT,
+    });
+    const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(life.turn_end, "completed");
+    assert.notEqual(life.phase, "aborted", "正常完成不得被判为执行异常");
+    assert.equal(life.canEnterReview, true, "事实齐备的正常完成应具备待审条件");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * 判据 4（指标④：旧版结果记录可继续读取）
+ * ========================================================================== */
+
+/**
+ * **真实历史样本**：逐字取自本项目看板里由 g-690 之前版本写入的 `results-att-*.md`
+ * （g-314 / g-316 为 g-692 已登记，g-378 / g-451 为 g-690 已登记）。
+ */
+const LEGACY_FIXTURES: ReadonlyArray<{ name: string; file: URL; sha256: string }> = [
+  { name: "g-314", file: new URL("./fixtures/g692/legacy-results-att-001-g314.md", import.meta.url), sha256: "b690da09bd474be09322dc7d9a7a5ae62b884b3baa9116df5aa6d7b29b58bd31" },
+  { name: "g-316", file: new URL("./fixtures/g692/legacy-results-att-001-g316.md", import.meta.url), sha256: "46d93103592bc53c39422423ffd489ab676d7500bf0331cdd3a81ea8daffdae2" },
+  { name: "g-378", file: new URL("./fixtures/g690/legacy-results-att-001-g378.md", import.meta.url), sha256: "980678786cbe1f20f672a651948f4a31e68f08af58918605cb2b1b0212838dd9" },
+  { name: "g-451", file: new URL("./fixtures/g690/legacy-results-att-001-g451.md", import.meta.url), sha256: "86559223ca5e6ac60e4c7b4325c6e5634d03c0852a0cb00ab77d8f233ecc6251" },
+];
+
+test("g-696 判据4：真实 v1.3.x 旧版结果文件仍可完整读取，不报错、不丢正文", () => {
+  for (const fx of LEGACY_FIXTURES) {
+    const raw = readFileSync(fx.file, "utf8");
+    // ① 样本确实是「旧格式」：新版段落一个都没有（否则本用例就在自欺）。
+    for (const [label, marker] of [
+      ["证据段", EVIDENCE_BLOCK_BEGIN],
+      ["报文段", REPORT_BLOCK_BEGIN],
+      ["生命周期段", LIFECYCLE_BLOCK_BEGIN],
+      ["归档段", ARCHIVE_BLOCK_BEGIN],
+    ] as const) {
+      assert.equal(raw.includes(marker), false, `${fx.name}：旧格式样本不应含${label}`);
+    }
+    // ② 指纹固定：样本不得被悄悄改写（改了就等于在新的假样本上通过「兼容」）。
+    assert.equal(createHash("sha256").update(raw, "utf8").digest("hex"), fx.sha256, `${fx.name}：旧格式样本指纹必须稳定`);
+
+    // ③ **真实读取入口**：写进真实看板，再由真实解析路径读回 —— 不得抛错。
+    const s = setup(`g696-legacy-${fx.name}`);
+    try {
+      const file = attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt);
+      writeFileSync(file, raw, "utf8");
+
+      const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+      // 旧文件没有三段 ⇒ 只能是 captured（不是 pending：正文确实在，抓到了输出）。
+      assert.equal(archive.captured, true, `${fx.name}：旧文件必须算捕获（正文在，不是占位）`);
+      assert.equal(archive.state, "captured", `${fx.name}：旧文件应停在 captured（三段尚未组装）`);
+      // 缺的三段必须**可枚举**（这是「可恢复」的前提），而不是静默通过。
+      const gapCodes = archive.gaps.map((g) => g.code);
+      assert.ok(gapCodes.includes("evidence_block"), `${fx.name}：缺证据段必须被枚举`);
+      assert.ok(gapCodes.includes("report_block"), `${fx.name}：缺报文段必须被枚举`);
+      assert.ok(gapCodes.includes("lifecycle_block"), `${fx.name}：缺生命周期段必须被枚举`);
+      assert.notEqual(archive.state, "reviewable", `${fx.name}：旧文件未补齐前不得判 reviewable`);
+
+      // ④ 报文解析层：旧文件没有报文段 ⇒ present=false（读取方零改动，不报错、不产生问题）。
+      const rep = parseExecutorReportBlock(raw);
+      assert.equal(rep.present, false, `${fx.name}：旧文件没有新报文段`);
+      assert.deepEqual(rep.problems, [], `${fx.name}：旧文件解析零问题（兼容层不得报错）`);
+    } finally {
+      rmSync(s.ws, { recursive: true, force: true });
+    }
+  }
+});
+
+test("g-696 判据4：旧版正文在读取后逐字保留（读取是只读投影，不裁剪、不改写）", () => {
+  const raw = readFileSync(LEGACY_FIXTURES[0].file, "utf8");
+  const s = setup("g696-legacy-body");
+  try {
+    const file = attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt);
+    writeFileSync(file, raw, "utf8");
+    attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(readFileSync(file, "utf8"), raw, "旧文件读取后必须逐字节不变");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * 判据 1（场景①：证据断链 + 场景⑤：恢复路径）
+ * ========================================================================== */
+
+test("g-696 判据1：证据断链（attempt 结束但输出未捕获）⇒ 停在 pending 且缺项可枚举", () => {
+  const s = setup("g696-broken");
+  try {
+    // **真实构造**：`subagent/end` 到达但没有任何 text —— 这正是 g-678 遇到过的形态。
+    const res = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end",
+      childId: "c1", stopReason: "completed", text: "",
+    });
+    assert.equal(res.written, true);
+    assert.equal(res.placeholder, true, "无输出 ⇒ 真实写入器落占位文件");
+
+    const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    // ① 不得前进（截获失败永不 assembled/reviewable）。
+    assert.equal(archive.state, "pending", "断链必须停在 pending");
+    assert.equal(archive.captured, false, "占位文件不算捕获");
+    assert.equal(archive.assembled, false, "断链不得被判为 assembled");
+
+    // ② 必须**可枚举地指出缺什么**，且缺项就是「没有输出」（可执行的恢复提示）。
+    const codes = archive.gaps.map((g) => g.code);
+    assert.ok(codes.includes("no_output"), `缺项必须含 no_output（实际：${codes.join(",")}）`);
+    const noOutput = archive.gaps.find((g) => g.code === "no_output");
+    assert.ok((noOutput?.label ?? "").trim().length > 0, "缺项必须有可读说明（恢复路径的可执行性）");
+    assert.ok((noOutput?.detail ?? "").trim().length > 0, "缺项必须说明具体原因");
+
+    // ③ delta 与缺项同源：「需要补充」清单 == 归档缺项（两处不可能互相矛盾）。
+    assert.deepEqual(archive.delta.missing.map((g) => g.code), codes, "delta.missing 必须与 gaps 完全一致");
+
+    // ④ 门禁侧同样拒绝。
+    const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(life.canEnterReview, false, "断链不得具备进入待审的条件");
+    assert.ok(life.delivery_gaps.includes("delivery_record"), "缺项必须含 delivery_record");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-696 判据1：恢复路径真跑——断链 → 检测 → 补 → 状态回到 reviewable", () => {
+  const s = setup("g696-recover");
+  try {
+    // ── 步骤 1：真实断链（占位文件）──────────────────────────────────────
+    const broken = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end",
+      childId: "c1", stopReason: "completed", text: "",
+    });
+    assert.equal(broken.placeholder, true);
+    assert.equal(attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true }).state, "pending");
+
+    // ── 步骤 2：检测出缺什么（可执行恢复路径的来源）──────────────────────
+    const detected = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(detected.state, "pending");
+    assert.ok(detected.gaps.length > 0, "必须枚举出待补项，恢复路径才有据可依");
+
+    // ── 步骤 3：主管补写（官方恢复通道：真实写入器 source=manual）────────
+    const recovered = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "manual",
+      childId: "c1", stopReason: null, actor: "human:gui", text: FULL_REPORT,
+    });
+    assert.equal(recovered.written, true, "恢复写入必须成功");
+
+    // ── 步骤 4：重新判读，状态必须回到 reviewable ────────────────────────
+    const after = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(after.captured, true, "补齐后必须算捕获");
+    assert.equal(after.state, "reviewable", "补齐后必须回到 reviewable");
+    assert.deepEqual(after.gaps, [], "补齐后缺项必须清空");
+
+    const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(life.canEnterReview, true, "门禁侧同步放行（但进入 review 仍由人工裁决）");
+
+    // ── 步骤 5：缺项清单必须**真的缩小**（不是靠改判定骗过去）────────────
+    const beforeCodes = new Set(detected.gaps.map((g) => g.code));
+    const afterCodes = new Set(after.gaps.map((g) => g.code));
+    for (const c of afterCodes) assert.ok(beforeCodes.has(c), `恢复只应减少缺项，不得新增 ${c}`);
+    assert.ok(afterCodes.size < beforeCodes.size, "缺项数必须真的下降");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * 判据 6：只补缺失，不改写已有证据（在真实写入器产出的文件上断言）
+ * ========================================================================== */
+
+test("g-696 判据6：对真实结果文件补差额时，已存在的报文段不得被重复追加", () => {
+  const s = setup("g696-delta");
+  try {
+    // 真实写入器产出：证据段 + 报文段 + 生命周期段 + 归档段**全部已存在**。
+    const res = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end",
+      childId: "c1", stopReason: "completed", text: FULL_REPORT,
+    });
+    const original = readFileSync(res.file, "utf8");
+    assert.equal(parseEvidenceBlock(original).present, true, "前提：证据段真实存在");
+    assert.ok(original.includes(REPORT_BLOCK_BEGIN), "前提：报文段真实存在");
+    const reportCountBefore = original.split(REPORT_BLOCK_BEGIN).length - 1;
+    assert.equal(reportCountBefore, 1, "前提：报文段恰好出现一次");
+
+    // 对**已存在**的三个槽位请求补写：一个都不许补（这正是判据 6 的核心）。
+    const merged = mergeArchiveFill({
+      text: original,
+      fill: {
+        evidence: "<!-- 伪造证据 -->",
+        report: "<!-- 伪造报文 -->",
+        lifecycle: "<!-- 伪造生命周期 -->",
+      },
+    });
+    assert.deepEqual(merged.filled, [], "三个槽位都已存在 ⇒ 一个都不该补");
+    assert.deepEqual(merged.skipped.sort(), ["evidence", "lifecycle", "report"], "已存在的槽位必须记入 skipped");
+    assert.equal(merged.text, original, "全部跳过时正文逐字不变");
+    // 报文段没有被追加第二份（若槽位标记与写入器漂移，这里会变成 2）。
+    assert.equal(
+      merged.text.split(REPORT_BLOCK_BEGIN).length - 1,
+      reportCountBefore,
+      "已存在的报文段绝不能被重复追加",
+    );
+
+    // 反向：**确实缺**的槽位会被补上，且仍以既有原文为前缀（结构性不改写）。
+    const withoutArchive = original.split(ARCHIVE_BLOCK_BEGIN)[0];
+    const filledPartial = mergeArchiveFill({ text: withoutArchive, fill: { archive: "## 补写的归档段" } });
+    assert.deepEqual(filledPartial.filled, ["archive"], "缺失的槽位必须被补上");
+    assert.equal(filledPartial.text.slice(0, withoutArchive.length), withoutArchive, "补写仍以既有原文为前缀");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * 判据 5（指标③：验收门禁弱化 = 0）—— 四项验收指标各一条自动化断言
+ * ========================================================================== */
+
+test("g-696 判据5：四项验收指标各有一条自动化断言（不因新增串联代码放宽既有门禁）", () => {
+  // ── 指标①：候选错绑 = 0 ⇒ 错绑必须判 mismatch ──
+  assert.equal(
+    reviewCandidateConsistency({ reviewCandidate: "aaaaaaaa1", evidenceCandidate: "bbbbbbbb2" }).verdict,
+    "mismatch",
+    "指标①：候选错绑必须被检测为 mismatch",
+  );
+
+  // ── 指标②：异常退出误判完成 = 0 ⇒ 异常 stop 必须导致 can_enter_review=false ──
+  const s = setup("g696-verify-abn");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end",
+      childId: "c1", stopReason: "error", text: FULL_REPORT,
+    });
+    assert.equal(
+      attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true }).canEnterReview,
+      false,
+      "指标②：异常退出不得具备待审条件",
+    );
+
+    // ── 指标④：旧记录可读 ⇒ 真实旧样本可读且零问题 ──
+    const legacy = readFileSync(LEGACY_FIXTURES[0].file, "utf8");
+    const sLegacy = setup("g696-verify-legacy");
+    try {
+      const file = attemptResultsFile(findGoalFile(sLegacy.root, sLegacy.goal), sLegacy.attempt);
+      writeFileSync(file, legacy, "utf8");
+      assert.equal(
+        attemptArchive(sLegacy.root, sLegacy.goal, sLegacy.attempt, { transitionLegal: true }).captured,
+        true,
+        "指标④：旧版结果记录必须仍可读取（算捕获）",
+      );
+    } finally {
+      rmSync(sLegacy.ws, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+
+  // ── 指标③：门禁弱化 = 0 ⇒ 交付完整性的六个失败面**各自**仍然拦得住 ──
+  const base = {
+    baseline_commit: "aaaaaaa1111111111111111111111111111111111",
+    candidate_commit: "bbbbbbb2222222222222222222222222222222222",
+    transition_legal: true,
+    results_present: true,
+    results_placeholder: false,
+    results_truncated: false,
+    results_source: "subagent/end",
+  };
+  assert.equal(checkDeliveryCompleteness(base).ok, true, "前提：四项齐备才通过");
+  const weakens: Array<[string, Parameters<typeof checkDeliveryCompleteness>[0]]> = [
+    ["候选绑定-与基线相同", { ...base, candidate_commit: base.baseline_commit }],
+    ["候选绑定-未采集", { ...base, candidate_commit: "unknown" }],
+    ["状态迁移", { ...base, transition_legal: false }],
+    ["交付记录-缺失", { ...base, results_present: false }],
+    ["交付记录-占位", { ...base, results_placeholder: true }],
+    ["交付记录-截断", { ...base, results_truncated: true }],
+    ["交付记录-异常来源", { ...base, results_source: "child_error" }],
+  ];
+  for (const [name, input] of weakens) {
+    const r = checkDeliveryCompleteness(input);
+    assert.equal(r.ok, false, `指标③：门禁不得弱化 —— ${name} 不成立时必须拒绝`);
+    assert.ok(r.gaps.length > 0, `${name}：必须给出缺项`);
+    assert.ok(r.reasons.length > 0, `${name}：必须说明原因`);
+  }
+});
+
+/* ============================================================================
+ * 组合回归：多个故障同时存在时，判定不互相掩盖
+ * ========================================================================== */
+
+test("g-696 组合：断链 + 异常退出同时发生 ⇒ 仍是 pending/aborted，不被另一个信号救回", () => {
+  const s = setup("g696-combo");
+  try {
+    // 真实形态：子代理崩溃且没有写出任何正文。
+    const res = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end",
+      childId: "c1", stopReason: "error", text: "",
+    });
+    assert.equal(res.placeholder, true);
+    const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(archive.state, "pending", "断链侧仍停在 pending");
+    assert.equal(life.phase, "aborted", "生命周期侧仍判执行异常");
+    assert.equal(life.canEnterReview, false, "两侧都不放行");
+    // 「文件存在」不得成为任何一侧的放行理由。
+    assert.equal(
+      isCapturedOutput({ ...emptyResultsFacts(), present: true, placeholder: true, source: "subagent/end" }),
+      false,
+      "占位文件永远不算捕获",
+    );
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});

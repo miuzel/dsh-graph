@@ -262,7 +262,8 @@
         "g692-executor-report.test.ts",
         "g693-lifecycle.test.ts",
         "g694-archive-state.test.ts",
-        "g695-review-evidence-input.test.ts"
+        "g695-review-evidence-input.test.ts",
+        "g696-delivery-fault-recovery.test.ts"
       ]
     },
     "integration": {
