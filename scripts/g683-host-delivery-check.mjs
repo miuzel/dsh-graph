@@ -79,6 +79,19 @@ function finish(code) {
   process.exit(code === 2 ? 2 : failed.length ? 1 : 0);
 }
 
+// 辅助模式专用收尾：写**独立文件**，绝不触碰主证据 evidence.json。
+// （主证据只由无辅助 flag 的主跑写出，保证「验证类目标证据是原始产物」。）
+function finishAux(code, fileName) {
+  mkdirSync(EV_DIR, { recursive: true });
+  const p = join(EV_DIR, fileName);
+  writeFileSync(p, JSON.stringify({ ...EV, auxiliary_mode: fileName, note: "辅助模式产物，非主证据" }, null, 2));
+  const failed = Object.entries(EV.criteria).filter(([, v]) => !v.pass).map(([k]) => k);
+  console.log("[g683] aux evidence →", p, "（未触碰 evidence.json）");
+  console.log("[g683] PASS 判据:", Object.entries(EV.criteria).filter(([, v]) => v.pass).map(([k]) => k).join(",") || "-");
+  console.log("[g683] FAIL 判据:", failed.join(",") || "-");
+  process.exit(code === 2 ? 2 : failed.length ? 1 : 0);
+}
+
 function readCredentialFile() {
   const f = join(homedir(), ".config", "newapi.yaml");
   if (!existsSync(f)) return {};
@@ -97,7 +110,10 @@ function hostOf(u) { try { return new URL(u).host; } catch { return "n/a"; } }
 function runReset() {
   // 删前先核对绝对路径确实是本次 worktree 的 tmp/ 内（不删自己没验证过的路径）
   const tmpRoot = realpathSync(join(WORKTREE, "tmp"));
-  for (const p of [BOARD_ROOT, VERSION_ROOT, DSH_HOME, join(EV_DIR, "decoded")]) {
+  // 注意：**不清 EV_DIR**（主证据目录），尤其不清 decoded/——那是上一轮原始产物，
+  // 本轮主跑会往里写新的解码文件（按 session id 命名，不覆盖旧的）。reset 只清
+  // 「会让 c3 假阳 / 派发失败」的状态：旧看板事件流、旧运行时、旧 DSH_HOME（含旧会话）。
+  for (const p of [BOARD_ROOT, VERSION_ROOT, DSH_HOME]) {
     const abs = resolve(p);
     if (abs !== tmpRoot && !abs.startsWith(tmpRoot + "/")) throw new Error(`reset 拒绝删除 tmp/ 之外路径：${abs}`);
     if (existsSync(abs)) { rmSync(abs, { recursive: true, force: true }); console.log("[g683] reset rm", abs); }
@@ -371,22 +387,26 @@ async function main() {
     note("reset：清空 tmp/ 内旧看板/运行时/HOME/解码产物（判据⑦ 可执行 reset）");
     runReset();
     EV.env.reset = { done: true, at: new Date().toISOString() };
-    if (flag("reset")) { finish(0); }
+    if (flag("reset")) { finishAux(0, "evidence-reset.json"); }
   }
 
   // ① 配置自定义 provider（写 .env 600 + profile patch + 默认模型）
+  //    ⚠ 辅助模式（--configure-only / --verify-provider）**绝不写 evidence.json**：
+  //    evidence.json 是主跑（无辅助 flag）的原始产物。att-003 首跑曾因收尾误跑
+  //    --verify-provider 把主证据覆盖成只剩 c1 隔离项，被迫重建 —— 那违反「验证类目标
+  //    证据必须是原始产物」。现辅助模式只写独立文件 evidence-<mode>.json，主文件不动。
   if (flag("configure-only")) {
     const r = configureProvider();
     if (r.ok) ok("c1", r.detail); else bad("c1", r.detail);
     EV.env.provider_config = r;
-    finish(r.ok ? 0 : 1);
+    finishAux(r.ok ? 0 : 1, "evidence-configure.json");
     return;
   }
   if (flag("verify-provider")) {
     const r = verifyProviderEffective();
     EV.env.provider_effective = r;
     console.log("[g683] provider:", JSON.stringify(r));
-    finish(r.ok ? 0 : 1);
+    finishAux(r.ok ? 0 : 1, "evidence-provider.json");
     return;
   }
 
