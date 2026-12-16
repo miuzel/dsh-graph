@@ -7699,25 +7699,39 @@ export function formatReworkCardSummary(
   //  · 丢掉重复的 digest 与「按需查阅全文」套话（段首声明已经说过一次）。
   // ⚠️ 卡片正文内容与它自己的 `## 小标题` 一行都不保留 —— 这正是「不默认全量注入」。
   const body = lines.slice(1).filter((line) => !/^\s*>\s*⚠️/.test(line));
+  // ⚠️ 阻断 3（g-705 att-003）· **两种语言的渲染形状都要能解析**。
+  //  att-002 只写了中文形状（`（id=…，status=…）` 全角括号 + `精确路径：` 全角冒号），于是英文折叠行
+  //  `- **标题** (id=…, status=…)` 与 `Exact path: …` 一条都匹配不上 ⇒ 落到「未压缩分支」⇒
+  //  产物里同时出现 `Summary: (no summary)` 空字段、重复两遍的 digest 与折叠告警。
+  //  这里把两种形状统一到同一份解析，并让 zh/en **对齐为同一件套**：id / digest / 精确路径。
+  //  分隔符只影响「能不能认出来」，不影响最终引用的三件套。
+  const headRe = /^- \*\*(.+?)\*\*\s*[（(]\s*id=([^，,)\s]+)(?:\s*[，,]\s*status=([^，,)\s]+))?.*[）)]\s*$/;
+  const pathRe = /^\s*(?:精确路径|Exact path)\s*[：:]\s*(.+?)\s*$/;
   const compact: string[] = [];
   for (let i = 0; i < body.length; i += 1) {
     const line = body[i];
-    const head = line.match(/^- \*\*(.+?)\*\*（id=([^，)]+)(?:，status=([^，)]+))?(.*)）$/);
+    const head = line.match(headRe);
     if (!head) { compact.push(line); continue; }
     // 条目块 = 头行 + 其后所有缩进行（摘要 / 精确路径）。整块读完再决定怎么压。
     let j = i + 1;
     while (j < body.length && /^\s+\S/.test(body[j])) j += 1;
     const block = body.slice(i + 1, j);
-    const pathLine = block.map((l) => /^\s*(?:精确路径|Exact path)：?\s*(.+?)\s*$/.exec(l)).find(Boolean);
+    const pathLine = block.map((l) => pathRe.exec(l)).find(Boolean);
     if (!pathLine) { compact.push(line, ...block); i = j - 1; continue; }
     const [, title, id, status] = head;
+    // 路径行自带「（按需查阅全文，digest=…）/(read full content on demand, digest=…)」后缀，
+    // digest 在头行里已经有了 ⇒ 先剥后缀再取纯路径，避免同一份 digest 出现两次。
     const path = pathLine[1].replace(isEn
       ? /\s*\(read full content on demand, digest=[^)]*\)$/
       : /\s*（按需查阅全文，digest=[^）]*）$/, "");
-    const digest = (/digest=([0-9a-f]+)/.exec(line) ?? /digest=([0-9a-f]+)/.exec(block.join("\n")) ?? [])[1];
+    const digest = (/digest=([0-9a-fA-F]+)/.exec(line) ?? /digest=([0-9a-fA-F]+)/.exec(block.join("\n")) ?? [])[1];
     const meta = [`id=${id}`, status ? `status=${status}` : null, digest ? `digest=${digest}` : null]
       .filter(Boolean).join(isEn ? ", " : "，");
-    compact.push(`- **${title}**（${meta}）→ \`${path}\``);
+    // 行形状保持各语言自己的标点习惯，但**字段集合完全相同**（id / digest / 路径三件套）。
+    // 摘要（`summary`）不进来：它是可选材料，返工派发里正文都不注入，摘要更不该占行。
+    compact.push(isEn
+      ? `- **${title}** (${meta}) -> \`${path}\``
+      : `- **${title}**（${meta}）→ \`${path}\``);
     i = j - 1;
   }
   const tail = compact.join("\n").replace(/\n{3,}/g, "\n\n").trim();

@@ -63,8 +63,7 @@ const MUTATIONS = [
     from: "      .map((block) => stripZoneCarriedLines(block, [reworkZones.retain, reworkZones.failed, reworkZones.forbidden, reworkZones.verification], reworkShell, \"zh\", reworkZones.sourceAttempts))",
     to: "      .map((block) => block)",
     expect: "判据3：历史 handoff 段里已被分区承载的行被摘掉",
-  },
-  {
+  },  {
     id: "retain-uses-wrong-field",
     why: "「已确定的事实」错用了失败栏（四类混层）",
     file: "dist/index.js",
@@ -100,13 +99,14 @@ const MUTATIONS = [
     id: "no-dedup",
     why: "历史段去重静默失效（已承载的行全部留在历史段里）",
     file: "dist/index.js",
-    // att-002：「去重」现在由**两处**共同保证 —— `splitReworkReference` 的按行比对，以及
-    // `reworkHistoryShellLines` 给出的空壳行指纹（四栏正文与字段标签）。只改坏前者会被后者兜住
-    // （实测该变异因此存活，属**假存活**：缺陷被另一道防线挡住了）。真实缺陷形态是两道防线同时失效，
-    // 故本条变异**同时**关掉两者，使断言真的能看到「历史段把已承载的行又说一遍」。
+    // att-002 的注释称「同时关掉两道防线」，**与实际不符**：本条只把 `shell.has(t)` 的返回值取反
+    // （空壳行判定失效），`splitReworkReference` 的按行去重仍然生效。att-003 起如实描述：
+    // 这是一个**真实的单点缺陷形态**（空壳行不再被摘掉），不是「两道防线同时失效」。
+    // `expect` 同理改为**真正会变红的**用例（att-002 写的用例在实测中是绿的 —— 见
+    // `failingTestNames` 注释里的复核结论）。
     from: "    if (shell.has(t)) return false;",
     to: "    if (shell.has(t)) return true;",
-    expect: "判据3：历史 handoff 段里已被分区承载的行被摘掉",
+    expect: "阻断2：返工产物历史段不出现空字段标签，正文无重复",
   },
 ];
 
@@ -128,6 +128,30 @@ const restoreAll = (snapshots) => {
     }
   }
 };
+
+/**
+ * 从测试 runner 输出里提取**失败用例名**（`✖ <name>`）。
+ *
+ * ⚠️ g-705 att-003 阻断 4：原实现用 `res.out.includes(m.expect)` 判定「点名了预期用例」，
+ * 但**通过的用例名**也整行出现在输出里（`✔ <name>`），于是只要被期望的那个用例在本次运行中
+ * 存在（无论绿红），`named` 就恒为 true ⇒ 判定退化为「只要有任意用例红就记 killed」。
+ * 复核实测：`no-dedup` 声明要抓的用例实际是绿的，真正红的是别的用例，仍被判为「抓到」。
+ *
+ * 修法：**只从失败行取名字**。node:test 的失败摘要形如
+ *   `failing tests:` 之后的 `✖ <name> (1.2ms)`，以及运行过程中的 `✖ <name> (…)`。
+ * 这里同时兼容 TAP 形态 `not ok 3 - <name>`。返回失败名列表；空列表 ⇒ 该变异不可能被判 killed。
+ */
+function failingTestNames(out) {
+  const names = [];
+  for (const line of String(out).split("\n")) {
+    const t = line.trim();
+    let m = /^✖\s+(.+?)(?:\s+\(\d+(?:\.\d+)?ms\))?$/.exec(t);
+    if (m) { names.push(m[1].trim()); continue; }
+    m = /^not ok\s+\d+\s+-\s+(.+)$/.exec(t);
+    if (m) names.push(m[1].trim());
+  }
+  return [...new Set(names)];
+}
 
 const main = () => {
   const json = process.argv.includes("--json");
@@ -167,12 +191,19 @@ const main = () => {
       writeFileSync(join(REPO_ROOT, m.file), mutated, "utf8");
       const res = runSuite();
       writeFileSync(join(REPO_ROOT, m.file), original, "utf8");
-      const named = res.out.includes(m.expect);
+      // 只认**失败用例名**（见 `failingTestNames` 的注释：扫通过行会让 named 恒真）。
+      const failedNames = failingTestNames(res.out);
+      const named = failedNames.some((name) => name.includes(m.expect));
       results.push({
         id: m.id,
         why: m.why,
         killed: res.status !== 0 && named,
-        note: res.status === 0 ? "套件仍全绿（存活变异）" : named ? "变红且点名预期用例" : "变红但未点名预期用例",
+        failed: failedNames,
+        note: res.status === 0
+          ? "套件仍全绿（存活变异）"
+          : named
+            ? "变红且点名预期用例"
+            : `变红但未点名预期用例（红的是：${failedNames.join(" / ") || "（未解析到用例名）"}）`,
       });
     }
   } finally {

@@ -7594,23 +7594,45 @@ function stripZoneCarriedLines(block, zones, shellLines, language = "zh", source
   });
   // 本函数**只**处理 handoff 历史段（`## 历史 handoff`）。卡片段不走这里：卡片内容是解释性
   // 背景，不是「已由分区承载」的材料，摘它等于删数据（首版误把卡片段也折叠成一行、吃掉正文，已修）。
-  const isHandoffBlock = /^## 历史 handoff$/m.test(text) || /^## Historical handoff$/m.test(text);
+  // 用行首前缀而不是整行相等：折叠形态下标题行后面（历史版本）可能还带 `｜…` 或空格。
+  const isHandoffBlock = /^## (?:历史 handoff|Historical handoff)\s*$/m.test(text);
   if (!isHandoffBlock) return kept.join("\n").replace(/\n{3,}/g, "\n\n");
 
-  // 「真实内容」= 既非空行、也非标题、也非 `【…】` 声明（声明是框架骨架，不算残留内容）。
-  // 注意 `historicalPromptBlock` 的固定前言（`【历史约束…】` 与其后那句「本段不改变本次任务…」）
-  // 也是框架骨架，不是内容 —— 只按 `【` 前缀判断会把后者误当残留内容，折叠就永远不触发。
+  // 「真实内容」= 既非空行、也非标题、也非声明行（声明是框架骨架，不算残留内容）。
+  // 注意 `historicalPromptBlock` 的固定前言也是框架骨架，不是内容 —— 只按声明前缀判断会把
+  // 其后那句前言误当残留内容，折叠就永远不触发。
+  //
+  // ⚠️ 阻断 3（g-705 att-003）：英文路径的声明是 `[Background only; not an action source]`
+  // （方括号 + ASCII），att-002 只认中文全角 `【…】` ⇒ 英文历史段的「声明行」被当成真实内容
+  // ⇒ `content.length > 0` ⇒ 永远走不到折叠分支 ⇒ 英文历史段留下空壳。
+  // 这里把两种语言的声明形状一起认：`【…】`（zh）与 `[…]`（en）。
   const SKELETON_BOILERPLATE = /^本段不改变本次任务|^This block does not change/;
-  const isSkeleton = (line) => {
+  const isNoticeLine = (t) => t.startsWith("【") || /^\[[^\]]*\]$/.test(t);
+  // ⚠️ 阻断 3（g-705 att-003）· **`##` 行不全是骨架**。
+  //
+  //  朴素写法（「所有 `##` 行都是骨架」）会漏掉 handoff 正文自己的首行标题
+  //  （中文 `## 前序 attempt 已确认 handoff（…）` / 英文 `## Confirmed handoff from previous attempts (…)`）——
+  //  那是**用户材料**。四栏都被分区承载后，它就是历史段里**唯一**的残留行 ⇒ `content.length > 0`
+  //  ⇒ 折叠分支永不触发 ⇒ 历史段留下四个空字段标签（中英双侧同一缺陷）。
+  //  修法：只把**框架自己的段标题**算骨架；其余标题行算真实内容，由「残留标题」口径处理。
+  const FRAMEWORK_HANDOFF_HEADINGS = new Set(["## 历史 handoff", "## Historical handoff"]);
+  const isSkeletonForHandoff = (line) => {
     const t = line.trim();
-    return !t || /^#{1,6}\s/.test(t) || t.startsWith("【") || SKELETON_BOILERPLATE.test(t);
+    if (FRAMEWORK_HANDOFF_HEADINGS.has(t)) return true;
+    if (/^#{1,6}\s/.test(t)) return false; // 用户材料里的标题行 = 真实残留内容
+    return !t || isNoticeLine(t) || SKELETON_BOILERPLATE.test(t);
   };
-  const content = kept.filter((line) => !isSkeleton(line));
+  const content = kept.filter((line) => !isSkeletonForHandoff(line));
   const headingLine = kept.find((line) => /^#{1,6}\s/.test(line.trim()));
   // 出处 meta 行的特征：整行是被括号包住的一串「键：值；…」。这是 `formatReviewedAttemptHandoffsSection`
   // 对 meta 唯一且稳定的渲染形态，用它区分「骨架 meta」与「真实残留内容」。
   const isMeta = (line) => /^[（(].*[）)]$/.test(line.trim()) && /(来源 attempt|Source attempt|确认人|Confirmed by)/.test(line);
-  if (content.length > 0 && content.every(isMeta) && headingLine) {
+  // **残留的用户标题**（handoff 正文自己的首行标题，如 `## Confirmed handoff from previous attempts (…)`）：
+  // 它不是框架骨架，但四栏都被分区承载后，历史段里再留它一行也没有信息量（「这段历史来自哪」已由
+  // 分区来源行与出处行给出）。把它与 meta 一起视为「无实质残留」⇒ 仍走折叠分支。
+  const isUserHeading = (line) => /^#{1,6}\s/.test(line.trim()) && !FRAMEWORK_HANDOFF_HEADINGS.has(line.trim());
+  const isResidual = (line) => isMeta(line) || isUserHeading(line);
+  if (content.length > 0 && content.every(isResidual) && headingLine) {
     // 只剩「标题 + 出处 meta」、零残留内容 ⇒ 压成一行 `## 历史 handoff｜<meta>`：
     // g-150 出处契约与 g-401 标题锚点都还在，但不再为一段空壳留四个小标题/四个字段标签/五行空行。
     // 只保留**出处**里执行者真正要的那一项：哪几个前序 attempt 确认了这些约束（g-150 出处契约）。
@@ -7622,22 +7644,29 @@ function stripZoneCarriedLines(block, zones, shellLines, language = "zh", source
       ? (/(?:Source attempt|source attempt):\s*([^;]+)/.exec(raw) ?? [])[1]
       : (/(?:来源 attempt)：\s*([^；]+)/.exec(raw) ?? [])[1];
     const label = language === "en" ? "source" : "来源";
-    // 折叠后仍必须一眼看出「这是背景、不是任务」：`【历史约束·仅供理解，非任务】` 声明随行保留
+    // 折叠后仍必须一眼看出「这是背景、不是任务」：声明行随行保留
     //（反隐性任务契约 + 最小信息量，省的是空标签与空行，不是这条语义）。
-    const notice = kept.find((line) => line.trim().startsWith("【"))?.trim() ?? "";
+    // zh = `【历史约束·仅供理解，非任务】`；en = `[Background only; not an action source]`（阻断 3）。
+    const notice = kept.find((line) => isNoticeLine(line.trim()))?.trim() ?? "";
     const provenance = `${label}: ${(sourceOnly ?? "").trim() || (language === "en" ? "(not recorded)" : "（未记录）")}`;
-    return [headingLine.trim(), notice, provenance].filter(Boolean).join("｜");
+    // ⚠️ 阻断 3（g-705 att-003）· **标题必须单独成行、逐字保留**。
+    //  att-002 把标题、声明与出处用 `｜` 拼成一行 `## 历史 handoff｜【…】来源: att-001`，
+    //  于是 g-401 用例 ① 的「`## Historical handoff` 精确标题行仍在」直接落空
+    //  （折叠行 `## Historical handoff｜…` 不是那条精确标题）—— 复核把它列为必须同步修的副作用。
+    //  改为三行：标题行 / 声明行 / 出处行。省字节的目标不变（省的是**空字段标签与空行**），
+    //  骨架标题与声明本来就是必须留的语义行，把它们拼进标题行只是让「标题不再是标题」。
+    return [headingLine.trim(), notice, provenance].filter(Boolean).join("\n");
   }
   if (content.length === 0) {
-    // 连出处 meta 都没有（只有标题 + 声明）⇒ 保留**一行**标题与声明，而不是整段丢弃。
+    // 连出处 meta 都没有（只有标题 + 声明）⇒ 保留标题行 + 声明行（+ 能补出来的出处），而不是整段丢弃。
     // 丢弃会有两个后果：`## 历史 handoff` 这个 g-150 出处契约锚点消失，第三层「返工」约束
     // 还会指向一段并不存在的段（指向落空比空壳更容易误导）。
     // g-150 出处契约：即使 meta 行没混进这段文本，也要按 `sourceAttempts` 补出来源 attempt。
-    const notice = kept.find((line) => line.trim().startsWith("【"))?.trim() ?? "";
+    const notice = kept.find((line) => isNoticeLine(line.trim()))?.trim() ?? "";
     const fallback = Array.isArray(sourceAttempts) ? sourceAttempts.filter(Boolean) : [];
     const label = language === "en" ? "source" : "来源";
     const provenance = fallback.length ? `${label}: ${fallback.join(", ")}` : "";
-    return [headingLine?.trim(), notice, provenance].filter(Boolean).join(" ");
+    return [headingLine?.trim(), notice, provenance].filter(Boolean).join("\n");
   }
   return kept.join("\n").replace(/\n{3,}/g, "\n\n");
 }
@@ -8081,19 +8110,30 @@ export function formatAttemptPrompt({
       "zh",
     )
     : null;
+  // 卡片段的位置：返工形态下参考区（`## 可选参考资料`）在前，紧接着是**卡片摘要段**，
+  // 让「这里有历史卡片、全文在哪」连成一段；非返工形态保持原顺序（历史 handoff → 历史卡片）。
+  // 返工形态：外层 `## 历史卡片` 标题保留，内容换成定位摘要（`cardsSectionOut`）。
+  const cardsOutBlock = reworkActive ? historicalPromptBlock("## 历史卡片", cardsSectionOut) : cardsBlock;
+  // ⚠️ 阻断 2（g-705 att-003）· **必须先在 strip 之前按块标题摘除原卡片块**，再对历史段做去重。
+  //
+  //  att-002 的写法是 `historyOut.filter((block) => block !== cardsBlock)` —— 按**对象身份**过滤。
+  //  `stripZoneCarriedLines` 会先改写 `cardsBlock`（返回的是新字符串），于是等号比较的对象已经不是
+  //  同一个了 ⇒ 摘除**静默失效** ⇒ 完整卡片正文被注入第二遍。
+  //  这不是「偶尔不一致」，而是**结构性隐患**：任何改写都会让身份比较落空（复核实测
+  //  `## 历史卡片` 出现 2 次、卡片正文唯一 token 仍在）。
+  //  修法：和英文路径（`index.js` 的 `filter((block) => !block.startsWith("## Historical cards"))`）
+  //  **同口径** —— 按**块标题**摘，不依赖对象身份；顺序上先摘、后 strip（卡片段本就不该走 strip，
+  //  见 `stripZoneCarriedLines` 自己的注释：卡片是解释性背景，摘它等于删数据）。
+  const handoffBlocks = reworkActive
+    ? history.filter((block) => !block.startsWith("## 历史卡片"))
+    : history;
   const historyOut = reworkActive
-    ? history
+    ? handoffBlocks
       .map((block) => stripZoneCarriedLines(block, [reworkZones.retain, reworkZones.failed, reworkZones.forbidden, reworkZones.verification], reworkShell, "zh", reworkZones.sourceAttempts))
       .filter((block) => block && block.trim())
     : history;
-  // 卡片段的位置：返工形态下参考区（`## 可选参考资料`）在前，紧接着是**卡片摘要段**，
-  // 让「这里有历史卡片、全文在哪」连成一段；非返工形态保持原顺序（历史 handoff → 历史卡片）。
-  // `history` 里原本已含「## 历史卡片」整段（正文全量），返工形态必须先把它摘掉再插入摘要段，
-  // 否则同一批卡片会出现两份（一份摘要、一份全文 —— 正是本目标要消除的「反复注入」）。
-  // 返工形态：外层 `## 历史卡片` 标题保留，内容换成定位摘要（`cardsSectionOut`）。
-  const cardsOutBlock = reworkActive ? historicalPromptBlock("## 历史卡片", cardsSectionOut) : cardsBlock;
   const historyWithCards = reworkActive
-    ? [cardsOutBlock, ...historyOut.filter((block) => block !== cardsBlock)].filter((block) => block && block.trim())
+    ? [cardsOutBlock, ...historyOut].filter((block) => block && block.trim())
     : historyOut;
   return [tiers.tier1, positioning, current.join("\n"), formatReworkZones(reworkActive ? reworkZones : null), modeStrategySection, override, reworkReference ? reworkReference.text : "", ...historyWithCards, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
     .filter((section) => section && section.trim())

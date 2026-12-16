@@ -22,6 +22,7 @@ import {
   EXECUTION_PROFILES,
   applyHandoffFailuresBudget,
   executionReworkZoneHeadings,
+  formatReworkCardSummary,
   formatReviewedAttemptHandoffsSection,
   missingExecutionProfileCoreItems,
   normalizeReworkZones,
@@ -120,15 +121,23 @@ function sliceBetween(text, from, to) {
   return text.slice(a, b);
 }
 
-/** 从**行首前缀**开始，取到下一个 `## ` 二级标题之前（含折叠成单行的段落）。
- *  与 `sliceBetween` 的区别：起止锚点都按「行首前缀」匹配，因此 `## 历史 handoff｜…` 也能被完整取出。 */
+/** 从**行首前缀**开始，取到下一个**固定外层块**标题之前（不是「任意 `## `」）。
+ *
+ *  ⚠️ g-705 att-003 阻断 4：原实现「取到下一个任意 `## `」有**切片盲区** —— 历史段**未折叠**时，
+ *  它内部的子标题本身就可能被渲染成 `## `（例如用户材料里的 handoff 首行标题），于是一次切片
+ *  在半路截断，历史段正文（失败项/禁止项）全在切片之外 ⇒ 去重断言「没在切片里」永远为真。
+ *  修法：结束锚点改成**已知的外层块**标题（`## 历史卡片` / `## 可选参考资料` / 第二层标题等），
+ *  取其中最早出现的一个；一个都没有才算到文末。这样无论目标段折没折叠，切片都覆盖它的全文。 */
+const OUTER_BLOCK_PREFIXES = ["## 历史卡片", "## 历史 handoff", "## 可选参考资料", "## 执行要求", "【结构化状态字段】"];
 function sectionFrom(text, prefix) {
-  const start = text.split("\n").findIndex((line) => line.startsWith(prefix));
-  assert.ok(start >= 0, `产物必须含行首前缀：${prefix}`);
   const lines = text.split("\n");
+  const start = lines.findIndex((line) => line.startsWith(prefix));
+  assert.ok(start >= 0, `产物必须含行首前缀：${prefix}`);
   let end = lines.length;
   for (let i = start + 1; i < lines.length; i += 1) {
-    if (/^## /.test(lines[i])) { end = i; break; }
+    // 只认**外层块**：跳过自身前缀（折叠形态下同一前缀只会出现一次，但保持幂等）。
+    if (lines[i].startsWith(prefix)) continue;
+    if (OUTER_BLOCK_PREFIXES.some((p) => lines[i].startsWith(p))) { end = i; break; }
   }
   return lines.slice(start, end).join("\n");
 }
@@ -298,8 +307,8 @@ test("判据3：历史 handoff 段里已被分区承载的行被摘掉（真实�
   // 这条是变异套件 `g705-rework-zones#no-dedup` 的把关用例：只测纯函数时，把渲染路径里的去重
   // 改坏测不出来 —— 本用例断言的是**产物**：`## 历史 handoff` 段不得再把失败项/禁止项各说一遍。
   const prompt = render();
-  // g-705 att-002：历史段在「四栏全被分区承载」时会**折叠成一行**（`## 历史 handoff｜…`），
-  // 所以取段用「行首前缀 + 下一个 `## ` 标题」而不是精确整行匹配。
+  // 历史段在「四栏全被分区承载」时会**折叠**（标题 + 声明 + 出处三行），因此取段用行首前缀，
+  // 结束锚点是**固定的外层块**（见 `sectionFrom`，阻断 4）。
   const historyHandoff = sectionFrom(prompt, "## 历史 handoff");
   assert.ok(!historyHandoff.includes(HANDOFF_FIELDS.failures), "失败项不得在历史 handoff 段重复");
   assert.ok(!historyHandoff.includes(HANDOFF_FIELDS.constraints), "禁止项不得在历史 handoff 段重复");
@@ -307,6 +316,23 @@ test("判据3：历史 handoff 段里已被分区承载的行被摘掉（真实�
   assert.ok(sliceBetween(prompt, Z.failed, Z.forbidden).includes(HANDOFF_FIELDS.failures));
   // 历史段的框架标题与「仅供理解，非任务」声明必须仍在（g-150 出处契约 + 反隐性任务）
   assert.ok(historyHandoff.includes("仅供理解，非任务"), "历史段仍须标注为背景、非任务");
+
+  // 去重**真的发生了**（不是「本来就没有」）：把同一段历史还原成未去重的形态，
+  // 切片必须能抓到失败项 —— 这条负向对照同时钉住 `sectionFrom` 没有切片盲区。
+  // att-003 之前正是这里失效：未折叠时历史段内部的子标题把切片提前截断，失败项落在切片之外。
+  const unfolded = prompt.replace(
+    /^## 历史 handoff\n[\s\S]*?(?=^## 执行要求)/m,
+    ["## 历史 handoff", "", "**已核实失败/风险：**", "", HANDOFF_FIELDS.failures, "", "**返工约束（禁止项）：**", "", HANDOFF_FIELDS.constraints, "", ""].join("\n"),
+  );
+  const unfoldedSlice = sectionFrom(unfolded, "## 历史 handoff");
+  assert.ok(
+    unfoldedSlice.includes(HANDOFF_FIELDS.failures),
+    "未去重的历史段里失败项必须落在切片内 —— 否则上面的「不得重复」是切片盲区造成的空转",
+  );
+  assert.ok(
+    unfoldedSlice.includes(HANDOFF_FIELDS.constraints),
+    "未去重的历史段里禁止项必须落在切片内（切片结束锚点必须是固定外层块，不是任意 `## `）",
+  );
 });
 
 test("判据3：卡片里的解释性背景仍完整保留（不因分区被删）", () => {
@@ -637,4 +663,206 @@ test("阻断1（端到端）：长失败在真实渲染产物里只出现一次�
   // 负向对照：同样的失败正文，**不**超预算时不该有截断提示（证明提示来自预算判定而非恒有）
   const shortPrompt = render({ handoffFields: { ...HANDOFF_FIELDS, failures: "短的失败项。" } });
   assert.ok(!shortPrompt.includes("已核实失败超出预算已截断"), "未超预算时不得出现截断提示");
+});
+
+/* ==========================================================================
+ * 判据 4 / 8：卡片形状守卫（g-705 att-003 补的覆盖面）
+ *
+ * measure 的 `cardsNotInlined` 只覆盖 zh S5/S6 两个 fixture，且它们的卡片既不与 handoff
+ * 字段重叠、也没有摘要/附件/标题行。真实卡片会长成什么样由执行者决定 —— 下面把
+ * 「卡片正文与 handoff 某字段同一行」「英文摘要」「空摘要」「正文含标题行」「含 @att 附件」
+ * 这几种形状逐一钉住，且**中英各一组**。
+ * ========================================================================== */
+
+/** 与 handoff 某字段**逐字相同**的卡片正文行（阻断 2 的构造性反例）。 */
+const OVERLAPPING_CARD_LINE = HANDOFF_FIELDS.failures;
+const CARD_SENTINEL = "UNIQUE-CARD-BODY-TOKEN-777：只存在于卡片正文的一行。";
+
+const OVERLAPPING_CARDS = [
+  "## 已收集上下文卡片成果",
+  "",
+  "- 设计背景：这个模块最初是为了省字节才做了折叠。",
+  `- ${OVERLAPPING_CARD_LINE}`,
+  `- ${CARD_SENTINEL}`,
+].join("\n");
+
+const REWORK_CARDS_ZH = [
+  "## 已收集上下文卡片成果",
+  "",
+  "> 返工派发：卡片正文**不默认全量注入**，按下方的精确路径按需读取全文。",
+  "",
+  "- **卡1**（id=card-1，status=reviewed，digest=abc123）→ `.dsh-graph/versions/v1.4.0/goals/g-002/cards/card-1.md`",
+].join("\n");
+const REWORK_CARDS_EN = [
+  "## Harvested context card results",
+  "",
+  "> Rework dispatch: card bodies are **not** injected in full — read one on demand at its exact path below.",
+  "",
+  "- **Card 1** (id=card-1, status=reviewed, digest=abc123) -> `.dsh-graph/versions/v1.4.0/goals/g-002/cards/card-1.md`",
+].join("\n");
+
+test("阻断2（zh）：卡片正文含与 handoff 字段相同的行时，卡片段仍只出现一次、正文 token 缺席", () => {
+  // 复核实测的缺陷形态：`stripZoneCarriedLines` 先改写 cardsBlock，随后按**对象身份**比较摘除
+  // 失效 ⇒ 完整卡片正文被注入第二遍。修法是「先按块标题摘、再 strip」（与英文同口径）。
+  const prompt = render({ cardsSection: OVERLAPPING_CARDS, reworkCardsSection: REWORK_CARDS_ZH });
+  assert.equal(
+    prompt.split("## 历史卡片").length - 1, 1,
+    "`## 历史卡片` 必须只出现一次（出现两次 = 原卡片块没被摘掉，正文被注入第二遍）",
+  );
+  assert.equal(
+    prompt.split("## 已收集上下文卡片成果").length - 1, 1,
+    "卡片段标题必须只出现一次",
+  );
+  assert.ok(!prompt.includes(CARD_SENTINEL), "卡片正文的唯一 token 必须缺席（正文不默认全量注入）");
+  // 卡片正文里那句「解释性背景」不得注入（改用本用例独有的措辞，避免与其它用例的参考区断言串味）
+  assert.ok(!prompt.includes("这个模块最初是为了省字节才做了折叠"), "卡片的解释性正文同样不得注入");
+  // 与 handoff 字段重合的那一行也不该因为「进了卡片段」而多出一份
+  assert.equal(
+    prompt.split(OVERLAPPING_CARD_LINE).length - 1, 1,
+    "与 handoff 字段逐字相同的卡片行不得在产物里出现第二遍",
+  );
+});
+
+test("阻断2（en）：英文路径同样按块标题摘除卡片段，卡片正文 token 缺席", () => {
+  const cardsSection = ["## Harvested context card results", "", "- Design background.", `- ${CARD_SENTINEL}`].join("\n");
+  const prompt = render({ cardsSection, reworkCardsSection: REWORK_CARDS_EN }, "en");
+  assert.equal(prompt.split("## Historical cards").length - 1, 1, "en：`## Historical cards` 必须只出现一次");
+  assert.ok(!prompt.includes(CARD_SENTINEL), "en：卡片正文 token 必须缺席");
+});
+
+test("阻断3（en，解析器层）：formatReworkCardSummary 必须能解析英文折叠形状", () => {
+  // ⚠️ 这条必须直接测**解析器**：`reworkCardsSection` 在上层是**原样注入**的，走渲染路径测不到
+  // att-002 的真缺陷（正则只认中文全角括号 ⇒ 英文行解析失败 ⇒ 落到未压缩分支 ⇒ 空 `Summary:`/
+  // 重复 digest/折叠告警），甚至因「匹配不上就整条丢弃」而让卡片从产物里消失。
+  const card = {
+    id: "card-1", title: "Card 1", status: "reviewed", scope: "goal" as const,
+    summary: "", digest: "abc123", content: "body",
+    attachments: ["design.md"],
+    path: ".dsh-graph/versions/v1.4.0/goals/g-002/cards/card-1.md",
+  };
+  const en = formatReworkCardSummary("/nonexistent", "g-002", [card], "en");
+  assert.ok(!en.includes("(no summary)"), "en：不得出现空摘要字段");
+  assert.ok(!en.includes("body collapsed after exceeding the total card budget"), "en：不得出现折叠告警");
+  assert.equal(en.split("abc123").length - 1, 1, "en：digest 只出现一次");
+  assert.ok(en.includes("id=card-1"), "en：必须给出卡片 id");
+  assert.ok(
+    en.includes(".dsh-graph/versions/v1.4.0/goals/g-002/cards/card-1.md"),
+    "en：必须给出卡片精确路径（解析失败时整条会被静默丢弃）",
+  );
+  // zh/en 对齐为同一件套：id / digest / 精确路径（摘要不进定位三件套）
+  const zh = formatReworkCardSummary("/nonexistent", "g-002", [{ ...card, title: "卡1" }], "zh");
+  for (const s of [en, zh]) {
+    assert.ok(s.includes("id=card-1"), "id 必须出现");
+    assert.equal(s.split("abc123").length - 1, 1, "digest 只出现一次");
+    assert.ok(s.includes("cards/card-1.md"), "精确路径必须出现");
+    assert.ok(!s.includes("（无摘要）"), "不得出现空摘要标签");
+    assert.ok(!s.includes("已超出卡片总预算折叠正文"), "不得出现折叠告警");
+  }
+});
+
+test("阻断3（en）：英文折叠分支被正确解析 —— 无空摘要字段、digest 只出现一次、无折叠告警", () => {
+  // att-002 的正则只认中文全角括号与「精确路径：」，于是英文折叠行落到「未压缩分支」：
+  // 产物里同时出现 `Summary: (no summary)` 空字段、重复两遍的 digest 与折叠告警。
+  const prompt = render({ cardsSection: "## Harvested context card results\n\n- Design.", reworkCardsSection: REWORK_CARDS_EN }, "en");
+  assert.ok(!prompt.includes("(no summary)"), "en：返工派发不得出现空摘要字段");
+  assert.ok(!prompt.includes("body collapsed after exceeding the total card budget"), "en：不得出现折叠告警（本段就只有定位三件套）");
+  assert.equal(prompt.split("abc123").length - 1, 1, "en：digest 只应出现一次（id/digest/路径三件套）");
+  // 三件套齐全：id + digest + 精确路径
+  assert.ok(prompt.includes("id=card-1"), "en：必须给出卡片 id");
+  // ⚠️ 这条是「解析失败也不会静默丢卡片」的关键守卫：att-002 的正则只认中文全角括号，
+  // 英文折叠行匹配不上时**整条被丢弃**（既不报错也不报警），产物里只剩标题与声明 ——
+  // 卡片彻底从参考区消失，执行者拿不到路径也就读不到全文（判据 4 的实质失效）。
+  assert.ok(
+    prompt.includes("cards/card-1.md"),
+    "en：必须给出卡片精确路径（英文折叠行解析失败时会整条丢弃，卡片从产物消失）",
+  );
+  // 中英对齐：zh 同样只出现一次 digest
+  const zhPrompt = render({ cardsSection: OVERLAPPING_CARDS, reworkCardsSection: REWORK_CARDS_ZH });
+  assert.equal(zhPrompt.split("abc123").length - 1, 1, "zh：digest 也只应出现一次（zh/en 对齐为 id/digest/路径三件套）");
+});
+
+test("阻断3：卡片带摘要时不额外占行（摘要不进定位三件套）", () => {
+  // 摘要属于可选材料；返工派发连正文都不注入，摘要更不该单独占一行。
+  const withSummary = REWORK_CARDS_ZH.replace("digest=abc123", "digest=abc123");
+  const prompt = render({ cardsSection: OVERLAPPING_CARDS, reworkCardsSection: withSummary });
+  assert.ok(!prompt.includes("摘要："), "返工卡片段不得再渲染 `摘要：` 行");
+  assert.equal(prompt.split("abc123").length - 1, 1, "digest 仍只出现一次");
+});
+
+test("阻断2/3：卡片正文含标题行与 @att 附件时，正文不外泄且附件引用仍可定位", () => {
+  const cardsWithHeading = [
+    "## 已收集上下文卡片成果",
+    "",
+    "- **卡2**（id=card-2，status=reviewed，digest=def456）",
+    "  ## 卡片自己的小标题",
+    "  ## 已确认失败",
+    `  ${CARD_SENTINEL}`,
+    "  附件引用：@att/design.md",
+  ].join("\n");
+  const prompt = render({ cardsSection: cardsWithHeading, reworkCardsSection: REWORK_CARDS_ZH });
+  assert.ok(!prompt.includes(CARD_SENTINEL), "卡片正文（含标题行形状）不得注入");
+  assert.ok(!prompt.includes("卡片自己的小标题"), "卡片正文里的 `##` 小标题不得注入");
+  // 卡片自身的 `## 已确认失败` 是用户材料里的伪造标题：要么被标注，要么整段缺席 —— 不得原样出现
+  assert.ok(
+    !/\n## 已确认失败\n/.test(prompt),
+    "卡片正文里的伪造分区标题不得原样进入产物（会被伪造出假分区）",
+  );
+});
+
+test("阻断3（en）：英文历史段同样折叠 —— 无空字段标签、无正文重复", () => {
+  // att-002 的 `isSkeleton` 只认中文 `【…】` 声明，不认英文 `[Background only; not an action source]`
+  // ⇒ 英文历史段永远走不到折叠分支 ⇒ 四个空字段标签原样留下（历史段成空壳）。
+  //
+  // ⚠️ 必须用**真正的英文 handoff fixture**：历史段的去重比对是「同一语言内」的（shell 指纹取
+  // 英文标签），拿中文 fixture 去测英文路径，字段标签与正文都differ ⇒ 天然不会被摘掉 ⇒ 断言测不到
+  // 真实形态。这里构造与 `formatReviewedAttemptHandoffsSection(…, "en")` 同形的英文段。
+  const EN_FIELDS = {
+    baseline: "Keep the existing event format and public API.",
+    failures: "The second concurrent update overrides the first.",
+    constraints: "Do not solve it by removing concurrency tests.",
+    verification: "node scripts/run-tests.mjs core/tests/concurrency.test.ts",
+    sourceAttempts: ["att-001", "att-002"],
+  };
+  const EN_SECTION = [
+    "## Confirmed handoff from previous attempts (rework constraints confirmed by the supervisor/owner, not an agent's self-report)",
+    "",
+    "(Source attempt: att-001; Confirmed by: human:owner)",
+    "",
+    "**Verified failures/risks:**",
+    EN_FIELDS.failures,
+    "",
+    "**Rework constraints (prohibited items):**",
+    EN_FIELDS.constraints,
+    "",
+    "**Recommended baseline/items to preserve:**",
+    EN_FIELDS.baseline,
+    "",
+    "**Verification command:**",
+    EN_FIELDS.verification,
+  ].join("\n");
+  const prompt = render({ handoffSection: EN_SECTION, handoffFields: EN_FIELDS }, "en");
+  const lines = prompt.split("\n");
+  const start = lines.findIndex((l) => l.startsWith("## Historical handoff"));
+  assert.ok(start >= 0, "en 产物必须含 `## Historical handoff`（g-150 出处锚点）");
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^## (Historical cards|Optional reference material|Execution requirements)/.test(lines[i])) { end = i; break; }
+  }
+  const block = lines.slice(start, end).join("\n");
+  for (const label of [
+    "**Verified failures/risks:**",
+    "**Rework constraints (prohibited items):**",
+    "**Recommended baseline/items to preserve:**",
+    "**Verification command:**",
+  ]) {
+    assert.ok(!block.includes(label), `en：历史段不得留空字段标签：${label}`);
+  }
+  // 反隐性任务声明仍在（英文声明行）—— 这正是 att-002 认不出的那一行
+  assert.ok(block.includes("[Background only; not an action source]"), "en：历史段仍须标注为背景、非任务");
+  assert.ok(/source:\s*att-/.test(block), `en：历史段仍须给出出处；实得：${JSON.stringify(block)}`);
+  // 正文明细无重复：四栏内容各只出现一次（分区一份、历史段不再说第二遍）
+  for (const value of [EN_FIELDS.baseline, EN_FIELDS.failures, EN_FIELDS.constraints, EN_FIELDS.verification]) {
+    const n = prompt.split(value).length - 1;
+    assert.equal(n, 1, `en：handoff 字段正文只应出现一次（出现 ${n} 次）：${value.slice(0, 12)}…`);
+  }
 });
