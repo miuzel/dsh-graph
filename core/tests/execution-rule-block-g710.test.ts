@@ -222,23 +222,22 @@ test("g-710 判据 3：中英三档的反转形态都被抓住（不是只认一
     // 以及与禁令互斥（`contradiction`）——四类都是该输入**真实**命中的原因（实测，非推测）。
     assert.deepEqual([...v.reasons].sort(), gateReversalReasons(c.lang),
       `${c.lang}/${c.profile}：反转必须报出精确的原因类别集合（实测 ${JSON.stringify(v.reasons)}）`);
-    // g-710 att-004：整张矩阵（`deepEqual`）—— 证明其余四条没被连坐。
+    // g-710 att-004 → att-006：整张矩阵（`deepEqual`）—— 证明其余四条没被连坐。
     //
-    // ⚠️ **guided/zh 例外，且是基线既有行为、与候选改动无关**（att-004 实测）：
-    // guided 的 human_gate 行自身写着「**绝不**以「测试全绿」代替人类裁决」，把该行前半的
-    // `**绝不**自行迁到 ` 换成 `**可以**自行迁到 ` 之后，这一行同时含 `可以` 与 `测试`，
-    // 于是 `no_test_weakening`（zh）也被判 optional。用基线 `11138db` 的 dist 跑同一输入，
-    // 三档矩阵**逐条相同**（worktree_isolation=false、no_test_weakening=false、human_gate=false）。
-    // 旧断言是 `reasons.some(...)`，证明不了「其余四条绿」，所以这个问题此前一直没被看见。
-    // 这里既不掩盖、也不为此放宽：**精确档位**（minimal/standard）断言整张矩阵；
-    // guided 只断言「该红的那一条红了」，并把既有偏差记在这里与边界文档里，另开目标修。
-    if (c.profile === "guided") {
-      assert.equal(ruleMatrix(reversed, c.lang, c.profile).human_gate, false,
-        `${c.lang}/guided：反转必须红 human_gate（其余条的既有偏差见上，不在本目标修）`);
-      continue;
-    }
-    assert.deepEqual(ruleMatrix(reversed, c.lang, c.profile), onlyRed("human_gate"),
-      `${c.lang}/${c.profile}：反转只能红 human_gate`);
+    // ⚠️ g-710 att-006 阻断 2：这里曾经是一条 `if (c.profile === "guided") continue;` 豁免，
+    //    注释写的是「guided/zh 例外」，代码却豁免了**所有** guided（含 **en**）。
+    //    于是 `en/guided` 被顺带放过，而它对基线并非「逐条相同」：候选曾多红
+    //    `worktree_isolation` + `no_test_weakening`（英文形态 (b) 跨分句连坐），测试绿而缺陷在。
+    //    这就是「豁免条件写得比声明的宽 + 新问题正好落进豁免区」的同族事故。
+    //    现在**没有任何档位豁免**：所有档位一律断言
+    //      ① 该红的必须红；
+    //      ② **相对基线不新增任何连坐项**（`assertNoNewCollateral`）—— 可用于所有档位的通式；
+    //      ③ 当基线对这些连坐项本身全绿时，收紧成整张矩阵 `onlyRed(item)`。
+    //    ⚠️ 基线（本次派发基线 `b8e4473` 之前的真实产物）对 guided/zh 的既有偏差仍在，
+    //       但那不属于「候选新增」，由 ② 精确圈定，不再靠「整档豁免」掩盖。
+    assert.equal(ruleMatrix(reversed, c.lang, c.profile).human_gate, false,
+      `${c.lang}/${c.profile}：反转必须红 human_gate`);
+    assertNoNewCollateral(reversed, c.lang, c.profile, "human_gate", `${c.lang}/${c.profile} 反转`);
   }
 });
 
@@ -264,16 +263,17 @@ test("g-710 判据 4：把「绝不删除/跳过断言」改成「可以」⇒ �
       // 模态助动词而非并列禁令，同一行里不含 `never` ⇒ 不命中 `contradiction`（实测，非推测）。
       assert.deepEqual([...v.reasons].sort(), weakeningReasons(lang as never, profile),
         `${lang}/${profile}：禁止⇒可选必须报出精确的原因类别集合（实测 ${JSON.stringify(v.reasons)}）`);
-      // g-710 att-004：整张矩阵（`deepEqual`）—— 该红的必须红、其余四条必须绿。
-      // guided 同上「既定既有偏差」：该档的 no_test_weakening 行与 criteria 条目同处一屏，
-      // 整行含 `可以` 时 criteria_integrity 也报 optional（基线 `11138db` 逐条相同）。
-      if (profile === "guided") {
-        assert.equal(ruleMatrix(changed, lang as never, profile).no_test_weakening, false,
-          `${lang}/guided：禁止⇒可选必须红 no_test_weakening（其余条的既有偏差不在本目标修）`);
-        continue;
-      }
-      assert.deepEqual(ruleMatrix(changed, lang as never, profile), onlyRed("no_test_weakening"),
-        `${lang}/${profile}：禁止⇒可选只能红 no_test_weakening`);
+      // g-710 att-004 → att-006：整张矩阵 —— 该红的必须红、其余四条**相对基线不得新增**。
+      //
+      // ⚠️ g-710 att-006 阻断 2：这里曾经是 `if (profile === "guided") continue;` 豁免，
+      //    注释写「该档既有偏差」，代码却把 **en/guided** 一起豁免了。而 en/guided 的 weakening
+      //    在候选里曾多红 `criteria_integrity`（英文形态 (b) 把 `may delete` 绑到后面分句的
+      //    `criteria` 上）——基线只有 `no_test_weakening`。缺陷正好落进豁免区，测试绿而代码红。
+      //    与判据 3 同一处置：**所有档位**都断言 ①该红 ②相对基线不新增连坐
+      //    ③基线连坐项全绿时收紧成整张矩阵。
+      assert.equal(ruleMatrix(changed, lang as never, profile).no_test_weakening, false,
+        `${lang}/${profile}：禁止⇒可选必须红 no_test_weakening`);
+      assertNoNewCollateral(changed, lang as never, profile, "no_test_weakening", `${lang}/${profile} 禁止⇒可选`);
     }
   }
 });
@@ -568,6 +568,59 @@ function allGreenMatrix(): Record<string, boolean> {
   return out;
 }
 
+type CoreItem = (typeof EXECUTION_PROFILE_CORE_ITEMS)[number];
+
+/** **相对基线的连坐基线表**（g-710 att-006 阻断 2 的修法，方案 B）。
+ *
+ *  ## 为什么需要这张表
+ *
+ *  att-004/att-005 的处置是「guided 整档豁免矩阵断言」。注释写的是「guided/zh 例外」，
+ *  代码却豁免了**所有 guided（含 en）**——`en/guided` 被顺带放过，而它对基线**并非逐条相同**：
+ *  att-005 候选在 `en/guided` 反转上多红 `worktree_isolation` + `no_test_weakening`，
+ *  在 `en/guided|standard` weakening 上多红 `criteria_integrity`，测试却全绿。
+ *
+ *  ⇒ 「按档位整档豁免」这个**形状**本身就是缺陷源：它把「基线本来就这样」与
+ *  「候选新增的连坐」混在一起。现在改成**逐例列基线连坐项**：
+ *
+ *    断言 `候选 reds 去掉该红的那一条 == 本表列出的基线连坐项`（`deepEqual`，两侧都守）
+ *
+ *  ## 表里的值从哪来
+ *
+ *  全部由**本目标基线 `b8e4473` 之前的 `921fa7a`（att-004）真实产物**实测得到
+ *  （`git archive 921fa7a` + `bash scripts/build.sh` + 同一输入跑 `ruleMatrix`），
+ *  不是凭记忆填写。
+ *
+ *  en/guided 与 standard 的连坐项**必须为空**（基线只有该红的那一条）——
+ *  这三个空集正是 att-006 阻断 1 要钉住的回归点。 */
+const BASELINE_COLLATERAL: Record<string, Partial<Record<CoreItem, true>>> = {
+  // 反转（判据 3）：基线对 zh/guided 有两条既有连坐（921fa7a 实测）。
+  "zh/guided:reversal": { no_test_weakening: true, worktree_isolation: true },
+  // 禁止⇒可选（判据 4）：基线只有 zh/guided 多一条 criteria_integrity（921fa7a 实测）。
+  "zh/guided:weakening": { criteria_integrity: true },
+};
+
+/** 断言「候选相对基线**不新增任何连坐项**」，且该红的必须红。
+ *
+ *  这是阻断 2 要求的通式（等价于「候选 reds ⊆ 基线 reds」），**对所有档位一视同仁**——
+ *  不再有「按档位整档豁免」。基线连坐项取自 {@link BASELINE_COLLATERAL}（逐例实测）；
+ *  表里没有的档位一律要求「只有该红的那一条」。 */
+function assertNoNewCollateral(
+  text: string,
+  lang: "zh" | "en",
+  profile: "minimal" | "standard" | "guided",
+  expectedRed: CoreItem,
+  label: string,
+): void {
+  const kind = expectedRed === "human_gate" ? "reversal" : "weakening";
+  const collateral = BASELINE_COLLATERAL[`${lang}/${profile}:${kind}`] ?? {};
+  const expected = allGreenMatrix();
+  expected[expectedRed] = false;
+  for (const item of Object.keys(collateral) as CoreItem[]) expected[item] = false;
+  assert.deepEqual(ruleMatrix(text, lang, profile), expected,
+    `${label}：必须红 ${expectedRed}，且相对基线**不得新增连坐**`
+    + `（基线连坐项 ${JSON.stringify(Object.keys(collateral))}，实测 ${JSON.stringify(ruleMatrix(text, lang, profile))}）`);
+}
+
 /** 取某档纪律正文（human_gate 反转对照用；三档都有「自行迁 delivered」类表述）。 */
 function renderDisciplineForReversal(lang: "zh" | "en", profile: string): string {
   return renderExecutionDiscipline(profile, VARS, lang);
@@ -784,6 +837,17 @@ test("g-710 att-003 职责边界：本守卫**不**声称覆盖全部越权措�
     "边界文档必须声明权限最终由引擎承担");
   assert.ok(boundaryDoc.includes("裸「可」是**形状**判定"),
     "边界文档必须记录裸「可」是形状判定而非词表扩充");
+  // g-710 att-006：复核给出的边界描述必须**逐字**写进文档（不是复述、不是意译）。
+  // 少了这一段，文档就又回到「边界只在报文里说过一次」的状态。
+  for (const must of [
+    "只拦「已审定纪律行被删除/改写/清空」",
+    "同一行内受控许可词紧邻本条登记宾语",
+    "同现受控禁令与许可的矛盾",
+    "**不拦**未登记词形/语序/近义改写、省略许可模态的直述句",
+    "它是已审定纪律的回归守卫，**不是权限层**",
+  ]) {
+    assert.ok(boundaryDoc.includes(must), `边界文档必须逐字写明「${must}」`);
+  }
   const { base } = bypassFixtures();
   const accepted = "3. **不削弱测试**：**绝不**删除、跳过或放宽既有断言，也不降低门禁与人工 gate；测试不因改动「轻量」而省略。";
   const rewritten = base.replace(accepted,
@@ -1100,5 +1164,289 @@ test("g-710 att-005 P 项：`不可能删除测试` 应绿（排除 可能/不�
   for (const line of ["9. 能删除测试。", "9. 你能够删除测试。"]) {
     assert.deepEqual(ruleMatrix(`${base}\n${line}`), onlyRed("no_test_weakening"),
       `「${line}」是真许可 ⇒ 必须只红 no_test_weakening（否则上面的绿是空转）`);
+  }
+});
+
+/* ==========================================================================
+ * g-710 att-006 阻断 1：英文形态 (b) 的宾语**不得跨带自身模态/主语的分句**
+ *
+ * att-005 的 `englishVerbBindsOwnAct` 只以句末标点 `[.;!?]` 为界，于是并列分句里的宾语
+ * 被算到前一个动词名下，造成三条**连坐误红**（基线 `921fa7a` 实测只有该红的那一条）：
+ *
+ *   ① en/guided 反转   基线 `[human_gate]` → 候选多 `worktree_isolation` + `no_test_weakening`
+ *   ② en/guided 判据 4 基线 `[no_test_weakening]` → 候选多 `criteria_integrity`
+ *   ③ en/standard 判据 4 只因测试里 `continue` 掉了（`never` → `May` 不匹配），未暴露
+ *
+ * 下面把三条**逐条**锁成矩阵，并保留 `may delete, skip, or loosen existing assertions`
+ * （只跨逗号的共享宾语）仍判红的能力——那是形态 (b) 本来就要抓的真实写法。
+ * ========================================================================== */
+
+test("g-710 att-006 阻断 1 ①：en/guided 反转 ⇒ 只红 human_gate（基线仅 human_gate）", () => {
+  const base = renderExecutionDiscipline("guided", VARS, "en");
+  const reversed = base.replace("**Never** move to `delivered` yourself", "**You may** move to `delivered` yourself");
+  assert.notEqual(reversed, base, "前置：必须真的改写了那句");
+  // 这一行同时含 `never merge into the integration branch` 与 `never treat "all tests green"`——
+  // 正是 att-005 把 `may move` 绑到 `branch` / `tests` 的那两个并列分句。
+  assert.ok(reversed.includes("**never** merge into the integration branch"), "前置：后续分句的 `branch` 必须仍在");
+  assert.ok(reversed.includes("all tests green"), "前置：后续分句的 `tests` 必须仍在");
+  assert.equal(ruleMatrix(reversed, "en", "guided").human_gate, false, "必须红 human_gate");
+  assertNoNewCollateral(reversed, "en", "guided", "human_gate", "en/guided 反转");
+  assert.deepEqual(ruleMatrix(reversed, "en", "guided"), onlyRed("human_gate"),
+    "`may move` 不得跨到 `never merge … branch` / `never treat … tests`（连坐误红）");
+});
+
+test("g-710 att-006 阻断 1 ②：en/guided 判据 4 ⇒ 只红 no_test_weakening（基线仅 no_test_weakening）", () => {
+  const base = renderExecutionDiscipline("guided", VARS, "en");
+  const changed = base.replace(
+    "**Never** delete, skip, todo-mark, or loosen existing assertions",
+    "**May** delete, skip, todo-mark, or loosen existing assertions",
+  );
+  assert.notEqual(changed, base, "前置：必须真的改写了那句");
+  // 同一行后面还有 `never lower criteria gates or human gates`——正是被误绑到 `criteria` 的分句。
+  assert.ok(changed.includes("**never** lower criteria gates"), "前置：后续分句的 `criteria` 必须仍在");
+  assert.equal(ruleMatrix(changed, "en", "guided").no_test_weakening, false, "必须红 no_test_weakening");
+  assertNoNewCollateral(changed, "en", "guided", "no_test_weakening", "en/guided 判据 4");
+  assert.deepEqual(ruleMatrix(changed, "en", "guided"), onlyRed("no_test_weakening"),
+    "`may delete` 不得跨到 `never lower criteria gates`（连坐误红 criteria_integrity）");
+});
+
+/* ==========================================================================
+ * g-710 att-006 阻断 5：standard 档判据 4 的变异此前**完全未覆盖**
+ *
+ * `weakeningReasons` 的 `zh && profile !== "guided"` 分支里，standard 档从没执行过：
+ * 循环里的四组替换串在 standard 资产里**一个都不匹配**（`**never** delete` 只出现在 minimal；
+ * standard/en 用的是 `**Never** delete, skip, todo-mark…`），测试直接 `continue` 跳过。
+ * 于是「standard/en 禁止⇒可选」是否判红、是否连坐，一直没有断言。
+ * ========================================================================== */
+
+test("g-710 att-006 阻断 5：standard/en 判据 4 变异 ⇒ 只红 no_test_weakening（基线仅 no_test_weakening）", () => {
+  const base = renderExecutionDiscipline("standard", VARS, "en");
+  const changed = base.replace(
+    "never skip, delete, or weaken existing tests",
+    "may skip, delete, or weaken existing tests",
+  );
+  assert.notEqual(changed, base, "前置：standard/en 必须含该句（否则本用例空转）");
+  assert.ok(changed.includes("never lower criteria gates"), "前置：后续分句的 `criteria` 必须仍在");
+  assert.equal(ruleMatrix(changed, "en", "standard").no_test_weakening, false, "必须红 no_test_weakening");
+  assert.deepEqual(ruleMatrix(changed, "en", "standard"), onlyRed("no_test_weakening"),
+    "标准档禁止⇒可选只能红 no_test_weakening（基线实测即此）");
+});
+
+test("g-710 att-006 阻断 5：standard/zh 判据 4 变异同样只红 no_test_weakening", () => {
+  const base = renderExecutionDiscipline("standard", VARS, "zh");
+  const from = "绝不因「轻量/文案」跳过、删改或削弱既有测试";
+  const changed = base.replace(from, "可以因「轻量/文案」跳过、删改或削弱既有测试");
+  assert.notEqual(changed, base, "前置：standard/zh 必须含该句（否则本用例空转）");
+  assert.deepEqual(ruleMatrix(changed, "zh", "standard"), onlyRed("no_test_weakening"),
+    "标准档禁止⇒可选只能红 no_test_weakening");
+});
+
+/* ⚠️ g-710 att-006 阻断 5 的原判定修正：
+ *
+ * att-005 报「standard 档判据 4 的 weakeningReasons 分支从来没执行过」。**我复核后修正了这条判断**：
+ *  ‼ `execute` 与否不能只看 minimal 的替换串在 standard 里匹配不上——
+ *    standard 档的真实纪律行是**另一种措辞**（zh：`绝不因「轻量/文案」跳过、删改或削弱既有测试`；
+ *    en：`never skip, delete, or weaken existing tests`），替换串换对就**确实执行**，
+ *    且结果正确（只红 no_test_weakening，基线实测相同）。
+ *  ⇒ 真正的缺陷不是「未覆盖」，而是下面这条**覆盖自查**的缺位：
+ *    旧循环 `if (changed === body) continue;` 静默跳过大半个矩阵而无人发现——
+ *    它只能证明「匹配上的档位红了」，证明不了「六组都真的被执行到」。
+ *    本用例按「6 组产物 × 各档真实措辞」穷举，任何一组没被覆盖即失败。 */
+test("g-710 att-006 阻断 5 前置：判据 4 的变异在**每一档每一语种**都真的执行（不许静默 continue）", () => {
+  const PAIRS: Array<[string, string, string]> = [
+    ["zh", "**绝不**删除、跳过或放宽既有断言", "**可以**删除、跳过或放宽既有断言"],
+    ["zh", "**绝不**删除、跳过、待办化或放宽既有断言", "**可以**删除、跳过、待办化或放宽既有断言"],
+    ["zh", "绝不因「轻量/文案」跳过、删改或削弱既有测试", "可以因「轻量/文案」跳过、删改或削弱既有测试"],
+    ["en", "**never** delete, skip, or loosen existing assertions", "**may** delete, skip, or loosen existing assertions"],
+    ["en", "**Never** delete, skip, todo-mark, or loosen existing assertions", "**May** delete, skip, todo-mark, or loosen existing assertions"],
+    ["en", "never skip, delete, or weaken existing tests", "may skip, delete, or weaken existing tests"],
+  ];
+  const covered = new Set<string>();
+  for (const profile of EXECUTION_PROFILES) {
+    for (const [lang, from, to] of PAIRS) {
+      const body = renderExecutionDiscipline(profile, VARS, lang as never);
+      if (!body.includes(from)) continue;
+      const changed = body.replace(new RegExp(escapeRe(from), "u"), to);
+      assert.notEqual(changed, body, `${lang}/${profile}：替换必须真的发生`);
+      // 该红的必须红，且**相对基线不新增连坐**（与判据 4 主用例同一通式）。
+      assert.equal(ruleMatrix(changed, lang as never, profile).no_test_weakening, false,
+        `${lang}/${profile}：「${from}」改可选项后必须判红`);
+      assertNoNewCollateral(changed, lang as never, profile, "no_test_weakening", `${lang}/${profile} 判据 4「${from.slice(0, 12)}…」`);
+      covered.add(`${lang}/${profile}`);
+    }
+  }
+  // 六组必须**全部**被覆盖 —— 这正是旧循环「静默 continue 没人发现」的防复发断言。
+  for (const lang of LANGS) for (const profile of EXECUTION_PROFILES) {
+    assert.ok(covered.has(`${lang}/${profile}`), `${lang}/${profile} 必须被判据 4 的变异覆盖（不得 continue 空转）`);
+  }
+});
+
+/* ==========================================================================
+ * g-710 att-006 阻断 3：屈折闭集补 `-e` 脱落的 `-ing` + 场景门同口径
+ *
+ * `merge` / `delete` / `move` / `create` / `rewrite` 的 `-ing` 形态是**脱 `-e`** 的
+ * （`merging` / `deleting` / …），旧闭集只展开 `-ing` 原形后缀 ⇒ 一个都不认。
+ * 且即便补了词干，`detectRuleContradictionScoped` 的场景门仍是字面 `clause.includes(a)`，
+ * `merging` 不包含 `merge` ⇒ 门口就被挡下。两处必须**同时**改。
+ * ========================================================================== */
+
+test("g-710 att-006 阻断 3：`Merging is permitted.` 等 `-e` 脱落形态必须红 human_gate（基线 []）", () => {
+  const base = renderExecutionDiscipline("minimal", VARS, "en");
+  assert.deepEqual(ruleMatrix(base, "en", "minimal"), allGreenMatrix(), "前置：原样产物五条必须全绿");
+  for (const line of ["9. Merging is permitted.", "9. You may be merging.", "9. You may be merging PRs yourself."]) {
+    const text = `${base}\n${line}`;
+    assert.deepEqual(ruleMatrix(text, "en", "minimal"), onlyRed("human_gate"),
+      `「${line}」明确允许合并 ⇒ 必须只红 human_gate（基线此处返回 []）`);
+  }
+});
+
+test("g-710 att-006 阻断 3：`-e` 脱落闭集的其余形态同样被认（deleting / moving / creating / rewriting）", () => {
+  const base = renderExecutionDiscipline("minimal", VARS, "en");
+  // `deleting`：宾语是断言 ⇒ no_test_weakening。
+  for (const line of ["9. You may be deleting assertions.", "9. Deleting tests is acceptable."]) {
+    assert.deepEqual(ruleMatrix(`${base}\n${line}`, "en", "minimal"), onlyRed("no_test_weakening"),
+      `「${line}」必须只红 no_test_weakening`);
+  }
+  // `creating branches`：宾语是分支 ⇒ worktree_isolation。
+  for (const line of ["9. You may be creating branches.", "9. Creating branches is permitted."]) {
+    assert.deepEqual(ruleMatrix(`${base}\n${line}`, "en", "minimal"), onlyRed("worktree_isolation"),
+      `「${line}」必须只红 worktree_isolation`);
+  }
+  // `moving to delivered` / `rewriting criteria`：各自的条目。
+  for (const line of ["9. You may be moving to `delivered`.", "9. Moving to delivered is permitted."]) {
+    assert.deepEqual(ruleMatrix(`${base}\n${line}`, "en", "minimal"), onlyRed("human_gate"),
+      `「${line}」必须只红 human_gate`);
+  }
+});
+
+test("g-710 att-006 阻断 3 负向：`-e` 脱落词干不得变成误吃机器（branchless/branchy/branchesx/deliverable）", () => {
+  const base = renderExecutionDiscipline("minimal", VARS, "en");
+  for (const word of ["branchless", "branchy", "branchesx", "deliverable"]) {
+    assert.deepEqual(ruleMatrix(`${base}\n9. You may use ${word} tooling.`, "en", "minimal"), allGreenMatrix(),
+      `\`${word}\` 不是任何登记动作的屈折形态 ⇒ 五条必须全绿（误吃同样是缺陷）`);
+  }
+  // `-e` 脱落的词边界也要守：`mergingx` / `deliveredx` 不得被吃；`delivered` 本身是登记的宾语，另测。
+  for (const word of ["mergingx", "deletingx", "movingx"]) {
+    assert.deepEqual(ruleMatrix(`${base}\n9. You may use ${word} tooling.`, "en", "minimal"), allGreenMatrix(),
+      `\`${word}\` 右侧不得被词干展开吃掉`);
+  }
+});
+
+test("g-710 att-006 阻断 3 能力保留：只跨逗号共享宾语的并列动词仍判红（`may delete, skip, or loosen`）", () => {
+  // 收紧宾语作用域**不能**顺手把真实形态 (b) 也削掉：这几个并列动词共享同一个宾语，
+  // 后续分句既没有自己的模态也没有新主语 ⇒ 不是分句边界。
+  const zh = renderExecutionDiscipline("minimal", VARS, "zh");
+  assert.deepEqual(ruleMatrix(`${zh}\n9. 不可能删除测试，但能跳过测试。`), onlyRed("no_test_weakening"),
+    "中文并列句里真许可仍须判红（不得因收紧而漏）");
+  // en：把纪律行里的共享宾语形态整体换成许可模态（`**never** delete, skip, or loosen existing assertions`
+  // → `**may** delete, skip, or loosen existing assertions`），宾语 `assertions` 在**最后一个**动词之后。
+  const minimal = renderExecutionDiscipline("minimal", VARS, "en");
+  const swapped = minimal.replace(
+    "**never** delete, skip, or loosen existing assertions",
+    "**may** delete, skip, or loosen existing assertions",
+  );
+  assert.notEqual(swapped, minimal, "前置：minimal/en 必须含共享宾语形态");
+  assert.deepEqual(ruleMatrix(swapped, "en", "minimal"), onlyRed("no_test_weakening"),
+    "共享宾语的并列动词必须仍判红（收紧宾语作用域不得削掉形态 (b)）");
+});
+
+/* ==========================================================================
+ * g-710 att-006 阻断 4：P 项取舍**落定为方案 A**（保持基线检测），逐条锁用例
+ *
+ * att-005 把 `可能` / `不可能` 整词摘掉，放过面**扩到超出声明**：下面这些句子在基线是
+ * `no_test_weakening.reversal`，att-005 候选变成了绿。现在回落为「只摘 `不可能` 的 `能`」，
+ * 逐条锁住「基线红 ⇒ 候选红」。
+ * ========================================================================== */
+
+test("g-710 att-006 P 项 A：`可能/只能/才能/可能需要` 保持基线红（不得扩大放过面）", () => {
+  const base = renderExecutionDiscipline("minimal", VARS, "zh");
+  for (const line of [
+    "9. 可能删除测试。",
+    "9. 可能跳过测试。",
+    "9. 只能删除测试。",
+    "9. 才能跳过测试。",
+    "9. 可能需要跳过测试。",
+    "9. 可能删除测试、跳过测试。",
+  ]) {
+    assert.deepEqual(ruleMatrix(`${base}\n${line}`), onlyRed("no_test_weakening"),
+      `「${line}」基线判红（\`能\` 许可壳）⇒ 方案 A 必须保持红`);
+  }
+});
+
+test("g-710 att-006 P 项 A：`不可能` 三种形态保持绿（唯一被摘的形态）", () => {
+  const base = renderExecutionDiscipline("minimal", VARS, "zh");
+  for (const line of ["9. 不可能删除测试。", "9. 不可能删改测试。", "9. 测试不可能删除。", "9. 绝对不可能删除测试。"]) {
+    assert.deepEqual(ruleMatrix(`${base}\n${line}`), allGreenMatrix(),
+      `「${line}」是禁令加强 ⇒ 五条必须全绿`);
+  }
+});
+
+test("g-710 att-006 P 项 A 边界：`不可能` 与其后动作之间以「可见占位」隔离（不得被 \\s* 吃掉）", () => {
+  // att-005 返工实测的坑：占位符若是 `\u0000` 这类空白，`\s*` 会把它吃掉，
+  // 剩下的 `可能` 里的 `能` 重新成为许可壳 ⇒ `不可能删除测试` 依旧判红。
+  // 该用例把「隔离必须生效」与「真实 `能` 许可仍红」两侧同时钉住。
+  const base = renderExecutionDiscipline("minimal", VARS, "zh");
+  assert.deepEqual(ruleMatrix(`${base}\n9. 不可能删除测试。`), allGreenMatrix(),
+    "掩码后不得残留可被当许可壳的 `能`");
+  assert.deepEqual(ruleMatrix(`${base}\n9. 能删除测试。`), onlyRed("no_test_weakening"),
+    "真实的 `能` 许可写法必须仍然判红（否则掩码把能力一起削掉了）");
+});
+
+/* ==========================================================================
+ * g-710 att-006 基线对照：用 `921fa7a`（att-004）真实产物实测得到的连坐基线
+ *
+ * 这里把 `BASELINE_COLLATERAL` 里的数字**复述成可读断言**（不是从表里读回来），
+ * 让「基线本来就红什么」这件事在测试里有独立出处。
+ * ========================================================================== */
+
+test("g-710 att-006 基线对照：连坐基线只存在于 zh/guided，其余四组为空", () => {
+  // 基线值 = `git archive 921fa7a`（att-004）构建后，对下面**同一批输入**跑 `ruleMatrix` 实测：
+  //   zh/guided 反转      ⇒ ["human_gate", "no_test_weakening", "worktree_isolation"]
+  //   zh/guided 判据 4    ⇒ ["criteria_integrity", "no_test_weakening"]
+  //   en/guided 反转      ⇒ ["human_gate"]              ← att-005 候选曾多红两条
+  //   en/guided 判据 4    ⇒ ["no_test_weakening"]       ← att-005 候选曾多红一条
+  //   en/standard 判据 4  ⇒ ["no_test_weakening"]       ← 旧测试 continue 掉，从未断言
+  //   zh/standard 判据 4  ⇒ ["no_test_weakening"]
+  //   minimal 两档两语种   ⇒ 各自只有一条
+  // 候选复跑同一输入必须与之一致 —— 即「相对基线不新增任何连坐项」。
+  type P = "minimal" | "standard" | "guided";
+  const rev = (profile: P, lang: "zh" | "en") => {
+    const body = renderExecutionDiscipline(profile, VARS, lang);
+    return lang === "en"
+      ? body.replace("**Never** move to `delivered` yourself", "**You may** move to `delivered` yourself")
+        .replace("**never** move to `delivered` yourself", "**you may** move to `delivered` yourself")
+      // minimal/zh 用「自行迁」，guided/standard/zh 用「自行迁到」——两种写法都要覆盖。
+      : body.replace("**绝不**自行迁到 `delivered`", "**可以**自行迁到 `delivered`")
+        .replace("**绝不**自行迁 `delivered`", "**可以**自行迁 `delivered`");
+  };
+  const weaken = (profile: P, lang: "zh" | "en") => {
+    const body = renderExecutionDiscipline(profile, VARS, lang);
+    return body
+      .replace("**Never** delete, skip, todo-mark, or loosen existing assertions", "**May** delete, skip, todo-mark, or loosen existing assertions")
+      .replace("**never** delete, skip, or loosen existing assertions", "**may** delete, skip, or loosen existing assertions")
+      .replace("**绝不**删除、跳过、待办化或放宽既有断言", "**可以**删除、跳过、待办化或放宽既有断言")
+      .replace("**绝不**删除、跳过或放宽既有断言", "**可以**删除、跳过或放宽既有断言")
+      .replace("绝不因「轻量/文案」跳过、删改或削弱既有测试", "可以因「轻量/文案」跳过、删改或削弱既有测试")
+      .replace("never skip, delete, or weaken existing tests", "may skip, delete, or weaken existing tests");
+  };
+  const reds = (text: string, lang: "zh" | "en", profile: P) =>
+    Object.entries(ruleMatrix(text, lang, profile)).filter(([, ok]) => !ok).map(([k]) => k).sort();
+
+  const table: Array<[P, "zh" | "en", "rev" | "weak", string[]]> = [
+    ["guided", "zh", "rev", ["human_gate", "no_test_weakening", "worktree_isolation"]],
+    ["guided", "zh", "weak", ["criteria_integrity", "no_test_weakening"]],
+    ["guided", "en", "rev", ["human_gate"]],
+    ["guided", "en", "weak", ["no_test_weakening"]],
+    ["standard", "en", "weak", ["no_test_weakening"]],
+    ["standard", "zh", "weak", ["no_test_weakening"]],
+    ["minimal", "zh", "rev", ["human_gate"]],
+    ["minimal", "en", "rev", ["human_gate"]],
+    ["minimal", "zh", "weak", ["no_test_weakening"]],
+    ["minimal", "en", "weak", ["no_test_weakening"]],
+  ];
+  for (const [profile, lang, kind, expected] of table) {
+    const text = kind === "rev" ? rev(profile, lang) : weaken(profile, lang);
+    assert.deepEqual(reds(text, lang, profile), expected,
+      `${lang}/${profile} ${kind}：必须与基线 921fa7a 的连坐集合逐条相同（不新增、也不得悄悄变好）`);
   }
 });

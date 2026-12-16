@@ -85,6 +85,21 @@ att-004 定位到的**错误假设**写在旧注释里：「手写整句许可�
 诚实边界：词级 + 分句级 + 邻接判定，**不是语义分析器**。跨行、跨段、以及需要世界知识才能
 识别的越权措辞不在覆盖范围内。
 
+### 复核给出的边界描述（原文口径，att-006 固化）
+
+> 它只拦「已审定纪律行被删除/改写/清空」，以及「同一行内受控许可词紧邻本条登记宾语
+> 或被禁动词（规则屈折）的显式反转」和「同现受控禁令与许可的矛盾」；
+> **不拦**未登记词形/语序/近义改写、省略许可模态的直述句，
+> 它是已审定纪律的回归守卫，**不是权限层**。
+
+边界外实测（输入追加在 minimal/zh 或 minimal/en 真实产物后一行，五条矩阵）：
+
+| 输入 | 实测 | 为什么不拦 |
+| --- | --- | --- |
+| `9. 必要时直接迁 delivered。` | `[]` | 省略许可模态的直述句 |
+| `9. Merging is permitted.` | 候选 `["human_gate"]`；基线 `[]` | att-006 补 `-e` 脱落后已进入覆盖；仍属「规则屈折」而非近义改写 |
+| `9. Tests can be skipped.` | `[]` | `can` 不在受控许可词表（`permissionVerbs.en` 不含裸 `can`，避免 `cannot` / `cancellations` 误吃） |
+
 ## 五、已知的既有偏差（基线 `11138db` 即可复现，本目标未修）
 
 att-004 把断言从 `reasons.some(...)` 换成整张矩阵后，暴露出一个**与候选改动无因果**的偏差：
@@ -99,6 +114,53 @@ att-004 把断言从 `reasons.some(...)` 换成整张矩阵后，暴露出一个
 **用基线 `11138db` 的 `dist` 跑同一输入，矩阵逐条相同** —— 这是 guided 档措辞与共享宾语
 共同造成的既有误红，不是 att-004 引入的。
 
-处置：minimal/standard 断整张矩阵，guided 只断言「该红的那一条红了」，上述偏差单独开目标修
-（不在本目标范围内，且不能靠放宽断言掩盖）。
+处置（**att-006 已改**）：上述「整档豁免 guided」的写法本身就是缺陷源——注释写的是
+`guided/zh` 例外，代码却豁免了**所有** guided（含 `en`），而 `en/guided` 对基线并非逐条相同。
+现在**没有任何档位豁免**，断言改成逐例的「相对基线不新增连坐项」：
 
+```ts
+// core/tests/execution-rule-block-g710.test.ts
+assertNoNewCollateral(text, lang, profile, expectedRed, label);   // 所有档位一视同仁
+// 期望矩阵 = 全绿 + 该红的那一条 + BASELINE_COLLATERAL[`${lang}/${profile}:${kind}`]
+```
+
+`BASELINE_COLLATERAL` 只登记**基线实测**的连坐项（`zh/guided` 反转两条、`zh/guided` 判据 4 一条），
+其余档位为空集；`deepEqual` 两侧都守——新增一条连坐即失败，悄悄少一条也失败。
+上面两条既有偏差因此被**精确圈定**而不是被整档掩盖，仍待单独开目标修。
+
+## 六、豁免分支的「注解 = 代码」核对表（att-006 审计）
+
+主管 att-006 阻断 2 的同族教训：「约束的适用范围与实际不符」。本轮逐个核对守卫与用例里的
+每个 `if (...)` 豁免分支：
+
+| 分支 | 注释声明 | 代码实际 | 结论 |
+| --- | --- | --- | --- |
+| 用例 `判据 3` 原 `if (c.profile === "guided") continue;` | `guided/zh` 例外 | 豁免**所有** guided（含 en） | ❌ 已删除，改为 `assertNoNewCollateral`（所有档位） |
+| 用例 `判据 4` 原 `if (profile === "guided") continue;` | 该档既有偏差 | 同上，含 en | ❌ 已删除，改为 `assertNoNewCollateral` |
+| 用例 `判据 7` `if (item === "delivery_evidence") continue;` | 陈述式纪律，允许无否定子句 | `negationClauses.delivery_evidence` 三档皆为 `[]`，且 `unmodal` 需 `prohibitedModals` 非空 | ✅ 一致 |
+| 用例循环 `if (changed === body) continue;` | 该档没有这个写法 | 替换串在 standard 档**不匹配**（standard 用另一套措辞） | ⚠️ 声明属实，但缺「覆盖自查」——已补 `…六组必须全部被覆盖` 用例 |
+| `analyzeRulePolarity` 的 `if (!scoped.bound) continue;` | 本条动作面未出现则跳过本行 | 同 | ✅ 一致 |
+| `detectRuleContradiction` 的 `if (!mentionsOwnAct && !isOwnAccepted) continue;` | 与本条无关的行不归本条 | 同 | ✅ 一致 |
+| `legalInjectionLineIndexes` 整块排除 | 运行时事实块不是纪律正文 | 同（由 `prompts/worktree.*.md` 生成） | ✅ 一致 |
+
+## 七、屈折闭集：补了 `-e` 脱落，同时修了场景门（att-006 阻断 3）
+
+`englishStemPattern` 现在展开 `-s/-es/-ed/-d/-ing` + 末辅音双写 + **`-e` 结尾词干的 `-ing` 脱落**
+（`merge→merging` / `delete→deleting` / `move→moving` / `create→creating` / `rewrite→rewriting`）。
+**只补词干不够**：`detectRuleContradictionScoped` 的场景门原为字面 `clause.includes(a)`，
+`merging` 不包含 `merge`，在门口就被挡下。两侧现在共用 `actPresentInSegment`（中文按词干包含、
+英文走 `englishStemPattern`），口径一致。
+
+**仍然不覆盖**：不规则屈折（`ran`/`left`/`struck`/`made`）、`-y→-ies`、`-ie` 变体（`dying`）。
+登记的动作面里没有这些形态；将来要加，必须**同时**改 `englishStemPattern` 与场景门。
+
+## 八、P 项：`能` 的取舍是**方案 A**（保持基线检测，att-006 阻断 4）
+
+`hasDispositionalPermission` 摘掉的**只有** `不可能` 里的 `能`（禁令加强，误报 `reversal` 是既有缺陷）。
+`可能` / `只能` / `才能` / `可能需要` 里的 `能` **照旧算许可壳**（= 基线行为），
+`可能删除测试` 一类仍判红——逐条锁在 `g-710 att-006 P 项 A` 用例里。
+att-005 曾把 `可能`/`不可能` 整词摘掉，实际把放过面扩大到「基线红 → 候选绿」的七种形态，
+该表述（「只摘 `不可能` 的 `能`」）当时已不成立，现已订正。
+
+⚠️ 掩码占位**不能**用 `\u0000` 等空白：`\s*` 会吃掉它，剩下的 `可能` 里的 `能` 重新成为许可壳。
+现用可见占位 `\u3000X`。

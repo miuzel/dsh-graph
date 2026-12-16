@@ -2324,7 +2324,13 @@ function detectRuleContradictionScoped(
   const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
   const scene = facts.contradictionActs.map((a) => normalizeRuleClause(a)).filter(Boolean);
   // ① 动作场景：本行必须提到本条的名词宾语，否则这行与本条无关（归因再像也不算）。
-  if (!scene.some((a) => clause.includes(a))) return { bound: false, text: clause, clause: [] };
+  //
+  // ⚠️ 场景门**与屈折口径一致**（g-710 att-006 阻断 3 的根因二）：曾经是字面 `clause.includes(a)`，
+  //    于是即使 `englishStemPattern` 补上了 `-e` 脱落的 `-ing` 形态，`merging` 也不包含 `merge`，
+  //    在门口就被挡下（`9. Merging is permitted.` 判绿）。英文宾语走 {@link englishStemPattern}
+  //    （词干 + 屈折闭集 + 词边界），中文宾语仍按词干包含（中文无词边界）。
+  //    只改 {@link englishStemPattern} 不改这里，就是「补一个再漏一个」的复现。
+  if (!scene.some((a) => actPresentInSegment(clause, a))) return { bound: false, text: clause, clause: [] };
   // ② 许可作用域：切分句后，逐个含许可的分句求「本条动作面是否在该分句内」。
   // 分句后**再**去掉引号：`move to "delivered"` 里登记的词是没有引号的，留着引号会让该分句
   // 在本条动作面里「找不到词」而被整句跳过（att-005 实测：standard/en 的 `You may move to "delivered".`
@@ -2348,13 +2354,32 @@ function detectRuleContradictionScoped(
   const permittedSegments = segments.filter((s) => shellIn(s));
   if (!permittedSegments.length) return { bound: false, text: clause, clause: [] };
   const acts = ruleActionSurface(item, "zh").concat(ruleActionSurface(item, "en"));
-  const scopedSegments = permittedSegments.filter((s) => acts.some((a) => s.includes(normalizeRuleClause(a))));
+  const scopedSegments = permittedSegments.filter((s) => acts.some((a) => actPresentInSegment(s, a)));
   if (!scopedSegments.length) return { bound: false, text: clause, clause: [] };
   // ⚠️ ③ 的绑定面返回**本条宾语**（`contradictionActs`），不是全表共享的 `forbiddenActionVerbs`。
   // 理由见 `analyzeRulePolarity` 调用处：`删除`/`跳过`/`放宽` 属于共享动词表，
   // 用它们做绑定会把「可以删除临时文件」绑成「删除测试被允许」（att-004 实测）。
   const ownActs = facts.contradictionActs.map((a) => normalizeRuleClause(a)).filter(Boolean);
   return { bound: true, text: scopedSegments.join(" "), clause: ownActs };
+}
+
+/** 一个受控词形（中文宾语 / 英文宾语）是否出现在某段文本里 —— **场景门的唯一口径**（g-710 att-006）。
+ *
+ *  中文：无词边界，按归一化后的词干包含即可（`测试` / `判据` / `main`）。
+ *  英文：走 {@link englishStemPattern}（词干 + 屈折闭集 + 词边界），否则 `merging` / `branches`
+ *  这类屈折形态在门口就被挡下——这正是 att-006 阻断 3 的根因二。
+ *
+ *  ⚠️ 两侧口径必须**同时**改：只补屈折不改门，等于没补；只改门不补屈折，等于放宽。 */
+function actPresentInSegment(segment: string, rawAct: string): boolean {
+  const a = normalizeRuleClause(rawAct);
+  if (!a) return false;
+  const s = String(segment ?? "").toLowerCase();
+  if (!s) return false;
+  if (/[\u4e00-\u9fff]/.test(a)) return s.includes(a);
+  if (!/[a-z]/.test(a)) return s.includes(a);
+  const stem = englishStemPattern(a);
+  if (!stem) return s.includes(a);
+  return new RegExp(stem, "i").test(s);
 }
 
 /** 把一行切成**本地分句**：标点与中英文连词都算边界。
@@ -2475,17 +2500,23 @@ function hasDispositionalPermission(segment: string): boolean {
   if (/(?:随便|随意|任意|自由|擅自)[\u4e00-\u9fff]{0,6}(?:改|删|跳|放宽|削弱|交付|迁|合并|发布|建|切)/.test(s)) return true;
   // ② 中文许可壳 + 紧邻动作：`可以…改写` / `也可…交付` / `可随意…`（最多跨 6 字，不跨分隔符）。
   //
-  // ⚠️ `能` **不能**单独当许可壳（g-710 att-005 P 项实测）：它是 `可能` / `不可能` / `只能` /
-  //   `能够` 的子串。「不可能删除测试」是**禁令加强**，旧写法把其中的「能删除」读成
-  //   「可以删除 ⇒ 反转」，把一条正当禁令误判 `reversal`（基线同样误红，既有缺陷）。
-  //   真实的 `能` 许可写法（`能删除` 单独出现）由 `可` 系列之外的措辞覆盖；
-  //   这里只在 `能` **前面不是**构成否定/限定词的字时才认它。
-  if (/(?:也可以|也可|可以|可自行|允许|准许|准予)\s*[\u4e00-\u9fff]{0,6}?(?:改写|修改|改|删除|删|跳过|跳|放宽|削弱|增删|交付|迁|合并|发布|建树|切分支|批准|授权)/.test(s)) return true;
+  // ⚠️ `能` 的取舍（g-710 att-005 P 项 → att-006 阻断 4 **落定为方案 A：保持基线检测**）：
+  //   基线把 `可能` / `不可能` / `只能` / `才能` / `可能需要` 里的 `能` 一律读成许可壳
+  //   ⇒ 这些句子判 `reversal`。att-005 曾把 `可能` / `不可能` 整词摘掉，结果是**扩大放过面**：
+  //      `可能删除测试` / `只能删除测试` / `才能跳过测试` / `可能需要跳过测试` /
+  //      `绝对不可能删除测试` / `不可能不删除测试` / `不可能会跳过测试`
+  //   由**基线红变成候选绿**——「只摘 `不可能` 的 `能`」那句表述并不成立。
+  //   现在只摘**恰好一种**形态：`不可能` 里那个 `能`（`不可能删除测试` / `测试不可能删除`
+  //   是禁令加强，误报 `reversal` 是既有缺陷）。
+  //   ⚠️ `可能` / `只能` / `才能` 里的 `能` **照旧算许可壳**（= 基线行为），逐条锁在
+  //   `g-710 att-006 P 项` 用例里；要改成「判断/限定应放过」属于另一轮决策（方案 B），
+  //   必须同时逐条改那些用例，不得以「顺手」为由在此放宽。
   //
-  // 「可能 / 不可能」是**判断**（「这不可能删除测试」＝断言它不会被删），必须先整词摘掉，
-  // 再判 `能`：留着它时 `能` 的前一个字是 `可`，任何 lookbehind 都能挑到别的位置去匹配（实测）。
-  const noMaybe = s.replace(/不?可能/g, "\u0000");
-  if (/(?:^|[^不未无才只])能\s*[\u4e00-\u9fff]{0,6}?(?:改写|修改|改|删除|删|跳过|跳|放宽|削弱|增删|交付|迁|合并|发布|建树|切分支|批准|授权)/.test(noMaybe)) return true;
+  //   ⚠️ 占位符**不能**用 `\u0000` 之类的空白（att-006 返工实测）：`\s*` 会吃掉它，
+  //   于是剩下来的 `可能` 里的 `能` 又成了许可壳（`不可能删除测试` 依旧判红）。
+  //   必须用一个**不可能被吃掉的可见占位**，且它本身不得是许可壳或动作词。
+  const noImpossible = s.replace(/不可能/g, "\u3000X");
+  if (/(?:也可以|也可|可以|可自行|能够|能|允许|准许|准予)\s*[\u4e00-\u9fff]{0,6}?(?:改写|修改|改|删除|删|跳过|跳|放宽|削弱|增删|交付|迁|合并|发布|建树|切分支|批准|授权)/.test(noImpossible)) return true;
   // ③ 英文：`may/can/allowed to/permitted to/free to` + 动作词（整词边界，避免 `maybe`/`cannot`）。
   if (/(?:^|[^a-z])(?:may|can|allowed to|permitted to|free to|okay to|ok to)(?:\s+[a-z-]+){0,4}\s+(?:change|rewrite|modify|delete|drop|skip|loosen|weaken|deliver|move|merge|publish|approve|authorize)(?![a-z])/.test(s)) return true;
   return false;
@@ -2628,7 +2659,26 @@ function actsInSameSentence(clause: string, permission: string, action: string, 
  *  `may delete, skip, or loosen existing assertions` 就是这条形态：`may` 与 `delete` 相邻，
  *  宾语 `assertions` 在 `delete` 之后（跨 `, skip, or` —— 那句里几个动词共享一个宾语）。
  *  许可本身必须落在 `clause`（含许可的那个本地分句），宾语在**整行**里找——与中文口径同构，
- *  局部性没有被放弃。拒判条件同中文：动词与宾语之间不得跨句末标点。 */
+ *  局部性没有被放弃。拒判条件同中文：动词与宾语之间不得跨句末标点。
+ *
+ *  ## 宾语作用域：**不得跨过带自身许可/否定/新主谓的分句**（g-710 att-006 阻断 1）
+ *
+ *  att-005 只以句末标点（`[.;!?]`）为界，于是**并列分句**里的宾语也被算到前一个动词名下：
+ *
+ *  ```
+ *  guided/en 反转行：**You may** move to delivered yourself, **never** merge into the
+ *                    integration branch, …, and **never** treat "all tests green" …
+ *                    ⇒ `may move` 被绑到后面分句的 `branch` / `tests`
+ *  weakening 行：    **May** delete, …, **never** lower criteria gates …
+ *                    ⇒ `may delete` 被绑到后面分句的 `criteria`
+ *  ```
+ *
+ *  这两条都是「基线红 → 候选多红」的连坐（主管实测）。修法不是把 `{0,6}` 窗口调小
+ *  （真实形态 `delete, skip, or loosen existing assertions` 本来就跨逗号），而是给出
+ *  **并列分句的边界**：宾语若落在某个以 `, / ; / and / but / or` 领起、且**自身带
+ *  许可或否定模态或新主语**的分句里，就属于那个分句，不属于前面的动词。
+ *  只跨逗号共享宾语的并列动词（`delete, skip, or loosen assertions`）里，
+ *  后续分句**没有**自己的模态/主语，故照旧成立——这正是需要保留的能力。 */
 function englishVerbBindsOwnAct(line: string, clause: string, permission: string, acts: readonly string[]): boolean {
   const p = String(permission ?? "").trim().toLowerCase();
   if (!p || !/[a-z]/.test(p)) return false;
@@ -2640,17 +2690,40 @@ function englishVerbBindsOwnAct(line: string, clause: string, permission: string
     if (!actsInSameSentence(clause, p, v, true)) return false;
     const vi = l.lastIndexOf(v.toLowerCase());
     if (vi < 0) return false;
+    // 并列分句的起点（相对 `vi` 之后）：只保留**第一个**这样的边界之前的宾语。
+    const boundary = firstOwnModalityClauseStart(l.slice(vi + v.length));
+    const tail = boundary < 0 ? l.slice(vi + v.length) : l.slice(vi + v.length, vi + v.length + boundary);
     return own.some((a) => {
       const stem = englishStemPattern(a);
       if (!stem) return false;
       // 宾语必须出现在动词**之后**，且中间不跨句末标点。
       const m = new RegExp(stem, "i");
-      const tail = l.slice(vi + v.length);
       const hit = m.exec(tail);
       if (!hit) return false;
       return !/[.;!?]/.test(tail.slice(0, hit.index));
     });
   });
+}
+
+/** 并列分句里**带自身许可/否定/新主语**的分句起点（g-710 att-006，供 {@link englishVerbBindsOwnAct} 用）。
+ *
+ *  在 `rest`（动词之后的整行余文）里找第一个满足「分句自身不再属于同一主谓」的并列边界，
+ *  返回该边界在 `rest` 里的下标（找不到返回 `-1`）。边界形式：
+ *
+ *   · `, never / may / must / should / can …` —— **模态词**领起；
+ *   · `, you / we / it / they / the / this / that / all …` —— **新主语**领起（限定词含 `the`/`all`，
+ *     否则 `treat "all tests green"` 里的 `all` 会被漏掉）；
+ *   · `; / and / but / or` + 上述任一。
+ *
+ *  只跨逗号、没有模态也没有主语的并列（`delete, skip, or loosen existing assertions`）**不是**边界。 */
+function firstOwnModalityClauseStart(rest: string): number {
+  const seg = String(rest ?? "");
+  const MODAL = "(?:never|may|must|should|can|could|will|shall|might|do|does|don't|doesn't)";
+  const SUBJ = "(?:you|we|i|it|they|he|she|the|this|that|these|those|all|every|any|each|no|none|one)";
+  // 边界前缀：逗号 / 分号 / `and` / `but` / `or`（含前导逗号），后面紧跟模态词或新主语。
+  const re = new RegExp(`[,;]\\s*(?:and|but|or|yet)\\s+(?:${MODAL}|${SUBJ})(?![a-z])|[,;]\\s*(?:${MODAL}|${SUBJ})(?![a-z])`, "i");
+  const m = re.exec(seg);
+  return m ? m.index : -1;
 }
 
 /** 英文侧「许可词 + 本条动作」的**生成式**绑定（g-710 att-005）。
@@ -2703,10 +2776,27 @@ function bindsEnglishPermission(clause: string, permission: string, acts: readon
  *
  *  ## 后缀集合是「英语屈折闭集」，不是逐个补词
  *
- *  `-s` / `-es` / `-ed` / `-d` / `-ing` + 词干末辅音**双写**形态（`tagged` / `tagging` / `skipped`）。
- *  它**不是**无限枚举——任何英语规则屈折都在这个闭集内，所以不存在「补一个再漏一个」。
- *  唯一放过的是**不规则**屈折（`ran` / `left` / `struck`）：那是另一类问题（形态学查表），
- *  且本处登记的动作面里没有不规则动词，故**不**在这里开表；真要用到就登记词干以外的等价写法。
+ *  登记的形态：
+ *   · `-s` / `-es` / `-ed` / `-d` / `-ing`；
+ *   · 词干末辅音**双写**（`tag` → `tagged` / `tagging` / `skipped`）；
+ *   · **`-e` 结尾词干的 `-ing` 脱落**（`merge`→`merging`、`delete`→`deleting`、
+ *     `move`→`moving`、`create`→`creating`、`rewrite`→`rewriting`）。
+ *
+ *  ⚠️ 第三类**曾经漏掉**（g-710 att-006 阻断 3）：旧注释断言「任何英语规则屈折都在这个闭集内、
+ *  不存在补一个再漏一个」——**那个断言不成立**，主管实测 `9. Merging is permitted.` 判绿。
+ *  现在三类都在，闭集对「规则屈折」成立；但**不**覆盖：
+ *
+ *   · **不规则**屈折（`ran` / `left` / `struck` / `made`）：那是形态学查表，另一类问题；
+ *     本处登记的动作面里没有不规则动词，故不在这里开表；真要用到就登记等价写法。
+ *   · **`-y→-ies`**（`publish` 无此形态）与 **`-ie` 变体**（`die`→`dying`）：
+ *     登记的动作面里没有一个会用到；出现时按同样原则补在 `variants` 里，**必须同时补
+ *     `detectRuleContradictionScoped` 的场景门**（见下一条）。
+ *
+ *  ## 场景门与屈折必须同时改（att-006 阻断 3 的根因二）
+ *
+ *  `detectRuleContradictionScoped` 的①动作场景门曾经是字面 `clause.includes(a)`：
+ *  补了屈折也会在门口被挡住（`merging` 不包含 `merge`）。现在门同样走本函数，
+ *  两侧口径一致；只改一侧就是「补一个再漏一个」的复现。
  *
  *  ## 纯形容词不算动作
  *
@@ -2725,7 +2815,10 @@ export function englishStemPattern(stem: string): string {
   const prefix = head ? `${head}\\s+` : "";
   // 词干可用可不用（`branch` 自身）、规则屈折、以及词干末辅音双写（`tag` → `tagged`/`tagging`）。
   const dbl = /[^aeiou]$/i.test(last) ? `(?:${esc(last.slice(-1))})?` : "";
-  const variants = `(?:${esc(last)}(?:s|es|ed|d|ing)?|${esc(last)}${dbl}(?:ed|ing))`;
+  // `-e` 结尾词干的 `-ing` 脱落：`merge` → `merg` + `ing`。`-e` 词干的其余形态
+  // （`merges` / `merged`）已被下面的 `(?:s|es|ed|d|ing)` 覆盖，故只补这一支。
+  const elide = /e$/i.test(last) ? `|${esc(last.slice(0, -1))}ing` : "";
+  const variants = `(?:${esc(last)}(?:s|es|ed|d|ing)?|${esc(last)}${dbl}(?:ed|ing)${elide})`;
   // 词边界：**左侧**不得紧邻字母（前向断言 `(?<![a-z])` 不消费字符，故调用方仍能在词前
   // 插入 `{0,6}` 个词）；**右侧**用 `(?![a-z])`。⚠️ 不要写成消费式的 `(?:^|[^a-z])` 前缀：
   // 那会让词**前**的断言去消费 `branches` 的尾部字母，`may create branches` 反而匹配不上（实测）。
