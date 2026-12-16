@@ -187,15 +187,32 @@ export const SIGNATURE_SOURCES_BY_PROFILE = {
 };
 
 /**
- * `worktree` 在产物里的行数实测（v1.4.0-F）。**必须按「是否有 worktree 块」再分一层**：
- *   · 有 worktreeBlock（S2–S7）：minimal=9 / standard=9 / guided=12
- *     （guided 段把隔离纪律逐步写成 5 步，故多 3 行）
- *   · 无 worktreeBlock（S1 这类 `worktree:false` 样本）：三档都是 4
- *     —— 无块时只剩纪律正文里的少量提及，基线不能沿用 9，否则 S1 会被误判为「约束被删」。
+ * `worktree` 在产物里的行数实测（**zh 口径**：G2 签名表里的 `wire` 全是中文短语，本表随之按中文产物标定；
+ *  en 产物在这些签名上天然为 0，故本表**不**对 en 成立——en 侧的守卫是 g-708 的
+ *  `workLocationGuard`（位置形态判定，语言中性），不是 G2 签名表）。
+ * **必须按「是否有 worktree 块」再分一层**：
+ *   · 有 worktreeBlock（S2–S7）：zh 实测 minimal=9 / standard=9 / guided=10
+ *     （v1.4.0 之前 guided 段把隔离纪律逐步写成 5 步，故比 standard 多 3 行 = 12；
+ *      指令冲突修正把「工作位置」从 guided 的硬编码步骤拆回**不可变原则**，具体步骤
+ *      改由第三层「条件性约束」按真实派发事实给出 ⇒ guided 只比 standard 多 2 行 = 10。
+ *      **这是契约变更，不是「约束被删」**：guided 段的条目数仍是 8 条、五条不可裁剪项齐全，
+ *      且第三层在隔离派发上真的给出 `git worktree list` / `cd <绝对路径>` 等真实步骤。）
+ *   · 无 worktreeBlock（S1 这类 `worktree:false` 样本）：zh 实测 minimal=5 / standard=5 / guided=6
+ *     —— 无块时只剩纪律正文与第三层「共享工作区保护」里的少量提及，基线不能沿用 8，
+ *        否则 S1 会被误判为「约束被删」。guided 多出的 2 行是「工作位置由本条件决定、不由 profile 决定」
+ *        与第三层运行时事实的呼应（契约变更，非重复）。
+ *
+ * ## g-708 att-002 阻断 4 的同型教训：**表本身也可能漂，而没人看得见**
+ *
+ * 本表此前**只有 withBlock 三档**被测试覆盖（g-707 只测 withBlock，measure 的 S1 只在 standard 档走
+ * withoutBlock）⇒ 另外几格一旦漂移就没人看得见：g-708 att-002 改措辞时 withBlock 的 minimal/standard
+ * 就曾从 9 掉到 8，全靠本表才发现。现口径：本表的**每一格**都由
+ * `core/tests/execution-guards-g707.test.ts` 的「G2 基线表覆盖」用例拿真实渲染产物逐格核对
+ * （minimal/standard/guided × 有无块共 6 格），漂一格即点名。
  */
 const WORKTREE_LINE_COUNT = {
-  withBlock: { minimal: 9, standard: 9, guided: 12 },
-  withoutBlock: { minimal: 4, standard: 4, guided: 4 },
+  withBlock: { minimal: 9, standard: 9, guided: 10 },
+  withoutBlock: { minimal: 5, standard: 5, guided: 6 },
 };
 
 /** 组装某档的签名表（返回带 `max`/`min` 的完整清单）。未知档返回 `null`。 */
@@ -1052,4 +1069,36 @@ export function parseMinimalSavesBytes(markdown, sectionHeading) {
   const hits = [...sec.matchAll(/省\s*\*\*(\d+)\s*B\*\*/g)];
   if (hits.length !== 1) return null;
   return Number(hits[0][1]);
+}
+
+/**
+ * g-708 att-002 阻断 4：解析器**只绑了一行**（`省 **N B**`），于是同一节的另外两种写法可以悄悄漂。
+ *
+ * 实测残留（att-001 的 `§7.6.4`）：`:649` 写「省 **1615 B**」、`:651` 写「`1458 B` 是唯一当前值」、
+ * `:655` 写「当前档间差为 **1458 B**」——**同一节自相矛盾**，而 `parseMinimalSavesBytes` 只认第一种写法，
+ * 篡改后两种时测试仍全绿。这正是本系列反复踩的同一个坑（守住一处、漏掉旁边两处）。
+ *
+ * 现口径：把本节的**全部「当前值」形态**都收进来——凡是在声明 minimal 省多少 / 档间差多少的写法，
+ * 都是同一个数的不同说法，必须**同时**被解析与绑定：
+ *   · `省 **<N> B**`（粗体，正文口径）
+ *   · `当前档间差为 **<N> B**`
+ *   · `` `<N> B` 是唯一当前值 ``
+ *   · `minimalSavesTier2Bytes` 同为 <N>
+ * 返回 **去重后的字节数集合**（0 个 = 读不到；任意 >1 个不同值 = 本节自相矛盾）。调用方据此
+ * 既判「有没有写」又判「写没写岔」，不再靠人眼。历史留档（`此前写 X` 这类过去时叙述）不在上述
+ * 四种形态内，不会被误收。
+ */
+export function parseMinimalSavesByteClaims(markdown, sectionHeading) {
+  const sec = sectionText(markdown, sectionHeading);
+  if (sec === null) return null;
+  const claims = [];
+  const collect = (re, pick = 1) => {
+    for (const m of sec.matchAll(re)) claims.push(Number(m[pick]));
+  };
+  collect(/省\s*\*\*(\d+)\s*B\*\*/g);
+  collect(/当前档间差为\s*\*\*(\d+)\s*B\*\*/g);
+  collect(/`(\d+)\s*B`\s*是唯一当前值/g);
+  collect(/minimalSavesTier2Bytes`?\s*同为\s*`?(\d+)/g);
+  if (claims.length === 0) return null;
+  return [...new Set(claims)];
 }
