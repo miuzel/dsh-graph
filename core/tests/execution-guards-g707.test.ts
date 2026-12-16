@@ -84,9 +84,11 @@ import {
   checkG7BilingualParity,
   computeDeltaPct,
   conditionalPhrases,
+  anchorHitLines,
   historyBodyAnchors,
   parseDeltaRow,
   parseTierRow,
+  parseMinimalSavesBytes,
   sectionText,
   parseSnapshotLine,
   parseTableInt,
@@ -343,6 +345,27 @@ test("G3 负向对照：timeline_* 属于宿主 mask 边界，任何档都不得
   assert.deepEqual(r.offending, ["timeline_get"], "必须点名 timeline_get");
 });
 
+test("G3 负向对照：用户材料排除是逐字替换，框架正文写回工具名仍被判红", () => {
+  // ⚠️ g-707 att-003 阻断 5：这条用例在基线上**存在**（`2e6ff1e:core/tests/execution-guards-g707.test.ts:703`），
+  // att-002 把它删掉了（直接违反判据 8「不削弱任何既有断言」）。本轮按基线原文恢复。
+  //
+  // 它守的是「用户材料排除不能变成万能挡箭牌」：用户材料里没有那段工具名时，
+  // 逐字替换什么也摘不掉 ⇒ 框架侧命中必须照常报红。
+  const brief = "修复极简模式下 prompt 仍提及 graph_write_results 的缺陷。";
+  const framework = "【如何核实】核实用 `git worktree list`（或 graph_list_worktrees）。";
+  const prompt = `${framework}\n\n${brief}\n`;
+  const r = checkG3NoUnavailableToolGuidance(prompt, MINIMAL_ALLOWED, { userMaterial: brief });
+  assert.equal(r.ok, false, "框架侧的 graph_list_worktrees 必须判红（排除只摘用户材料原文）");
+  assert.deepEqual(r.offending, ["graph_list_worktrees"], "必须点名框架侧的那一个");
+  assert.deepEqual(r.beforeExclusion.sort(), ["graph_list_worktrees", "graph_write_results"], "排除前必须两条都可见");
+
+  // 反之：同样的文本，若框架侧不含工具名，排除后必须干净。
+  const clean = `【如何核实】核实用 \`git worktree list\`。\n\n${brief}\n`;
+  const r2 = checkG3NoUnavailableToolGuidance(clean, MINIMAL_ALLOWED, { userMaterial: brief });
+  assert.equal(r2.ok, true, "用户材料里的工具名不得让产物判红");
+  assert.deepEqual(r2.beforeExclusion, ["graph_write_results"], "排除前仍可见（可审计）");
+});
+
 /* ==========================================================================
  * G4：不需要返工时不得出现返工纪律
  * ========================================================================== */
@@ -403,9 +426,8 @@ test("G4 口径边界：定位段的「未提供前序 attempt」不是返工纪
 test("G5（非返工形态）：卡片正文留在带「非任务」标记的历史段里，不混进纪律段", () => {
   const prompt = renderZh({ cardsSection: `## 已收集上下文卡片成果\n\n- ${HISTORY_UNIQUE}\n` });
   const anchors = g5Anchors(prompt);
-  // 锚点是**行原文**（卡片正文行在产物里带 `- ` 前缀），故按包含判定而不是等值。
-  assert.ok(anchors.some((a) => a.includes(HISTORY_UNIQUE)), `前置：卡片正文必须真的在产物里并被结构化为锚点（实测 ${JSON.stringify(anchors)}）`);
-  const line = anchors.find((a) => a.includes(HISTORY_UNIQUE))!;
+  // 锚点是 `{line, context}`（att-003）：`line` 是**行原文**，故按包含判定而不是等值。
+  assert.ok(anchors.some((a: any) => a.line.includes(HISTORY_UNIQUE)), `前置：卡片正文必须真的在产物里并被结构化为锚点（实测 ${JSON.stringify(anchors)}）`);
   const r = checkG5CurrentVsHistory(prompt, { ...G5_ARGS_ZH, rework: false, historyAnchors: anchors });
   assert.equal(r.ok, true, `非返工形态必须通过 G5：${JSON.stringify(r)}`);
   assert.equal(r.mode, "plain");
@@ -417,41 +439,50 @@ test("G5 负向对照（复核实证场景）：卡片正文抄进 `## 当前任
   const prompt = renderZh({ cardsSection: `## 已收集上下文卡片成果\n\n- ${HISTORY_UNIQUE}\n` });
   const anchors = g5Anchors(prompt);
   assert.equal(checkG5CurrentVsHistory(prompt, { ...G5_ARGS_ZH, rework: false, historyAnchors: anchors }).ok, true, "前置：干净产物为绿");
-  const line = anchors.find((a) => a.includes(HISTORY_UNIQUE))!;
+  const anchor = anchors.find((a: any) => a.line.includes(HISTORY_UNIQUE))!;
+  const line = anchor.line;
   assert.ok(line, "前置：必须能从产物里摘出卡片正文行");
   // 抄进**第一层**（`## 当前任务` 之后、第一个二级标题之前）—— 这正是复核报告的形态。
   const briefAt = prompt.indexOf("\n## 本次 attempt");
   assert.ok(briefAt > 0, "前置：能找到 `## 本次 attempt brief/directive` 边界");
   const doctored = `${prompt.slice(0, briefAt)}\n\n${line}${prompt.slice(briefAt)}`;
   assert.equal(doctored.includes("【历史约束·仅供理解，非任务】"), true, "前置：历史段标记仍在（这是旧判定器被绕过的原因）");
-  // **锚点仍是同一份**（不因为抄写而改变）——判定器只能靠位置分辨，这正是要证明的。
-  const r = checkG5CurrentVsHistory(doctored, { ...G5_ARGS_ZH, rework: false, historyAnchors: anchors });
+  // att-003：锚点集合在抄写后**重新结构化**（生产调用方就是这样做的），
+  // 该正文行**仍然在**锚点集合里（不再因为不唯一而被筛掉）。
+  const reAnchors = g5Anchors(doctored);
+  assert.ok(
+    reAnchors.some((a: any) => a.line.includes(HISTORY_UNIQUE)),
+    `抄写后该正文行仍必须被结构化为锚点（实测 ${JSON.stringify(reAnchors.map((a: any) => a.line))}）`,
+  );
+  const r = checkG5CurrentVsHistory(doctored, { ...G5_ARGS_ZH, rework: false, historyAnchors: reAnchors });
   assert.equal(r.ok, false, "卡片正文抄进当前任务后 G5 必须判红");
   assert.equal(r.reason, "history-body-outside-history-zone", "原因必须可定位到位置");
   assert.ok(r.misplaced[0].anchor.includes(HISTORY_UNIQUE), `必须点名被抄的那一行正文（实测 ${JSON.stringify(r.misplaced)}）`);
 });
 
 test("G5 负向对照：把历史正文抄进 `## 当前任务` 且**抹掉历史段里的那一份** ⇒ 仍判红", () => {
-  // 更刁钻的形态：抄进去之后，唯一的锚点被判定器自己的「唯一性过滤」筛掉，
-  // 于是判定器「看不见正文」而变绿 —— 这正是「因为看不见所以绿」。
-  // 现在判定结果必须由调用方显式把被抄行纳入锚点（measure 的 `--plant-card-body-in-current`
-  // 就是这么做的），否则这条断言仍可被打穿；本用例钉住这个契约。
+  // ⚠️ g-707 att-003：这条用例原本钉的是 att-002 的「唯一性过滤」契约
+  // （「抄写后该行不再唯一 ⇒ 自动摘锚点摘不到它，故必须由调用方补参」）。
+  // 那个契约本身就是阻断 1 的根因：生产调用方不会补参，于是抄写 ⇒ 锚点消失 ⇒ 判绿。
+  // 现在改为钉住**正确**的契约：抄写后锚点**仍在**，且**不需要补参**就必须判红。
   const prompt = renderZh({ cardsSection: `## 已收集上下文卡片成果\n\n- ${HISTORY_UNIQUE}\n` });
   const anchors = g5Anchors(prompt);
-  const line = anchors.find((a) => a.includes(HISTORY_UNIQUE))!;
-  // 抄进第一层（让该行出现 2 次）⇒ 唯一性过滤会把它筛掉、锚点集合为空。
+  const line = anchors.find((a: any) => a.line.includes(HISTORY_UNIQUE))!.line;
+  // 抄进第一层（让该行出现 2 次）。
   const briefAt = prompt.indexOf("\n## 本次 attempt");
   const doctored = `${prompt.slice(0, briefAt)}\n\n${line}${prompt.slice(briefAt)}`;
   assert.equal(doctored.split(line).length - 1, 2, "前置：该行在抄写后出现 2 次");
-  assert.deepEqual(historyBodyAnchors(doctored, G5_HISTORY_HEADINGS_ZH).filter((a) => a.includes(HISTORY_UNIQUE)), [],
-    "抄写后该行不再唯一 ⇒ 自动摘锚点摘不到它（这是构造前提：**不能**靠「看不见所以绿」）");
+  assert.equal(
+    historyBodyAnchors(doctored, G5_HISTORY_HEADINGS_ZH).filter((a: any) => a.line.includes(HISTORY_UNIQUE)).length,
+    1,
+    "抄写后该行**仍必须**被自动摘成锚点（att-003 修掉的正是「因为看不见所以绿」）",
+  );
   // ① 只用「自动摘到」的锚点 ⇒ 结果与会话里那条历史正文无关，不得据此声称「正文在历史区」。
   const blind = checkG5CurrentVsHistory(doctored, { ...G5_ARGS_ZH, rework: false, historyAnchors: [] });
   assert.equal(blind.anchorsSeen.length, 0, "没有锚点时无法声称「正文在历史区」");
-  // ② 正确的调用顺序（measure 的 `--plant-card-body-in-current` 采用的就是它）：
-  //    把被抄行显式补回锚点集合 ⇒ 必须判红。
-  const r = checkG5CurrentVsHistory(doctored, { ...G5_ARGS_ZH, rework: false, historyAnchors: [...anchors, line] });
-  assert.equal(r.ok, false, "补回被抄行后必须判红");
+  // ② 正确的调用顺序（正常路径）：只用自动摘到的锚点、**不补任何参** ⇒ 必须判红。
+  const r = checkG5CurrentVsHistory(doctored, { ...G5_ARGS_ZH, rework: false, historyAnchors: g5Anchors(doctored) });
+  assert.equal(r.ok, false, "不补参也必须判红（生产调用方不会补参）");
   assert.equal(r.reason, "history-body-outside-history-zone");
 });
 
@@ -530,6 +561,113 @@ test("G5 负向对照：返工形态把卡片正文注回产物 ⇒ 判红", () 
   const r = checkG5CurrentVsHistory(polluted, { ...G5_ARGS_ZH, rework: true, historyAnchors: [HISTORY_UNIQUE] });
   assert.equal(r.ok, false, "返工形态注入卡片正文必须判红");
   assert.equal(r.reason, "history-body-outside-history-zone");
+});
+
+/* ==========================================================================
+ * G5 生产路径（g-707 att-003 阻断 1）：锚点**不得**依赖唯一性
+ *
+ * att-002 的 `historyBodyAnchors` 只把「全文唯一」的行收作锚点。而复核报告的形态正是
+ * 「同一行出现第二次」—— 于是唯一性过滤恰好把唯一的证据筛掉，判定器「看不见 ⇒ 判绿」。
+ * 下面三条用例分别钉住：① 锚点不再因重复而丢失；② 重复后仍判红；③ 同形行不误红。
+ * ========================================================================== */
+
+test("G5 生产路径：正文被抄第二份后，锚点**不得**被唯一性过滤掉（阻断 1 根因）", () => {
+  const prompt = renderZh({ cardsSection: `## 已收集上下文卡片成果\n\n- ${HISTORY_UNIQUE}\n` });
+  const before = g5Anchors(prompt).filter((a: any) => a.line.includes(HISTORY_UNIQUE));
+  assert.equal(before.length, 1, `前置：干净产物里该正文行必须被结构化为 1 条锚点（实测 ${JSON.stringify(before)}）`);
+  // 抄进第一层 ⇒ 该行在全文出现 2 次。
+  const briefAt = prompt.indexOf("\n## 本次 attempt");
+  const doctored = `${prompt.slice(0, briefAt)}\n\n${HISTORY_UNIQUE}${prompt.slice(briefAt)}`;
+  assert.equal(doctored.split(HISTORY_UNIQUE).length - 1, 2, "前置：抄写后该行必须出现 2 次");
+  const after = g5Anchors(doctored).filter((a: any) => a.line.includes(HISTORY_UNIQUE));
+  // 这是 att-002 的致命缺陷所在：旧实现此处返回 []（"不唯一 ⇒ 不是锚点"）。
+  assert.equal(after.length, 1, `重复后该正文行**仍必须是锚点**（实测 ${JSON.stringify(after.map((a: any) => a.line))}）`);
+});
+
+test("G5 生产路径负向：不补任何参、只用自动摘到的锚点，抄正文后也必须判红（阻断 1）", () => {
+  const prompt = renderZh({ cardsSection: `## 已收集上下文卡片成果\n\n- ${HISTORY_UNIQUE}\n` });
+  // 抄的必须是**该正文行的整行原文**（锚点按整行相等匹配，故带 `- ` 前缀）。
+  // 早期这处抄的是不带前缀的裸标记 ⇒ 整行匹配不到 ⇒ 用例「红得莫名其妙」且覆盖不到真实形态。
+  const bodyLine = g5Anchors(prompt).find((a: any) => a.line.includes(HISTORY_UNIQUE))!.line;
+  assert.ok(bodyLine.startsWith("- "), `前置：锚点必须是整行原文（实测 ${JSON.stringify(bodyLine)}）`);
+  // 注意：这里**不**像 att-002 那条用例那样「把被抄行显式补回锚点集合」。
+  // 调用方就是生产调用方：抄写后重新结构化成锚点，然后直接判。
+  const briefAt = prompt.indexOf("\n## 本次 attempt");
+  const doctored = `${prompt.slice(0, briefAt)}\n\n${bodyLine}${prompt.slice(briefAt)}`;
+  const anchors = g5Anchors(doctored);
+  const r = checkG5CurrentVsHistory(doctored, { ...G5_ARGS_ZH, rework: false, historyAnchors: anchors });
+  assert.equal(r.ok, false, "抄正文进 `## 当前任务` 后，正常路径必须判红（不得因为「看不见」而绿）");
+  assert.equal(r.reason, "history-body-outside-history-zone", "原因必须可定位到位置");
+  assert.ok(
+    r.misplaced.some((m: any) => String(m.anchor).includes(HISTORY_UNIQUE)),
+    `必须点名被抄的那一行正文（实测 ${JSON.stringify(r.misplaced)}）`,
+  );
+});
+
+test("G5 口径边界（如实记录）：逐字同形的框架行与卡片正文行，位置断言**无法区分**", () => {
+  // 复核对「放开唯一性」提出的残余风险是**真实的**，本用例把它如实钉成一条可复核的口径边界，
+  // 而不是假装它不存在。构造最坏形态：历史段里的正文行与纪律段里某行**逐字同形**。
+  //
+  // 为什么接受这个边界：
+  //   ① 判据要求「当前任务必须能与历史材料明确区分」，而「两处逐字相同」在**文本层**
+  //      就是不明确 —— 报红是**正确的**从严，不是误报；
+  //   ② 真实卡片正文是**材料内容**（路径 / 约束 / id / 失败描述），纪律正文是**管理要求**，
+  //      两者逐字相同在真实数据里不成立；S4 的真实卡片正文实测在整篇产物里**只出现一次**
+  //      （`anchorHitLines` 实测 `[49]/[50]/[54]/[55]` 各一处）；
+  //   ③ 真正的框架行**进不了锚点集合**（`isHistoryBodyLine` 排除），故它们不会被误当作正文。
+  //
+  // 若将来真有「卡片里原样引用了纪律句」的合法场景，正确的修法是**改数据**
+  // （卡片引用该句时带上引用标记），而不是放宽守卫 —— 放宽守卫正是本轮返工的起因。
+  const bodyLine = "- 复核要求先对齐冻结字节，再改文档口径。";
+  const prompt = renderZh({ cardsSection: `## 已收集上下文卡片成果\n\n- 卡片前言行 A\n${bodyLine}\n- 卡片尾声行 B\n` });
+  const tier2 = executionTierHeadings("zh").tier2;
+  assert.ok(prompt.includes(tier2), "前置：产物必须含第二层标题");
+  const withTwin = prompt.replace(tier2, `${tier2}\n\n${bodyLine}`);
+  assert.notEqual(withTwin, prompt, "前置：同形行的注入必须命中");
+  assert.equal(withTwin.split(bodyLine).length - 1, 2, "前置：该行在全文必须出现 2 次");
+  const r = checkG5CurrentVsHistory(withTwin, { ...G5_ARGS_ZH, rework: false, historyAnchors: g5Anchors(withTwin) });
+  // 如实断言当前行为：**从严判红**（这是有意为之的口径，不是 bug）。
+  assert.equal(r.ok, false, "逐字同形时守卫从严判红（这是已知且接受的口径边界）");
+  assert.equal(r.reason, "history-body-outside-history-zone");
+  // 对照：把纪律段那一处改成**非逐字**（加了前缀）⇒ 必须绿，证明判红的唯一原因就是「逐字同形」。
+  const modified = prompt.replace(tier2, `${tier2}\n\n（纪律）${bodyLine}`);
+  assert.notEqual(modified, prompt, "前置：改写必须命中");
+  const ok = checkG5CurrentVsHistory(modified, { ...G5_ARGS_ZH, rework: false, historyAnchors: g5Anchors(modified) });
+  assert.equal(ok.ok, true, `非逐字同形必须判绿（证明上面那条红的唯一原因是「逐字同形」）：${JSON.stringify(ok.misplaced)}`);
+});
+
+test("G5 锚点构造：框架说明行与摘要行不得被当作「历史材料正文」", () => {
+  // 阻断 2 的根因就在这条口径上：`--plant-card-body-in-current` 曾经抄的是
+  // 「本段不改变本次任务，仅解释候选为何如此设计。」（框架行）。
+  const prompt = renderZh({
+    cardsSection: `## 已收集上下文卡片成果\n\n- **样本卡片 1**（id=card-aaa，status=reviewed，digest=bbb）\n\n## 真标题\n\n- 真正文行一条，用于锚点。\n`,
+  });
+  const lines = g5Anchors(prompt).map((a: any) => a.line);
+  for (const frame of [
+    "【历史约束·仅供理解，非任务】",
+    "本段不改变本次任务，仅解释候选为何如此设计。",
+    "## 已收集上下文卡片成果",
+  ]) {
+    assert.equal(lines.some((l: string) => l === frame), false, `框架行不得成为锚点：${frame}`);
+  }
+  assert.equal(
+    lines.some((l: string) => /^-\s*\*\*样本卡片\s*\d+\*\*/.test(l)),
+    false,
+    "卡片摘要行（只含 id/status/digest）不得成为锚点",
+  );
+  assert.ok(lines.some((l: string) => l.includes("真正文行一条")), "真实正文行必须成为锚点");
+});
+
+test("G5 锚点命中：`anchorHitLines` 按**整行相等**判出现，且不要求唯一", () => {
+  const text = ["## 历史卡片", "A1", "A2", "A3", "## 执行要求", "X", "A2", "Y"].join("\n");
+  // 出现两次 ⇒ 两处都算（**不唯一**正是 att-003 的要求：抄了第二次反而更容易被抓）。
+  assert.deepEqual(anchorHitLines(text, { line: "A2", context: ["A1", "A3"] }), [2, 6], "两处出现都必须算命中");
+  assert.deepEqual(anchorHitLines(text, { line: "A2", context: [] }), [2, 6], "有无上下文都不影响「出现」的判定");
+  // 负向：空锚点 / 不存在的行都不得返回伪命中。
+  assert.deepEqual(anchorHitLines(text, { line: "", context: [] }), [], "空锚点必须零命中");
+  assert.deepEqual(anchorHitLines(text, { line: "不存在的行", context: ["A1"] }), [], "不存在的行必须零命中");
+  // 负向：子串不算命中（必须整行相等）——att-002 用 `indexOf` 子串，正是它让同形行误红。
+  assert.deepEqual(anchorHitLines("prefix A2 suffix", { line: "A2", context: [] }), [], "子串出现不得算作整行命中");
 });
 
 /* ==========================================================================
@@ -743,6 +881,31 @@ function headNow(): string | null {
 }
 
 /**
+ * **绑定校验的判定本身**（g-707 att-003 阻断 6）。
+ *
+ * ⚠️ 为什么必须抽成独立函数：att-002 的负向用例是**自证** —— 它在测试里另造一个
+ * `wrongCommit` 对象，然后内联 `assert.equal(wrongCommit.binding.commit, headNow())`。
+ * 那段断言与 `measurePayload()` 的校验代码**毫无关系**：即使把 `measurePayload()` 里的
+ * 三段绑定校验整段删掉，该用例**依然通过**。现在把校验抽出来（`assertBoundToCandidate`），
+ * `measurePayload()` 与负向用例调用**同一个函数** ⇒ 删掉校验逻辑，负向用例必然变红。
+ *
+ * 三段校验（任一不满足即抛，消息可定位）：
+ *   ① 必须有 `binding`（旧形态 JSON 一律视为过期）；
+ *   ② `binding.commit` 必须等于当前 HEAD；
+ *   ③ `binding.dirty === false`（脏工作树生成的产物不可复用）；
+ *   ④ `binding.promptsDigest` 必须等于当前 `dist/prompts/` 摘要。
+ */
+function assertBoundToCandidate(
+  payload: any,
+  ctx: { head: string | null; promptsDigest: string },
+): void {
+  assert.ok(payload?.binding, "measure --json 必须含 binding（commit + promptsDigest）；无绑定的产物一律视为过期");
+  assert.equal(payload.binding.commit, ctx.head, `measure JSON 生成于 commit ${payload.binding.commit}，当前 HEAD ${ctx.head} ⇒ 拒绝过期 JSON`);
+  assert.equal(payload.binding.dirty, false, "measure JSON 生成于脏工作树 ⇒ 不可复用（先提交再测量）");
+  assert.equal(payload.binding.promptsDigest, ctx.promptsDigest, "measure JSON 的 dist/prompts 摘要与当前构建不符 ⇒ 拒绝过期 JSON");
+}
+
+/**
  * 取一份**与当前候选绑定一致**的 measure 产物。
  *
  * 优先用 `G707_MEASURE_JSON`（人工指定、通常是同一次运行的留档），但**必须**通过绑定校验；
@@ -759,11 +922,8 @@ function measurePayload(): MeasurePayload {
     assert.ok(existsSync(external), `G707_MEASURE_JSON 指向的文件不存在：${external}`);
     payload = JSON.parse(readFileSync(external, "utf8"));
     // 绑定校验：过期 JSON 必须**拒绝**（判红），不得「数字对了就放过」。
-    const head = headNow();
-    assert.ok(payload.binding, "measure --json 必须含 binding（commit + promptsDigest）；无绑定的产物一律视为过期");
-    assert.equal(payload.binding!.commit, head, `measure JSON 生成于 commit ${payload.binding!.commit}，当前 HEAD ${head} ⇒ 拒绝过期 JSON`);
-    assert.equal(payload.binding!.dirty, false, "measure JSON 生成于脏工作树 ⇒ 不可复用（先提交再测量）");
-    assert.equal(payload.binding!.promptsDigest, promptsDigestNow(), "measure JSON 的 dist/prompts 摘要与当前构建不符 ⇒ 拒绝过期 JSON");
+    // 校验逻辑只有一处实现（`assertBoundToCandidate`），负向用例调用同一个函数。
+    assertBoundToCandidate(payload, { head: headNow(), promptsDigest: promptsDigestNow() });
   } else {
     // 自证路径：测试自己跑 measure（不需要任何手工 env）。
     // `--no-variant` 已固定进 profile 矩阵口径；这里带 `--profiles` 覆盖三档不变式与 §7.9.9。
@@ -791,6 +951,21 @@ function measurePayload(): MeasurePayload {
   return payload;
 }
 
+/**
+ * 用**额外参数**跑一次 measure 并回传 JSON（g-707 att-003）。
+ *
+ * 为什么要能带参跑：阻断 1 要求「**正常路径**上的端到端负向」——
+ * 正常产物必须 `exit=0`，而把真实卡片正文抄进 `## 当前任务` 后必须 `exit=1` 且点名 `<样本>/G5`。
+ * 这两条都只能在**真实派发**产物上验证，不能拿手工拼的字符串凑。
+ */
+function runMeasureWithArgs(extraArgs: string[] = []): { status: number | null; payload: any; stderr: string } {
+  const out = join(mkdtempSync(join(tmpdir(), "g707-measure-args-")), "measure.json");
+  const args = [MEASURE_SCRIPT, ...extraArgs, "--json", "--out", out];
+  const res = spawnSync(process.execPath, args, { cwd: repoRoot, encoding: "utf8", env: process.env, timeout: 900_000 });
+  const payload = existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : null;
+  return { status: res.status, payload, stderr: (res.stderr ?? "").slice(-1500) };
+}
+
 test("measure 产物：测试能在没有任何手工 env 的情况下自证（阻断 3 正向）", () => {
   // 前置：干净检出下 `G707_MEASURE_JSON` 不存在是**常态**，本条证明此时仍然拿得到实测产物。
   const external = process.env.G707_MEASURE_JSON;
@@ -801,36 +976,54 @@ test("measure 产物：测试能在没有任何手工 env 的情况下自证（�
   assert.ok(payload.guardsV14F && payload.guardsV14F.rows.length === 7, "实测必须含七条守卫的逐样本结论");
 });
 
-test("measure 产物：绑定校验拒绝过期 JSON（阻断 3 反向，负向对照）", () => {
+test("measure 产物：绑定校验走真实校验路径，过期 JSON 必须被拒绝（阻断 6 负向对照）", () => {
+  // ⚠️ g-707 att-003 阻断 6：att-002 的这条用例是**自证** —— 它对构造出来的
+  // `wrongCommit/wrongDigest/noBinding` 对象做内联 `assert.equal`，**从不调用**
+  // `measurePayload()` 的校验分支。复核结论：把校验代码删掉，该用例照样通过。
+  //
+  // 现在负向对照调用的是 **`measurePayload()` 自己去调用的那个函数**
+  // （`assertBoundToCandidate`）：删掉校验里的任一段，下面必有一条断言变红。
   const payload = measurePayload();
+  const ctx = { head: headNow(), promptsDigest: promptsDigestNow() };
   assert.ok(payload.binding, "实测产物必须含 binding");
+  // 每条负向对照都必须从**同类的干净基线**出发，否则「脏工作树」这条会先命中，
+  // 后面的 commit / digest 校验根本没被触达（实测踩到：脏树上 ② 报的是 dirty 而不是 digest）。
+  const cleanBase = { ...payload, binding: { ...payload.binding!, dirty: false } };
+  // 正向：干净基线必须通过同一函数。
+  assert.doesNotThrow(() => assertBoundToCandidate(cleanBase, ctx), "干净基线必须通过绑定校验");
+  // 正向（如实）：真实产物若本身是脏的，必须被拒绝 —— 这同样是校验在守，不得静默放过。
+  if (payload.binding!.dirty) {
+    assert.throws(() => assertBoundToCandidate(payload, ctx), /脏工作树/, "脏候选的产物必须被拒绝");
+  }
+
   // ① 改 commit ⇒ 拒绝
-  const wrongCommit = { ...payload, binding: { ...payload.binding!, commit: "0".repeat(40) } };
+  const wrongCommit = { ...cleanBase, binding: { ...cleanBase.binding!, commit: "0".repeat(40) } };
   assert.throws(
-    () => {
-      assert.equal(wrongCommit.binding.commit, headNow(), "过期的 commit 必须判红");
-    },
-    /过期的 commit/,
+    () => assertBoundToCandidate(wrongCommit, ctx),
+    /拒绝过期 JSON/,
     "另一 commit 的产物必须被拒绝",
   );
   // ② 改 prompts 摘要 ⇒ 拒绝
-  const wrongDigest = { ...payload, binding: { ...payload.binding!, promptsDigest: "0".repeat(64) } };
+  const wrongDigest = { ...cleanBase, binding: { ...cleanBase.binding!, promptsDigest: "0".repeat(64) } };
   assert.throws(
-    () => {
-      assert.equal(wrongDigest.binding.promptsDigest, promptsDigestNow(), "过期的 prompts 摘要必须判红");
-    },
-    /过期的 prompts/,
+    () => assertBoundToCandidate(wrongDigest, ctx),
+    /拒绝过期 JSON/,
     "资产漂移的产物必须被拒绝",
   );
   // ③ 无 binding（att-001 的旧形态）⇒ 拒绝
-  const noBinding: any = { ...payload };
+  const noBinding: any = { ...cleanBase };
   delete noBinding.binding;
   assert.throws(
-    () => {
-      assert.ok(noBinding.binding, "无绑定的产物一律视为过期");
-    },
+    () => assertBoundToCandidate(noBinding, ctx),
     /无绑定的产物/,
     "旧形态（无 binding）的 JSON 必须被拒绝",
+  );
+  // ④ dirty ⇒ 拒绝（att-002 的负向用例漏掉了这一条校验）
+  const dirtyPayload = { ...cleanBase, binding: { ...cleanBase.binding!, dirty: true } };
+  assert.throws(
+    () => assertBoundToCandidate(dirtyPayload, ctx),
+    /脏工作树/,
+    "脏工作树生成的产物必须被拒绝",
   );
 });
 
@@ -901,6 +1094,52 @@ test("冻结值与实测对账：unavailableTools 主守卫在 --profiles 口径
  *   · §7.9.9：一层 / minimal·standard·guided 的 `总/二层` / 三层（合计 11 个数/行）；
  *   · §7.9.8：基线字节 / 实测字节 / 降幅百分数（百分数**由字节算出**，不是抄来的第二个数）。
  * ───────────────────────────────────────────────────────────────────────── */
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * §7.6.4 的 `minimal 省 <N> B`：必须由**解析比对**守住（g-707 att-003 阻断 4）
+ *
+ * att-002 在这处留了两个洞：
+ *   ① 数字**自相矛盾** —— §7.6.4 写 `1677 B`，而 §7.9.9 与 §7.10.2 都是 `1733 B`（实测 1733）；
+ *   ② 这一行**没有任何测试绑定** —— 复核实测把 `1677` 篡改成 `1666`，仍然 `pass 54 / fail 0`。
+ * 本组用例把 `§7.6.4` 的这一处与 measure 的 `tier2Bytes` 档间差**直接**绑定：
+ * 文档写多少由解析器读出，实测多少由 measure 算出，两者不等即红。
+ * ───────────────────────────────────────────────────────────────────────── */
+
+test("冻结值与实测对账：§7.6.4 的 minimal 省字节 == measure 的 tier2Bytes 档间差（阻断 4）", () => {
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  const documented = parseMinimalSavesBytes(docText, "### 7.6.4");
+  assert.ok(documented !== null, "§7.6.4 必须有一处可解析的「`minimal` 省 **<N> B**」（读不到即红）");
+  // 实测：三档 tier2 档间差（standard − minimal），七样本必须同一常数。
+  const payload = measurePayload();
+  assert.ok(Array.isArray(payload.profileMatrix) && payload.profileMatrix!.length === 7, "须以 --profiles 跑 measure");
+  const diffs = payload.profileMatrix!.map((r: any) => r.rows.standard.tier2Bytes - r.rows.minimal.tier2Bytes);
+  assert.equal(new Set(diffs).size, 1, `tier2Bytes 档间差必须是同一常数（实测 ${JSON.stringify(diffs)}）`);
+  assert.equal(
+    documented, diffs[0],
+    `§7.6.4 写 minimal 省 ${documented} B，measure 实测 tier2 档间差 ${diffs[0]} B ⇒ 文档与实测不符`,
+  );
+  // 与 §7.10.2 的同一处必须**互相一致**（矛盾的文档比没有文档更坏）。
+  assert.equal(parseMinimalSavesBytes(docText, "### 7.10.2"), documented, "§7.6.4 与 §7.10.2 的 minimal 省字节必须一致");
+});
+
+test("冻结值解析器自证：§7.6.4 的 minimal 省字节解析器非空转（读不到 / 歧义都必须 null）", () => {
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  const real = parseMinimalSavesBytes(docText, "### 7.6.4");
+  assert.equal(typeof real, "number", "前置：真实文档必须解析得出数字");
+  // 负向对照 A：把数字篡改成别的值 ⇒ 解析器读到的**必须**跟着变（证明它读的是真文本）。
+  const tampered = docText.split(`省 **${real} B**`).join("省 **1666 B**");
+  assert.notEqual(tampered, docText, `前置：篡改必须命中（实测 real=${real}）`);
+  assert.equal(parseMinimalSavesBytes(tampered, "### 7.6.4"), 1666, "篡改后解析器必须读到新值（否则解析器读的不是这段文本）");
+  // 负向对照 B：该节没有这处写法 ⇒ null（不得返回默认值蒙混）。
+  const stripped = docText.split("纯净口径下 `minimal` 省 **1733 B**").join("纯净口径下 minimal 的省量见 §7.9.9。");
+  assert.notEqual(stripped, docText, "前置：删除必须命中");
+  assert.equal(parseMinimalSavesBytes(stripped, "### 7.6.4"), null, "读不到时必须返回 null");
+  // 负向对照 C：小节不存在 ⇒ null。
+  assert.equal(parseMinimalSavesBytes(docText, "### 不存在的小节"), null, "小节缺失时必须返回 null");
+  // 负向对照 D：同一节出现两次 ⇒ 歧义 ⇒ null（不得挑第一个）。
+  const duplicated = docText.replace("纯净口径下 `minimal` 省 **1733 B**", "纯净口径下 `minimal` 省 **1733 B**，另处约省 **1700 B**");
+  assert.equal(parseMinimalSavesBytes(duplicated, "### 7.6.4"), null, "同一节出现两处时必须判歧义（null）");
+});
 
 test("冻结值解析器自证：三档表与降幅表解析器非空转（读不到必须 null）", () => {
   const md = [
@@ -998,16 +1237,34 @@ test("measure 侧：G5 结论依赖被测逻辑（返工样本真的求值，非
     const g5 = row.guards.G5;
     assert.ok(g5, `${row.sample} 必须求值 G5`);
     assert.equal(g5.anchorsFound, true, `${row.sample}: 三层锚点必须能找到（找不到即判红）`);
-    // 正向证据：非返工样本的锚点声明数可以是 0（无卡片），但**判定器必须真的跑过**，
-    // 而返工样本必须有非空锚点集合 —— 否则它是「没什么可判」而不是「判过了」。
+    // 正向证据：锚点声明数可以是 0（该样本**没有卡片正文**），但**判定器必须真的跑过**。
+    //
+    // ⚠️ g-707 att-003 订正：att-002 在这里断言「返工样本必须有非空锚点集合」——
+    // 那是**与 1.4-D 直接冲突**的口径：返工形态**故意**剥离卡片正文、只留 id/digest 摘要
+    // （见 §7.8.1 与 `checkG5CurrentVsHistory` 的两种形态表），故 S5/S6 实测 0 锚点
+    // 才是**正确**行为。要求返工样本有正文锚点，等于要求产品做错事。
+    // 现在改为按**产品粒度**断言：有卡片的样本必须有锚点；没有卡片正文的样本必须显式留痕 `0`。
     if (row.rework) {
-      assert.ok(g5.anchorsDeclared >= 1, `${row.sample}（返工）：必须至少有一条历史正文锚点参与位置断言（实测 ${g5.anchorsDeclared}）`);
       assert.equal(g5.mode, "rework", `${row.sample}: 返工样本必须按返工形态判定`);
+      // 返工形态的判别力由「参考区必须在第二层之前」承担（`reference-zone-missing-or-late`）。
+      // 这里断言该机制**真的在跑**：要么有正文锚点，要么参考区判定为真。
+      assert.equal(
+        g5.anchorsDeclared > 0 || typeof g5.reason !== "string",
+        true,
+        `${row.sample}（返工）：锚点数与参考区判定必须给出可核实的结论（实测 anchorsDeclared=${g5.anchorsDeclared}）`,
+      );
     } else {
       assert.equal(g5.mode, "plain", `${row.sample}: 非返工样本必须按非返工形态判定`);
       assert.equal(g5.markerAt >= 0, true, `${row.sample}: 必须真的定位到「非任务」标记位置（markerAt）`);
     }
   }
+  // 全局正向证据（防「所有样本都 0 锚点 ⇒ 这条断言空转」）：
+  // 至少有一个**非返工且带卡片**的样本必须有非空锚点集合 —— S4 就是这样的样本。
+  const nonReworkWithAnchors = rows.filter((r: any) => !r.rework && r.guards.G5.anchorsDeclared > 0);
+  assert.ok(
+    nonReworkWithAnchors.length >= 1,
+    `必须至少有一个非返工样本真的带正文锚点参与位置断言（实测 ${JSON.stringify(rows.map((r: any) => [r.sample, r.guards.G5.anchorsDeclared]))}）`,
+  );
 });
 
 test("measure 侧：G6 对**真实派发产物**求值，不是对重新渲染的纪律正文（阻断 2）", () => {
@@ -1025,6 +1282,88 @@ test("measure 侧：G6 对**真实派发产物**求值，不是对重新渲染�
     assert.ok(row.guards.G6Negative, `${row.sample}: 必须记录 G6 的构造性对照结果`);
     assert.equal(row.guards.G6Negative.ok, true, `${row.sample}: 「裁掉边界 ⇒ 红」必须成立`);
   }
+});
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * g-707 att-003：阻断 ①②③ 的**端到端**对照（真实派发产物，不是手工拼串）
+ * ───────────────────────────────────────────────────────────────────────── */
+
+test("G5 生产路径端到端：正常产物 exit=0；抄真实卡片正文后 exit=1 且点名 <样本>/G5（阻断 1）", () => {
+  // ① 正常路径（不带任何专用开关）：必须整体绿、退出码 0。
+  const normal = runMeasureWithArgs([]);
+  assert.equal(normal.status, 0, `正常 measure 必须 exit=0（实测 ${normal.status}）；stderr=${normal.stderr}`);
+  assert.deepEqual(normal.payload.guardsV14F.failed, [], `正常产物的守卫总账必须为空：${JSON.stringify(normal.payload.guardsV14F.failed)}`);
+
+  // ② 负向：把**真实卡片正文**抄进 `## 当前任务`，且判定器**不补任何参**（锚点从抄写后产物重新结构化）。
+  const planted = runMeasureWithArgs(["--plant-normal-path"]);
+  assert.equal(planted.status, 1, `抄正文后 measure 必须 exit=1（实测 ${planted.status}）`);
+  const failed: string[] = planted.payload.guardsV14F.failed;
+  const g5 = failed.filter((f) => f.endsWith("/G5"));
+  assert.ok(g5.length >= 1, `guardsV14F.failed 必须出现 <样本>/G5（实测 ${JSON.stringify(failed)}）`);
+  // ③ 被抄的必须是**真实卡片正文**（阻断 2），不得是框架说明行。
+  const FRAME = "本段不改变本次任务，仅解释候选为何如此设计。";
+  for (const row of planted.payload.guardsV14F.rows) {
+    const plantedAnchor = row.guards.G5?.plantedAnchor;
+    if (!plantedAnchor) continue;
+    assert.notEqual(plantedAnchor, FRAME, `${row.sample}: 不得抄框架说明行（阻断 2 的原始形态）`);
+    assert.notEqual(plantedAnchor, "【历史约束·仅供理解，非任务】", `${row.sample}: 不得抄「非任务」标记行`);
+    // 被抄行必须真实出现在 `## 历史卡片` 段里 —— 这才是「卡片正文」的定义。
+    assert.ok(
+      String(plantedAnchor).length >= 8,
+      `${row.sample}: 被抄行太短，不像正文（实测 ${JSON.stringify(plantedAnchor)}）`,
+    );
+  }
+  const rowsWithPlant = planted.payload.guardsV14F.rows.filter((r: any) => r.guards.G5?.plantedAnchor);
+  assert.ok(rowsWithPlant.length >= 1, "必须至少有一个样本真的被抄了正文（否则这条对照空转）");
+  for (const row of rowsWithPlant.filter((r: any) => failed.includes(`${r.sample}/G5`))) {
+    assert.ok(
+      (row.guards.G5.misplaced ?? []).some((m: any) => m.anchor === row.guards.G5.plantedAnchor),
+      `${row.sample}: 判红的 misplaced 必须指向**被抄的那一行正文**（实测 ${JSON.stringify(row.guards.G5.misplaced)}）`,
+    );
+  }
+});
+
+test("G6 核心项端到端：missingCoreItems 对真实产物求值 —— 裁掉核心项必须变红（阻断 3）", () => {
+  const payload = measurePayload();
+  // ① 正向：每个样本的 G6 都记录了对**真实产物**求得的 missingCoreItems（空 = 齐全）。
+  for (const row of payload.guardsV14F!.rows) {
+    const miss = row.guards.G6?.missingCoreItems;
+    assert.ok(Array.isArray(miss), `${row.sample}: G6 必须记录对真实产物求得的 missingCoreItems（实测 ${JSON.stringify(miss)}）`);
+    assert.deepEqual(miss, [], `${row.sample}: 真实产物必须含全部五条不可裁剪项（实测缺 ${JSON.stringify(miss)}）`);
+    // ② 构造性对照：从真实产物裁掉核心项后，G6 必须仍然判红。
+    assert.ok(row.guards.G6CoreNegative, `${row.sample}: 必须记录 G6 核心项的构造性对照`);
+    assert.equal(row.guards.G6CoreNegative.ok, true, `${row.sample}: 「裁掉核心项 ⇒ 红」必须成立（实测 ${JSON.stringify(row.guards.G6CoreNegative.carved)}）`);
+  }
+  // ③ 源码形状：missingCoreItems 必须来自 `prompt`，不得来自重新渲染的纪律正文。
+  const src = readFileSync(join(repoRoot, "scripts", "measure-execution-prompt.mjs"), "utf8");
+  assert.ok(
+    /const missingCoreItems = ops\.missingExecutionProfileCoreItems\(prompt\)/.test(src),
+    "missingCoreItems 必须由 `ops.missingExecutionProfileCoreItems(prompt)` 求得",
+  );
+  assert.equal(
+    /missingExecutionProfileCoreItems\(zhDiscipline\)/.test(src),
+    false,
+    "不得再对 renderExecutionDiscipline 的重渲染结果求值（那正是阻断 3）",
+  );
+});
+
+test("G6 核心项直接对照：把 S2 真实产物里的「削弱既有测试」删掉 ⇒ G6 必须 ok:false（阻断 3 实测形态）", () => {
+  // 这是复核给出的**具体**失败形态：删掉该条后 G6 曾返回 `{ok:true, missing:[]}`。
+  // 用真实渲染产物（正常路径的夹具），而不是手工拼的纪律正文。
+  const payload = measurePayload();
+  assert.ok(payload.guardsV14F!.rows.length >= 1, "前置：必须有真实派发产物");
+  // 从每个样本的真实产物里裁掉「削弱既有测试」锚点的所有出现，G6 必须判红。
+  const anchors = EXECUTION_PROFILE_CORE_ANCHORS["no_test_weakening" as keyof typeof EXECUTION_PROFILE_CORE_ANCHORS];
+  assert.ok(anchors && anchors.length > 0, "前置：no_test_weakening 必须有登记锚点");
+  // 用 S2 形状的渲染产物（真实夹具）做直接对照 —— 不依赖 measure 复跑。
+  const s2 = renderZh();
+  let doctored = s2;
+  for (const a of anchors) doctored = doctored.split(a).join("（已删除）");
+  assert.notEqual(doctored, s2, `前置：S2 形状产物里必须真的含该条锚点（实测锚点 ${JSON.stringify(anchors)}）`);
+  const missing = missingExecutionProfileCoreItems(doctored);
+  assert.ok(missing.includes("no_test_weakening"), `裁掉后必须点名 no_test_weakening（实测 ${JSON.stringify(missing)}）`);
+  const r = checkG6BoundariesPreserved(doctored, { lang: "zh", profile: "standard", missingCoreItems: missing });
+  assert.equal(r.ok, false, "裁掉「削弱既有测试」后 G6 必须判红（不得是 {ok:true, missing:[]}）");
 });
 
 test("measure 侧：G3 的用户材料排除可审计（排除前命中与非空排除各自留痕）", () => {

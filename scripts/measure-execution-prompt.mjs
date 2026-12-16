@@ -404,7 +404,26 @@ function applySampleConfig(root, snap) {
  * 配置口径：进入时快照 `project.yaml` 的样本相关叶子，写入本样本声明的配置，
  * `finally` 里恢复 —— 样本之间**不粘配置**（见 `SAMPLE_CONFIG_KEYS` 注释）。
  */
-async function dispatchSample(sample, overrides = {}) {
+/**
+ * G5 负向对照专用探针卡片（G-707 att-003）。
+ *
+ * 只有 `--plant-card-body-in-current` / `--plant-normal-path` 开启、且样本自身没有卡片时
+ * 才注入。目的是让「把**真实卡片正文**抄进 `## 当前任务`」这条对照在全部七个样本上都成立，
+ * 而不是只在恰好有卡片的 S4/S6 上成立（att-002 的 7/7 因此只能拿框架行去抄）。
+ *
+ * 正文刻意写成真实产物的形状：二级标题 + 缩进正文行（与 S4 的卡片同形）。
+ * 不含 `worktree`、不含任何 `graph_*` / `timeline_*` 工具名 —— 否则会连带触发 G2/G3，
+ * 把「G5 判别力」的对照污染成别的守卫的红。
+ */
+const G5_NEGATIVE_PROBE_CARD = [
+  "## 探针卡片正文",
+  "",
+  "- 前序候选把测量脚本的输出直接写进了历史段。",
+  "- 复核要求先对齐冻结字节，再改文档口径。",
+  "",
+].join("\n");
+
+async function dispatchSample(sample, overrides = {}, opts = {}) {
   const version = versionSlug(sample);
   const root = H.root;
   H.ensureVersionBranch(version);
@@ -430,7 +449,12 @@ async function dispatchSample(sample, overrides = {}) {
     // createGoal 的 type 已在 meta 落定；这里再显式设置一次（幂等），确保样本类型不被归一默认覆盖。
     ops.setGoalType(root, goal, { type: sample.goalType, actor: "human:test" });
 
-    for (const [i, cardText] of (sample.cards ?? []).entries()) {
+    // `opts.extraCards` 只用于负向对照：给**没有卡片**的样本补一张合成卡片，
+    // 让「把卡片正文抄进 `## 当前任务`」这条对照在全部样本上都成立（默认不生效，
+    // 故七样本冻结字节不受影响）。卡片正文刻意写成真实产物的形状（二级标题 + 正文行），
+    // 且**不含**任何不可用工具名、不含 `worktree` 字样 —— 否则会连带触发 G3/G2。
+    const cardsToInject = [...(sample.cards ?? []), ...(opts.extraCards ?? [])];
+    for (const [i, cardText] of cardsToInject.entries()) {
       // goal 自有卡（scope="goal"）⇒ 保证目标自己的派生卡可复核后注入。
       const cardId = ops.addCard(root, goal, {
         title: `样本卡片 ${i + 1}`,
@@ -1346,6 +1370,14 @@ async function main() {
   // 期望 **exit=1** 且 `guardsV14F.failed` 出现 `<样本>/G5`。默认关闭（不影响冻结数字）。
   // 这是 G5 判别力的**运行态证明**，不是单测自证：注入发生在真实派发产物上。
   const plantCardBodyInCurrent = argv.includes("--plant-card-body-in-current");
+  // 负向对照 D′（g-707 att-003 阻断 1 要求）：**正常路径**上的端到端负向。
+  //
+  // 上面的 `--plant-card-body-in-current` 是「专用开关 + 判定器显式补回锚点」的路径，
+  // 它证明不了生产路径守得住 —— att-002 的唯一性过滤只在专用路径下才红。
+  // 本开关把同样的抄写**不加任何补参**地塞进正常产物，并**重新**从抄写后的产物
+  // 结构化成锚点（与生产调用方完全一致），用来证明「抄正文 ⇒ 正常路径自己变红」。
+  // 默认关闭（不影响冻结数字与正常产物）。
+  const plantNormalPath = argv.includes("--plant-normal-path");
 
   const allowedTools = minimalAllowedTools();
   const results = [];
@@ -1354,7 +1386,14 @@ async function main() {
   const standardTiers = new Map();
 
   for (const sample of SAMPLES) {
-    const r = await dispatchSample(sample);
+    const r = await dispatchSample(
+      sample,
+      {},
+      // 负向对照专用：给无卡样本补一张合成卡片（关闭时为空 ⇒ 冻结字节不变）。
+      (plantCardBodyInCurrent || plantNormalPath) && !(sample.cards ?? []).length
+        ? { extraCards: [G5_NEGATIVE_PROBE_CARD] }
+        : {},
+    );
     const prompt = r.prompt;
     const total = bytes(prompt);
     const segs = segments(prompt);
@@ -1561,11 +1600,16 @@ async function main() {
     // 做法是保留历史段标记与顺序、把历史卡片正文抄进第一层 `## 当前任务` 末尾。
     let prompt = r.prompt;
     let plantedAnchor = null;
-    if (plantCardBodyInCurrent) {
+    if (plantCardBodyInCurrent || plantNormalPath) {
+      // ⚠️ g-707 rev-att-002-01 阻断 2：**必须注入真实卡片正文**，不能注入框架说明行。
+      //
+      // 旧写法只排除 `【历史约束` 前缀，于是每样本抄进 `## 当前任务` 的是
+      // 「本段不改变本次任务，仅解释候选为何如此设计。」—— 7/7 全红看起来很强，
+      // 但 `misplaced[0].anchor` 是框架行，测到的根本不是「卡片正文跑进当前要求」。
+      // 现在改用判定器**同一份** `G5_FRAME_LINES` + 同一套「是否正文行」口径。
       const cardLines = guards
-        .sectionBodyLines(prompt, "## 历史卡片")
-        .map((l) => l.trim())
-        .filter((l) => l.length >= 8 && !l.startsWith("【历史约束") && prompt.split(l).length - 1 === 1);
+        .historyBodyAnchors(prompt, ["## 历史卡片"])
+        .map((a) => a.line);
       if (cardLines.length) {
         plantedAnchor = cardLines[0];
         const at = prompt.indexOf("\n## 本次 attempt");
@@ -1633,10 +1677,20 @@ async function main() {
     // ③ 输入是**从产物里结构化出来的历史材料正文锚点**（`historyBodyAnchors`），
     //    不是「卡片原文」也不是调用方传的布尔 —— 判定器自己在产物上做位置断言。
     const zhTiers = executionTierHeadingsZh();
+    // `--plant-card-body-in-current`（专用路径）：锚点在**抄写前**的产物上取，
+    // 再把被抄行显式补回 —— 这正是 att-002 的做法，保留它作为「专用路径」对照。
+    // `--plant-normal-path`（正常路径）：锚点**只**从抄写后的产物结构化，不补任何参 ——
+    // 与生产调用方完全一致，用来证明「抄正文 ⇒ 正常路径自己变红」。
+    // 两种路径都从**当前 prompt**（可能已抄写）结构化；差别只在下一步「是否补回被抄行」。
     const historyAnchors = guards.historyBodyAnchors(prompt, GUARD_HISTORY_HEADINGS_ZH);
-    // 负向对照 D：被抄进当前要求的那一行**必须**参与位置断言（否则抄写会让它失去唯一性、
-    // 从锚点集合里消失，守卫反而「因为看不见而变绿」）。
-    if (plantedAnchor && !historyAnchors.includes(plantedAnchor)) historyAnchors.push(plantedAnchor);
+    // 负向对照 D：被抄进当前要求的那一行**必须**参与位置断言。
+    //
+    // ⚠️ g-707 att-003：`historyBodyAnchors` 在抄写之后会为该行生成**新**的锚点三元组
+    // （上下文已变），故不能拿对象身份去重；改为「按 line 去重后补回**抄写前**的那条三元组」，
+    // 保证抄写前的历史位置也被断言（抄写后它的上下文已不成立，正是要抓的形态）。
+    if (plantCardBodyInCurrent && !plantNormalPath && plantedAnchor && !historyAnchors.some((a) => a.line === plantedAnchor)) {
+      historyAnchors.push({ line: plantedAnchor, context: [] });
+    }
     row.guards.G5 = guards.checkG5CurrentVsHistory(prompt, {
       tier1Heading: zhTiers.tier1,
       tier2Heading: zhTiers.tier2,
@@ -1647,6 +1701,9 @@ async function main() {
       historyAnchors,
     });
     row.guards.G5.anchorsDeclared = historyAnchors.length;
+    // 留证：本次负向对照抄进 `## 当前任务` 的那一行（`null` = 没抄）。
+    // 测试用它断言「注入的是真实卡片正文」而不是框架说明行（att-003 阻断 2）。
+    row.guards.G5.plantedAnchor = plantedAnchor;
 
     // ── G6（g-707 att-002 阻断 2 修复）───────────────────────────────────────
     //
@@ -1656,9 +1713,17 @@ async function main() {
     // 现在：① 主判定对**真实产物** `r.prompt`；
     // ② 构造性对照（同一判定器、同一入参，只裁掉边界签名）必须红 —— 否则这条断言在
     //    真实产物上也无判别力。两条都进 `guardsV14F.failed`。
-    const zhDiscipline = ops.renderExecutionDiscipline(profile, { goal: r.goal, attempt: r.attempt }, "zh");
-    const g6Spec = { lang: "zh", profile, missingCoreItems: ops.missingExecutionProfileCoreItems(zhDiscipline) };
+    // ⚠️ g-707 rev-att-002-01 阻断 3：`missingCoreItems` 必须对**本次捕获的 r.prompt** 求值。
+    //
+    // att-002 仍是从 `renderExecutionDiscipline(...)` **重渲染**的纪律正文学五条不可裁剪项，
+    // 于是「真实产物里删掉『削弱既有测试』」时 `missingCoreItems` 依然 `[]`、G6 依然绿 ——
+    // 复核实测：S2 真实产物删掉该条 ⇒ `{ok:true, missing:[]}`。这等于 G6 的核心项
+    // 只证明了「渲染器完好」，没证明「**派发出去的那份 prompt** 完好」。
+    const missingCoreItems = ops.missingExecutionProfileCoreItems(prompt);
+    const g6Spec = { lang: "zh", profile, missingCoreItems };
     row.guards.G6 = guards.checkG6BoundariesPreserved(prompt, g6Spec);
+    // 留证：五条不可裁剪项在**真实产物**上的缺失清单（测试据此断言它真的求过值）。
+    row.guards.G6.missingCoreItems = missingCoreItems;
     // 构造性对照：从真实产物里逐条裁掉本档的边界签名，判定器必须点名它们。
     const carved = [];
     for (const list of Object.values(guards.NON_TRIMMABLE_BOUNDARY_SIGNATURES.zh[profile] ?? {})) {
@@ -1670,6 +1735,23 @@ async function main() {
       }
     }
     row.guards.G6Negative = { ok: carved.length === 0, carved };
+    // 构造性对照（核心项）：从**真实产物**里逐条裁掉五条不可裁剪项，判定器必须判红。
+    // 与 G6Negative（边界签名）并列：两者分别覆盖「边界」与「核心项」两种裁剪。
+    const carvedCore = [];
+    for (const item of ops.EXECUTION_PROFILE_CORE_ITEMS ?? []) {
+      const anchors = ops.EXECUTION_PROFILE_CORE_ANCHORS?.[item] ?? [];
+      let doctored = prompt;
+      for (const anchor of anchors) doctored = doctored.split(anchor).join("（已删除）");
+      if (doctored === prompt) continue; // 该条在本档产物里没有可裁的锚点
+      const miss = ops.missingExecutionProfileCoreItems(doctored);
+      if (!miss.includes(item)) {
+        carvedCore.push(`${item}:missing-not-detected`);
+        continue;
+      }
+      const v = guards.checkG6BoundariesPreserved(doctored, { lang: "zh", profile, missingCoreItems: miss });
+      if (v.ok) carvedCore.push(`${item}:still-green`);
+    }
+    row.guards.G6CoreNegative = { ok: carvedCore.length === 0, carved: carvedCore };
     guardRows.push(row);
   }
 
@@ -1750,6 +1832,8 @@ async function main() {
         // G6 的构造性对照：裁掉边界签名后守卫**仍绿** ⇒ 这条断言无判别力，按红处理
         // （与「守卫报红」同一个总账，因为两者都是「守卫没在守」）。
         ...(row.guards.G6Negative?.ok ? [] : [`${row.sample}/G6-negative:${row.guards.G6Negative.carved.join(",")}`]),
+        // G6 核心项的构造性对照：从真实产物裁掉五条不可裁剪项后**仍绿** ⇒ 同样按红处理。
+        ...(row.guards.G6CoreNegative?.ok ? [] : [`${row.sample}/G6-core-negative:${row.guards.G6CoreNegative.carved.join(",")}`]),
       ]),
     },
   };

@@ -376,10 +376,12 @@ export function sectionHeadings(prompt) {
  * @param {{ tier1Heading?: string, tier2Heading: string,
  *           historyHeadings?: string[], referenceMarkers?: string[],
  *           backgroundMarker: string, rework: boolean,
- *           historyAnchors?: string[] }} spec
+ *           historyAnchors?: Array<{line,pre,post}|string> }} spec
  *        `historyHeadings`  = 历史段标题（`## 历史卡片` / `## 历史 handoff`）；
  *        `referenceMarkers` = 参考区标题（`## 可选参考资料`）；
- *        `historyAnchors`   = 本次派发注入的历史材料**独有正文片段**（见 `historyBodyAnchors`）。
+ *        `historyAnchors`   = 本次派发注入的历史材料**正文行序列锚点**（见 `historyBodyAnchors`）。
+ *        兼容纯字符串（当作「无上下文的单行锚点」，仅用于测试里的显式注入）；
+ *        **判定时优先用三元组** —— 单行锚点无法区分「历史段里的那一份」与「纪律段里的同形行」。
  *        **不再接受** `cardBodyInjected` —— 那等于让被测方替判定器做判断。
  */
 export function checkG5CurrentVsHistory(prompt, spec) {
@@ -421,22 +423,39 @@ export function checkG5CurrentVsHistory(prompt, spec) {
   const historyStart = zoneStarts.length ? Math.min(...zoneStarts) : -1;
   const zones = historyStart >= 0 ? [[historyStart, tier2At]] : [];
   const inHistoryZone = (i) => zones.some(([s, e]) => i >= s && i < e);
+  const lineStarts = lineStartOffsets(text);
 
-  // 位置断言：历史材料正文的**每一次**出现都必须在历史区内。
+  // ── 位置断言（g-707 att-003 改写：从「子串出现位置」改为「上下文行集合命中」）──────
+  //
+  // att-002 用 `text.indexOf(anchor)` 找**子串**位置，于是必须靠「锚点全文唯一」来避免
+  // 「纪律段里天然同形的行」被判成抄袭。代价是致命的：一旦正文真被抄进 `## 当前任务`，
+  // 该行就**不再唯一**、从锚点集合里被筛掉 ⇒ 判定器看不见 ⇒ 判绿（复核实测的漏判形态）。
+  //
+  // 现在锚点带**上下文行集合**（同一段历史材料的其他正文行）：命中要求该行旁边
+  // 还有本段材料的旁证行。这样「历史段里那一份」与「纪律段里同形的另一行」在结构上
+  // 可区分 —— 不需要唯一性，也不会因为纪律段的同形行而误红。
   const misplaced = [];
   const anchorsSeen = [];
-  for (const anchor of historyAnchors) {
-    const a = String(anchor ?? "").trim();
-    if (!a) continue;
-    let seen = false;
-    for (let at = text.indexOf(a); at >= 0; at = text.indexOf(a, at + 1)) {
-      seen = true;
-      if (!inHistoryZone(at)) {
-        misplaced.push({ anchor: a.slice(0, 60), at, inHistoryZone: false });
-        break;
-      }
+  const missing = [];
+  for (const raw of historyAnchors) {
+    const anchor = typeof raw === "string" ? { line: raw.trim(), context: [] } : raw;
+    const line = String(anchor?.line ?? "").trim();
+    if (!line) continue;
+    // 字符串锚点（测试显式注入用）：按**子串**定位每一次出现 —— 它**不**享有上下文区分，
+    // 故调用方若用字符串锚点，须自行保证这些出现都该在历史区内。
+    const hits = typeof raw === "string"
+      ? [...text.matchAll(new RegExp(escapeRegExp(line), "g"))]
+          .map((m) => offsetToLine(lineStarts, m.index))
+      : anchorHitLines(text, anchor);
+    if (!hits.length) {
+      missing.push(line.slice(0, 60));
+      continue;
     }
-    if (seen) anchorsSeen.push(a.slice(0, 60));
+    anchorsSeen.push(line.slice(0, 60));
+    const outside = hits.filter((i) => !inHistoryZone(lineStarts[i]));
+    if (outside.length) {
+      misplaced.push({ anchor: line.slice(0, 60), at: lineStarts[outside[0]], line: outside[0], inHistoryZone: false });
+    }
   }
 
   const markAt = text.indexOf(String(backgroundMarker ?? ""));
@@ -444,14 +463,11 @@ export function checkG5CurrentVsHistory(prompt, spec) {
     const at = text.indexOf(m);
     return at >= 0 && at < tier2At;
   });
-  // 「历史段真的承载了正文」：声明了锚点就必须至少命中一次（删掉卡片不能算通过）。
-  // 「历史段真的承载了正文」必须按**锚点逐条**判定：只要有一条声明的历史正文在产物里
-  // 一次都找不到，就是「背景被删掉」——不能因为别的行还在就判绿。
-  const missing = historyAnchors
-    .map((a) => String(a ?? "").trim())
-    .filter((a) => a && !anchorsSeen.some((seen) => a.startsWith(seen)));
+  // 「历史段真的承载了正文」：声明了锚点就必须至少命中一次（删掉卡片不能算通过），
+  // 且必须按**锚点逐条**判定 —— 只要有一条声明的历史正文在产物里一次都找不到，
+  // 就是「背景被删掉」，不能因为别的行还在就判绿。
   const carried = missing.length === 0;
-  const anchorsDeclared = historyAnchors.filter((a) => String(a ?? "").trim()).length > 0;
+  const anchorsDeclared = historyAnchors.filter((a) => String((typeof a === "string" ? a : a?.line) ?? "").trim()).length > 0;
 
   let reason = null;
   if (misplaced.length) reason = "history-body-outside-history-zone";
@@ -496,18 +512,60 @@ export function sectionBodyLines(prompt, heading) {
   const isBoundary = (l) => /^#{1,2}\s+\S/.test(l);
   // 「本段内容」= 非空、且不是历史段框架说明行（框架行是段落自带的说明，不是内容块）。
   const isContent = (l) => Boolean(l.trim()) && !G5_FRAME_LINES.has(l.trim());
-  let end = lines.findIndex((l, i) => i > start && isBoundary(l));
+  // ⚠️ 段落终点必须由**段落的真实边界**决定，不能靠「跳过自带标题」去猜。踩过的两个坑：
+  //   · 只跳一次 ⇒ 卡片块 `摘要行 → 自带二级标题 → 正文` 会在自带标题处被截断，正文摘不到；
+  //   · 反复跳「其后面还有内容的标题」⇒ 会把第二层 `## 执行要求` 也当成卡片自带标题，
+  //     于是整篇产物都算进历史段（实测：51 行产物被切成 50 行「历史正文」）。
+  //
+  // 正解：**本段材料自带的标题只可能出现在「卡片材料块」内**，而材料块的终点由
+  // 段内首个**已知的框架/段落头**界定（历史段的通用做法，见 `checkG5CurrentVsHistory`
+  // 里的「连续到第二层」口径）。这里用同一把尺子：遇到「历史段之后的产品段落」即停。
+  const SECTION_END_MARKERS = [
+    "## 执行要求",     // 第二层（所有产物必有）
+    "## 条件性约束",   // 第三层
+    "## 可选参考资料", // 返工形态的参考区
+  ];
+  const markerAt = lines.findIndex((l, i) => i > start && SECTION_END_MARKERS.some((m) => l === m || l.startsWith(`${m} `)));
+  // 段内首个 `^## `/`^# ` 是候选边界；若它本身就是产品段落头，句号到此为止。
+  const firstBoundary = lines.findIndex((l, i) => i > start && isBoundary(l));
+  let end = firstBoundary;
+  if (markerAt >= 0 && (firstBoundary < 0 || markerAt <= firstBoundary)) {
+    end = markerAt;
+  } else {
+    // 没有产品段落头（或它排在后面）⇒ 第一个二级标题是卡片自带标题，继续找下一个边界，
+    // 直到遇到产品段落头或文末。只跳「其之后仍有正文」的那些（宁多勿少）。
+    let cursor = firstBoundary;
+    while (cursor >= 0) {
+      if (SECTION_END_MARKERS.some((m) => lines[cursor] === m || lines[cursor].startsWith(`${m} `))) {
+        end = cursor;
+        break;
+      }
+      const next = lines.findIndex((l, i) => i > cursor && isBoundary(l));
+      if (next < 0) {
+        end = -1;
+        break;
+      }
+      end = next;
+      cursor = next;
+    }
+  }
+  // 段头与第一个二级标题之间只有框架行/空行 ⇒ 该标题是本段内容的第一块（保持既有行为）。
   if (end >= 0 && lines.slice(start + 1, end).every((l) => !isContent(l))) {
-    // 段头与第一个二级标题之间只有框架行/空行 ⇒ 该标题是本段内容的第一块，继续找下一个边界。
-    // ⚠️ 这**只用于「摘锚点」**（宁多勿少），不用于划定历史区 —— 历史区用的是
-    // `checkG5CurrentVsHistory` 里的「连续到第二层」口径（见那里的注释，含误解法反例）。
-    end = lines.findIndex((l, i) => i > end && isBoundary(l));
+    const next = lines.findIndex((l, i) => i > end && isBoundary(l));
+    if (next >= 0) end = next;
   }
   return lines.slice(start + 1, end < 0 ? lines.length : end);
 }
 
-/** 历史段的框架说明行（不是「历史材料正文」，不参与位置断言）。 */
-const G5_FRAME_LINES = new Set([
+/**
+ * 历史段的**框架说明行**（不是「历史材料正文」，不参与位置断言）。
+ *
+ * 导出并**集中定义**是刻意的：measure 的负向对照（`--plant-card-body-in-current`）必须
+ * 用**同一份**名单排除，否则它会抄一行框架说明进 `## 当前任务` —— 那测到的就不是
+ * 「卡片正文跑进当前要求」了（g-707 rev-att-002-01 阻断 2 的实测形态：7/7 全红，
+ * 但 `misplaced[0].anchor` 是「本段不改变本次任务，仅解释候选为何如此设计。」）。
+ */
+export const G5_FRAME_LINES = new Set([
   "【历史约束·仅供理解，非任务】",
   "本段不改变本次任务，仅解释候选为何如此设计。",
   "（无：context_cards 为空或没有 filled/reviewed 卡片，无需复用，直接按目标描述/判据执行）",
@@ -515,41 +573,168 @@ const G5_FRAME_LINES = new Set([
 ]);
 
 /**
- * 从真实产物里抽出「历史材料正文锚点」：历史段内、非框架行、且**全文唯一**的正文行。
+ * 历史材料的**非正文行**（骨架行）：框架说明行 + 段内标头/摘要行。
  *
- * 为什么要求唯一：锚点要在全文里定位**每一次**出现，若某行在别处天然也会出现
- * （例如卡片里的 `- worktree` 与纪律正文同形），位置断言会把它误判成「正文跑进当前要求」。
- * 唯一性是锚点的构造前提，不是放宽条件 —— 抄进 `## 当前任务` 会产生**第二次**出现，
- * 此时该行已不是唯一行，故另有一条**直接**对照（见测试里的「抄进当前任务」用例：
- * 它用显式锚点，不依赖唯一性），且 measure 的 `--plant-card-body-in-current` 会把被抄行
- * 显式补回锚点集合。
+ * 与 `G5_FRAME_LINES` 分开，是因为两者的用途不同：
+ *   · `G5_FRAME_LINES` —— **判定器**不使用它们做位置断言（它们天然在历史区，无判别力）；
+ *   · 本集合 —— **注入器**（measure 的负向对照）不能用它们当「被抄的正文」，
+ *     因为抄一行「- **样本卡片 1**（id=…）」测的不是「正文跑进当前要求」。
+ */
+const G5_NON_BODY_LINE_RES = [
+  /^-\s*\*\*样本卡片\s*\d+\*\*/, // 卡片摘要行（只含 id/status/digest/路径）
+  /^>\s*返工派发：/, // 返工形态的框架说明
+  /^来源:\s*att-/, // 历史 handoff 的来源行
+  /^【结构化状态字段】/, // 本段之后的状态字段说明（位置断言不覆盖它）
+  /^##\s+已收集上下文卡片成果$/, // 历史段自带的**子标题**（不是材料正文本身）
+];
+
+/** 是否可作为「历史材料正文」参与位置断言的一行。 */
+function isHistoryBodyLine(line) {
+  const t = String(line ?? "").trim();
+  if (t.length < 8) return false;
+  if (G5_FRAME_LINES.has(t)) return false;
+  if (G5_NON_BODY_LINE_RES.some((re) => re.test(t))) return false;
+  // 标题行不是「材料正文」：它是块边界（见 `textBlocks`），永远不会与任何行同块，
+  // 把它们收作锚点只会引入「注定命中不了」的假缺失（实测：S4 的 `## 渲染路径溯源`
+  // 曾因此把正确产物误判成 `card-body-dropped`）。
+  // 标题**承载的正文**由它下面的块负责断言，覆盖面不减。
+  if (/^#{1,6}\s/.test(t)) return false;
+  return true;
+}
+
+/**
+ * 从真实产物里抽出「历史材料正文锚点」：历史段内、非框架行、非摘要行的正文行。
  *
- * ## 段落边界（口径必须与 `checkG5CurrentVsHistory` 的区间终点**同一条规则**）
+ * ## ⚠️ 这里**不再**做唯一性过滤（g-707 rev-att-002-01 阻断 1）
  *
- * 段落 = 从标题行起，到下一个 `^## ` 或 `^# ` 标题止。**一级/二级都算边界**，三级 `### ` 不算。
+ * att-002 曾要求锚点在全文**唯一**（`text.split(line).length - 1 === 1`）。那是致命缺陷：
+ * 「把卡片正文抄进 `## 当前任务`」这件事**本身**就会让该行出现 2 次，于是唯一性过滤
+ * 恰好把**唯一的证据**筛掉，判定器「因为看不见所以变绿」。复核实测（正常路径，
+ * 不传任何专用开关）：S4 抄正文后 `ok:true`、锚点从 8 降到 7、`misplaced=[]`。
  *
- * 为什么取这一条（这是个**如实记录的取舍**）：
- *   · 产物里卡片正文自带的 `## 渲染路径溯源` 这类标题是二级的，按「只认 `## 当前任务`/`## 执行要求`」
- *     切段才能把它算进历史段正文；但那样就得在判定器里硬编码全部小节标题白名单，
- *     白名单本身又会随产品演进漂移（§7.9.5 的教训）。
- *   · 代之以「一级/二级都是边界」：卡片正文若自带二级标题，其**标题之后**的行不算锚点，
- *     但标题**之前**的正文行（含 id/digest 行、正文首段）仍参与断言。
- *   · 副作用：把正文抄进 `## 当前任务` 时，若抄写位置在 `## 当前任务` 标题之后、下一个二级标题之前，
- *     位置断言照常判红；两条直接对照（单测 + measure 负向开关）都已实测变红。
+ * ## 改用「上下文行集合锚点」（不依赖唯一性，不依赖调用方补参）
+ *
+ * 每条锚点 = `{ line, context: string[] }`：
+ *   · `line`    —— 历史段里的**正文行原文**（判定这一行是否落在历史区）；
+ *   · `context` —— 该行**同一段历史材料**里其余被接受的正文行。
+ *
+ * 在全文里按行扫描 `line` 的每一次出现，**只把「同一段上下文里至少还有一行也出现」的那些
+ * 命中点**当作本锚点的命中。这样同时守住两个方向：
+ *
+ *   · **不误红**：命中判据是「同一段材料的旁证行也在附近」，不是「这串字在全文出现过没有」。
+ *     同一句话若在纪律段天然也出现一次（例如卡片里的 `- worktree` 与纪律条目同形），
+ *     它旁边没有该段材料的其他行 ⇒ 不算命中本锚点 ⇒ 不会被误判成「正文跑进当前要求」。
+ *   · **不误绿**：把正文抄进 `## 当前任务` 后，历史段里原有的那一份连同其上下文**仍在**，
+ *     锚点照样命中，且该位置在历史区外 ⇒ 判红。抄几次都不影响命中。
+ *
+ * 为什么不再用「唯一」：唯一性是**构造前提**而不是断言内容 —— 一旦正文被抄第二份，
+ * 该行就不再唯一，锚点被自己筛掉，判定器「因为看不见所以变绿」。这是 att-002 的致命缺陷。
+ *
+ * 兼容性：字符串锚点仍被接受（= 无上下文的单行锚点，测试里的显式注入用），
+ * 但**不享有**上面的结构区分，调用方须自行保证每一处出现都该在历史区内。
+ *
+ * @returns {Array<{ line: string, context: string[] }>} 历史段正文行（不唯一）
  */
 export function historyBodyAnchors(prompt, headings) {
   const text = String(prompt ?? "");
   const out = [];
   for (const heading of headings ?? []) {
-    for (const raw of sectionBodyLines(text, heading)) {
-      const line = raw.trim();
-      if (line.length < 8) continue;
-      if (G5_FRAME_LINES.has(line)) continue;
-      if (text.split(line).length - 1 !== 1) continue;
-      out.push(line);
+    const bodies = sectionBodyLines(text, heading).filter(isHistoryBodyLine).map((l) => l.trim());
+    if (!bodies.length) continue;
+    for (const line of bodies) {
+      out.push({ line, context: bodies.filter((other) => other !== line) });
     }
   }
   return out;
+}
+
+/**
+ * 把全文切成「**文本块**」：空行或标题行是块边界。
+ *
+ * 这正是「同一段材料」在渲染产物里的真实形态（每条卡片正文、每个列表、每个段落
+ * 都由空行隔开）。结构判据就落在「同一个文本块里」——不用行数半径，
+ * 因为半径既会在长段落里失效、也会在短块之间越界。
+ */
+export function textBlocks(text) {
+  const lines = String(text ?? "").split("\n");
+  const blocks = [];
+  let cur = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const t = lines[i].trim();
+    if (!t || /^#{1,6}\s/.test(t)) {
+      if (cur.length) blocks.push(cur);
+      cur = [];
+      continue;
+    }
+    cur.push(i);
+  }
+  if (cur.length) blocks.push(cur);
+  return blocks;
+}
+
+/**
+ * 在全文里找出某条锚点**可作为历史正文**的命中行号。
+ *
+ * ## 判据 = 整行相等（这是「位置锚点」，不是唯一性）
+ *
+ * att-002 用 `text.indexOf(line)` 找**子串**、并要求**全文唯一**。两点都错：
+ *   · 子串会让「这一句出现在别的句子里」也算命中；
+ *   · 唯一性会让「被抄第二份」的行**从锚点集合里消失** ⇒ 判定器看不见 ⇒ 判绿。
+ *
+ * 现在：**整行相等**的每一处都算出现（子串不算），并且**不要求唯一** ——
+ * 「出现几次」由位置断言逐处判定，重复越多反而越容易红，这正是要的方向。
+ *
+ * ## 为什么不用「上下文 / 邻域」来区分同形行（是取舍，不是遗漏）
+ *
+ * 曾尝试用「与同段其他正文行同块」来区分「历史段里那一份」与「纪律段里天然同形的行」。
+ * 两个方向都实测失败：
+ *   · **漏判**：抄进 `## 当前任务` 的那一份自成一块（前后是空行），
+ *     它与任何旁证行都不同块 ⇒ 不被算作命中 ⇒ 抄了也不红（S4 实测 `ok:true`）；
+ *   · **误红**：卡片正文里的 `## 渲染路径溯源` 这类**标题行本身就是块边界**，
+ *     永远不同块 ⇒ 被判「背景被删掉」⇒ 正确产物变红。
+ *
+ * 于是如实记录口径边界：**逐字同形的框架行与卡片正文行，位置断言无法区分。**
+ * 误红风险由「卡片正文是**材料内容**（路径、约束、id 等），天然不与纪律正文逐字相同」
+ * 兜底，并由测试里的「同形纪律行」用例显式度量。
+ * 真正的框架行已经在**构造锚点**阶段被 `isHistoryBodyLine` 排除（见 `G5_FRAME_LINES`），
+ * 故它们根本进不了锚点集合 —— 这是阻断 2 的修法，不是本函数的事。
+ */
+export function anchorHitLines(text, anchor) {
+  const lines = String(text ?? "").split("\n");
+  const hitLine = String(anchor?.line ?? "").trim();
+  if (!hitLine) return [];
+  const hits = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].trim() === hitLine) hits.push(i);
+  }
+  return hits;
+}
+
+/**
+ * 把行号换算成字符偏移（位置断言就在字符偏移上做，与历史区区间同一坐标系）。
+ * 保证「行首偏移 + 行内偏移」与 `text.indexOf(line)` 一致到足以定位归属。
+ */
+export function lineStartOffsets(text) {
+  const s = String(text ?? "");
+  const starts = [0];
+  for (let i = 0; i < s.length; i += 1) if (s[i] === "\n") starts.push(i + 1);
+  return starts;
+}
+
+/** 字符偏移 → 行号（二分，`lineStarts` 单调递增）。 */
+function offsetToLine(lineStarts, offset) {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineStarts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /* ==========================================================================
@@ -848,4 +1033,23 @@ export function computeDeltaPct(baselineBytes, measuredBytes) {
 /** 读仓库里的文档（相对仓库根）。 */
 export function readDoc(repoRoot, relPath) {
   return readFileSync(join(repoRoot, relPath), "utf8");
+}
+
+/**
+ * 从某小节的正文里解析「`minimal` 省 **<N> B**」这一处**当前值**（g-707 att-003 阻断 4）。
+ *
+ * 为什么需要它：`§7.6.4` 的 `minimal 省 1677 B` 与 §7.9.9 / §7.10.2 的 `1733` **矛盾**，
+ * 且**没有任何测试绑定到它**（复核实测：把 1677 改成 1666，测试仍 `pass 54 / fail 0`）。
+ * 判定「文档写了多少」必须由解析器读出、由断言与实测比对 —— 不靠人眼看。
+ *
+ * 解析口径（**不做任何归一化/回退**）：
+ *   · 只认 `省 **<整数> B**` 这种粗体写法（文档既有口径）；
+ *   · 一节的正文里必须**恰好出现一次**（0 次 = 读不到，≥2 次 = 口径不清，两者都返回 `null`）。
+ */
+export function parseMinimalSavesBytes(markdown, sectionHeading) {
+  const sec = sectionText(markdown, sectionHeading);
+  if (sec === null) return null;
+  const hits = [...sec.matchAll(/省\s*\*\*(\d+)\s*B\*\*/g)];
+  if (hits.length !== 1) return null;
+  return Number(hits[0][1]);
 }

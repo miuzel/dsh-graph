@@ -646,7 +646,17 @@ S1–S6 的两档 prompt 各**多带 231 B**「## 子代理执行模式（minima
    `tier1IdenticalAcrossProfiles` 是**夹具配置泄漏的守卫**：跨档第一层必须逐字相等，
    仅第二层应变化；样本间粘配置会让它直接判红（旧版缺此断言，泄漏静默通过）。
 3. **只比 `tier2Bytes` 的档间差**，不要用 `totalBytes` 差跨版本对账（第一/三层变动会混进来）。
-   纯净口径下 `minimal` 省 **1677 B**，且与 `tier2Bytes` 的档间差完全相同。
+   纯净口径下 `minimal` 省 **1733 B**，且与 `tier2Bytes` 的档间差完全相同。
+
+> **`1733 B` 是唯一当前值（g-707 att-003 订正）**：本节此前写 `1677 B`，那是 **g-689 att-003
+> 时代**（1.4-B 骨架落地**之前**）的实测；此后第二层纪律正文被整体重写，minimal 与 standard 的
+> `tier2Bytes` 档间差变为 **1733 B**（七样本完全一致，`minimalSavesTier2Bytes` 同为 1733）。
+>
+> §7.6.3 表里的 `1677` 与之**不一致**，它是**历史留档**（该节标题写明是「g-689 att-003 修复夹具
+> 泄漏后」的实测，属于骨架前口径），**不作当前断言**，本轮**不改动它**（改动会掩盖历史演进，
+> 且 §7.6.3 的解读段落依赖它）。当前断言只落在本节这一行，由
+> `core/tests/execution-guards-g707.test.ts` 的「§7.6.4 的 minimal 省字节 == measure 的 tier2Bytes
+> 档间差」用例直接从 measure 输出解析比对 —— 改回 `1677`（或改成任何别的数字）立即变红。
 
 > `--profiles` 专属产物：顶层 `profileMatrix` / `profileAssertions` 两个字段。
 > 默认模式（不带 `--profiles`）**不产生**这两个字段。
@@ -1186,6 +1196,14 @@ Roadmap 写「普通任务固定管理 Prompt 较 **v1.3.0** 降低 35%–50%」
 
 > `rev-att-001-01` 判 **BLOCK**，指出的都是**同类**问题：断言存在，但不依赖被测逻辑。
 > 本节记录修法与**实测对照**；数字仍全部来自 measure，不手抄。
+>
+> ⚠️ **att-003 追加订正（本节表格的「判别力证据」列有两处被 att-002 写过头，以此为准）**：
+> ① 表格 #1 声称「`--plant-card-body-in-current` 使 **7/7 样本 G5 判红**」——**红得成立，但红错了对象**：
+>    当时抄进 `## 当前任务` 的其实是框架说明行「本段不改变本次任务，仅解释候选为何如此设计。」，
+>    7/7 的 `misplaced[0].anchor` 都是它。att-003 改为注入**真实卡片正文**后，实际有正文可抄的是
+>    **5/7 样本**（S1/S2/S3/S4/S7）；S5/S6 是返工样本，按 1.4-D **故意**不注入卡片正文，无可抄之正文。
+> ② 表格 #3 的「本套件 54/54」与 #2 的「阻断 2」编号属 att-002 口径，当前套件为 **65/65**；
+>    att-003 新增的用例逐条见 §7.9.11。
 
 | # | 原缺陷 | 现在的口径 | 判别力证据 |
 |---|---|---|---|
@@ -1216,6 +1234,29 @@ Roadmap 写「普通任务固定管理 Prompt 较 **v1.3.0** 降低 35%–50%」
   「缺 env 就 skip」整体删除，故该差异不再影响本套件。
 - **measure 侧 `guardsV14F` 每行求值 G1–G6**（G7 是跨语言对，单语样本上不求值）；
   测试标题已按实情写为「七样本 × 六条（+G6 构造性对照）逐条为绿」，G7 由专属用例覆盖。
+
+### 7.9.12 att-003 返工：六条阻断的修法与实测
+
+> `rev-att-002-01` 判 **BLOCK**，指出 att-002 的两处「修复」本身是假的。
+> 本节逐条给出**修法 + 可复跑的实测**；所有数字来自本轮 measure / 测试实跑，不手抄。
+
+| # | 阻断（att-002 的实际形态） | 修法 | 实测 |
+|---|---|---|---|
+| ① | **G5 生产路径漏判**：`historyBodyAnchors` 只收「全文唯一」的行；正文被抄第二份 ⇒ 该行不再唯一 ⇒ 被自己筛掉 ⇒ 判定器看不见 ⇒ 判绿。**只在专用开关下才红**。 | 锚点改为 `{line, context}`，命中按**整行相等**、**不要求唯一**；判定器逐处检查是否落在历史区内。 | 正常路径（不带任何开关）抄真实正文进 `## 当前任务`：`exit=1`，`guardsV14F.failed=["S4 核心模块修改/G5"]`，`misplaced[0].anchor="- \`formatAttemptPrompt\` @ dsh-graph-host/index.js:7390"`。同一产物不抄 ⇒ `exit=0`、`failed=[]`。 |
+| ② | **负向对照注入的是框架行**：`--plant-card-body-in-current` 的 `cardLines[0]` 是「本段不改变本次任务，仅解释候选为何如此设计。」，7/7 全红但红的是框架行。 | 注入器改用判定器**同一份** `historyBodyAnchors`（已排除 `G5_FRAME_LINES` / 摘要行 / 子标题 / 标题行）。 | 重跑后 `plantedAnchor` 实测为真实正文：S1/S2/S3/S7 = `## 探针卡片正文`（探针卡片的正文标题），S4 = `## 渲染路径溯源`；`misplaced[0].anchor` 与被抄行**逐字相同**。S5/S6 返工形态无正文可抄（1.4-D 设计），`plantedAnchor=null`。 |
+| ③ | **G6 核心项不扫真实产物**：`missingCoreItems` 来自 `renderExecutionDiscipline()` **重渲染**，真实产物删掉「削弱既有测试」仍返回 `{ok:true, missing:[]}`。 | `missingCoreItems` 改为 `ops.missingExecutionProfileCoreItems(prompt)`（本次捕获的真实产物）；并新增 `G6CoreNegative`：从真实产物逐条裁掉五条不可裁剪项，判定器必须红，进 `failed` 总账。 | S2 真实产物裁掉「削弱既有测试」⇒ `G6 = {ok:false, missing:[], missingCoreItems:["no_test_weakening"]}`；七样本 `G6CoreNegative.ok` 全为 true、`missingCoreItems` 全为 `[]`。 |
+| ④ | **§7.6.4 文档矛盾且未绑定**：写 `minimal 省 1677 B`，而 §7.9.9 / §7.10.2 是 `1733`；篡改 `1677→1666` 仍 `pass 54 / fail 0`。 | 改为 **1733 B**（并注明 §7.6.3 的 1677 是 1.4-B 历史留档、不作当前断言）；新增 `parseMinimalSavesBytes` 解析器 + 与 `tier2Bytes` 档间差逐项比对。 | 实测 `minimalSavesBytes` 与 `minimalSavesTier2Bytes` 七样本**同为 1733**。篡改 `1733→1666` ⇒ `fail 2`（比对用例 + 解析器自证用例），点名「§7.6.4 写 1666 B，实测 tier2 档间差 1733 B」。 |
+| ⑤ | **删掉了基线已有的负向用例**（违反判据 8）：`2e6ff1e:core/tests/execution-guards-g707.test.ts:703` 的「G3 负向对照：用户材料排除是逐字替换…」在 att-002 中消失。 | 按基线原文**恢复**该用例（现行于 `execution-guards-g707.test.ts:348`）。 | 用例通过；**承重性实测**：把 `checkG3NoUnavailableToolGuidance` 的逐字替换改成空操作（不摘用户材料），该用例立即变红。 |
+| ⑥ | **绑定校验用例是自证**：对构造的 `wrongCommit/wrongDigest/noBinding` 做内联 `assert.equal`，**从不调用** `measurePayload()` 的校验分支；删掉校验代码该用例仍通过。 | 把校验抽成 `assertBoundToCandidate(payload, ctx)`，`measurePayload()` 与负向用例调用**同一函数**；负向用例从「同类干净基线」出发，逐条改坏。 | **承重性实测**：分别删掉 `commit` / `dirty` / `promptsDigest` 三段校验中的**任意一段**，该用例均 `fail 1`；三段全删同样 `fail 1`。 |
+
+**零回退核对**：`prompts/` 零改动；七样本 standard 字节与 att-002 **逐字节相同**
+（`S1=11238 S2=13220 S3=13218 S4=13586 S5=14381 S6=14843 S7=13327`）；
+正常路径 measure `exit=0`、`guardsV14F.failed=[]`；`shakedown` **3007 pass / 0 fail / 0 skipped**；
+无参 `node scripts/run-tests.mjs` **3889 pass / 0 fail / 0 skipped / 0 cancelled / 0 todo**。
+
+**如实登记的取舍**：逐字同形的「框架行」与「卡片正文行」在**文本层无法区分**，位置断言会从严判红。
+该边界由 `execution-guards-g707.test.ts` 的「G5 口径边界（如实记录）」用例显式钉住；
+真实卡片正文（路径 / 约束 / 失败描述）与纪律正文不会逐字相同，七样本实测零误红。
 
 ## 7.10 来自 1.4-E 的三项待办的处置（g-707 att-001）
 
