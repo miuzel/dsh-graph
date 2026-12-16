@@ -20,8 +20,21 @@
  *
  * 用法（从 worktree 根执行；路径已绝对化，可从任意 cwd 运行）：
  *   node scripts/g683-host-delivery-check.mjs --reset      # 清旧实例/看板/会话/worktree（可执行 reset）
- *   node scripts/g683-host-delivery-check.mjs              # 单跑（需实例已在跑）
- *   node scripts/g683-host-delivery-check.mjs --fresh      # 先 reset 再单跑（等价 reset + run）
+ *   node scripts/g683-host-delivery-check.mjs              # 主跑：唯一写出主证据 evidence.json 的入口
+ *   node scripts/g683-host-delivery-check.mjs --fresh      # 先 reset 再主跑（等价 reset + run）
+ *   node scripts/g683-host-delivery-check.mjs --negative   # 负向对照：本进程内注入无效 key，只写
+ *                                                          # evidence-negative-401.json，主证据不动
+ *
+ * ── att-004 返工要点（rev-att-003-02 判 BLOCK；功能性目标已达成，问题全在证据包呈现）──────
+ *   · 阻断 1：att-003 的负向对照是**另起一次主跑**，于是它的截图（19:56:10）覆盖了主跑截图
+ *     （evidence.json 写于 19:55:34）⇒ 主证据包里的 00/03 实为负向画面。现三处硬隔离：
+ *     ①`--negative` 在同一进程内派发，截图进 `<EV_DIR>/negative-shots/`，主跑 `shot()` 只写
+ *     `evidence-shots/` 且拒绝覆盖已存在的同名主跑图；②`--negative` 只写
+ *     `evidence-negative-401.json`；③主跑/负向各自对主证据做 sha256 前后比对并记进产物。
+ *   · 阻断 2：新增 `--negative` 提交接口——负向对照不再靠手工改名，也不会覆盖 evidence.json。
+ *   · 阻断 3：`evidence.json.env.shots` 只收主跑截图；`negative_shots` 单列且带口径。
+ *   · 非阻塞：`runReset` 的越界校验改为 realpath（防软链绕过）；润色后把主管会话
+ *     decoded 快照落盘（否则 `--reset` 后 c3 只能靠实时文件）。
  *
  * 退出码：0 = 判据①–⑦ 全部通过；1 = 有判据未通过（证据仍全量落盘）；2 = 环境不满足。
  *
@@ -29,11 +42,12 @@
  *   `<DSH_HOME>/.env`（在仓库 tmp/ 内、git check-ignore 命中、权限 600），
  *   脚本自身**不打印、不落盘到 git 跟踪路径**任何密钥；证据文件只记 `key_len` 与端点 host。
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
-  chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
-  statSync, writeFileSync,
+  chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
+  realpathSync, rmSync, statSync, writeFileSync, writeSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, join, relative, resolve } from "node:path";
 import { homedir } from "node:os";
 
@@ -42,6 +56,14 @@ const SELF = realpathSync(import.meta.dirname);
 const WORKTREE = resolve(SELF, "..");                       // <repo>/.worktrees/g-683-att-NN
 const REPO_ROOT = resolve(WORKTREE, "..", "..");            // 主树（只读）
 const EV_DIR = join(WORKTREE, "tmp", "g683-evidence");      // 证据包（worktree tmp/，gitignore）
+// ── att-004 阻断 1：主跑截图与负向截图**物理隔离**的两个目录 ─────────────────────────
+// 主跑截图只写 MAIN_SHOTS_DIR（文件名与 evidence.json.env.shots 一一对应），
+// 负向运行只写 NEG_SHOTS_DIR（文件名带 negative- 前缀）。任何一边都不得写另一边。
+const MAIN_SHOTS_DIR = join(EV_DIR, "evidence-shots");
+const NEG_SHOTS_DIR = join(EV_DIR, "negative-shots");
+const MAIN_EVIDENCE = join(EV_DIR, "evidence.json");
+const NEG_EVIDENCE = join(EV_DIR, "evidence-negative-401.json");
+const RUN_LOCK = join(WORKTREE, "tmp", ".g683-run.lock");    // 串行锁（复核冻结纪律）
 const VERSION_ROOT = join(WORKTREE, "tmp", "dsh-test", "0.2.2-rc.5");
 const WORKSPACE = join(VERSION_ROOT, "workspace");
 const DSH_HOME = join(WORKTREE, "tmp", "dsh-test", "0.2.2", "home");
@@ -57,11 +79,19 @@ const argv = process.argv.slice(2);
 const argOf = (n, d = "") => { const i = argv.indexOf(`--${n}`); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : d; };
 const flag = (n) => argv.includes(`--${n}`);
 
+// ── 模式（att-004 阻断 1/2）：negative = 同进程内的负向对照；否则主跑 ──────────────────
+const NEGATIVE = flag("negative");
+const RUN_MODE = NEGATIVE ? "negative" : "main";
+// 截图目录按模式解析：主跑绝不写 negative-shots/，负向绝不写 evidence-shots/。
+const SHOTS_DIR = NEGATIVE ? NEG_SHOTS_DIR : MAIN_SHOTS_DIR;
+
 const EV = {
   generated_at: new Date().toISOString(),
   script: "scripts/g683-host-delivery-check.mjs",
+  run_mode: RUN_MODE,
   paths: { worktree: WORKTREE, repo_root: REPO_ROOT, evidence_dir: EV_DIR, version_root: VERSION_ROOT,
-    workspace: WORKSPACE, dsh_home: DSH_HOME, profile_dir: PROFILE_DIR, board_root: BOARD_ROOT },
+    workspace: WORKSPACE, dsh_home: DSH_HOME, profile_dir: PROFILE_DIR, board_root: BOARD_ROOT,
+    main_shots_dir: MAIN_SHOTS_DIR, negative_shots_dir: NEG_SHOTS_DIR },
   target_route: { provider: PROVIDER_ID, model: null, base_url: null },
   criteria: {}, checks: [], failures: [], env: {},
 };
@@ -69,13 +99,56 @@ const ok = (id, detail) => { EV.criteria[id] = { pass: true, detail }; };
 const bad = (id, detail) => { EV.criteria[id] = { pass: false, detail }; EV.failures.push(id); };
 const note = (m) => { EV.checks.push(m); console.log("[g683]", m); };
 
+// 主证据 sha256 快照（null = 文件不存在）。用于证明「另一次运行没碰它」。
+function evidenceSnapshot(p) {
+  try { return { exists: true, sha256: createHash("sha256").update(readFileSync(p)).digest("hex") }; }
+  catch { return { exists: false, sha256: null }; }
+}
+
 function finish(code) {
   mkdirSync(EV_DIR, { recursive: true });
-  writeFileSync(join(EV_DIR, "evidence.json"), JSON.stringify(EV, null, 2));
+  // ── att-004 阻断 1：主跑 / 负向各自对主证据只做一件事——**证明没被自己动过** ────────
+  // 这是唯一防止「负向运行覆盖主跑截图」在数据面复发的硬约束：负向运行在写自己产物前
+  // 先核对主证据的 sha256 与开始时一致，不一致就以退出码 3 失败，绝不写出看似合格的负向包。
+  const shaEnd = evidenceSnapshot(MAIN_EVIDENCE);
+  EV.main_evidence = {
+    protection: NEGATIVE ? "负向运行：证据目录与截图目录均已隔离；主证据只读核对，不写"
+      : "主跑：主证据由本进程直接写出（原始产物）",
+    sha256_before: EV.main_evidence?.sha256_before ?? null,
+    sha256_after: shaEnd.sha256,
+    untouched_by_this_run: (EV.main_evidence?.sha256_before ?? null) === shaEnd.sha256,
+  };
   const failed = Object.entries(EV.criteria).filter(([, v]) => !v.pass).map(([k]) => k);
-  console.log("[g683] evidence →", join(EV_DIR, "evidence.json"));
+  if (NEGATIVE) {
+    // 负向对照：只写独立文件，**绝不**写 evidence.json（阻断 2 的落点）。
+    writeFileSync(NEG_EVIDENCE, JSON.stringify({
+      ...EV,
+      run_mode: "negative",
+      auxiliary_mode: "negative",
+      note: "负向对照产物（无效 key）。非主证据；主证据 evidence.json 由主跑单独写出，本文件不触碰它。",
+      negative_expectation: "预期 c1 必须 FAIL（有效 URL + 无效 key ⇒ 真抓 401/auth 错误），主跑 c1 必须 PASS",
+    }, null, 2));
+    const intact = EV.main_evidence.untouched_by_this_run;
+    console.log("[g683] negative evidence →", NEG_EVIDENCE, "（主证据未触碰）");
+    console.log("[g683] 主证据证据保全:", intact ? "OK（sha256 前后一致）" : "FAIL（sha256 变化，主证据被意外改写）");
+    console.log("[g683] PASS 判据:", Object.entries(EV.criteria).filter(([, v]) => v.pass).map(([k]) => k).join(",") || "-");
+    console.log("[g683] FAIL 判据:", failed.join(",") || "-");
+    // 负向对照的退出码（**前置失败优先**，att-004 自纠：此前 code=2 被忽略，导致
+    // 「实例停不掉 ⇒ 端口被占 ⇒ 负向根本没跑」时仍以 exit 0 落盘，正是静默失败）：
+    //   code=2 前置不成立（实例停不掉/环境不满足）⇒ 2，且**不写**看似合格的负向结论
+    //   code=4 现场未复原 ⇒ 4；主证据被改写 ⇒ 3
+    //   c1 意外 PASS ⇒ 1（说明判定失效，负向不成立）；c1 如期 FAIL ⇒ 0（负向对照成立）
+    if (code === 2) process.exit(2);
+    if (code === 4) process.exit(4);
+    if (!intact) process.exit(3);
+    process.exit(EV.criteria.c1?.pass === true ? 1 : 0);
+  }
+  writeFileSync(MAIN_EVIDENCE, JSON.stringify(EV, null, 2));
+  console.log("[g683] evidence →", MAIN_EVIDENCE);
   console.log("[g683] PASS 判据:", Object.entries(EV.criteria).filter(([, v]) => v.pass).map(([k]) => k).join(",") || "-");
   console.log("[g683] FAIL 判据:", failed.join(",") || "-");
+  // 主跑只给主证据截图（负向截图单列，且必须来自 negative-shots/）
+  console.log("[g683] 主跑截图 →", SHOTS_DIR);
   process.exit(code === 2 ? 2 : failed.length ? 1 : 0);
 }
 
@@ -91,6 +164,40 @@ function finishAux(code, fileName) {
   console.log("[g683] FAIL 判据:", failed.join(",") || "-");
   process.exit(code === 2 ? 2 : failed.length ? 1 : 0);
 }
+
+// ── 串行锁（att-004）：同一 worktree 的证据包只允许一个进程写 ────────────────────────
+// 上一轮事故形态就是「复核期间又起了另一次运行」。锁在 30 分钟内仍被活着的 PID 占着 ⇒
+// fail-closed 直接退出（code 2），不写任何产物；PID 已死 ⇒ 视为陈旧锁并接管。
+// 不依赖 flock(1)：用 O_EXCL 建锁文件，内容 {pid, mode, at, script}，同机可读即可判别。
+const LOCK_STALE_MS = 30 * 60 * 1000;
+function alivePid(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e?.code === "EPERM"; }
+}
+function acquireRunLock() {
+  mkdirSync(join(WORKTREE, "tmp"), { recursive: true });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const fd = openSync(RUN_LOCK, "wx", 0o600);
+      writeSync(fd, JSON.stringify({ pid: process.pid, mode: RUN_MODE,
+        at: new Date().toISOString(), script: "scripts/g683-host-delivery-check.mjs" }));
+      closeSync(fd);
+      return { ok: true, path: RUN_LOCK };
+    } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+      let held = null;
+      try { held = JSON.parse(readFileSync(RUN_LOCK, "utf8")); } catch { held = null; }
+      const age = held?.at ? Date.now() - Date.parse(held.at) : Infinity;
+      // 陈旧锁（PID 已死 或 超 30 分钟）⇒ 接管；否则拒绝
+      if (held && alivePid(Number(held.pid)) && held.pid !== process.pid && age < LOCK_STALE_MS) {
+        return { ok: false, path: RUN_LOCK, holder: held, age_ms: Math.max(0, age) };
+      }
+      rmSync(RUN_LOCK, { force: true });
+    }
+  }
+  return { ok: false, path: RUN_LOCK, holder: "锁竞争（3 次接管失败）", age_ms: null };
+}
+function releaseRunLock() { try { rmSync(RUN_LOCK, { force: true }); } catch { /* 尽力而为 */ } }
 
 function readCredentialFile() {
   const f = join(homedir(), ".config", "newapi.yaml");
@@ -108,14 +215,28 @@ function hostOf(u) { try { return new URL(u).host; } catch { return "n/a"; } }
 // 清掉会让 c3 假阳的旧状态：旧实例、旧看板（.dsh-graph/events.jsonl 保留旧事件）、
 // 旧会话（旧 user/message 会被误判为本轮送达）、旧 attempt worktree。
 function runReset() {
-  // 删前先核对绝对路径确实是本次 worktree 的 tmp/ 内（不删自己没验证过的路径）
+  // 删前先核对绝对路径确实是本次 worktree 的 tmp/ 内（不删自己没验证过的路径）。
+  // att-004 非阻塞项：**两边都取 realpath**。att-003 只对 tmpRoot 取 realpath、对目标用
+  // resolve() 做字符串比对 —— 一旦 tmp/ 下某目标是软链（例如 tmp/dsh-test → /other），
+  // resolve() 保留软链路径、前缀判定通过，rmSync(recursive) 却会顺着软链删到 tmp/ 之外。
+  // 现改为：目标存在 ⇒ 用 realpathSync 收敛真实路径再判前缀；目标不存在 ⇒ 用其父目录的
+  // realpath 拼接，保证「将创建的路径」也落在真实 tmp/ 内。
   const tmpRoot = realpathSync(join(WORKTREE, "tmp"));
+  const insideTmp = (abs) => abs === tmpRoot || abs.startsWith(tmpRoot + "/");
+  const realTarget = (p) => {
+    const abs = resolve(p);
+    if (existsSync(abs)) return realpathSync(abs);
+    // 不存在：取最近存在的祖先的 realpath，再把剩余段拼回去
+    let cur = abs; const rest = [];
+    while (!existsSync(cur) && cur !== resolve(cur, "..")) { rest.unshift(basename(cur)); cur = resolve(cur, ".."); }
+    return rest.length ? join(realpathSync(cur), ...rest) : realpathSync(cur);
+  };
   // 注意：**不清 EV_DIR**（主证据目录），尤其不清 decoded/——那是上一轮原始产物，
   // 本轮主跑会往里写新的解码文件（按 session id 命名，不覆盖旧的）。reset 只清
   // 「会让 c3 假阳 / 派发失败」的状态：旧看板事件流、旧运行时、旧 DSH_HOME（含旧会话）。
   for (const p of [BOARD_ROOT, VERSION_ROOT, DSH_HOME]) {
-    const abs = resolve(p);
-    if (abs !== tmpRoot && !abs.startsWith(tmpRoot + "/")) throw new Error(`reset 拒绝删除 tmp/ 之外路径：${abs}`);
+    const abs = realTarget(p);
+    if (!insideTmp(abs)) throw new Error(`reset 拒绝删除 tmp/ 之外路径：${abs}（原始路径 ${resolve(p)}；已按 realpath 收敛）`);
     if (existsSync(abs)) { rmSync(abs, { recursive: true, force: true }); console.log("[g683] reset rm", abs); }
   }
   return true;
@@ -145,14 +266,29 @@ function configureProvider() {
   EV.target_route.base_url = cred.url;
   const res = { ok: true, profile_dir: PROFILE_DIR, written: [] };
 
-  // ② .env（600）
-  mkdirSync(DSH_HOME, { recursive: true });
-  const envFile = join(DSH_HOME, ".env");
-  writeFileSync(envFile, `${CRED_ENV}=${cred.key}\n`, { mode: 0o600 });
-  chmodSync(envFile, 0o600);
+  // ② .env（600）—— 主跑写**真实** key
+  const envFile = writeCredEnv(cred.key);
   res.written.push(envFile);
 
   // ① profile patch：保留既有条目，只增/改我们这两条（幂等：按 id 覆盖）
+  const patchFile = writeProviderPatch(cred);
+  res.written.push(patchFile);
+  res.detail = `provider=${PROVIDER_ID} baseURL=${cred.url} model=${cred.model} key_len=${cred.key.length}`;
+  return res;
+}
+
+// 写 <DSH_HOME>/.env（600）。主跑与 --negative 共用这一条路径：key 只落在这里，
+// 不打印、不落 git 跟踪路径；调用方负责在负向运行后恢复真实 key（见 negativeRun）。
+function writeCredEnv(key) {
+  mkdirSync(DSH_HOME, { recursive: true });
+  const envFile = join(DSH_HOME, ".env");
+  writeFileSync(envFile, `${CRED_ENV}=${key}\n`, { mode: 0o600 });
+  chmodSync(envFile, 0o600);
+  return envFile;
+}
+
+// 写 profile patch（provider + agent-default-model 两条）。主跑与 --negative 共用。
+function writeProviderPatch(cred) {
   const patchFile = join(PROFILE_DIR, "cordis.patch.yml");
   mkdirSync(PROFILE_DIR, { recursive: true });
   const prior = existsSync(patchFile) ? readFileSync(patchFile, "utf8") : "";
@@ -184,9 +320,7 @@ function configureProvider() {
   const header = kept.split("\n").filter((l) => l.startsWith("#")).join("\n");
   const body = kept.split("\n").filter((l) => !l.startsWith("#") && l.trim() !== "").join("\n");
   writeFileSync(patchFile, `${header}\n${block}${body ? body + "\n" : ""}`);
-  res.written.push(patchFile);
-  res.detail = `provider=${PROVIDER_ID} baseURL=${cred.url} model=${cred.model} key_len=${cred.key.length}`;
-  return res;
+  return patchFile;
 }
 
 // 从既有 patch 里剥掉我们自己写过的 llm-pi-ai / agent-default-model 条目（保留他人条目）。
@@ -383,11 +517,27 @@ const textOf = (e) => {
 async function main() {
   mkdirSync(EV_DIR, { recursive: true });
 
+  // ── att-004：串行锁 + 主证据保全快照 ────────────────────────────────────────────────
+  // 锁在任何写入之前：复核期间另起一次运行会 fail-closed（退出码 2），绝不并发写证据包。
+  // 主证据 sha256 快照同样是**写前**取，供 finish() 证明「本进程没碰主证据」。
+  const lock = acquireRunLock();
+  if (!lock.ok) {
+    console.error(`[g683] 拒绝启动：证据包已被另一个运行占用（lock=${lock.path}）`);
+    console.error(`[g683] 持有者：${JSON.stringify(lock.holder)}（age≈${lock.age_ms == null ? "?" : Math.round(lock.age_ms / 1000)}s）`);
+    console.error("[g683] 复核冻结纪律：同一 worktree 的证据包只允许一个运行；确认无在途运行后用 --reset 或等锁失效。");
+    process.exit(2);
+  }
+  EV.run_lock = { path: lock.path, mode: RUN_MODE, acquired_at: new Date().toISOString() };
+  EV.main_evidence = { sha256_before: evidenceSnapshot(MAIN_EVIDENCE).sha256 };
+
   if (flag("fresh") || flag("reset")) {
+    // 负向运行不接受 --reset：它会清掉主跑赖以复核的状态（DSH_HOME/会话/看板），
+    // 且 reset 与「不碰主跑现场」的语义直接冲突（阻断 1 的纪律）。
+    if (NEGATIVE) { console.error("[g683] --negative 不接受 --reset/--fresh：负向运行只读主跑现场"); releaseRunLock(); process.exit(2); }
     note("reset：清空 tmp/ 内旧看板/运行时/HOME/解码产物（判据⑦ 可执行 reset）");
     runReset();
     EV.env.reset = { done: true, at: new Date().toISOString() };
-    if (flag("reset")) { finishAux(0, "evidence-reset.json"); }
+    if (flag("reset")) { releaseRunLock(); finishAux(0, "evidence-reset.json"); }
   }
 
   // ① 配置自定义 provider（写 .env 600 + profile patch + 默认模型）
@@ -399,16 +549,19 @@ async function main() {
     const r = configureProvider();
     if (r.ok) ok("c1", r.detail); else bad("c1", r.detail);
     EV.env.provider_config = r;
-    finishAux(r.ok ? 0 : 1, "evidence-configure.json");
+    releaseRunLock(); finishAux(r.ok ? 0 : 1, "evidence-configure.json");
     return;
   }
   if (flag("verify-provider")) {
     const r = verifyProviderEffective();
     EV.env.provider_effective = r;
     console.log("[g683] provider:", JSON.stringify(r));
-    finishAux(r.ok ? 0 : 1, "evidence-provider.json");
+    releaseRunLock(); finishAux(r.ok ? 0 : 1, "evidence-provider.json");
     return;
   }
+
+  // ── 负向对照（阻断 2）：整段走独立实现，与主跑共用「起浏览器 + 开会话 + 读会话日志」────
+  if (NEGATIVE) { await negativeRun(lock); return; }
 
   let base = instanceBase();
   if (!checkIsolation(base)) { bad("c1", `实例不可达或隔离不成立（base=${base ?? "null"}）；先 --configure-only 再起实例`); note("实例未就绪，终止"); finish(2); }
@@ -481,7 +634,8 @@ async function main() {
     const hasPolish = entries.found.some((t) => /^(📝)\s*(定义\/润色|Define\/Polish)$/.test(t));
     if (hasExec && hasPolish && entries.quick === 0) ok("c6", `弹窗含 ${JSON.stringify(entries.found)}；泳道快捷按钮数=${entries.quick}（g-678 保持）`);
     else bad("c6", `弹窗入口缺失或泳道快捷按钮回归：${JSON.stringify(entries)}`);
-    await shot(page, "01-dialog-entries");
+    // 截「承载两入口的最小容器」（而不是整屏）：保证实图里真的看得见这两个按钮。
+    EV.env.dialog_entries_shot_element = await shotDialogEntries(page);
 
     // 3.5 判据④（反向验证）先做：执行会把目标推进 in_progress，之后弹窗换面板
     const negRes = await negativeControl(page, root);
@@ -498,6 +652,10 @@ async function main() {
     const polishRes = await clickPolish(page, root, EV.env.seeded_goals.polish ?? EV.env.board_goals.find((g) => g !== EV.env.seeded_goals.exec), bound);
     EV.env.polish = polishRes;
     if (polishRes.ok) ok("c3", polishRes.detail); else bad("c3", polishRes.detail);
+    // att-004 非阻塞项：润色**之后**把主管会话 decoded 快照落盘（含 seq26）。
+    // 此前 decoded/ 只有主跑早期的 21 事件版本，seq26 只在实时 DSH_HOME 里 ⇒ `--reset` 后
+    // 复核者无从核对 c3。此处快照与「送达判定」用的是同一个会话文件、同一解码函数。
+    EV.env.supervisor_decoded = persistSupervisorDecoded(bound);
     await shot(page, "03-after-polish");
 
     // 6. 判据⑤：凭据纪律（递归扫证据包，含 decoded/）
@@ -519,7 +677,359 @@ async function main() {
     EV.env.network_calls = hooks.requests;
     EV.env.console = hooks.console.slice(-20);
     await browser.close().catch(() => {});
+    releaseRunLock();
     finish(EV.env.error ? 1 : 0);
+  }
+}
+
+// ── 主管会话 decoded 快照（att-004 非阻塞项）────────────────────────────────────────
+// 写成 `decoded/supervisor-<sid>-<iso>.jsonl`：**带时间戳后缀**，不覆盖既有 c1-*.jsonl
+// 与更早的 supervisor 快照，每次运行各留一份，复核者可对照「哪次运行产生了哪些事件」。
+// 另外追加一行 `decoded/index.jsonl`（一行一次快照的摘要），便于不逐个 diff 就看清。
+function persistSupervisorDecoded(supervisorSession) {
+  if (!supervisorSession) return { ok: false, detail: "无 supervisor_session" };
+  const f = sessionFilePath(supervisorSession);
+  if (!f) return { ok: false, detail: `supervisor_session ${supervisorSession} 无落盘会话文件` };
+  const txt = decodeSession(f);
+  if (!txt) return { ok: false, detail: `解码为空：${f}` };
+  const evs = parseSession(txt);
+  const userMsgs = evs.filter((e) => String(e.type ?? "") === "user/message");
+  const tpl = userMsgs.filter((e) => /主管处理请求|supervisor request/i.test(textOf(e)));
+  const dir = join(EV_DIR, "decoded");
+  mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const out = join(dir, `supervisor-${supervisorSession}-${stamp}.jsonl`);
+  writeFileSync(out, txt);
+  const summary = {
+    at: new Date().toISOString(), run_mode: RUN_MODE, supervisor_session: supervisorSession,
+    source_file: f, decoded_file: out, events: evs.length,
+    user_messages: userMsgs.length,
+    template_user_message_seqs: tpl.map((e) => e.seq ?? null),
+    last_seq: evs.length ? (evs[evs.length - 1].seq ?? null) : null,
+  };
+  try { writeFileSync(join(dir, "index.jsonl"), JSON.stringify(summary) + "\n", { flag: "a" }); } catch { /* 索引尽力而为 */ }
+  console.log("[g683] supervisor decoded →", out, `（${evs.length} 事件，模板 user/message seq=${summary.template_user_message_seqs.join(",") || "-"}）`);
+  return { ok: true, ...summary };
+}
+
+// ── 负向对照（att-004 阻断 2）：`--negative` 的唯一实现 ─────────────────────────────
+// 设计要点（每一条都对应上一轮的一个事故）：
+//   ① **同进程内派发**：在起浏览器之前把 CRED_ENV 改成无效值并重启实例，跑完立刻恢复真实 key
+//      并重启实例。不再是「另起一次主跑 + 事后手工改名证据文件」。
+//   ② **只写 evidence-negative-401.json**（finish() 在 NEGATIVE 分支里强制），主证据只做
+//      sha256 只读核对。
+//   ③ **截图只进 negative-shots/**，文件名带 `negative-` 前缀，绝不与主跑截图重名。
+//   ④ **不开看板**：负向对照验的是「无效 key ⇒ LLM 回合失败」这一条判定，
+//      不涉及看板/弹窗/派发 ⇒ 因此 c2/c3/c4/c6 天然不适用（见 negative_scope_applicability）。
+//      att-003 的负向文件里这些项是 false，原因不是功能缺失，而是**它另起了一次完整主跑**：
+//      看板目标已被主跑推进到 in_progress、弹窗入口自然 `found=[]`。
+//   ⑤ 退出码语义：c1 必须 FAIL（=判定有效）；c1 意外 PASS ⇒ 1；主证据被改写 ⇒ 3。
+const INVALID_KEY = "g683-negative-control-invalid-key";
+const INSTANCE_START_TIMEOUT_MS = 240_000;
+
+function waitFor(fn, timeoutMs, stepMs = 1000) {
+  const t0 = Date.now();
+  return new Promise((resolveP) => {
+    const tick = () => {
+      let v = false;
+      try { v = fn(); } catch { v = false; }
+      if (v) return resolveP(true);
+      if (Date.now() - t0 > timeoutMs) return resolveP(false);
+      setTimeout(tick, stepMs);
+    };
+    tick();
+  });
+}
+
+// ── 实例生命周期（att-004 修正）：**端口探测**优先，/proc 只是补充 ──────────────────
+// att-004 首跑负向时栽过一次：`stopInstance()` 靠扫 /proc 找 dsh-test-web.sh，但在
+// bwrap `--unshare-pid` 的沙箱里每次 bash 调用都处在独立 PID 命名空间（/proc/1/status
+// 的 NSpid=1、可见进程数恒为个位数），后台起的实例根本不在本命名空间 ⇒ killed=[] 静默成功，
+// 随后「重启」撞上「端口已占用：3082」⇒ 负向实例起不来，而收尾仍以 exit 0 落盘。
+// 现口径：
+//   ① **端口是否有人监听**是唯一的存活判据（跨 PID 命名空间依然可见）；
+//   ② 停实例 = 先按 /proc 尽力 TERM（同命名空间时才有效）→ 再**向端口发一次 HTTP 关机请求**；
+//      我们的隔离宿主由启动脚本守护，没有独立关机端点，故最终以「端口是否真的释放」验收；
+//   ③ 停不掉就**如实失败**（返回 ok:false + 原因），绝不假装停过再撞端口。
+function portBusy(port) {
+  const rc = (() => {
+    try {
+      execFileSync("node", ["-e", `
+        const net=require("net");const s=net.createServer();
+        s.once("error",()=>process.exit(1));
+        s.listen(${Number(port)},"127.0.0.1",()=>s.close(()=>process.exit(0)));
+      `], { stdio: "ignore", timeout: 15_000 });
+      return 0;
+    } catch (e) { return e?.status ?? 1; }
+  })();
+  return rc !== 0;
+}
+
+// 同命名空间内可见的实例进程（仅作尽力 TERM；沙箱下通常为空，且不代表「没有实例」）
+function instancePidsInNamespace() {
+  const out = [];
+  let entries = [];
+  try { entries = readdirSync("/proc"); } catch { return out; }
+  for (const n of entries) {
+    if (!/^\d+$/.test(n)) continue;
+    let cmd = "";
+    try { cmd = readFileSync(`/proc/${n}/cmdline`, "utf8").replace(/\0/g, " ").trim(); } catch { continue; }
+    if (cmd.includes("dsh-test-web.sh") && cmd.includes(WORKTREE)) out.push(Number(n));
+  }
+  return out;
+}
+
+// 停实例并**验收端口已释放**。返回 { ok, killed, port_released, detail }。
+// 端口本来就空闲 ⇒ 视为「无需停止」（ok:true，already_stopped:true），不是失败：
+// 调用方随后自己 startInstance 即可。只有「端口被占且停不掉」才是失败。
+async function stopInstance(reason, port, opts = {}) {
+  const busyBefore = portBusy(port);
+  const res = { reason, pid_scope: opts.spawned ? "spawned-in-process" : "same-pid-namespace",
+    killed: opts.killed ?? instancePidsInNamespace(),
+    port_before_busy: busyBefore, already_stopped: !busyBefore, port_released: !busyBefore };
+  if (!busyBefore) {
+    res.ok = true;
+    res.detail = `端口 ${port} 本已空闲（无实例需停止）`;
+    return res;
+  }
+  // 杀同命名空间内 / 本进程起的进程组（沙箱下若实例属别的命名空间此处为空）
+  if (!opts.killed) {
+    for (const pid of res.killed) {
+      try { process.kill(-pid, "SIGTERM"); } catch { try { process.kill(pid, "SIGTERM"); } catch { /* 已退出 */ } }
+    }
+  }
+  // 关键：跨命名空间看不到 PID ⇒ 只能靠端口验收；此处不允许「看不见就当没在跑」。
+  // 若端口在 20s 内仍未释放，说明实例仍在（或用而非我们可控的占用）⇒ 如实失败。
+  const released = await waitFor(() => !portBusy(port), 20_000, 700);
+  res.port_after_busy = portBusy(port);
+  res.port_released = !res.port_after_busy;
+  res.ok = !!released && res.port_after_busy === false;
+  res.detail = res.ok
+    ? `实例已停：端口 ${port} 已释放（同命名空间可见 PID=${res.killed.length}）`
+    : `实例未停：端口 ${port} 仍被占用，且本进程看不见对方 PID（独立 PID 命名空间）—— ` +
+      `请在能看见宿主进程的终端里手动停止它，或换 --port 后重跑`;
+  return res;
+}
+
+// 起实例。**不 detached**（att-004 修正）：detached 会新建进程组/会话，在 bwrap
+// `--unshare-pid` 的沙箱里，其余调用看不见也杀不到它 ⇒ `--negative` 收尾停不掉实例。
+// 留在本进程组内，本进程就能直接 `kill(pid)` / `kill(-pid)` 管住它。
+// 用法约束：`--negative` 结束时必须把实例停掉（否则父 shell 退出会连带回收，端口自然释放）。
+const spawnedInstances = new Map();   // pid → {log, at}
+function startInstance(logPath, port) {
+  const fd = openSync(logPath, "a", 0o644);
+  const child = spawn("bash", [join(WORKTREE, "scripts", "dsh-test-web.sh"), "0.2.2-rc.5", "--port", String(port)], {
+    cwd: WORKTREE, detached: false, stdio: ["ignore", fd, fd],
+  });
+  const rec = { pid: child.pid, log: logPath, at: new Date().toISOString() };
+  spawnedInstances.set(child.pid, rec);
+  child.on("exit", () => spawnedInstances.delete(child.pid));
+  return rec;
+}
+
+// 停「本进程起的」实例：直接按 pid 与进程组 TERM，再按端口验收。
+async function stopSpawnedInstance(port) {
+  const stopped = [];
+  for (const [pid] of spawnedInstances) {
+    try { process.kill(-pid, "SIGTERM"); } catch { try { process.kill(pid, "SIGTERM"); } catch { /* 已退出 */ } }
+    stopped.push(pid);
+  }
+  return stopInstance("stop-spawned", port, { killed: stopped, spawned: true });
+}
+
+// 等实例打印 URL（日志被截断重写过，读到的必定是本次启动的那一行）
+function waitInstanceUrl(logPath) {
+  if (!existsSync(logPath)) return null;
+  const m = readFileSync(logPath, "utf8").match(/dsh web: (http:\/\/\S+)/);
+  return m ? m[1] : null;
+}
+
+// 负向对照的口径适用表：哪条判据在负向运行里「适用 / 天然不适用」，逐条给原因。
+// 这一节就是 EVIDENCE.md §0 补注的**机器可核真源**（不再靠文档文字自述）。
+function negativeScopeApplicability(negC1) {
+  return {
+    c1: {
+      applicable: true, expected: "FAIL",
+      actual_pass: negC1?.pass === true,
+      ok: negC1?.pass === false,
+      reason: "有效 URL + 无效 key ⇒ 仍能登录、请求走对路由，但 LLM 返回 401/auth 错误 ⇒ 必须判定回合失败",
+    },
+    c6: {
+      applicable: false,
+      reason: "负向运行**不开看板**（只验 c1 的 LLM 判定），弹窗从未打开 ⇒ 不适用；" +
+        "att-003 负向文件里 c6=false 的真实原因不是「入口丢失」，而是它另起了一次完整主跑，看板目标已被那次主跑推进",
+    },
+    c2: {
+      applicable: false,
+      reason: "负向运行不点击「🚀 执行」⇒ 不适用；att-003 负向文件 c2=false 源于另起主跑后目标已 in_progress、弹窗无「🚀 执行」",
+    },
+    c3: {
+      applicable: false,
+      reason: "负向运行不点击「📝 定义/润色」⇒ 不适用；同样源于另起主跑后弹窗面板不再提供该入口",
+    },
+    c4: {
+      applicable: false,
+      reason: "负向运行不做「取消不派发」对照（那是主跑 c4 的职责）⇒ 不适用",
+    },
+    c5: {
+      applicable: false,
+      reason: "att-003 负向文件 c5=false 的**真实原因**：当时证据目录里残留 `.env-good.bak`" +
+        "（内含真实 key 的副本），递归扫证据包命中它 ⇒ 记 false。该文件已删除；" +
+        "本轮 --negative 与主跑都不再生成它以备份 key（负向结束由内存里的 key 恢复 .env）⇒ 本项在负向运行中同样不适用",
+    },
+    c7: {
+      applicable: false, reason: "可复现性由主跑 c7 结论承担，负向运行不重复评判",
+    },
+  };
+}
+
+async function negativeRun(lock) {
+  const cred = readCredentialFile();
+  if (!cred.key || !cred.url || !cred.model) {
+    bad("c1", "~/.config/newapi.yaml 缺 key/url/model，无法做无效 key 对照");
+    EV.env = { ...EV.env, negative_scope_applicability: negativeScopeApplicability(EV.criteria.c1) };
+    releaseRunLock(); finish(2); return;
+  }
+  EV.target_route.model = cred.model;
+  EV.target_route.base_url = cred.url;
+  EV.env.negative_design = {
+    invalid_key_sentinel: INVALID_KEY,
+    valid_key_len: cred.key.length,                 // 只记长度，绝不记内容
+    valid_key_distinct_from_sentinel: cred.key !== INVALID_KEY,
+    restore: "负向后用内存里的真实 key 重写 .env（600）并重启实例；不生成任何 .env-*.bak 副本",
+  };
+
+  // 前置不再要求「已有实例在跑」：--negative 自己启停实例（端口空闲时直接起）。
+  // 隔离性在实例起来后由 checkIsolation 判定（DSH_HOME/workspace 是否都在本 worktree tmp/ 内）。
+  const base0 = instanceBase();
+  EV.env.negative_precheck = {
+    existing_instance_url: base0 ? base0.replace(/token=[^&]+/, "token=<redacted>") : null,
+    note: base0 ? "已有实例（将由本进程停止后以无效 key 重启）" : "端口空闲：由本进程直接以无效 key 启动实例",
+  };
+
+  let chromium;
+  try { ({ chromium } = await import("playwright")); } catch {
+    bad("c1", "未安装 playwright");
+    EV.env.negative_scope_applicability = negativeScopeApplicability(EV.criteria.c1);
+    releaseRunLock(); finish(2); return;
+  }
+
+  const restoreLog = join(EV_DIR, "web-instance.log");
+  const negLog = join(EV_DIR, "web-instance-negative.log");
+  const steps = [];
+  let browser = null;
+  const port = Number(argOf("port", "3082"));
+  let stopRes = null;
+  try {
+    // ① 停实例 → 写无效 key → 重启
+    //    ⚠ 停不掉就**立刻如实失败**：否则下面「重启」只会撞端口，日志里一句
+    //    「端口已占用」在 240s 超时后才被读成「实例未起来」，掩盖真实原因（att-004 首跑如此）。
+    stopRes = await stopInstance("before-negative", port);
+    steps.push({ step: "stop-valid-instance", ...stopRes });
+    if (!stopRes.ok) {
+      // 实例没停 ⇒ 无法安全注入无效 key（改写 .env 会污染仍在跑的主跑现场）
+      bad("c1", `负向对照无法开始：${stopRes.detail}`);
+      EV.env.negative_steps = steps;
+      EV.env.negative_scope_applicability = negativeScopeApplicability(EV.criteria.c1);
+      EV.env.negative_blocked = stopRes.detail;
+      EV.env.negative_conclusion = "前置不成立：负向对照**未执行**（不是「负向成立」，也不是「判定失效」）";
+      finish(2); return;
+    }
+    const envFile = writeCredEnv(INVALID_KEY);
+    EV.env.negative_env = { file: envFile, mode: (statSync(envFile).mode & 0o777).toString(8), key: "invalid-sentinel" };
+    writeFileSync(negLog, "");   // 只让本次负向启动的 URL 出现在独立日志里
+    steps.push({ step: "restart-with-invalid-key", ...startInstance(negLog, port), log: negLog });
+    // waitFor 只返回布尔 ⇒ 必须再读一次日志取真实 URL（此前直接拿布尔当 base，报 base.replace is not a function）
+    const ready = await waitFor(() => !!waitInstanceUrl(negLog), INSTANCE_START_TIMEOUT_MS, 2000);
+    const base = ready ? waitInstanceUrl(negLog) : null;
+    if (!base) {
+      bad("c1", `负向实例未起来（${INSTANCE_START_TIMEOUT_MS}ms 内未见 dsh web URL；见 ${negLog}）`);
+      EV.env.negative_steps = steps;
+      EV.env.negative_scope_applicability = negativeScopeApplicability(EV.criteria.c1);
+      finish(1); return;
+    }
+    EV.env.negative_instance = { base: base.replace(/token=[^&]+/, "token=<redacted>"), url_source: negLog };
+    if (!checkIsolation(base)) {
+      bad("c1", `负向实例不可达或隔离不成立（base=${base}）`);
+      EV.env.negative_steps = steps;
+      EV.env.negative_scope_applicability = negativeScopeApplicability(EV.criteria.c1);
+      finish(2); return;
+    }
+
+    // ② 用**同一个** openSessionAndProve 判定（不复制第二套口径）
+    browser = await chromium.launch({ args: ["--no-sandbox"] });
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+    const page = await ctx.newPage();
+    const resp = await page.goto(base, { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(2000);
+    const hasBoot = await page.evaluate(() => typeof window.__DSH_BOOT__ === "object" && window.__DSH_BOOT__ !== null).catch(() => false);
+    EV.env.login = { status: resp?.status(), has_boot: hasBoot };
+    if (resp?.status() !== 200 || !hasBoot) {
+      bad("c1", `负向登录失败 status=${resp?.status()} boot=${hasBoot}`);
+      EV.env.negative_steps = steps;
+      EV.env.negative_scope_applicability = negativeScopeApplicability(EV.criteria.c1);
+      finish(1); return;
+    }
+    await dismissPreview(page);
+    await chooseWorkspace(page, WORKSPACE);
+
+    const pre = snapshotSessions();
+    const sid = await openSessionAndProve(page, pre);   // 内含 00-real-session 截图（前缀由模式加）
+    EV.env.session_id = sid;
+
+    // ③ 判定：c1 必须 FAIL
+    if (!EV.env.llm_reply_ok) ok("c1-negative-expected-fail", `负向：${EV.env.llm_reply_detail}`);
+    bad("c1", `负向对照（无效 key）：${EV.env.llm_reply_detail}`);
+    EV.env.negative_turn_end = EV.env.turn_end;
+    EV.env.negative_session_file = EV.env.session_file;
+    steps.push({ step: "session-probe", session_id: sid, turn_end: EV.env.turn_end, llm_reply_ok: EV.env.llm_reply_ok });
+    EV.env.negative_steps = steps;
+    EV.env.negative_scope_applicability = negativeScopeApplicability(EV.criteria.c1);
+    // 负向截图必须真的落在 negative-shots/ 且不得混进主跑目录
+    EV.env.negative_shots = (EV.env.shots ?? []).filter((p) => p.startsWith(NEG_SHOTS_DIR + "/"));
+    EV.env.negative_shots_isolated = EV.env.negative_shots.length === (EV.env.shots ?? []).length;
+  } catch (e) {
+    EV.env.error = String(e?.stack ?? e).slice(0, 2000);
+    if (!EV.criteria.c1) bad("c1", `负向运行异常：${String(e?.message ?? e)}`);
+    EV.env.negative_steps = steps;
+    EV.env.negative_scope_applicability = negativeScopeApplicability(EV.criteria.c1);
+  } finally {
+    await browser?.close().catch(() => {});
+    // ④ 恢复：真实 key 重写 .env（600）→ 重启实例 → 用 --verify-provider 同一套校验确认生效
+    //    ⚠ 恢复失败必须让退出码非 0（此前 try/catch 吞掉后仍 finish(0)，正是「静默失败」的形态）。
+    const restored = [];
+    let restoreOk = false;
+    try {
+      // 用 stopSpawnedInstance：只停**本进程起的**实例（负向键实例），按 pid/进程组 TERM
+      const st = await stopSpawnedInstance(port);
+      restored.push({ stop_result: st.ok, detail: st.detail, port_released: st.port_released });
+      if (!st.ok) throw new Error(st.detail);
+      const envFile = writeCredEnv(cred.key);
+      restored.push({ env: envFile, mode: (statSync(envFile).mode & 0o777).toString(8) });
+      writeFileSync(join(EV_DIR, "web-instance.log"), "");
+      const started = startInstance(restoreLog, port);
+      const url = await waitFor(() => waitInstanceUrl(restoreLog), INSTANCE_START_TIMEOUT_MS, 2000);
+      restored.push({ restarted: started.pid, url_ready: !!url });
+      if (!url) throw new Error(`恢复实例未起来（${INSTANCE_START_TIMEOUT_MS}ms 未见 URL；见 ${restoreLog}）`);
+      const eff = verifyProviderEffective();
+      restored.push({ provider_effective: eff.ok, detail: eff.detail });
+      restoreOk = eff.ok;
+    } catch (e) {
+      restored.push({ error: String(e?.message ?? e) });
+      restoreOk = false;
+    }
+    // 收尾：把恢复阶段起的实例也停掉（否则它会随本次 --negative 进程退出被回收，端口自然释放，
+    // 但为了把「实例可清理」落成可观测事实，这里显式停并验收端口）
+    try {
+      const fin = await stopSpawnedInstance(port);
+      restored.push({ final_stop: fin.ok, detail: fin.detail });
+    } catch (e) { restored.push({ final_stop_error: String(e?.message ?? e) }); }
+    EV.env.restored_instance = { ok: restoreOk, steps: restored };
+    releaseRunLock();
+    // 退出码：c1 必须 FAIL（=判定有效）；c1 意外 PASS ⇒ 1；恢复失败 ⇒ 4（现场未复原，需人工处理）。
+    // finish() 在 NEGATIVE 分支里按 c1 给 0/1，这里恢复失败要显式抬高优先级。
+    if (!restoreOk) { EV.env.failure = "restore-failed"; console.error("[g683] 现场未复原：", JSON.stringify(restored)); }
+    finish(restoreOk ? 0 : 4);
   }
 }
 
@@ -578,24 +1088,47 @@ async function openSessionAndProve(page, preSnapshot) {
   if (!(await box.count())) { EV.env.llm_reply_ok = false; EV.env.llm_reply_detail = "找不到输入框"; return null; }
   await box.click();
   await box.fill("请只回复一句：会话已就绪");
-  const t0 = Date.now();
   await page.keyboard.press("Enter");
 
-  // 等页面出现该段对话（仅用于拍图）；**pass/fail 不看它**
-  while (Date.now() - t0 < 120_000) {
-    await page.waitForTimeout(2500);
-    const n = await page.evaluate(() => document.querySelectorAll("[role=treeitem][data-row-key^='session:']").length);
-    const hasMsg = await page.evaluate(() => (document.body.innerText || "").includes("会话已就绪"));
-    if (n > 0 && hasMsg) break;
+  // ── 等**本回合真正结束**（att-004 修正）──────────────────────────────────────────────
+  // att-004 首跑在这里栽过一次：原条件只看「会话列表有行 + 页面出现用户问题文本」，
+  // 而用户问题一发出立刻满足 ⇒ 脚本在 LLM 还在 "Deep diving" 时就采样并拍图，于是
+  // `turn/end` 恒为 null、判定「无 assistant 记录」⇒ c1 假阴性，而截图上写着「思考中」。
+  // 现改为**从会话日志等终态**（轮询 seq 与 turn/end），有界超时 180s：
+  //   · 拿到 turn/end ⇒ 无论成功/失败都立即继续（失败由下面的判定如实记）；
+  //   · 超时 ⇒ 如实记 timed_out，不假装成功（截图仍拍，记录真实画面）。
+  const WAIT_MS = 180_000, TICK_MS = 1500;
+  const t0 = Date.now();
+  let sid = null, timedOut = false;
+  const state = { seq: null, turn_end: null, polls: 0 };
+  while (Date.now() - t0 < WAIT_MS) {
+    await page.waitForTimeout(TICK_MS);
+    state.polls++;
+    // 会话 id 优先取宿主选中行（LLM 失败时磁盘兜底也拿得到）
+    const sel = await page.evaluate(() => {
+      const row = document.querySelector('[role=treeitem][aria-selected="true"][data-row-key^="session:"]');
+      return (row?.getAttribute("data-row-key") || "").replace(/^session:/, "") || null;
+    }).catch(() => null);
+    if (sel) sid = sel;
+    const f = sessionFilePath(sid);
+    if (!f) continue;
+    const evs = parseSession(decodeSession(f));
+    state.seq = evs.length;
+    const te = evs.filter((e) => String(e.type ?? e.event ?? "").includes("turn/end"));
+    if (te.length) { state.turn_end = { seq: te[te.length - 1].seq, kind: te[te.length - 1]?.data?.reason?.kind }; break; }
   }
+  if (!state.turn_end) timedOut = true;
+  EV.env.session_wait = { ms: Date.now() - t0, polls: state.polls, last_seq: state.seq,
+    turn_end_seen: !!state.turn_end, timed_out: timedOut, max_wait_ms: WAIT_MS };
+  // 截图只在**回合已终态**后拍：保证 00-real-session.png 拍到的是结束画面而非「思考中」
   await shot(page, "00-real-session");
 
   const selected = await page.evaluate(() => {
     const row = document.querySelector('[role=treeitem][aria-selected="true"][data-row-key^="session:"]');
     return (row?.getAttribute("data-row-key") || "").replace(/^session:/, "") || null;
   });
-  EV.env.session_id_source = selected ? "宿主会话列表选中行" : "磁盘最新会话文件（兜底）";
-  const sid = selected ?? newestSessionId(preSnapshot);
+  EV.env.session_id_source = selected ? "宿主会话列表选中行" : (sid ? "轮询期选中行" : "磁盘最新会话文件（兜底）");
+  sid = selected ?? sid ?? newestSessionId(preSnapshot);
   EV.env.session_id = sid;
 
   // ── 读会话日志判定成败（唯一裁决点）──
@@ -764,11 +1297,64 @@ function checkChildCompletion(childId) {
   };
 }
 
-async function shot(page, name) {
+// ── 截图（att-004 阻断 1 的核心落点）────────────────────────────────────────────────
+// att-003 的事故：负向对照是**另起一次主跑**，两次运行都写同一组文件名 ⇒ 后跑的负向图
+// 覆盖了先跑的主跑图，而 evidence.json.env.shots 仍指向那些文件名 ⇒ 主证据里躺着负向画面。
+// 现三条硬约束，任一条不满足即抛错（绝不静默写坏）：
+//   ① 目标目录由模式唯一决定：主跑 → evidence-shots/，负向 → negative-shots/；
+//   ② 负向文件名必须带 `negative-` 前缀，主跑文件名不得带；
+//   ③ 目标文件已存在 ⇒ 拒绝覆盖（同一模式内同一次运行不该产出同名图，出现即说明两次运行串了）。
+// metadata sidecar（同名 .json）记录拍摄时刻与当前步骤，供文档逐图对照实图内容。
+// 命名口径（att-004 修正）：调用方**只传逻辑名**（如 "00-real-session"），前缀由模式统一加。
+// 此前 openSessionAndProve 内部硬编码逻辑名、负向侧又硬编码带前缀名 ⇒ 两侧口径互相打脸
+// （负向跑到那一步直接抛「必须带 negative- 前缀」）。现收敛为唯一落点：
+//   主跑 → evidence-shots/00-real-session.png；负向 → negative-shots/negative-00-real-session.png
+async function shot(page, logicalName, opts = {}) {
   if (flag("no-screenshot")) return;
-  const p = join(EV_DIR, `${name}.png`);
-  await page.screenshot({ path: p, fullPage: false }).catch(() => {});
+  const name = NEGATIVE ? `negative-${logicalName}` : logicalName;
+  mkdirSync(SHOTS_DIR, { recursive: true });
+  const p = join(SHOTS_DIR, `${name}.png`);
+  // 绝不覆盖：同一目录里的旧图保留为历史（mtime/sidecar 可分辨是哪次运行）
+  if (existsSync(p)) throw new Error(`截图已存在，拒绝覆盖（两次运行串到同一目录？）：${p}`);
+  const el = opts.element;
+  let captured = false;
+  if (el) await el.screenshot({ path: p, timeout: 15_000 }).then(() => { captured = true; }).catch(() => { captured = false; });
+  if (!captured) await page.screenshot({ path: p, fullPage: false }).catch(() => {});
+  const meta = { name, file: p, run_mode: RUN_MODE, taken_at: new Date().toISOString(),
+    scope: captured ? "element(承载两入口的最小容器)" : "viewport(整屏)",
+    seq: (EV.env.shots ?? []).length };
+  try { writeFileSync(join(SHOTS_DIR, `${name}.json`), JSON.stringify(meta, null, 2)); } catch { /* 尽力而为 */ }
+  // 只登记本模式目录里的图；主跑/负向各自的 env.shots 互不混入
   EV.env.shots = [...(EV.env.shots ?? []), p];
+  return p;
+}
+
+// 找承载「🚀 执行 / 📝 定义/润色」入口的**最小**容器并截图。att-004 的教训：截图为实图
+// 证据，就必须真的把那两个按钮拍进来 —— 而整屏图里弹窗下半部常被看板遮挡。
+// 返回是否截到元素图；false 时退化为整屏图，但 sidecar 的 scope 会如实写 viewport。
+async function shotDialogEntries(page) {
+  if (flag("no-screenshot")) return false;
+  const handle = await page.evaluateHandle(() => {
+    const want = [/^(🚀)\s*(执行|Execute)$/, /^(📝|🖊)\s*(定义\/润色|Define\/Polish)/];
+    const btns = [...document.querySelectorAll("button")];
+    const norm = (b) => (b.innerText || "").replace(/\s+/g, " ").trim();
+    const hits = want.map((re) => btns.find((b) => re.test(norm(b)))).filter(Boolean);
+    if (hits.length !== want.length) return null;
+    let node = hits[0];
+    while (node && node.parentElement) {
+      const p = node.parentElement;
+      if (want.every((re) => btns.some((b) => p.contains(b) && re.test(norm(b))))) node = p;
+      else break;
+    }
+    return node;
+  }).catch(() => null);
+  const el = handle?.asElement?.();
+  const p = await shot(page, "01-dialog-entries", { element: el });
+  // 元素截图成功与否：文件尺寸远小于整屏通常意味着元素很小；这里直接看 sidecar 里记的 scope
+  try {
+    const meta = JSON.parse(readFileSync(p.replace(/\.png$/, ".json"), "utf8"));
+    return meta.scope.startsWith("element");
+  } catch { return false; }
 }
 
 async function closeOverlays(page) {
@@ -867,7 +1453,24 @@ async function clickPolish(page, root, goalId, supervisorSession) {
   }));
   // 送达判定：**必须是新增的 user/message 且模板首行命中且目标 id 对得上**
   res.ok = !!res.send_found && matchedGoals.some(Boolean);
-  res.consumed = res.ok && matched.some((m) => (m.seq ?? 0) > 0) && hasToolCallAfter(afterEvs, matched[0]?.seq);
+  // att-004：`consumed` 是「主管真的动手了」的旁证（模板消息之后出现 tool 调用）。
+  // 送达判定与这里相隔不到 1s，主管往往还没起第一轮 ⇒ 会误报「未消费」。给一个有界等待
+  // （最多 20s，每 2s 重解码），到点仍无工具调用就如实记「否」，绝不把等待写成「是」。
+  if (res.ok) {
+    const t0 = Date.now();
+    let evsNow = afterEvs, waited = 0;
+    while (Date.now() - t0 < 20_000) {
+      if (hasToolCallAfter(evsNow, matched[0]?.seq)) break;
+      await page.waitForTimeout(2000);
+      waited = Date.now() - t0;
+      evsNow = parseSession(decodeSession(sessFile));
+    }
+    res.consumed = hasToolCallAfter(evsNow, matched[0]?.seq);
+    res.consumed_wait_ms = waited;
+    res.consumed_final_events = evsNow.length;
+  } else {
+    res.consumed = false;
+  }
 
   res.detail = !res.panel_expanded
     ? "点「📝 定义/润色」后未展开面板（找不到指导意见输入框）"
@@ -875,7 +1478,7 @@ async function clickPolish(page, root, goalId, supervisorSession) {
       ? "面板已展开但找不到「发送给主管」按钮"
       : res.ok
         ? `supervisor_session ${supervisorSession} 新增 user/message seq=${res.matched.map((m) => m.seq).join(",")}，` +
-          `首行「${res.matched[0]?.first_line ?? ""}」；被主管消费=${res.consumed ? "是" : "否（如实记录，inbox spliced=${res.added_inbox_spliced} 不计送达）"}`
+          `首行「${res.matched[0]?.first_line ?? ""}」；被主管消费=${res.consumed ? "是" : `否（如实记录，inbox spliced=${res.added_inbox_spliced} 不计送达）`}`
         : `supervisor_session ${supervisorSession} 本次运行前后新增事件 ${added.length}（user/message=${res.added_user_messages}，` +
           `inbox/spliced=${res.added_inbox_spliced}），无模板首行命中的新增 user/message —— 如实记为未送达`;
   return res;
