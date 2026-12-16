@@ -380,6 +380,11 @@ export const projectConfigPatchSchema: ObjectSchema = {
         model: { type: "string", nullable: true },
         mode: { type: "string", nullable: true },
         reasoning_effort: { type: "string", nullable: true },
+        // v1.4.0-B：执行上下文 profile 的**项目级**插槽（三档闭集，与 core/ops.ts 的
+        // EXECUTION_PROFILES 同源真源）。未配置/null = standard，派发按该档渲染第二层密度。
+        // 委派级 `graph_start_attempt(execution_profile=...)` 可覆盖本值；非法值一律拒绝，
+        // 不做「猜一个最近档位」的兜底（三档是显式契约）。
+        execution_profile: { type: "string", enum: ["minimal", "standard", "guided"], nullable: true },
       },
       additionalProperties: false,
     },

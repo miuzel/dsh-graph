@@ -42,6 +42,12 @@ const DISCIPLINE_INCREMENT_MARKERS = [
   "3. 测试力度按改动性质分级（不为不值得单测的改动凑断言）：",
   "4. 证据形式：交付证据只写单行结构化概要（一套件一行、单条 ≤160 字符）",
   "5. **Timeline 边界**：",
+  // v1.4.0-B（三层结构 + profile）：这两条是**新增**内容，不是 g-239 收缩口径的组成部分。
+  // 登记理由同上面三条：纪律段只加不减时收缩比例会失真；按本文件既定方式「测量前精确剔除
+  // 已登记的增量、四个阈值一字不改」把它们排除在 g-239 的收缩比之外，同时它们在真实 prompt
+  // 里逐字存在。可裁剪性另有守卫：这两条属于「不可裁剪五项」，由 core/tests/execution-profile-g689.test.ts
+  // 逐档断言齐全，且缺失即由派发侧 fail-closed 拒绝。
+  "【工作树隔离】",
 ] as const;
 
 /** g-326 的登记项（保留单数名以兼容既有引用；多条目请用 DISCIPLINE_INCREMENT_MARKERS）。 */
@@ -221,7 +227,17 @@ test("g-239 判据 3：固定 fixture 修改前后 prompt 字符/token（cl100k_
     cardsSection: "## 已收集上下文卡片成果\n\n（无）",
     worktreeBlock: "【强制 worktree 隔离】本次任务默认必须在独立 worktree 中完成：专属 worktree 由 supervisor 预创建并登记（命名约定为 .worktrees/g-<goal-number>-att-<NN>，分支同名，基于当前版本集成分支）；子代理直接在给定工作树内工作，**绝不自行拉树、建分支、切分支、改分支**；未给定预登记树时按 brief 说明在当前指定工作区执行，不得自行补建。代码改动、测试及生成文件只能发生在该 worktree；**main 为只读已发布分支，禁止直接修改 main 或其他目标分支，也禁止自行以「简单改动」为理由绕过隔离**。完成后在 worktree 提交，等待 supervisor 复核；由 supervisor 合并到当前版本集成分支（如 <version>-test）。\n【唯一例外】仅当 supervisor 在本次派发的 attempt brief 中明确写出 `worktree=false` 与理由时，才允许豁免独立 worktree；文档/长期记忆等小修改由 supervisor 自己处理，子代理不得擅自套用例外。即便 worktree=false，main 分支仍绝对只读，禁止直接修改 main。\n【worktree 命名约定】supervisor 预创建并登记的 attempt 工作树统一遵循 .worktrees/g-<goal-number>-att-<NN> 规范，分支使用相同后缀（例如 g-125-att-03、g-163-att-03），消除歧义与分支冲突。\n数据分工：代码改动在 worktree；看板数据 .dsh-graph/ 仍在主工作树写（graph_* 工具写的是主工作树的看板/事件流，不被 worktree 分支隔离，避免状态漂移）。",
   });
-  const newDisciplineRaw = newPrompt.slice(newPrompt.indexOf("## 通用执行纪律"), newPrompt.indexOf("若本 prompt 同时含"));
+  // v1.4.0-B：三层结构把「条件性约束」（第三层）接在纪律正文之后、尾注警告之前。本测试量的是
+  // **第二层「通用执行纪律」**，故切片必须在第三层标题处收口——第三层是**任务契约的附加边界**
+  // （隔离/返工/契约变更等），既不是纪律正文，也随任务特征变化，混进来会污染收缩比
+  // （实测混入 103 B 正是让 8% 阈值失真的唯一差额）。切片口径与 1a 状态段一致。
+  const disciplineStart = newPrompt.indexOf("## 通用执行纪律");
+  const tier3At = newPrompt.indexOf("## 条件性约束");
+  const disciplineEnd = newPrompt.indexOf("若本 prompt 同时含");
+  const newDisciplineRaw = newPrompt.slice(
+    disciplineStart,
+    tier3At > disciplineStart && tier3At < disciplineEnd ? newPrompt.lastIndexOf("\n", tier3At) : disciplineEnd,
+  );
   // g-326 / g-312：测量前逐条剔除已登记的增量条目（见本文件顶部 DISCIPLINE_INCREMENT_MARKERS
   // 与 subtractRegisteredIncrements）。四个阈值一字未改，此处只做「按增量放宽余量」——
   // 全部剔除后与 g-326 之前的纪律段逐字符一致。
@@ -234,7 +250,15 @@ test("g-239 判据 3：固定 fixture 修改前后 prompt 字符/token（cl100k_
   // 1. 字符数与 Token 对比
   // 1a. 针对状态汇报与协同流转段自身对比
   const oldStatusSection = OLD_DISCIPLINE_FIXTURE.slice(OLD_DISCIPLINE_FIXTURE.indexOf("【状态汇报"));
-  const newStatusSection = newDiscipline.slice(newDiscipline.indexOf("【看板协同与状态流转】"));
+  // v1.4.0-B：三层结构把「条件性约束」（第三层）接在纪律正文之后。本段要量的是**第二层的
+  // 状态汇报与协同流转**，故切片必须在第三层标题处收口——否则第三层条件正文会被算进
+  // 状态段（实测把 14.65% 压成不足阈值），量到的就不是本测试要量的东西。
+  const newStatusStart = newDiscipline.indexOf("【看板协同与状态流转】");
+  const tier3ForStatus = newDiscipline.indexOf("## 条件性约束");
+  const newStatusSection = newDiscipline.slice(
+    newStatusStart,
+    tier3ForStatus > newStatusStart ? newDiscipline.lastIndexOf("\n", tier3ForStatus) : undefined,
+  ).replace(/\s+$/, "");
 
   const oldStatusChars = oldStatusSection.length;
   const newStatusChars = newStatusSection.length;

@@ -1120,6 +1120,252 @@ export const SUBAGENT_MODE_SPECS: Record<SubagentMode, { id: SubagentMode; name:
 export const DEFAULT_SUBAGENT_MODE: SubagentMode = "standard";
 
 /* ============================================================================
+ * v1.4.0-B：执行上下文 **profile**（三档预设）——「怎么说」可变，「说什么」不可变
+ *
+ * 与上面的 `SubagentMode` **不是同一个概念**，不得混用：
+ *   · `mode` 决定**工具面**（可用工具集合、物理裁剪）与产物规模，取值 standard/minimal；
+ *   · `profile` 只决定**第二层「执行纪律」的密度措辞**，不改变工具面、不改变第三层条件约束。
+ *
+ * 设计约束（负责人锁定，见 prompts/supervisor-guide.zh.md「执行上下文三层结构」）：
+ *   1. profile 只影响三层结构中**第二层**的密度；第三层由任务特征决定，profile 不得干预；
+ *   2. 五条不可裁剪项（工作树隔离 / 判据完整性 / 不削弱测试 / 交付证据要求 / 人工裁决边界）
+ *      在**任何** profile 下都必须完整存在——由 `EXECUTION_PROFILE_CORE_ITEMS` 机器守住；
+ *   3. 只有三档，不加第四档（`strict` 等一律拒绝，不猜不兜底）。
+ *
+ * 本表是**唯一真源**：host 侧渲染器、配置校验、GUI/REST 枚举与测试都从这里取，
+ * 不在别处另抄一份字面量。
+ * ========================================================================== */
+export const EXECUTION_PROFILES = ["minimal", "standard", "guided"] as const;
+export type ExecutionProfile = typeof EXECUTION_PROFILES[number];
+
+/** 未配置时的默认档位（等同 v1.3.1 的完整纪律，保证既有行为不因新增开关而漂移）。 */
+export const DEFAULT_EXECUTION_PROFILE: ExecutionProfile = "standard";
+
+export const EXECUTION_PROFILE_SPECS: Record<ExecutionProfile, { id: ExecutionProfile; name: string; description: string; order: number }> = {
+  minimal: {
+    id: "minimal",
+    name: "精简 (minimal)",
+    description: "强模型 + 低风险：第二层只保留要点与硬约束，细节交由模型自行遵循 AGENTS.md。",
+    order: 1,
+  },
+  standard: {
+    id: "standard",
+    name: "标准 (standard)",
+    description: "默认档：第二层给出完整的执行纪律与状态流转要求。",
+    order: 2,
+  },
+  guided: {
+    id: "guided",
+    name: "引导 (guided)",
+    description: "弱模型 / 高风险：第二层显式展开步骤、边界提示与验收指引。",
+    order: 3,
+  },
+};
+
+/** 归一化：只接受三档字面量；其余（含 `""`、`true`、未知词、常见的第四档 `strict`）返回 null，
+ *  **不兜底成默认档**——调用方据此区分「未配置」与「配置了非法值」并各自处置。 */
+export function normalizeExecutionProfile(value: unknown): ExecutionProfile | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim().toLowerCase();
+  return (EXECUTION_PROFILES as readonly string[]).includes(v) ? (v as ExecutionProfile) : null;
+}
+
+/** 五条**不可裁剪**纪律的稳定标识。任何一个 profile 的纪律渲染产物都必须逐条覆盖到。 */
+export const EXECUTION_PROFILE_CORE_ITEMS = [
+  "worktree_isolation",
+  "criteria_integrity",
+  "no_test_weakening",
+  "delivery_evidence",
+  "human_gate",
+] as const;
+export type ExecutionProfileCoreItem = typeof EXECUTION_PROFILE_CORE_ITEMS[number];
+
+/** 解析**当前生效**档位，优先级：委派级 override > 项目级 project.yaml > 全局 settings > 默认。
+ *
+ *  与 `resolveSubagentMode` 同形（同样回传 `source`，使「这档从哪来」可观测、可断言）。
+ *  **非法值不兜底**：override 非法 ⇒ 直接抛错（派发失败即停，零副作用）；
+ *  project/global 非法 ⇒ 记为 `malformed` 来源并回落到下一级——配置写错不能让整批派发瘫痪，
+ *  但也不能静默假装成用户想要的那一档（`malformed` 会在派发返回里如实回传）。
+ *
+ *  ## malformed 的如实上报（勿再退化）
+ *
+ *  历史缺陷：project 非法 + global 合法时返回 `{ profile: "minimal", source: "global" }`，
+ *  把「项目级配置写坏了」这件事**整条丢掉**——运维从返回值看不出有任何配置是坏的。
+ *  现口径：**只要**有任一级被拒，`source` 就为 `malformed`，并额外回传：
+ *   · `malformed`: 被拒来源清单（`project` / `global`），供排障定位；
+ *   · `effective`: 实际生效档从哪来（`project` / `global` / `default`）——
+ *     它依然是**可用**值里优先级最高的那一级，不是被静默改写的档位。
+ *  即「坏得如实、用得不改」：解析行为不变，但坏配置必定可见。
+ */
+export function resolveExecutionProfile(input: {
+  override?: unknown;
+  project?: unknown;
+  global?: unknown;
+} = {}): {
+  profile: ExecutionProfile;
+  source: "override" | "project" | "global" | "default" | "malformed";
+  effective?: "project" | "global" | "default";
+  malformed?: Array<"project" | "global">;
+} {
+  const { override, project, global } = input;
+  const hasOverride = override !== undefined && override !== null && override !== "";
+  if (hasOverride) {
+    const ov = normalizeExecutionProfile(override);
+    if (!ov) throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}（收到：${String(override)}）`);
+    return { profile: ov, source: "override", effective: "default" };
+  }
+  const hasProject = project !== undefined && project !== null && project !== "";
+  const hasGlobal = global !== undefined && global !== null && global !== "";
+  const rejected: Array<"project" | "global"> = [];
+  let profile: ExecutionProfile | null = null;
+  let effective: "project" | "global" | "default" = "default";
+  if (hasProject) {
+    const pr = normalizeExecutionProfile(project);
+    if (pr) { profile = pr; effective = "project"; } else rejected.push("project");
+  }
+  if (!profile && hasGlobal) {
+    const gl = normalizeExecutionProfile(global);
+    if (gl) { profile = gl; effective = "global"; } else rejected.push("global");
+  }
+  // 走到这里说明没有**可用**的高优先级值；若存在被拒的非法配置，如实标 malformed。
+  if (rejected.length) {
+    return { profile: profile ?? DEFAULT_EXECUTION_PROFILE, source: "malformed", effective, malformed: rejected };
+  }
+  return { profile: profile ?? DEFAULT_EXECUTION_PROFILE, source: effective };
+}
+
+/**
+ * v1.4.0-B：读取**带定界注释**的资产并切成命名片段。
+ *
+ * 与 host 侧 `attemptInstructionsPhrases` 同形（同一套 `<!-- dsh-graph:<kind>:<key> -->` 定界注释），
+ * 但 marker 正则更宽一点以避免各资产各写一套解析器。定界注释对渲染产物**不可见**。
+ * 缺 marker / 片段为空一律 fail-closed：静默给空正文等于悄悄删掉纪律。
+ */
+export function readPromptAssetPhrases(name: string, language: string | null | undefined = "zh"): Record<string, string> {
+  const raw = readCorePromptAsset(name, language).replace(/\r\n/g, "\n");
+  const re = /^<!--\s*dsh-graph:[A-Za-z0-9_-]+:([A-Za-z0-9_.-]+)\s*-->\s*$/gm;
+  const marks = [...raw.matchAll(re)];
+  if (marks.length === 0) throw new GraphError(`prompt asset ${name} 缺少必需定界 marker`);
+  const phrases: Record<string, string> = {};
+  for (let i = 0; i < marks.length; i++) {
+    const key = marks[i][1];
+    if (Object.prototype.hasOwnProperty.call(phrases, key)) throw new GraphError(`prompt asset ${name} marker 重复：${key}`);
+    const start = (marks[i].index ?? 0) + marks[i][0].length;
+    const end = i + 1 < marks.length ? (marks[i + 1].index ?? raw.length) : raw.length;
+    const body = raw.slice(start, end).trim();
+    if (!body) throw new GraphError(`prompt asset ${name} 片段为空：${key}`);
+    phrases[key] = body;
+  }
+  return phrases;
+}
+
+/** 三层结构中**第三层（条件性约束）**的任务特征。
+ *
+ *  重要：本枚举只由**任务特征**决定，与 `ExecutionProfile` **无关**——profile 不得改变第三层。
+ *  每个特征对应资产里的一个片段；触发条件由 host 渲染器按真实派发事实算出（不按名字猜）。 */
+export const EXECUTION_CONDITIONS = ["rework", "integration", "contract", "concurrency", "isolated", "shared", "owner"] as const;
+export type ExecutionCondition = typeof EXECUTION_CONDITIONS[number];
+
+/**
+ * v1.4.0-B：渲染第二层「执行纪律」正文（**profile 决定密度**）。
+ *
+ * 三档正文真源 = `prompts/execution-profile-discipline.<lang>.md`，按 `<!-- dsh-graph:phrase:X -->`
+ * 定界切分。`{{goal}}` / `{{attempt}}` 回填为本次 attempt 的实际 id（与既有纪律模板同口径）。
+ * 读取失败 fail-closed（抛错），绝不静默降级为内置文本或空串——空纪律段是最危险的静默失效。
+ */
+export function renderExecutionDiscipline(
+  profile: ExecutionProfile | string | null | undefined,
+  vars: { goal: string; attempt: string },
+  language?: string | null,
+): string {
+  const p = normalizeExecutionProfile(profile);
+  if (!p) throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}（收到：${String(profile)}）`);
+  const phrases = readPromptAssetPhrases("execution-profile-discipline", language);
+  const body = phrases[p];
+  if (!body) throw new GraphError(`execution-profile-discipline 资产缺少 profile 片段：${p}`);
+  return body
+    .replace(/\{goal\}/g, () => vars.goal)
+    .replace(/\{attempt\}/g, () => vars.attempt);
+}
+
+/**
+ * v1.4.0-B：渲染第三层「条件性约束」——只输出**被触发**的条件条目。
+ *
+ * 未触发的条件在产物里**根本不出现**（这正是「让不相关的规则根本不出现」的落地方式，
+ * 而不是把它们缩写成更短的废话）。无触发 ⇒ 返回空字符串，调用方据此整段省略。
+ */
+export function renderExecutionConditions(
+  active: readonly ExecutionCondition[],
+  language?: string | null,
+): string {
+  if (!active.length) return "";
+  const phrases = readPromptAssetPhrases("execution-conditional", language);
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const key of active) {
+    if (!(EXECUTION_CONDITIONS as readonly string[]).includes(key)) throw new GraphError(`未知的执行条件特征：${String(key)}`);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const body = phrases[key];
+    if (!body) throw new GraphError(`execution-conditional 资产缺少条件片段：${key}`);
+    lines.push(body);
+  }
+  return lines.join("\n");
+}
+
+/** v1.4.0-B：三层结构的分段标题（zh/en 对偶真源 = `prompts/execution-tier-headings.<lang>.md`）。
+ *  替身层**只提供标题措辞**，装配顺序（哪段放哪）仍留在 host 渲染器里——与既有「措辞下沉、装配留代码」同一条纪律。 */
+export function executionTierHeadings(language?: string | null): { tier1: string; tier2: string; tier3: string } {
+  const p = readPromptAssetPhrases("execution-tier-headings", language);
+  if (!p.tier1 || !p.tier2 || !p.tier3) throw new GraphError("execution-tier-headings 资产缺少必需标题片段");
+  return { tier1: p.tier1, tier2: p.tier2, tier3: p.tier3 };
+}
+
+/**
+ * v1.4.0-B：**不可裁剪项**机器校验——给一段已渲染的纪律正文，检查五条核心纪律是否逐条覆盖。
+ *
+ * 这是「`minimal` 档为了省字把隔离提示删掉」的守住点：它不依赖人工目视，任何一档漏掉任一条
+ * 都会在这里返回缺失项（测试据此判红，派发侧据此 fail-closed）。
+ *
+ * ## 为什么按「条目标题」判定而不是按关键词全文检索（重要，勿退化）
+ *
+ * 早期实现用一组**全文关键词**（如 `review` / `delivered` / `判据` / `测试`）做 `includes`。
+ * 实测负向对照暴露它是**漏报**：删掉「人工裁决边界」整条后，`review` 仍能在第 6 条
+ * 「状态流转」里命中，于是校验器返回空数组、把漏掉 human gate 的纪律判成齐全。
+ * 关键词在别的条目里几乎总能「借」到 ⇒ 那条断言依赖的是别处的文案，不是被测条目本身，
+ * 属于 g-688 反复栽过的「恒真/空转对照」同类缺陷。
+ *
+ * ## 现行口径：标题锚点 **或** 唯一性签名短语
+ *
+ * 每一项给出「能**承载**这条纪律的锚点」，命中任一即视为存在：
+ *  · 标题形态（`**工作树隔离**` / `**Worktree isolation**`）—— 本目标新增资产的写法；
+ *  · 签名短语 —— 既有资产（v1.3.1 的 `executor-discipline.*.md`）用编号条款表达同一条纪律，
+ *    没有自述标题。此时用该条**独有**的措辞锚定，例如「削弱既有测试」只出现在不削弱测试那一条、
+ *    `绝不自行 graph_transition 到 "delivered"` 只出现在 human gate 那一条。
+ *
+ * 两种形态都必须是**该条独有**的措辞——不得使用在其它条目里也会出现的裸词（`worktree`、
+ * `review`、`测试`），否则又会退化成上面的漏报。已用「逐条删除」负向对照验证：删掉任一条，
+ * 对应项必然出现在缺失清单里（见 core/tests/execution-profile-g689.test.ts）。
+ */
+export const EXECUTION_PROFILE_CORE_ANCHORS: Record<ExecutionProfileCoreItem, readonly string[]> = {
+  worktree_isolation: ["工作树隔离", "worktree isolation"],
+  criteria_integrity: ["判据完整性", "criteria integrity"],
+  no_test_weakening: ["不削弱测试", "no test weakening", "削弱既有测试", "weaken existing test"],
+  delivery_evidence: ["交付证据", "delivery evidence", "evidence: suite=<id>"],
+  human_gate: ["人工裁决边界", "human adjudication boundary", '绝不自行 graph_transition 到 "delivered"', 'never call graph_transition to "delivered"'],
+};
+
+/** 返回**未覆盖**的不可裁剪项（空数组 = 五条齐全）。
+ *  判定：该条任一锚点（标题形态或签名短语，中英各一组）出现在正文中即视为存在；
+ *  大小写不敏感以便 en 侧放宽写法。刻意**不做**「全文关键词 or」——见上面的漏报说明。 */
+export function missingExecutionProfileCoreItems(text: string): ExecutionProfileCoreItem[] {
+  const hay = String(text ?? "").toLowerCase();
+  return EXECUTION_PROFILE_CORE_ITEMS.filter((item) =>
+    !EXECUTION_PROFILE_CORE_ANCHORS[item].some((anchor) => hay.includes(anchor.toLowerCase())),
+  );
+}
+
+/* ============================================================================
  * g-473：harness 工具名依赖收口（shell 名解析 / 白名单求交 / 缺能力诊断）
  *
  * 缺陷背景：DSH 在 win32 上**不注册** `bash`（注册 `pwsh`；见 dsh-tool-pwsh 与 profile 的
@@ -1806,7 +2052,7 @@ export function subagentModePrompt(
 
 /** 读取 project.yaml 的 executor.provider/model/mode。
  * 使用 YAML 解析器处理注释、空行和合法标量；配置缺失或解析失败时安全降级。 */
-export function readExecutorModel(root: string): { provider: string | null; model: string | null; mode: SubagentMode | null; reasoning_effort?: string | null } {
+export function readExecutorModel(root: string): { provider: string | null; model: string | null; mode: SubagentMode | null; reasoning_effort?: string | null; execution_profile?: ExecutionProfile | null } {
   const file = join(root, "project.yaml");
   try {
     if (!existsSync(file)) return { provider: null, model: null, mode: null };
@@ -1822,12 +2068,19 @@ export function readExecutorModel(root: string): { provider: string | null; mode
       return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : null;
     };
     const effort = value("reasoning_effort");
-    const result: { provider: string | null; model: string | null; mode: SubagentMode | null; reasoning_effort?: string | null } = {
+    const result: { provider: string | null; model: string | null; mode: SubagentMode | null; reasoning_effort?: string | null; execution_profile?: ExecutionProfile | null } = {
       provider: value("provider"),
       model: value("model"),
       mode: normalizeSubagentMode(value("mode")),
     };
     if (effort) result.reasoning_effort = effort;
+    // v1.4.0-B：只在**配置过**该键时才回传 execution_profile（键缺失 ⇒ 不带该属性），
+    // 使既有调用方的 deepEqual 形状对「未配置」保持不变；配置了非法值时原样带上字符串，
+    // 由 resolveExecutionProfile 判为 malformed 并如实上报——不在这里悄悄吞掉。
+    const rawProfile = (executor as Record<string, unknown>).execution_profile;
+    if (typeof rawProfile === "string" && rawProfile.trim() !== "") {
+      result.execution_profile = normalizeExecutionProfile(rawProfile) ?? (rawProfile.trim() as ExecutionProfile);
+    }
     return result;
   } catch {
     return { provider: null, model: null, mode: null };
@@ -3159,6 +3412,22 @@ export function writeProjectConfig(root: string, patch: any, actor: string): voi
     if ("model" in patch.executor) setScalar(["executor", "model"], patch.executor.model ?? "");
     if ("mode" in patch.executor) setScalar(["executor", "mode"], patch.executor.mode ?? "");
     if ("reasoning_effort" in patch.executor) setScalar(["executor", "reasoning_effort"], patch.executor.reasoning_effort ?? "");
+    // v1.4.0-B：项目级 profile 插槽必须**真正落盘**。
+    // 历史缺陷：schema 允许写该键，但这里没有分支 ⇒ `graph_update_settings` 返回 ok、
+    // 值却被静默丢弃（只有手改 project.yaml 才生效）。「声称成功但没做」比报错更糟。
+    // 写入前再归一一次：非三档值直接拒绝（不落盘坏值，也不兜底成默认档）。
+    if ("execution_profile" in patch.executor) {
+      const raw = patch.executor.execution_profile;
+      if (raw === null || raw === undefined || raw === "") {
+        setScalar(["executor", "execution_profile"], "");
+      } else {
+        const normalized = normalizeExecutionProfile(raw);
+        if (!normalized) {
+          throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}（收到：${String(raw)}）`);
+        }
+        setScalar(["executor", "execution_profile"], normalized);
+      }
+    }
   }
   if (patch.defaults) {
     const d = patch.defaults ?? {};

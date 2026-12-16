@@ -353,6 +353,44 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
 
 ## 执行规范
 
+### 执行上下文三层结构与 profile 切换
+
+派发给执行子代理的提示词按三层组织，边界在产物里以三个小标题显式标出：
+
+| 层 | 小标题 | 由谁决定 | 内容 |
+|---|---|---|---|
+| 第一层 | `## 当前任务` | 该次派发的任务数据 | brief / 目标描述 / 判据 / 覆盖声明 |
+| 第二层 | `## 执行要求` | **profile 决定密度** | 执行纪律正文（隔离、判据、测试、证据、裁决边界、状态流转） |
+| 第三层 | `## 条件性约束` | **任务特征决定，profile 不得干预** | 只注入真实触发的条件条目 |
+
+第三层按事实触发，未触发的内容**根本不出现**：返工（存在已确认 handoff）、集成（`task_type=merge`）、
+契约变更（核心面目标或 brief 命中契约关键词）、并发（brief 命中并发关键词）、独立工作树（真的建了隔离树）、
+非隔离执行（共享工作区保护）、负责人补充指令。
+
+**profile 三档**（只影响第二层密度，不改变工具面与第三层）：
+
+| 档位 | 适用 | 第二层形态 |
+|---|---|---|
+| `minimal` | 强模型 + 低风险 | 要点式七条，细节交由模型自行遵循仓库规范 |
+| `standard` | 默认 | 完整纪律（判据门槛、分级测试、证据格式、状态流转） |
+| `guided` | 弱模型 / 高风险 | 显式步骤、逐条自检、边界警示 |
+
+**切换方式**（优先级从高到低）——四级的**实际入口**都必须真的接上，不只是写在链上：
+
+| 级别 | 入口 | 生效表现 |
+|---|---|---|
+| 委派级（最高） | `graph_start_attempt(execution_profile="minimal")`，或 REST `POST /api/dsh-graph/start-execution` 的请求体 `execution_profile` | 来源 `override` |
+| 项目级 | `graph_update_settings({patch:{executor:{execution_profile:"guided"}}})`（落 `project.yaml` 的 `executor.execution_profile`） | 来源 `project` |
+| 全局 | 宿主设置表单的 `executionProfile` 字段（两个设置 schema 均已声明） | 来源 `global` |
+| 内置默认 | 未配置 | 来源 `default`（= `standard`） |
+
+非法值一律拒绝（不猜、不兜底成最近档位）；项目级/全局值非法时 `source` 报 `malformed`
+并额外回传 `malformed`（哪些来源被拒）与 `effective`（实际采用了哪一级），坏配置必定可见。
+派发返回里带 `execution_profile` 与 `execution_profile_source`，据此确认实际生效的是哪一档。
+
+**五条不可裁剪项**在任何档位都必须完整存在——工作树隔离、判据完整性、不削弱测试、交付证据要求、
+人工裁决边界。「怎么说」可变，「说什么」不可变：渲染期若任一档缺任一条，派发直接 fail-closed 拒绝。
+
 - **自报状态（轮首必报 + 关键阶段更新 + 收尾完成态）**：supervisor 用
   `graph_report_supervisor_status` 在**每轮开始的第一时间**报一句最新状态，覆盖上一轮残留
   （否则看板顶部长期显示过期 status）；关键阶段变化（派发执行、收集回填、复核结论、
