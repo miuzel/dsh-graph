@@ -1507,6 +1507,9 @@ CLI 端到端（`node scripts/report-prompt-cost.mjs`）：
 测试里**不使用占位 digest**：断言四项摘要都是可独立复算的 sha256（`promptsDigest` 与 `artifactsDigest`
 由测试自己重算比对，必须相等），且四项**互不相同**、字符多样性足够。
 
+> ⚠️ **破坏性变更（g-719）**：`--binding` 由**必填**降为**可选**。任何依赖「缺 `--binding` ⇒ `exit=2`」
+> 做检测的下游脚本，现在会得到 `exit=0`，须自行改为检查产物里有没有 `sourceBinding`。
+>
 > **g-719：绑定为什么从「必填输入」变成「自采」**。修前 `--binding` 必填，调用方要先把 measure
 > 输出里的 `sourceBinding` **手工提取**成文件（实测 3 条命令）。漏填一项会被拒，但**填错**一项查不出来：
 > 校验只说「binding ↔ **当前仓库**」，从不说「binding ↔ **这一次测量**」—— 构造性实证是把 payload

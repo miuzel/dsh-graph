@@ -1016,7 +1016,9 @@ test("g-719 对账：外部 --binding 与自采值逐项对账，错一项即 ex
   assert.match(wc.err, /candidate\.commit/, "stderr 必须点名，供调用方直接定位");
   // ③ 十项里任一项被改 ⇒ 都要被点名（逐项而非抽样）。
   for (const field of REQUIRED_SOURCES) {
-    if (field === "candidate.dirtyFiles") continue; // 与 dirty 联动，见 ④
+    // ⚠️ `dirtyFiles` 不参与本循环：干净树下它与 `dirty` 的自洽性由 `validateSourceBinding` 兜住，
+    //    单独篡改清单会让「dirty=false 但清单非空」先被自洽腿拦下，测不到本循环要测的对账腿。
+    if (field === "candidate.dirtyFiles") continue;
     const tampered = JSON.parse(JSON.stringify(self));
     const segs = field.split(".");
     const leaf = segs.pop()!;

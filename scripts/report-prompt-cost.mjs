@@ -407,7 +407,7 @@ export function renderSectionBody(generated) {
     "`tier3IdenticalAcrossProfiles` / `tier2StrictlyIncreasing` / `coreItemsComplete` 均为 true，",
     "`unavailableTools` 三档全部为 `[]`。",
     "",
-    "> **本表由生成器写回（`g-715`）**：`node scripts/report-prompt-cost.mjs --measure <json> --binding <json> --write-doc docs/execution-prompt-cost-baseline.md`",
+    "> **本表由生成器写回（`g-715`）**：`node scripts/report-prompt-cost.mjs --measure <json> --write-doc docs/execution-prompt-cost-baseline.md`（`--binding` 自 `g-719` 起可选，仅用于外部声明对账）",
     "> 直接把 `renderReportTable()` 的结果替换进本节表格。维护者**不再手工抄这张表**；改完提示词后重跑一次即可。",
     "> 生成器只读取 measure 已算好的字段（`totalBytes` / `tier1Bytes` / `tier2Bytes` / `tier3Bytes`），",
     "> **不重算字节**，故不构成第二个计数器。",
