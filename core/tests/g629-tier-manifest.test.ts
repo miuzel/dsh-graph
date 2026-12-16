@@ -44,6 +44,8 @@ const MICRO_MAX_ASSERTS = 8;
  * manifest.families 只能比它多，不能比它少；且每个文件必须真在 **shakedown 或 integration**。
  */
 const REQUIRED_FAMILIES = {
+  // g-713：**下限名单**（每族只列防抹去的关键成员），不承担全量枚举 ——
+  // 全量成员来源是 `manifest.families`（见下方 `familyProblems`）。
   "安全/鉴权": [
     "g507-auth-negative-controls.test.ts",
     "g507-evidence-collect.test.ts",
@@ -208,21 +210,10 @@ function manifestProblems(manifest, diskFileList) {
 
   // ── ④ 三大家族必须有日常覆盖 ──────────────────────────────────────────────
   const daily = new Set([...tiers.shakedown, ...tiers.integration]);
-  const manifestFam = new Set(Object.values(manifest.families ?? {}).flatMap((fam) => fam.files ?? []));
-  for (const [name, required] of Object.entries(REQUIRED_FAMILIES)) {
-    const missingFromDaily = required.filter((f) => !daily.has(f));
-    if (missingFromDaily.length > 0) {
-      problems.push(`家族「${name}」有文件不在日常层（shakedown/integration）⇒ 判红：${missingFromDaily.join("、")}`);
-    }
-    const missingFromManifest = required.filter((f) => !manifestFam.has(f));
-    if (missingFromManifest.length > 0) {
-      problems.push(`家族「${name}」有文件未登记进 manifest.families ⇒ 判红：${missingFromManifest.join("、")}`);
-    }
-    const downshifted = required.filter((f) => micro.has(f));
-    if (downshifted.length > 0) {
-      problems.push(`家族「${name}」有文件被下放到 microTests ⇒ 判红：${downshifted.join("、")}`);
-    }
-  }
+  // g-713：成员来源**只有** `manifest.families`（清单是唯一真源），逐**家族**逐**成员**核验；
+  // 旧实现只迭代测试内下限名单、且把三族摊平成并集 ⇒ 16 份新增成员完全不受逐项日常层检查，
+  // 且「错放到别的家族」因并集未变而静默通过。详见 `familyProblems`。
+  problems.push(...familyProblems(manifest, daily, micro, diskSet));
 
   // ── ① 严格真子集链 shakedown ⊊ integration ⊊ full ────────────────────────
   for (let i = 0; i + 1 < TIER_ORDER.length; i++) {
@@ -301,6 +292,157 @@ function problem_dup(problems, file, firstTier, secondTier) {
   problems.push(`文件「${file}」被重复登记在「${firstTier}」与「${secondTier}」⇒ 各层 files 应为本层新增，判红`);
 }
 
+// ── ④ 三大家族日常覆盖（g-713：清单是唯一成员来源，逐家族逐成员）─────────────────
+
+/** `families` 下允许的非家族键（顶层说明文字）。任何其它键都必须是家族。 */
+const FAMILY_META_KEYS = new Set(["description"]);
+
+/** 下限名单用的是**中文族名**（点名红因），清单里是**稳定 ASCII id** ⇒ 显式映射。 */
+const REQUIRED_FAMILY_ID = {
+  "安全/鉴权": "security",
+  隔离: "isolation",
+  门禁防伪绿: "gateIntegrity",
+};
+
+const manifestFamilyNames = (manifest) =>
+  Object.keys(manifest.families ?? {}).filter((name) => !FAMILY_META_KEYS.has(name));
+
+/**
+ * 家族成员条目归一化为文件名。
+ *
+ * **唯一成员来源是清单**：成员写成字符串即该家族成员；写成 `{ file, g713-family }` 时，
+ * 条目自带的归属声明必须**与它登记所在的家族一致**（这是「错放到别的家族」的自证形态）。
+ * 两种情况都要能被判据看见，故返回 `{ file, claims }`，`claims` 为空表示该条目没自带声明。
+ */
+function normalizeFamilyMember(entry) {
+  if (typeof entry === "string") return { file: entry, claims: [] };
+  if (entry && typeof entry === "object" && typeof entry.file === "string") {
+    return { file: entry.file, claims: familyOwnerIds(entry) };
+  }
+  return { file: undefined, claims: [] };
+}
+
+/** 读条目自带的归属声明（等价字符族名数组；单族可写字符串）。 */
+function familyOwnerIds(entry) {
+  const raw = entry?.["g713-family"];
+  if (typeof raw === "string") return raw.trim() === "" ? [] : [raw];
+  if (Array.isArray(raw)) return raw.filter((id) => typeof id === "string" && id.trim() !== "");
+  return [];
+}
+
+/**
+ * g-713 ④：**逐家族逐成员**核验日常覆盖（清单是唯一成员来源）。
+ *
+ * 旧实现的两个盲区（治理文档 §3 P0-A）：
+ *  ① 只迭代测试内的**下限名单**（26 份），清单里新增的 42−26=16 份成员从不做逐项日常层检查；
+ *  ② 家族先**摊平**成并集再判断 ⇒ 把成员「错放到别的家族」时并集未变、**不报错**。
+ * 现在：
+ *  · 遍历 `manifest.families` 的每一个家族、每一个成员 —— 文件必须**存在**（点名家族+文件）
+ *    且**属于日常层**（shakedown/integration），也不得下放 microTests；
+ *  · **家族归属逐族判定**：报错点名「登记在哪个家族」与「自证属于哪个家族」，
+ *    单看跨家族并集永远看不出错放；
+ *  · 测试内下限名单（`REQUIRED_FAMILIES`）**只**防关键成员被从对应家族抹去 —— 不再承担全量枚举。
+ */
+function familyProblems(manifest, daily, micro, diskSet) {
+  const problems = [];
+  const families = manifest.families ?? {};
+  const names = manifestFamilyNames(manifest);
+  if (names.length === 0) {
+    problems.push("manifest.families 没有任何家族 ⇒ 三大家族（安全/鉴权、隔离、门禁防伪绿）必须有日常覆盖，判红");
+    return problems;
+  }
+
+  // 文件 → 登记它的家族（多值）：跨族重复登记单独判，否则「错放」判据会被并列掩盖。
+  const declaredInFamilies = new Map();
+  for (const name of names) {
+    const def = families[name];
+    if (typeof def?.description !== "string" || def.description.trim().length < 10) {
+      problems.push(`家族「${name}」缺少有意义的 description ⇒ 判红`);
+    }
+    const entries = def.files ?? [];
+    if (entries.length === 0) problems.push(`家族「${name}」为空 ⇒ 判红`);
+
+    const files = [];
+    for (const entry of entries) {
+      const { file, claims } = normalizeFamilyMember(entry);
+      if (!file) {
+        problems.push(`家族「${name}」有成员既不是文件名字符串、也没有 file 字段 ⇒ 判红`);
+        continue;
+      }
+      files.push(file);
+      if (!declaredInFamilies.has(file)) declaredInFamilies.set(file, []);
+      declaredInFamilies.get(file).push(name);
+
+      // ① 文件必须真实存在（幽灵项），红因点名**家族 + 文件**。
+      if (!diskSet.has(file)) {
+        problems.push(`家族「${name}」登记了磁盘上不存在的成员（幽灵项）⇒ 判红：${file}`);
+      }
+      // ② 文件必须属于**日常层**：这是旧实现漏给 16 份新成员的核心检查，红因点名家族 + 文件 + 实际层。
+      if (!daily.has(file)) {
+        const actual = [...TIER_ORDER].filter((t) => expandDeclaredSafe(manifest, t).has(file));
+        problems.push(
+          `家族「${name}」的成员不在日常层（shakedown/integration）⇒ 判红：${file}` +
+            `（实际所在层：${actual.join("、") || "无"}）`,
+        );
+      }
+      // ③ 不得下放到 microTests（与「日常层」互斥，单独点名便于定位）。
+      if (micro.has(file)) {
+        problems.push(`家族「${name}」的成员被下放到 microTests ⇒ 判红：${file}`);
+      }
+      // ④ 条目自带归属声明时，必须包含它登记所在的家族（去向与自证不符 = 错放）。
+      for (const claimed of claims) {
+        if (!names.includes(claimed)) {
+          problems.push(`家族「${name}」的成员 ${file} 自证所属家族「${claimed}」不存在于 families ⇒ 判红`);
+        } else if (claimed !== name) {
+          problems.push(
+            `家族「${name}」的成员文件 ${file} 自证所属家族是「${claimed}」⇒ 错放到别的家族` +
+              `（即使跨家族并集未变也判红）`,
+          );
+        }
+      }
+    }
+    if (files.length > 0 && new Set(files).size !== files.length) {
+      problems.push(`家族「${name}」含重复文件 ⇒ 判红`);
+    }
+  }
+
+  // ⑤ 下限名单：**只**防关键成员被从**对应家族**抹去（不再承担全量枚举）。
+  for (const [label, required] of Object.entries(REQUIRED_FAMILIES)) {
+    const familyId = REQUIRED_FAMILY_ID[label];
+    if (!familyId) {
+      problems.push(`下限名单「${label}」没有对应的 manifest 家族 id ⇒ 映射表与清单漂移，判红`);
+      continue;
+    }
+    if (!names.includes(familyId)) {
+      problems.push(`家族「${label}」（${familyId}）在 manifest.families 里缺失 ⇒ 关键成员无人守，判红`);
+      continue;
+    }
+    const members = (families[familyId].files ?? []).map((e) => normalizeFamilyMember(e).file);
+    const erased = required.filter((f) => !members.includes(f));
+    if (erased.length > 0) {
+      problems.push(`下限名单要求的关键成员被从家族「${label}」（${familyId}）抹去 ⇒ 判红：${erased.join("、")}`);
+    }
+    // 反向：下限名单不得退化成「家族全量副本」——它只该是关键**子集**。
+    if (members.length > 0 && required.length >= members.length) {
+      problems.push(
+        `下限名单「${label}」的条目数（${required.length}）不少于清单家族（${members.length}）⇒ ` +
+          `它退化成了全量枚举、职责越界，判红（g-713：下限名单只防关键成员被抹去）`,
+      );
+    }
+  }
+
+  return problems;
+}
+
+/** 展开某层的集合；层级缺失/成环时返回空集（红因由 `expandDeclared` 负责，这里只用于点名实际层）。 */
+function expandDeclaredSafe(manifest, tier) {
+  try {
+    return expandDeclared(manifest, tier);
+  } catch {
+    return new Set();
+  }
+}
+
 /** microTests 的断言数上界核验（粗粒度但可复算的代码证据，不靠文件名归类）。 */
 function countAsserts(source) {
   const matches = source.match(/(?:^|[^A-Za-z0-9_$.])assert\.[A-Za-z]+\(/g) ?? [];
@@ -333,16 +475,33 @@ test("g-629 正向：真子集链 + everything=full∪microTests=磁盘 + 专题
   );
 });
 
-test("g-629 正向：三大家族逐类点名在日常层（shakedown 或 integration，显式枚举缺一判红）", (t) => {
+test("g-629 正向：三大家族**逐家族逐成员**在日常层（清单是唯一成员来源，下滑/抹去缺一判红）", (t) => {
   const manifest = readManifest();
   const { tiers, micro } = buildSets(manifest, diskFiles());
   const daily = new Set([...tiers.shakedown, ...tiers.integration]);
+  const disk = new Set(diskFiles());
+  // 逐**家族**逐**成员**（不是摊平后看并集）。
+  let members = 0;
+  for (const family of manifestFamilyNames(manifest)) {
+    for (const member of manifest.families[family].files ?? []) {
+      const file = normalizeFamilyMember(member).file;
+      assert.ok(file, `家族「${family}」成员必须是文件名：${JSON.stringify(member)}`);
+      assert.ok(disk.has(file), `家族「${family}」成员必须真实存在：${file}`);
+      assert.ok(daily.has(file), `家族「${family}」成员必须位于日常层（shakedown/integration）：${file}`);
+      assert.ok(!micro.has(file), `家族「${family}」成员不得下放 microTests：${file}`);
+      members++;
+    }
+    t.diagnostic(`evidence: suite=g629-tier-family family=${family} members=${(manifest.families[family].files ?? []).length} missing=0`);
+  }
+  t.diagnostic(`evidence: suite=g629-tier-family members_total=${members} daily=all`);
+  // 下限名单：**只**防关键成员被抹去（不是全量枚举）。
   for (const [family, required] of Object.entries(REQUIRED_FAMILIES)) {
-    const missing = required.filter((f) => !daily.has(f));
-    assert.deepEqual(missing, [], `家族「${family}」必须全部位于日常层，缺：${missing.join("、")}`);
-    const downshifted = required.filter((f) => micro.has(f));
-    assert.deepEqual(downshifted, [], `家族「${family}」不得下放到 microTests：${downshifted.join("、")}`);
-    t.diagnostic(`evidence: suite=g629-tier-family family=${family} required=${required.length} missing=0`);
+    const listed = new Set(
+      (manifest.families?.[REQUIRED_FAMILY_ID[family]]?.files ?? []).map((m) => (typeof m === "object" ? m.file : m)),
+    );
+    const erased = required.filter((f) => !listed.has(f));
+    assert.deepEqual(erased, [], `下限名单的关键成员被从家族「${family}」抹去：${erased.join("、")}`);
+    t.diagnostic(`evidence: suite=g629-tier-floor family=${family} required=${required.length} erased=0`);
   }
 });
 
@@ -494,7 +653,10 @@ test("g-629 反向变异④：把家族文件移出日常层 ⇒ 判红并点名
     manifest.tiers.full.files = [...manifest.tiers.full.files, victim];
   });
   assert.ok(
-    problems.some((p) => p.includes("门禁防伪绿") && p.includes(victim)),
+    // g-713：成员来源改为清单后，红因用清单里的**家族 id** 点名（更精确）；中文下限族名仍可用于说明。
+    problems.some(
+      (p) => p.includes("家族「gateIntegrity」") && p.includes("不在日常层") && p.includes(victim),
+    ),
     `家族文件移出日常层必须判红并点名，实际：${JSON.stringify(problems)}`,
   );
 });
@@ -554,11 +716,16 @@ test("g-629 反向变异⑦：把家族文件下放到 microTests ⇒ 红因必�
   );
   const family = findProblem(problems, (p) => p.includes("被下放到 microTests") && p.includes(victim));
   assert.ok(family, `必须报**家族**规则红因「被下放到 microTests」，实际：${JSON.stringify(problems)}`);
-  assert.match(family, /^家族「安全\/鉴权」有文件被下放到 microTests/, "红因必须点名「安全/鉴权」家族");
+  // g-713：红因点名清单里的家族 id（`security`），中文名「安全/鉴权」是其显示名。
+  assert.match(
+    family,
+    /^家族「security」的成员被下放到 microTests ⇒ 判红：/,
+    "红因必须点名「安全/鉴权」家族（清单 id `security`）",
+  );
   // 「不在日常层」也是家族规则的另一条腿（同一变异必然同时命中），两条都要点名受害文件。
   assert.ok(
-    findProblem(problems, (p) => p.includes("不在日常层") && p.includes(victim)),
-    `必须同时报「有文件不在日常层」：${JSON.stringify(problems)}`,
+    findProblem(problems, (p) => p.includes("不在日常层") && p.includes(victim) && p.includes("security")),
+    `必须同时报「有文件不在日常层」并点名 security：${JSON.stringify(problems)}`,
   );
 });
 
@@ -581,6 +748,108 @@ test("g-629 反向变异⑧：uncertain 的 tier 声明与实际层不符 ⇒ �
   assert.ok(
     bogus.problems.some((p) => p.includes(entry.file) && p.includes("不是合法层名")),
     `tier 必须是合法层名（focused 不是层）⇒ 判红，实际：${JSON.stringify(bogus.problems)}`,
+  );
+});
+
+// ── g-713：清单是唯一成员来源（覆盖盲区修复的**验收见证**）─────────────────────────
+
+test("g-713 验收①：清单副本新增「不在旧名单内且仅在 full」的家族成员 ⇒ 点名**具体家族与文件**", () => {
+  // 「不在旧名单内」= 不被 `REQUIRED_FAMILIES` 覆盖；「仅在 full」= 只登记在 full 本层新增。
+  // 旧实现在这种情况下**静默通过**（只迭代下限名单、且摊平后看并集）。
+  const victim = "g613-reuse-idle-child.test.ts";
+  assert.ok(diskFiles().includes(victim), `前置：${victim} 必须真在磁盘上`);
+  assert.ok(!Object.values(REQUIRED_FAMILIES).flat().includes(victim), `前置：${victim} 不得在旧下限名单内`);
+  assert.ok(
+    readManifest().tiers.full.files.includes(victim),
+    `前置：${victim} 必须只在 full 本层新增（否则不是「仅在 full」）`,
+  );
+
+  const { problems } = fresh(({ manifest }) => {
+    manifest.families.security.files = [...manifest.families.security.files, victim];
+  });
+  const hit = findProblem(
+    problems,
+    (p) => p.includes("家族「security」") && p.includes("不在日常层") && p.includes(victim),
+  );
+  assert.ok(
+    hit,
+    `仅在 full 的新成员必须被判红并**点名家族与文件**，实际：${JSON.stringify(problems)}`,
+  );
+  assert.match(hit, /^家族「security」的成员不在日常层（shakedown\/integration）⇒ 判红：g613-reuse-idle-child\.test\.ts/);
+  assert.match(hit, /实际所在层：full/, "红因必须给出文件实际所在层（full），便于定位");
+  // **不是**下限名单的红因冒充：新成员不在任何下限名单里。
+  assert.ok(
+    !problems.some((p) => p.includes("下限名单") && p.includes(victim)),
+    `红因不得来自下限名单（该文件本就不在名单内）：${JSON.stringify(problems)}`,
+  );
+});
+
+test("g-713 验收②：把下限成员**错放到别的家族** ⇒ 即使跨家族并集未变也必须报错", () => {
+  const victim = "g415-gate-hardening.test.ts"; // 门禁防伪绿的下限成员
+  assert.ok(Object.values(REQUIRED_FAMILIES).flat().includes(victim), "前置：victim 必须是下限成员");
+  const unionOf = (m) =>
+    list(
+      new Set(
+        manifestFamilyNames(m).flatMap((n) => (m.families[n].files ?? []).map((e) => normalizeFamilyMember(e).file)),
+      ),
+    );
+  const unionBefore = unionOf(readManifest());
+
+  // 「错放」的机器形态：成员**登记在 security**，但条目自证「我属于 gateIntegrity」。
+  // 跨家族**并集完全不变**（该文件仍在家族的某个名单里）—— 只看并集的旧实现因此静默通过。
+  const { problems, manifest: mutant } = fresh(({ manifest }) => {
+    manifest.families.security.files = [
+      ...manifest.families.security.files,
+      { file: victim, "g713-family": "gateIntegrity" },
+    ];
+  });
+  assert.deepEqual(unionOf(mutant), unionBefore, "前置：跨家族**并集未变**（否则本对照不成立）");
+
+  const misplaced = findProblem(
+    problems,
+    (p) => p.includes("错放到别的家族") && p.includes(victim) && p.includes("gateIntegrity"),
+  );
+  assert.ok(misplaced, `错放家族必须判红（不能只看并集），实际：${JSON.stringify(problems)}`);
+  assert.match(
+    misplaced,
+    /^家族「security」的成员文件 g415-gate-hardening\.test\.ts 自证所属家族是「gateIntegrity」/,
+    "红因必须点名「登记所在的家族」与「自证的原家族」",
+  );
+
+  // 另一形态：**挪出对应家族**（gateIntegrity 里删掉）⇒ 下限名单的「防抹去」职责必须单独报错。
+  const erased = fresh(({ manifest }) => {
+    manifest.families.gateIntegrity.files = manifest.families.gateIntegrity.files.filter((f) => f !== victim);
+    manifest.families.security.files = [...manifest.families.security.files, victim];
+  });
+  assert.ok(
+    erased.problems.some((p) => p.includes("下限名单") && p.includes("门禁防伪绿") && p.includes(victim)),
+    `下限成员被从对应家族抹去必须报错：${JSON.stringify(erased.problems)}`,
+  );
+  // 抹去后它确实不在 gateIntegrity 了，但**仍在** security —— 并集未必变，故「防抹去」与「防错放」是两条独立职责。
+  assert.ok(
+    unionOf(erased.manifest).length === unionBefore.length,
+    "该变异下跨家族并集规模不变 ⇒ 只有逐家族判据能发现",
+  );
+});
+
+test("g-713 判据：覆盖检查**不得**摊平家族后判断（源码级回归守卫）", () => {
+  // 旧缺陷形态：`Object.values(manifest.families).flatMap(...)` 建一个并集再判断是否登记。
+  // 摊平后「错放到别的家族」永远看不出来，故此处把「不得摊平」钉成源码级断言。
+  const source = readFileSync(join(import.meta.dirname, "g629-tier-manifest.test.ts"), "utf8");
+  // 只取**判据实现**（manifestProblems + familyProblems）的源码，避免把用例/注释里的示例文字也算进来。
+  const start = source.indexOf("function manifestProblems(");
+  const end = source.indexOf("/** microTests 的断言数上界核验");
+  assert.ok(start >= 0 && end > start, "必须能定位判据实现区间（manifestProblems … familyProblems）");
+  const judge = source.slice(start, end);
+  assert.ok(
+    !/Object\.values\(\s*manifest\.families\s*\)\s*\.\s*flatMap/.test(judge),
+    "覆盖检查不得把 families 摊平成并集后判断（必须逐家族逐成员，能区分家族）",
+  );
+  assert.match(judge, /function familyProblems\(/, "必须存在专门的逐家族逐成员判据函数");
+  assert.match(
+    judge,
+    /for \(const name of names\)[\s\S]{0,600}for \(const entry of entries\)/,
+    "必须**逐家族**遍历其成员（两层循环），而不是全量并集",
   );
 });
 

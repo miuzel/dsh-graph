@@ -254,7 +254,7 @@ node scripts/test-mutation.mjs g428-mutation-check --evidence docs/mutation-evid
 
 ## 6. 一致性守卫
 
-`core/tests/g629-tier-manifest.test.ts`（19 个用例）守这些事：
+`core/tests/g629-tier-manifest.test.ts`（22 个用例）守这些事：
 
 1. 日常梯度**严格真子集链** `shakedown ⊊ integration ⊊ full`（相邻层**文件数相等**即判红，红因固定措辞
    「文件数相等（n）⇒ 不是真子集」）+ 层间不重复登记；
@@ -262,8 +262,14 @@ node scripts/test-mutation.mjs g428-mutation-check --evidence docs/mutation-evid
    磁盘出现未分类新文件 ⇒ fail-closed 判红并**点名**；**登记了磁盘上不存在的文件** ⇒ **专属**红因
    「层级「X」登记了磁盘上不存在的文件：<名>」，且**排在「未分类」之前**（否则删登记的真正原因被掩盖）；
 3. `focused` **不是层级**：不得出现在 `tiers`、不得被任何层 include；专题非空、有目的说明、文件真实存在；
-4. **三大家族必须有日常覆盖**：全部文件位于 `shakedown` 或 `integration`（清单在测试里**显式枚举**），
-   且不得下放到 `microTests`；
+4. **三大家族必须有日常覆盖**（g-713 改造后）：**`manifest.families` 是唯一成员来源** ——
+   遍历**每一个家族的每一个成员**，逐项核验「文件存在」+「属于日常层（`shakedown`/`integration`）」+
+   「未下放 `microTests`」；红因**点名具体家族与文件**（含文件实际所在层）。
+   测试内的 `REQUIRED_FAMILIES` 只是**下限名单**：它**只**防关键成员被从**对应家族**抹去，**不再**承担全量枚举
+   （条目数不得 ≥ 该家族成员数，否则判「退化成全量枚举、职责越界」）。
+   **不得把家族摊平后看并集**：旧实现摊平导致「错放到别的家族」因并集未变而静默通过；
+   现在按家族判定，成员若以 `{ file, "g713-family" }` 形式**自证归属**，自证家族与登记家族不一致即判红
+   （源码级守卫禁止 `Object.values(manifest.families).flatMap` 回潮）；
 5. `microTests` **逐项复算代码证据**：断言数 ≤8、非家族、不 `import …/dist/…`、确实被排除在 full 外；
 6. **反向变异必红**（对**同一套**判据函数 `manifestProblems` 施加变异；每条都断言**专属红因原文**，
    并显式断言**不是**别的红因冒充 —— 例如变异⑦ 先把下放项的 `why` 给足长度，确保红因是**家族规则**而不是
@@ -281,6 +287,12 @@ node scripts/test-mutation.mjs g428-mutation-check --evidence docs/mutation-evid
 **新增测试文件时**：把它登记进 `core/tests/tier-manifest.json` 的某一层 `files`（并考虑 `labels`、
 是否属于某个 `focused` 专题），否则下一次跑该守卫就会 fail-closed 判红并点名。
 **变异测试例外**：登记进 `mutation.suites`（不是任何层），文件放 `core/tests/mutations/*.mut.ts`。
+
+**g-713 拆文件**：`g667-note-archive.test.ts` 原在 `full` + `perf`，同时含安全语义与计时断言。
+现在拆成两个文件：`g667-note-archive.test.ts`（① ② ④–⑨：边界/审计/绝不自动/失效语义/客户端/旧权威安全/
+投影一致性）在 **`shakedown`**（安全家族日常覆盖，零真实宿主、约 1s）；`g667-note-archive-perf.test.ts`
+（原 ③ 量化性能，断言与阈值逐字未改）只在 **`full`** + `perf` 标签、按需单跑。两者共用
+`core/tests/_g667-archive-fixtures.ts`（非 `*.test.ts`，不进分层全集），各自一方**独立根命名空间**。
 
 ### 6.1 g-644 变异套件守卫（`core/tests/g644-mutation-suite.test.ts`，8 个用例）
 
