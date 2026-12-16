@@ -214,6 +214,61 @@ export {
   type EvidenceRecord,
   type EvidenceParseResult,
 } from "./domain/evidence.ts";
+// g-692：执行结果报文三段的解析/对账/渲染（纯函数；与 g-690/g-691 同一条依赖方向纪律）。
+// 本文件只做**从原子真源映射**（采集结果 + 报文本体），域模块只接受值。
+import {
+  parseExecutorReport,
+  extractLegacyMachineClaims,
+  reconcileReportFacts,
+  reportConflicts,
+  renderExecutorReportBlock,
+  parseExecutorReportBlock,
+  summarizeExecutorReport,
+  REPORT_SECTIONS,
+  REPORT_REQUIRED_SECTIONS,
+  REPORT_SECTION_TITLES_ZH,
+  REPORT_NOT_PROVIDED,
+  REPORT_BLOCK_BEGIN,
+  REPORT_BLOCK_END,
+  type ReconciledFact,
+  type ReportClaim,
+  type ReportParseResult,
+  type ReportBlockParseResult,
+} from "./domain/report.ts";
+export {
+  parseExecutorReport,
+  extractLegacyMachineClaims,
+  isLegacyExecutorReport,
+  reconcileReportFacts,
+  reportConflicts,
+  isConflict,
+  renderExecutorReportBlock,
+  parseExecutorReportBlock,
+  summarizeExecutorReport,
+  reportSectionOfHeading,
+  isNotProvided,
+  REPORT_SECTIONS,
+  REPORT_REQUIRED_SECTIONS,
+  REPORT_SECTION_TITLES_ZH,
+  REPORT_SECTION_TITLES_EN,
+  REPORT_SECTION_ALIASES,
+  REPORT_CLAIM_KEYS,
+  REPORT_FACT_AUTHORITIES,
+  REPORT_NOT_PROVIDED,
+  REPORT_NOT_PROVIDED_REASON,
+  REPORT_BLOCK_BEGIN,
+  REPORT_BLOCK_END,
+  REPORT_BLOCK_TITLE,
+  type ReconciledFact,
+  type ReportClaim,
+  type ReportClaimKey,
+  type ReportFactAuthority,
+  type ReportParseResult,
+  type ReportSection,
+  type ParsedSection,
+  type ReportBlockParseResult,
+  type ParsedReconRow,
+} from "./domain/report.ts";
 export const ATTEMPT_STATUS_STATES = ["working", "blocked", "done", "error"] as const;
 export type AttemptStatusState = (typeof ATTEMPT_STATUS_STATES)[number];
 
@@ -9952,17 +10007,19 @@ export const ATTEMPT_REPORT_SOFT_MAX_BYTES = 4 * 1024;
 /**
  * 报文本体分预算（字节）；"其余一行" 项不单列。
  *
- * 分预算合计 4608 B（4.5 KiB）**大于** `ATTEMPT_REPORT_SOFT_MAX_BYTES`（4 KiB）——这是有意的：
- * 软上限约束的是「典型的完整报文」，各节之间允许此消彼长；真实超限时执行者按骨架要求**自报**即可，
- * 超限本身不算交付失败（见 `ATTEMPT_REPORT_SKELETON` 第 5 节）。
+ * 分预算合计 3584 B（3.5 KiB）**小于** `ATTEMPT_REPORT_SOFT_MAX_BYTES`（4 KiB）：软上限约束的是
+ * 「典型的完整报文」，各节之间允许此消彼长；真实超限时执行者按骨架要求**自报**即可，超限本身
+ * 不算交付失败。
+ *
+ * g-692 换代：键集由旧 6 项（交付位置与改动 / 怎么改的 / 影响面 / 测过什么 / 残余风险 / 判据对应）
+ * 改为执行报文三段 —— 旧 6 项里的「交付位置与改动」「影响面」「测过什么」正是本目标要求子代理
+ * **不再写**的机器事实项，留着它们的分预算等于给已退役的格式留一份「仍被要求」的暗示。
+ * 三段里「结果」可以放宽到 2 KiB（它现在是唯一承载实现说明的段），另两段各 0.75 KiB。
  */
 export const ATTEMPT_REPORT_SECTION_BUDGETS: Record<string, number> = {
-  changes: 1536,   // 交付位置与改动 ≤1.5 KiB
-  how: 1024,       // 怎么改的 ≤1 KiB
-  impact: 512,     // 影响面 ≤0.5 KiB
-  tested: 512,     // 测过什么/没测什么 ≤0.5 KiB
-  noteworthy: 512, // 残余风险与判据对应（残余风险部分）≤0.5 KiB
-  criteria: 512,   // 残余风险与判据对应（判据对应部分）≤0.5 KiB
+  result: 2048,       // 结果 ≤2 KiB
+  verification: 768,  // 验证与未验证 ≤0.75 KiB
+  risk: 768,          // 风险与裁决 ≤0.75 KiB
 };
 /** 单个 attempt 送去 LLM 的报文本体硬上限。 */
 export const SUMMARY_INPUT_ATTEMPT_MAX_BYTES = 8 * 1024;
@@ -12604,7 +12661,13 @@ function attemptResultsPlaceholderBody(source: string, reason: string | null, st
 /** g-374：结果文件全文（机器头 + 覆盖说明 + 摘要正文）。
  *  所有字段值经 {@link sanitizeResultsHeaderValue} 折叠为单行——机器头**不可能**被调用方传入的
  *  换行注入伪字段（F1 复核注记②必修项）。 */
-function renderAttemptResultsFile(h: AttemptResultsHeader, body: string, warnLine: string | null, evidenceBlock: string | null = null): string {
+function renderAttemptResultsFile(
+  h: AttemptResultsHeader,
+  body: string,
+  warnLine: string | null,
+  evidenceBlock: string | null = null,
+  reportBlock: string | null = null,
+): string {
   const head = [
     RESULTS_HEADER_BEGIN,
     `generated_at: ${sanitizeResultsHeaderValue(h.generated_at)}`,
@@ -12631,7 +12694,10 @@ function renderAttemptResultsFile(h: AttemptResultsHeader, body: string, warnLin
   // g-690：证据段插在**摘要标题之后、正文之前**——机器头仍逐字节位于文件开头（既有解析器、
   // 事件与客户端全部按此消费），正文本身逐字不动，三类证据对旧读取方是透明追加。
   const evidence = evidenceBlock ? `${evidenceBlock}\n\n` : "";
-  return `${head.join("\n")}\n\n${notes.join("\n")}\n\n## ${sanitizeResultsHeaderValue(h.attempt)} 完成摘要\n\n${evidence}${body}\n`;
+  // g-692：执行报文段（三段 + 机器事实 + 对账）紧随证据段之后 —— 证据段的**位置与内容逐字不变**
+  // （g-690 的格式演进策略：只追加新段落，不改旧段落），正文仍逐字不动。
+  const report = reportBlock ? `${reportBlock}\n\n` : "";
+  return `${head.join("\n")}\n\n${notes.join("\n")}\n\n## ${sanitizeResultsHeaderValue(h.attempt)} 完成摘要\n\n${evidence}${report}${body}\n`;
 }
 
 /**
@@ -12703,12 +12769,23 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     } catch {
       evidenceBlock = null;
     }
+    // g-692：执行报文段（三段 + 机器事实 + 自述对账）。与证据段同一条失败策略：采集失败 ⇒
+    // 不写该段（绝不写一条编造的），落盘退化为既有格式；占位文件不写（那里没有子代理报文可解析）。
+    let reportBlock: string | null = null;
+    if (opts.evidence !== false && hasText) try {
+      reportBlock = renderAttemptReportSection(
+        collectAttemptReport(root, goalId, attempt, cut.text, { collectedAt: generatedAt }),
+      );
+    } catch {
+      reportBlock = null;
+    }
     const contentWithEvidence = renderAttemptResultsFile(
       header, cut.text,
       abnormal && hasText
         ? `> ⚠️ 子代理终止异常（stop_reason: \`${stopReason}\`）：以下为截获到的部分输出。`
         : null,
       evidenceBlock,
+      reportBlock,
     );
     const keepExisting = opts.keepExisting === true;
 
@@ -13476,6 +13553,117 @@ export function collectAttemptEvidence(
   return { record, git, attempt_meta: meta, collection };
 }
 
+/* ============================================================================
+ * g-692：执行结果报文 —— 三段解析 + 自述/采集对账 + 机读段渲染
+ *
+ * 为什么在 ops 层做组装：判据 3 要求「子代理自述的机器事实与自动采集结果不一致时冲突可见」。
+ * 采集（`collectAttemptFacts`，有 IO）在 ops；三段解析与对账（纯函数）在 `domain/report.ts`；
+ * 本函数是两者的**唯一缝合点**，它同时回答三个问题：
+ *   ① 报文属于哪种格式（structured / legacy / freeform）—— 判据 6；
+ *   ② 三段里哪几段没写 —— 判据 5（只标 `NOT_PROVIDED`，**绝不**用采集值或上下文回填）；
+ *   ③ 自述与采集有没有冲突 —— 判据 3（两值都留，不给「以谁为准」的结论）。
+ * ========================================================================== */
+
+export interface AttemptReportRecord {
+  /** 报文格式判定（判据 6：`legacy` 说明是旧 6 项报文，已按旧格式对账，不报错）。 */
+  format: ReportParseResult["format"];
+  /** 三段解析结果（子代理**只需要**写这三段）。 */
+  parsed: ReportParseResult;
+  /** 三段里没写的段（判据 5：由 `NOT_PROVIDED` 承载，不进任何补全逻辑）。 */
+  missing_report_sections: ReadonlyArray<string>;
+  /** 三段里**必填**却没写的段（`结果`）。写作提示用，**不阻断**落盘（格式不是门禁）。 */
+  missing_required_sections: ReadonlyArray<string>;
+  /** 自述的机器事实（只从**旧报文**抽取；三段式报文没有机器事实可抽 ⇒ `[]`）。 */
+  claims: ReportClaim[];
+  /** 自述 × 采集 的逐项对账（判据 3 的机读形态）。 */
+  reconciliation: ReconciledFact[];
+  /** 冲突行（非空 ⇒ 交付记录里必须显示冲突；`reportConflicts()` 的便捷投影）。 */
+  conflicts: ReconciledFact[];
+  /** 自动采集的机器事实（判据 2：来自 g-691 采集，不是推断）。 */
+  facts: Array<{ key: CollectionKey; collected: Collected<unknown> }>;
+  /** 一句话摘要（日志/徽标用，不参与判定）。 */
+  summary: string;
+}
+
+export interface CollectAttemptReportOptions {
+  /** 采集时间（四要素之一；缺省取当前时间）。 */
+  collectedAt?: string | null;
+  /** 宿主能力探测结论（透传给 g-691 采集；缺省 = 未探测 ⇒ 未采集）。 */
+  capability?: HostTestCapabilityProbe | null;
+  /** 结构化测试观测（透传）。 */
+  hostTest?: HostTestObservation | null;
+  /** git runner 注入点（测试用）。 */
+  runner?: (cwd: string, args: string[]) => string;
+}
+
+/**
+ * g-692：为一次 attempt 组装「完整交付记录」的报文部分（**只读、不写盘**）。
+ *
+ * 关键不变式：
+ *  - 机器事实**只**来自 {@link collectAttemptFacts}（判据 2）——签名里没有「让调用方告知文件数」的参数；
+ *  - 三段缺失只标 `NOT_PROVIDED`（判据 5）——本函数没有任何一条分支会从上下文/历史补正文；
+ *  - 冲突不裁决（判据 3）——`conflicts` 里的每条都同时带 `claimed` 与 `collected`，且**没有** `resolved`。
+ *
+ * 旧报文（含机器事实自述）同样走这条路径：`format:"legacy"` + `claims` 与采集结果对账（判据 6）。
+ */
+export function collectAttemptReport(
+  root: string,
+  goalId: string,
+  attempt: string,
+  reportText: string | null | undefined,
+  opts: CollectAttemptReportOptions = {},
+): AttemptReportRecord {
+  const collectedAt = typeof opts.collectedAt === "string" && opts.collectedAt.trim() ? opts.collectedAt.trim() : nowIsoMs();
+  const attFile = join(dirname(findGoalFile(root, goalId)), "attempts", String(attempt), "attempt.md");
+  let meta: Record<string, any> | null = null;
+  if (/^att-[0-9]+$/.test(String(attempt)) && existsSync(attFile)) {
+    try {
+      meta = loadGoal(attFile).meta as Record<string, any>;
+    } catch {
+      meta = null; // 坏 attempt 文件：各项该未采集就未采集，绝不抛错打断落盘
+    }
+  }
+  const timing = attemptRunTiming(root, goalId, String(attempt));
+  const collection = collectAttemptFacts(root, goalId, String(attempt), {
+    meta,
+    startedAt: timing.started_at,
+    endedAt: timing.ended_at,
+    capability: opts.capability ?? null,
+    hostTest: opts.hostTest ?? null,
+    collectedAt,
+    runner: opts.runner,
+  });
+
+  const parsed = parseExecutorReport(reportText ?? "");
+  // 自述事实只对**旧报文**抽取：三段式报文里没有机器事实自述，硬抽会把「结果」里的
+  // 「改了 3 个文件」这种说明也当成事实主张 —— 那是把自由文本提升成结构化声明（g-690 禁的冒充路径）。
+  const claims: ReportClaim[] = parsed.format === "legacy" ? extractLegacyMachineClaims(reportText ?? "") : [];
+  const reconciliation = reconcileReportFacts(claims, collection.items);
+  const facts = COLLECTION_KEYS.map((key) => ({ key, collected: collection.items[key] }));
+  const required = new Set<string>(REPORT_REQUIRED_SECTIONS);
+  const record: AttemptReportRecord = {
+    format: parsed.format,
+    parsed,
+    missing_report_sections: parsed.missing.map((k) => REPORT_SECTION_TITLES_ZH[k]),
+    missing_required_sections: parsed.missing.filter((k) => required.has(k)).map((k) => REPORT_SECTION_TITLES_ZH[k]),
+    claims,
+    reconciliation,
+    conflicts: reportConflicts(reconciliation),
+    facts,
+    summary: summarizeExecutorReport(parsed),
+  };
+  return record;
+}
+
+/** g-692：把 {@link AttemptReportRecord} 渲染成结果文件里的机读段（由写入器调用）。 */
+export function renderAttemptReportSection(record: AttemptReportRecord): string {
+  return renderExecutorReportBlock({
+    parsed: record.parsed,
+    facts: record.facts,
+    reconciliation: record.reconciliation,
+  });
+}
+
 export interface AttemptResultsView {
   file: string;
   attempt: string | null;
@@ -13501,6 +13689,8 @@ export interface AttemptResultsView {
   body: string;
   /** g-690：证据段解析结果。旧格式文件 ⇒ `present:false`（调用方按既有行为消费，绝不报错）。 */
   evidence: EvidenceParseResult;
+  /** g-692：执行报文段解析结果（三段 + 机器事实 + 自述对账）。旧格式文件 ⇒ `present:false`。 */
+  report_block: ReportBlockParseResult;
   /** 非 null ⇒ 读取期降级（oversized / unparsable-header / read-failed）。 */
   degraded: string | null;
 }
@@ -13540,6 +13730,7 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
       source_hash: null, content_hash: null, fallback_reason: null,
       bytes: Buffer.byteLength(raw, "utf8"), text: raw, body: raw,
       evidence: { present: false, record: null, problems: [], raw: null },
+      report_block: { present: false, format: null, sections: {}, facts: [], reconciliation: [], problems: [] },
       degraded: oversized ? "oversized" : null,
     };
     const begin = raw.indexOf(RESULTS_HEADER_BEGIN);
@@ -13573,6 +13764,8 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
     // g-690：证据段解析**全量不抛错**——旧格式（无标记）⇒ present:false，调用方零改动；
     // 段落只在全文里出现，故在整份 raw 上解析（body 只是视图切片的展示副本）。
     view.evidence = parseEvidenceBlock(raw);
+    // g-692：同样**全量不抛错**；旧文件（写于本功能之前）⇒ present:false，读取方零改动。
+    view.report_block = parseExecutorReportBlock(raw);
     if (!view.attempt && attempt) view.attempt = attempt;
     return view;
   } catch {
@@ -13782,18 +13975,35 @@ function truncateChars(text: string, max: number): string {
 }
 
 /** 结果摘要正文里的「首句」：跳过覆盖说明（`>`）与标题行后的第一行实质文本。 */
+/**
+ * 剥掉结果文件里**引擎写入的机读段落**（g-690 证据段 + g-692 执行报文段），只留子代理正文。
+ *
+ * 为什么必须共用一份实现：交付快照的「首句」与摘要 digest 的「交付报文」都必须只含人话正文；
+ * 两处各写一份剥离逻辑，只要新增第三类机器段落就会漏掉一处 —— 那正是 g-692 落地时
+ * 「交付快照首行变成 `## 执行报文（三段）…`」的直接原因。
+ */
+function stripMachineBlocks(source: string): string {
+  let out = String(source ?? "");
+  for (const [beginMarker, endMarker] of [
+    [EVIDENCE_BLOCK_BEGIN, EVIDENCE_BLOCK_END],
+    [REPORT_BLOCK_BEGIN, REPORT_BLOCK_END],
+  ] as const) {
+    let begin = out.indexOf(beginMarker);
+    while (begin !== -1) {
+      const end = out.indexOf(endMarker, begin);
+      out = end === -1
+        ? out.slice(0, begin)
+        : out.slice(0, begin) + out.slice(end + endMarker.length);
+      begin = out.indexOf(beginMarker);
+    }
+  }
+  return out;
+}
+
 function goalResultsFirstLine(body: unknown): string | null {
-  // g-690：证据段是机器采集的结构化事实，不是"成果摘要"——摘要首行必须是正文里的第一句人话。
-  // 因此跳过整个证据段（起止标记之间的内容），否则交付快照会显示 `<!-- dsh-graph:evidence ...`。
-  const source = String(body ?? "");
-  const begin = source.indexOf(EVIDENCE_BLOCK_BEGIN);
-  const hide = (() => {
-    if (begin === -1) return source;
-    const end = source.indexOf(EVIDENCE_BLOCK_END, begin);
-    if (end === -1) return source.slice(0, begin);
-    return source.slice(0, begin) + source.slice(end + EVIDENCE_BLOCK_END.length);
-  })();
-  for (const raw of hide.split("\n")) {
+  // g-690/g-692：机器段落不是"成果摘要"——摘要首行必须是正文里的第一句人话。
+  // 因此跳过整个机读段落（起止标记之间的内容），否则交付快照会显示 `<!-- dsh-graph:evidence ...`。
+  for (const raw of stripMachineBlocks(String(body ?? "")).split("\n")) {
     const line = raw.trim();
     if (!line || line.startsWith(">") || line.startsWith("#") || line.startsWith("<!--")) continue;
     return truncateChars(line, 160);
@@ -13932,7 +14142,11 @@ export function goalResultsDigest(detail: Record<string, any>): GoalResultsDiges
       results_file: rf ? basename(String(rf.file ?? "")) : null,
       result_head: rf ? goalResultsFirstLine(rf.body) : null,
       // 摘要取自交回报文（F6 骨架规范）⇒ digest 必须带上正文；截取在渲染期统一按预算做。
-      result_full: rf && typeof rf.body === "string" && rf.body.trim() ? rf.body : null,
+      // g-692：**只带人话正文**——证据段 / 执行报文段是引擎写的机读事实，会随采集时刻漂移；
+      // 把它们塞进摘要输入既挤占 8 KiB 预算，又诱导摘要子代理复述机器事实（旧 6 项报文的老毛病）。
+      result_full: rf && typeof rf.body === "string" && stripMachineBlocks(rf.body).trim()
+        ? stripMachineBlocks(rf.body).trim()
+        : null,
     };
   });
   return {

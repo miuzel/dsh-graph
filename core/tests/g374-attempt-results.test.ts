@@ -299,10 +299,21 @@ test("g-374 F1：截断——默认 64 KiB、不切坏多字节字符、文件�
   const dirBefore = dirEntries(dir);
   const res = writeAttemptResults(root, { goal, attempt, source: "subagent/end", childId: "c1", stopReason: "completed", text: body, maxBytes: 2000 });
   assert.equal(res.truncated, true);
-  // g-690：摘要标题之后先有证据段（机器采集的事实），正文在其后 —— 只取正文段做字节比对。
-  const bodyAfterTitle = readFileSync(join(dir, `results-${attempt}.md`), "utf8")
-    .split("## " + attempt + " 完成摘要\n\n")[1]
-    .split("<!-- dsh-graph:evidence:end -->\n\n")[1];
+  // g-690/g-692：摘要标题之后先有证据段与执行报文段（引擎写的机读事实），正文在其后 ——
+  // 只取正文段做字节比对。按**标记对**剔除，而不是按「evidence:end 之后的一切」切片：
+  // 后者在新增第二类机读段落（g-692 执行报文段）后会把该段当成正文，属断言口径过期而非回归。
+  const tail = readFileSync(join(dir, `results-${attempt}.md`), "utf8")
+    .split("## " + attempt + " 完成摘要\n\n")[1];
+  const bodyAfterTitle = [
+    [/<!-- dsh-graph:evidence:begin -->/, /<!-- dsh-graph:evidence:end -->/],
+    [/<!-- dsh-graph:executor-report:begin -->/, /<!-- dsh-graph:executor-report:end -->/],
+  ].reduce((acc, [b, e]) => {
+    const begin = acc.search(b);
+    if (begin === -1) return acc;
+    const rest = acc.slice(begin);
+    const endAt = rest.search(e);
+    return endAt === -1 ? acc.slice(0, begin) : acc.slice(0, begin) + rest.slice(endAt).replace(e, "");
+  }, tail).trimStart();
   assert.equal(res.bytes, Buffer.byteLength(bodyAfterTitle.trimEnd(), "utf8"));
   assert.ok(res.original_bytes > 2000);
 

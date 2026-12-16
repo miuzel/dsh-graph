@@ -88,9 +88,14 @@ const EN_FRAMEWORK_HEADINGS = [
   "## Execution discipline",
   "## dsh-graph subagent supplementary prompt (profile global / workspace override)",
   "## Subagent execution mode (minimal)",
-  "## Hand-back report skeleton (tail note - every item required; a missing item means the delivery is incomplete)",
-  "### Executor report (6 required items)",
-  "### Report length budget (soft cap; exceeding it is not a failed delivery, but you must self-report)",
+  // g-692：执行者报文由「6 项逐项必填」换代成「三段」；本表必须跟着**当前**框架标题走
+  // （未登记的框架标题 ⇒ 伪造副本不会被破坏，本表就是判据 1 的枚举）。
+  "## Hand-back report skeleton (three sections: result / verified and not verified / risks and decisions)",
+  "### How to write the three sections",
+  "### The smallest valid report",
+  "### Do not write these (the system generates them; repeating them is reconciled and shown as a conflict)",
+  "### Criteria mapping (the one mapping you must still explain)",
+  "### Report length and storage",
   // v1.4.0-D：返工派发多出四个分区标题（三个强制分区 + 可选参考资料），见
   // prompts/execution-rework-zones.en.md。未登记的框架标题 ⇒ 伪造副本不会被破坏（本表即判据 1 的枚举）。
   "### Established facts (what to preserve)",

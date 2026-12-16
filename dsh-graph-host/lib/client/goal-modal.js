@@ -1187,7 +1187,20 @@
         r?.truncated ? h("span", { key: "trunc", style: { ...S.meta, fontSize: 11 } }, dgT("results.truncatedBadge")) : null,
         r?.placeholder ? h("span", { key: "ph", style: { ...S.meta, fontSize: 11 } }, dgT("results.placeholderBadge")) : null,
         r?.degraded ? h("span", { key: "deg", style: { ...S.meta, fontSize: 11 } }, `${dgT("results.degradedBadge")} (${r.degraded})`) : null,
+        // g-692 判据 3：自述与自动采集不一致时，**冲突必须在读取方一眼可见** —— 读取方不该
+        // 翻完整篇 markdown 才发现「他说 3 个文件、git 说 5 个」。徽标只汇总条数，不裁决哪个对。
+        conflictBadge(r),
       ].filter(Boolean);
+      function conflictBadge(r) {
+        const rows = Array.isArray(r?.report_block?.reconciliation) ? r.report_block.reconciliation : [];
+        const n = rows.filter((x) => x?.state === "conflict").length;
+        if (n === 0) return null;
+        return h("span", {
+          key: "conflict",
+          title: dgT("results.conflictBadgeHint"),
+          style: { ...S.meta, fontSize: 11, color: "var(--dsw-alias-state-warning-primary, #c93)" },
+        }, dgT("results.conflictBadge", { n }));
+      }
       // g-643：每条正文默认折叠前 10 行（判据 6）。折叠**不回退渲染器**：正文仍交给仓库内
       // GoalMarkdown（下方 `h(GoalMarkdown, { text: r.body })` 原样一句），只是未展开时用**局部
       // 副本** r2 承载「前 10 个完整行」——渲染器不变，只换喂给它的正文长度。
