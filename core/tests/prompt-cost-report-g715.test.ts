@@ -839,7 +839,7 @@ test("g-715 判据 2：`writeBackDocument` 能把生成表**写回**文档（改
  * 判据 2 + 7 + 1：**真实接线**（CLI 端到端），含三条负向
  * ========================================================================== */
 
-test("g-715 真接线：CLI 正例 exit=0；无 binding / 错候选 / digest 不符 三者均 exit≠0", () => {
+test("g-715 真接线：CLI 正例 exit=0；错候选 / digest 不符 / 缺来源 三者均 exit≠0（g-719：无 --binding 不再报错）", () => {
   const p = payload();
   const tmpRoot = mkdtempSync(join(tmpdir(), "g715-report-"));
   const measurePath = join(tmpRoot, "measure.json");
@@ -883,11 +883,18 @@ test("g-715 真接线：CLI 正例 exit=0；无 binding / 错候选 / digest 不
   // ①′ 文档比对也接进了 CLI。
   const withDoc = run(["--measure", measurePath, "--binding", bindingPath, "--doc", BASELINE_DOC]);
   assert.equal(typeof JSON.parse(withDoc.out).docComparison?.ok, "boolean", "带 --doc 时必须产出 docComparison");
-  // ② **无 binding** ⇒ exit≠0（修前是 exit=0 并放行 —— 阻断 2 的原形）。
+  // ② g-719：**不传 `--binding` 也必须 exit=0** —— 来源绑定直接取自 measure 产物自采值。
+  //
+  // ⚠️ 修前这里是「缺 --binding ⇒ exit=2」。那正是本目标要消掉的调用方组装步骤：
+  // 调用方得先把 `sourceBinding` 手工提取成文件再传进来（实测 3 条命令）。
+  // 现在绑定的唯一真源就是 payload 自带的那份，缺一步都不需要人来做。
   const noBinding = run(["--measure", measurePath]);
-  assert.notEqual(noBinding.status, 0, `缺 --binding 必须 exit≠0（实测 ${noBinding.status}）`);
-  assert.equal(noBinding.status, 2, "缺 --binding 属于用法错误 ⇒ exit=2");
-  assert.match(noBinding.err, /--binding/, "必须说明缺的是什么");
+  assert.equal(noBinding.status, 0, `不传 --binding 也必须 exit=0（实测 ${noBinding.status}）；stderr=${noBinding.err.slice(-300)}`);
+  const nbRep = JSON.parse(noBinding.out);
+  assert.equal(nbRep.sourceBindingSource, "self-collected", "来源必须登记为自采");
+  assert.equal(nbRep.sourceBinding.ok, true, "自采的十项必须齐全");
+  assert.equal(nbRep.sourceBindingConsistency.ok, true, "自采值必须与当前环境一致");
+  assert.equal(nbRep.declaredBinding.provided, false, "未声明外部绑定时机读必须标 provided=false");
   // ③ **绑定错候选** ⇒ exit≠0 且点名 candidate.commit。
   const wrongCandidatePath = join(tmpRoot, "binding-wrong-candidate.json");
   const wrongCandidate = JSON.parse(JSON.stringify(binding));
@@ -896,8 +903,10 @@ test("g-715 真接线：CLI 正例 exit=0；无 binding / 错候选 / digest 不
   const wc = run(["--measure", measurePath, "--binding", wrongCandidatePath]);
   assert.equal(wc.status, 1, `绑定错候选必须 exit=1（实测 ${wc.status}）`);
   const wcRep = JSON.parse(wc.out);
-  assert.equal(wcRep.sourceBindingConsistency.ok, false);
-  assert.ok(wcRep.sourceBindingConsistency.mismatches.some((m: any) => m.field === "candidate.commit"), "必须点名 candidate.commit");
+  // g-719：错的是**调用方那份声明**，payload 自采值仍自洽 ⇒ 由 `declaredBinding` 点名。
+  assert.equal(wcRep.declaredBinding.ok, false, "外部声明与自采值不符必须登记不通过");
+  assert.ok(wcRep.declaredBinding.mismatches.some((m: any) => m.field === "candidate.commit"), "必须点名 candidate.commit");
+  assert.equal(wcRep.sourceBindingConsistency.ok, true, "payload 自采值本身仍应自洽");
   // ④ **digest 不符** ⇒ exit≠0 且点名对应 digest。
   const wrongDigestPath = join(tmpRoot, "binding-wrong-digest.json");
   const wrongDigest = JSON.parse(JSON.stringify(binding));
@@ -905,7 +914,11 @@ test("g-715 真接线：CLI 正例 exit=0；无 binding / 错候选 / digest 不
   writeFileSync(wrongDigestPath, JSON.stringify(wrongDigest), "utf8");
   const wd = run(["--measure", measurePath, "--binding", wrongDigestPath]);
   assert.equal(wd.status, 1, `digest 不符必须 exit=1（实测 ${wd.status}）`);
-  assert.ok(JSON.parse(wd.out).sourceBindingConsistency.mismatches.some((m: any) => m.field === "build.promptsDigest"), "必须点名 build.promptsDigest");
+  // g-719：外部声明与**自采值**不符由 `declaredBinding` 点名（payload 本身是对的，
+  // 所以 `sourceBindingConsistency` 仍为绿 —— 错的只是调用方那份声明）。
+  const wdRep = JSON.parse(wd.out);
+  assert.ok(wdRep.declaredBinding.mismatches.some((m: any) => m.field === "build.promptsDigest"), "必须点名 build.promptsDigest");
+  assert.equal(wdRep.sourceBindingConsistency.ok, true, "payload 自采值本身仍应自洽");
   // ⑤ 缺一个来源字段（host.env）⇒ exit=1 且点名它（十项缺一的真实接线）。
   const brokenPath = join(tmpRoot, "binding-broken.json");
   const broken = JSON.parse(JSON.stringify(binding));
@@ -913,7 +926,11 @@ test("g-715 真接线：CLI 正例 exit=0；无 binding / 错候选 / digest 不
   writeFileSync(brokenPath, JSON.stringify(broken), "utf8");
   const bad = run(["--measure", measurePath, "--binding", brokenPath]);
   assert.equal(bad.status, 1, `缺来源必须 exit=1（实测 ${bad.status}）`);
-  assert.deepEqual(JSON.parse(bad.out).sourceBinding.missing, ["host.env"], "必须点名 host.env");
+  assert.deepEqual(
+    JSON.parse(bad.out).declaredBinding.mismatches.map((m: any) => m.field),
+    ["host.env"],
+    "必须点名 host.env（外部声明缺项 ⇒ 与自采值不符）",
+  );
   // ⑥ 无 --measure ⇒ 用法错误 exit=2（不静默成功）。
   assert.equal(run([]).status, 2, "缺必需参数必须 exit=2");
   // ⑦ **写回**接进 CLI：把生成表写回一份文档副本，exit=0 且写回后比对绿。
@@ -926,3 +943,140 @@ test("g-715 真接线：CLI 正例 exit=0；无 binding / 错候选 / digest 不
   assert.equal(wbRep.writeBack.verify.ok, true, "写回后 CLI 自己复算的比对必须绿");
   assert.equal(readFileSync(docCopy, "utf8").includes("| S1 |"), true, "写回后文档必须仍有 S1 行");
 });
+
+/* ==========================================================================
+ * g-719：来源绑定**由脚本自采**，调用方不提供任何 binding 字段
+ *
+ * ## 修前为什么是「自报」而不是「自证」
+ *
+ * 实测的手工流程是 3 条命令：
+ *   ① `measure … --out m.json`
+ *   ② `node -e '…writeFileSync("binding.json", …sourceBinding…)'`
+ *   ③ `report --measure m.json --binding binding.json`
+ *
+ * 第 ② 步是**调用方组装**。漏填一项会被 `validateSourceBinding` 拒（好），但**填错**一项
+ * 当时查不出来 —— 因为校验只说「binding ↔ **当前仓库**」，从不说「binding ↔ **这一次测量**」。
+ * 构造性实证（本目标实测）：把 payload 里的 `sourceBinding.params.argv` 改成别的参数组合，
+ * 而 binding 文件保持正确，修前 **exit=0 且 mismatches=[]** —— payload 自报的那一项根本没人对账。
+ *
+ * ## 现在的口径
+ *
+ * 绑定的**唯一真源**是 payload 自带的 `sourceBinding`；`--binding` 降为可选的外部声明，
+ * 给了就必须与自采值逐项相等。本组用例逐条守住这两条腿。
+ * ========================================================================== */
+
+test("g-719 自采：不传 --binding 即 exit=0，且报告登记来源为 self-collected", () => {
+  const p = payload();
+  const tmpRoot = mkdtempSync(join(tmpdir(), "g719-self-"));
+  const measurePath = join(tmpRoot, "measure.json");
+  writeFileSync(measurePath, JSON.stringify(p), "utf8");
+  const r = spawnSync(process.execPath, [join(repoRoot, "scripts", "report-prompt-cost.mjs"), "--measure", measurePath], {
+    cwd: repoRoot, encoding: "utf8", env: process.env, timeout: 120_000,
+  });
+  assert.equal(r.status, 0, `自采路径必须 exit=0（实测 ${r.status}）；stderr=${(r.stderr ?? "").slice(-300)}`);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.sourceBindingSource, "self-collected", "来源必须登记为自采");
+  assert.equal(rep.sourceBinding.ok, true, "十项必须齐全（不需要调用方补任何字段）");
+  assert.equal(rep.sourceBinding.present.length, REQUIRED_SOURCES.length, `十项必须全部到位（实测 ${rep.sourceBinding.present.length}）`);
+  assert.equal(rep.sourceBindingConsistency.ok, true, "自采值必须与当前环境一致");
+  assert.equal(rep.declaredBinding.provided, false, "未传 --binding 时必须登记 provided=false");
+});
+
+test("g-719 对账：外部 --binding 与自采值逐项对账，错一项即 exit=1 并点名", () => {
+  const p = payload();
+  const tmpRoot = mkdtempSync(join(tmpdir(), "g719-recon-"));
+  const measurePath = join(tmpRoot, "measure.json");
+  writeFileSync(measurePath, JSON.stringify(p), "utf8");
+  const self = p.sourceBinding;
+  assert.ok(self, "前置：payload 必须含 sourceBinding");
+  const run = (args: string[]) => {
+    const r = spawnSync(process.execPath, [join(repoRoot, "scripts", "report-prompt-cost.mjs"), "--measure", measurePath, ...args], {
+      cwd: repoRoot, encoding: "utf8", env: process.env, timeout: 120_000,
+    });
+    return { status: r.status, out: r.stdout, err: r.stderr };
+  };
+  // ① 声明与自采一致 ⇒ exit=0，且登记为「自采 + 已对账」。
+  const goodPath = join(tmpRoot, "good.json");
+  writeFileSync(goodPath, JSON.stringify(self, null, 2), "utf8");
+  const good = run(["--binding", goodPath]);
+  assert.equal(good.status, 0, `正确声明必须 exit=0（实测 ${good.status}）`);
+  assert.equal(JSON.parse(good.out).sourceBindingSource, "self-collected+declared-reconciled");
+  // ② 手工传入**错误 commit** ⇒ 与自采值不符而被拒（不是被采信）。
+  const wrongCommitPath = join(tmpRoot, "wrong-commit.json");
+  const wrongCommit = JSON.parse(JSON.stringify(self));
+  wrongCommit.candidate.commit = "0".repeat(40);
+  writeFileSync(wrongCommitPath, JSON.stringify(wrongCommit), "utf8");
+  const wc = run(["--binding", wrongCommitPath]);
+  assert.equal(wc.status, 1, `错 commit 必须 exit=1（实测 ${wc.status}）`);
+  assert.deepEqual(
+    JSON.parse(wc.out).declaredBinding.mismatches.map((m: any) => m.field),
+    ["candidate.commit"],
+    "必须点名 candidate.commit",
+  );
+  assert.match(wc.err, /candidate\.commit/, "stderr 必须点名，供调用方直接定位");
+  // ③ 十项里任一项被改 ⇒ 都要被点名（逐项而非抽样）。
+  for (const field of REQUIRED_SOURCES) {
+    if (field === "candidate.dirtyFiles") continue; // 与 dirty 联动，见 ④
+    const tampered = JSON.parse(JSON.stringify(self));
+    const segs = field.split(".");
+    const leaf = segs.pop()!;
+    const holder = segs.reduce((acc: any, k) => acc[k], tampered);
+    holder[leaf] = typeof readPathOf(tampered, field) === "boolean" ? !readPathOf(tampered, field) : "tampered-g719";
+    const p2 = join(tmpRoot, `t-${field.replace(/\./g, "-")}.json`);
+    writeFileSync(p2, JSON.stringify(tampered), "utf8");
+    const rr = run(["--binding", p2]);
+    assert.equal(rr.status, 1, `${field} 被改必须 exit=1（实测 ${rr.status}）`);
+    assert.ok(
+      JSON.parse(rr.out).declaredBinding.mismatches.some((m: any) => m.field === field),
+      `${field} 必须被逐项点名`,
+    );
+  }
+});
+
+test("g-719 缺来源：payload 无 sourceBinding 即 exit=1，且**不**回落到 --binding 文件", () => {
+  const p = payload();
+  const tmpRoot = mkdtempSync(join(tmpdir(), "g719-missing-"));
+  const full = JSON.parse(JSON.stringify(p));
+  const bindingPath = join(tmpRoot, "good.json");
+  writeFileSync(bindingPath, JSON.stringify(p.sourceBinding, null, 2), "utf8");
+  delete full.sourceBinding;
+  const measurePath = join(tmpRoot, "measure-no-sb.json");
+  writeFileSync(measurePath, JSON.stringify(full), "utf8");
+  const run = (args: string[]) => {
+    const r = spawnSync(process.execPath, [join(repoRoot, "scripts", "report-prompt-cost.mjs"), "--measure", measurePath, ...args], {
+      cwd: repoRoot, encoding: "utf8", env: process.env, timeout: 120_000,
+    });
+    return { status: r.status, out: r.stdout, err: r.stderr };
+  };
+  // ① 无 --binding：缺来源 ⇒ exit=1 并点名十项全缺。
+  const r1 = run([]);
+  assert.equal(r1.status, 1, `产物缺来源必须 exit=1（实测 ${r1.status}）`);
+  assert.equal(JSON.parse(r1.out).sourceBinding.missing.length, REQUIRED_SOURCES.length, "十项都必须点名缺失");
+  // ② **即便给了一份完全正确的 --binding**，也不得用它顶替自采值 —— 否则「自采」又退回「自报」。
+  const r2 = run(["--binding", bindingPath]);
+  assert.equal(r2.status, 1, `外部文件不得顶替自采值（实测 ${r2.status}）`);
+  assert.equal(JSON.parse(r2.out).sourceBinding.ok, false, "缺少自采值时 sourceBinding 必须为不通过");
+});
+
+test("g-719 payload 内部自洽：binding.commit 与 sourceBinding.candidate.commit 不一致即拒绝", () => {
+  const p = payload();
+  const tmpRoot = mkdtempSync(join(tmpdir(), "g719-internal-"));
+  const drifted = JSON.parse(JSON.stringify(p));
+  // 把 payload 自己记的 `binding.commit` 换成另一版 —— 这不是「哪份更可信」，而是产物自相矛盾。
+  drifted.binding.commit = "0".repeat(40);
+  const measurePath = join(tmpRoot, "measure.json");
+  writeFileSync(measurePath, JSON.stringify(drifted), "utf8");
+  const r = spawnSync(process.execPath, [join(repoRoot, "scripts", "report-prompt-cost.mjs"), "--measure", measurePath], {
+    cwd: repoRoot, encoding: "utf8", env: process.env, timeout: 120_000,
+  });
+  assert.equal(r.status, 1, `payload 内部矛盾必须 exit=1（实测 ${r.status}）`);
+  assert.ok(
+    JSON.parse(r.stdout).sourceBindingConsistency.mismatches.some((m: any) => m.field === "binding.commit↔sourceBinding.candidate.commit"),
+    "必须点名内部矛盾",
+  );
+});
+
+/** 读点分路径（测试侧小工具；报告侧的 `readPath` 未导出，故就地实现，避免为测试放宽导出面）。 */
+function readPathOf(obj: any, dotted: string): any {
+  return String(dotted).split(".").reduce((acc: any, k) => (acc == null ? acc : acc[k]), obj);
+}

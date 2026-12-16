@@ -29,11 +29,25 @@
  *
  * ## CLI
  *
- *   node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json> [--doc <md>]
- *   node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json> --write-doc <md>
+ *   node scripts/report-prompt-cost.mjs --measure <measure.json> [--doc <md>]
+ *   node scripts/report-prompt-cost.mjs --measure <measure.json> --write-doc <md>
+ *   node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json>   # 外部绑定，须与自采对账
  *
- * `--binding` **必填**（判据 7）：缺了它就没有「这份数字属于哪个候选/构建/参数/环境」的证据，
- * 那不是「差不多能用」，而是不可复用 —— 故缺省即 `exit=2`，校验不通过即 `exit=1`。
+ * ## 来源绑定从哪来（g-719：自采，不是调用方组装）
+ *
+ * ⚠️ 修前 `--binding` **必填**：调用方要从 measure 输出的 `sourceBinding` 里**手工提取**一段
+ * 存成文件再传进来（实测 3 条命令：measure → `node -e` 提取 → report）。那一步是**调用方组装** ——
+ * 漏填一项会被拒（好），但**填错**一项（如把别处的 commit 抄进来）当时无法发现：
+ * 校验只看「这十项此刻与仓库对不对得上」，不看「它们是不是**这一次**测量产出的」。
+ *
+ * 现在：`measure` 的 `--json` 里**本来就带** `sourceBinding`（十项的唯一生产者），
+ * 于是 report **直接读 payload 里那份**，调用方不提供任何 binding 字段：
+ *   · `--measure` 一条命令即可出报告 —— 自采值不需要经过人手，也就没有「抄错」这个故障面；
+ *   · `--binding` 保留但**降为可选的外部声明**：给了就必须与 payload 自采值**逐项对账**，
+ *     不符即 `exit=1` 并点名（这正是「手工传入错误 commit 不被采信」的实现）；
+ *   · payload 里缺少 `sourceBinding`（旧产物 / 被裁剪产物）⇒ 与修前「缺一即拒」同一口径：
+ *     `exit=1` 并列出缺了哪几项，**不**回落到外部文件、也**不**用外部文件顶替。
+ *
  * `--write-doc` 是**写回**：把生成表替换进文档对应小节（这是「改一句措辞」不再手改表的机制）。
  */
 
@@ -678,12 +692,52 @@ export async function recomputeSamplesDigest(repoRoot) {
 }
 
 /* ==========================================================================
+ * 来源绑定：**自采优先**，外部声明只做对账（g-719）
+ *
+ * ⚠️ 修前 `--binding` 必填，且校验是「binding 文件 ↔ **当前仓库**」：
+ *   · 调用方必须先把 measure 的 `sourceBinding` 手工提取成文件（实测 3 条命令）；
+ *   · 校验只问「这十项此刻对不对得上」，**不问**「它们是不是这一次测量产出的」——
+ *     于是「binding 抄错但是恰好与当前仓库一致」的情形无法被发现。
+ *
+ * 现在两条腿：
+ *   ① `self`：payload 自带的 `sourceBinding`（measure 十项的唯一生产者）—— 默认就用它，
+ *      调用方不提供任何 binding 字段；
+ *   ② `external`：调用方仍可用 `--binding` 声明一份，但必须与 `self` **逐项相等**，
+ *      否则 `exit=1` 并点名 —— 「手工传入错误 commit」由此被拒，而不是被采信。
+ *
+ * 没有 `self` 时**不**回落到 external：缺来源就是不可复用（与修前同一口径），
+ * 区别只是现在连「缺」都只可能是产物本身残缺，而不是调用方忘了抽一步。
+ * ========================================================================== */
+
+/**
+ * 把外部声明的绑定与 payload 自采值逐项对账。
+ *
+ * 只比 `REQUIRED_SOURCES` 十项（外加 `deps.packages` / `host.*` 不参与：
+ * 它们不属于判据 7 的十项，且随机器变化，调用方没必要也不该声明）。
+ *
+ * @returns {{ ok: boolean, mismatches: Array<{field: string, declared: any, self: any}> }}
+ */
+export function reconcileDeclaredBinding(declared, self) {
+  const mismatches = [];
+  for (const field of REQUIRED_SOURCES) {
+    const d = readPath(declared, field);
+    const s = readPath(self, field);
+    if (JSON.stringify(d) !== JSON.stringify(s)) {
+      mismatches.push({ field, declared: d ?? null, self: s ?? null });
+    }
+  }
+  return { ok: mismatches.length === 0, mismatches };
+}
+
+/* ==========================================================================
  * CLI
  *
- *   node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json>
+ *   node scripts/report-prompt-cost.mjs --measure <measure.json>
+ *                                        [--binding <binding.json>] [--expect-args "..."]
  *                                        [--doc <md>] [--write-doc <md>] [--with-tokens]
  *
- * 退出码：0 = 全部检查通过；1 = 有检查不通过（或绑定与当前环境不符）；2 = 用法错误（含**缺 `--binding`**）。
+ * 退出码：0 = 全部检查通过；1 = 有检查不通过 / 产物缺 `sourceBinding` / 外部绑定与自采不符；
+ *         2 = 用法错误（缺 `--measure`）。
  * ========================================================================== */
 
 async function cli() {
@@ -701,17 +755,12 @@ async function cli() {
   const expectArgs = expectArgsRaw
     ? expectArgsRaw.split(/\s+/).filter(Boolean)
     : null;
-  const USAGE = "用法：node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json>"
-    + " [--expect-args \"--profiles --no-variant\"] [--doc <md>] [--write-doc <md>]\n";
+  const USAGE = "用法：node scripts/report-prompt-cost.mjs --measure <measure.json>"
+    + " [--binding <binding.json>] [--expect-args \"--profiles --no-variant\"] [--doc <md>] [--write-doc <md>]\n"
+    + "（g-719：`--binding` 已可选 —— 来源绑定直接取自 measure 产物自采值；\n"
+    + "  给了 `--binding` 则必须与自采值逐项相等，不符即 exit=1。）\n";
   if (!measurePath) {
     process.stderr.write(USAGE);
-    process.exitCode = 2;
-    return;
-  }
-  // ⚠️ `--binding` **必填**（判据 7）。修前它可选 ⇒ 不传就 `sourceBinding=undefined` 而放行 exit=0，
-  // 等于「没有来源证据也照样绿灯」。缺来源就是不可复用，不是「差不多能用」。
-  if (!bindingPath) {
-    process.stderr.write(`缺 --binding：来源绑定是判据 7 的必备输入，缺它即拒绝（exit=2）。\n${USAGE}`);
     process.exitCode = 2;
     return;
   }
@@ -732,8 +781,24 @@ async function cli() {
     costChecks: costs,
   };
 
-  const src = JSON.parse(readFileSync(bindingPath, "utf8"));
-  report.sourceBinding = validateSourceBinding(src);
+  // ── 来源绑定：**自采优先**（g-719）──────────────────────────────────────────
+  //
+  // ⚠️ 修前这里读的是 `--binding` 文件（必填），于是调用方必须先手工提取 payload 的
+  // `sourceBinding` 存成文件 —— 「组装权在调用方手里，绑定就只能是自报」。构造性缺口的实证：
+  // 把 payload 里的 `sourceBinding.params.argv` 改成别的参数组合，而 binding 文件保持正确，
+  // 修前 **exit=0 且 mismatches=[]** —— 因为校验只说「binding ↔ 当前仓库」，从不说
+  // 「binding ↔ 这一次测量」，于是 payload 自报的那一项根本没人对账。
+  //
+  // 现在：绑定的**唯一真源**是 payload 自带的 `sourceBinding`（measure 十项的唯一生产者）。
+  const selfBinding = view.sourceBinding;
+  const src = selfBinding;
+  report.sourceBinding = validateSourceBinding(src ?? {});
+  // 外部声明（可选）：给了就必须与自采值逐项相等 —— 这是「手工传入错误 commit 被拒」的腿。
+  const declared = bindingPath ? JSON.parse(readFileSync(bindingPath, "utf8")) : null;
+  report.sourceBindingSource = declared ? "self-collected+declared-reconciled" : "self-collected";
+  report.declaredBinding = declared
+    ? { provided: true, ...reconcileDeclaredBinding(declared, src ?? {}) }
+    : { provided: false, ok: true, mismatches: [] };
   // 十项齐全之后还要**与当前环境一致**（绑定错候选 / digest 不符 ⇒ 拒绝）。
   //
   // ⚠️ g-715 att-003 阻断 2：**不得用 binding 自己的字段自比**。
@@ -766,6 +831,23 @@ async function cli() {
     samplesDigest: samplesRecalc ? { ok: true } : { ok: false, reason: "samples-shape-mismatch" },
   };
 
+  // 同一个 commit 或候选，若 payload 自己记的 `argv` 与 `--expect-args` 不符，
+  // 说明这份产物不是该参数组合测出来的 —— 由 `verifySourceBindingAgainstCurrent` 的
+  // `params.argv` 一项点名。此处只补一条**自采 ↔ 自采**的自洽腿：payload 的
+  // `binding.commit` 与 `sourceBinding.candidate.commit` 若不一致，产物内部就自相矛盾，
+  // 那不是「哪个更可信」的问题，而是它根本不是一次自洽的测量。
+  const internalCommitDrift = view.binding?.commit
+    && readPath(src, "candidate.commit")
+    && view.binding.commit !== readPath(src, "candidate.commit");
+  if (internalCommitDrift) {
+    consistency.ok = false;
+    consistency.mismatches.push({
+      field: "binding.commit↔sourceBinding.candidate.commit",
+      bound: view.binding.commit,
+      actual: readPath(src, "candidate.commit"),
+    });
+  }
+
   const docPath = argOf("--doc");
   if (docPath) {
     report.docComparison = compareWithDocument(readFileSync(docPath, "utf8"), "### 7.9.9", table);
@@ -790,11 +872,20 @@ async function cli() {
   const ok = costs.ok
     && report.sourceBinding.ok
     && consistency.ok
+    // g-719：调用方若声明了外部绑定，它必须与自采值逐项相等 —— 不符即拒绝（不是被采信）。
+    && report.declaredBinding.ok
     // 重算失败（脚本缺文件 / 样本形状对不上）同样不得放行 —— 那等于「没对账」。
     && report.sourceBindingRecalculation.scriptDigest.ok
     && report.sourceBindingRecalculation.samplesDigest.ok
     && (report.docComparison ? report.docComparison.ok : true)
     && (report.writeBack ? report.writeBack.ok && report.writeBack.verify?.ok !== false : true);
+  // 缺 `sourceBinding` 时给出**可操作**的 stderr（不是只让读表的人从 JSON 里翻）。
+  if (!report.declaredBinding.ok) {
+    process.stderr.write(`外部 --binding 与 measure 自采值不符（exit=1）：${report.declaredBinding.mismatches.map((m) => m.field).join(", ")}\n`);
+  }
+  if (!report.sourceBinding.ok) {
+    process.stderr.write(`measure 产物缺来源绑定（exit=1）：${report.sourceBinding.missing.join(", ")}\n`);
+  }
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   process.exitCode = ok ? 0 : 1;
 }
