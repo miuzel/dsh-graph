@@ -254,7 +254,8 @@
         "version-sort.test.ts",
         "windows-compat-g284.test.ts",
         "worktree-isolation-g283.test.ts",
-        "worktree.test.ts"
+        "worktree.test.ts",
+        "settings-form-field-parity-g720.test.ts"
       ]
     },
     "integration": {

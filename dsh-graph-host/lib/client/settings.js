@@ -364,6 +364,12 @@
       }
 
       // 当前已保存快照 + 本地草稿（草稿缺省即当前值）
+      //
+      // ⚠️ 本对象、下方 save() 的逐字段写入、以及表单渲染三处必须与
+      // `dsh-graph-host/index.js` 的 `buildGraphSettingsConfigSchema` **同集合**。
+      // 历史教训：schema 后来新增了保活/关照/v1.4.0-B 执行档位五个字段，但只改 schema 不改本文件，
+      // 于是设置页长期只显示 6 个字段，用户以为「执行档位」这一级不存在。
+      // 一致性由 `core/tests/settings-form-field-parity-g720.test.ts` 逐字段核对（漏一个即红）。
       const draftValue = draft ?? {
         subagentProvider: value?.subagentProvider ?? "",
         subagentModel: value?.subagentModel ?? "",
@@ -371,6 +377,11 @@
         subagentMode: value?.subagentMode ?? "",
         subagentPrompt: value?.subagentPrompt ?? "",
         promptLanguage: value?.promptLanguage ?? "follow",
+        supervisorKeepAlive: value?.supervisorKeepAlive ?? "",
+        supervisorCare: value?.supervisorCare ?? "",
+        supervisorCareThresholdSeconds: value?.supervisorCareThresholdSeconds ?? "",
+        supervisorCareRecheckSeconds: value?.supervisorCareRecheckSeconds ?? "",
+        executionProfile: value?.executionProfile ?? "",
       };
       const setField = (k, v) => setDraft({ ...draftValue, [k]: v });
 
@@ -487,6 +498,12 @@
           await scope.set("subagentMode", draftValue.subagentMode ?? "");
           await scope.set("subagentPrompt", draftValue.subagentPrompt ?? "");
            await scope.set("promptLanguage", draftValue.promptLanguage ?? "follow");
+          // 与 schema 同集合：漏写这几个字段 = 表单上能改但保存后静默丢失（比不显示更坏）。
+          await scope.set("supervisorKeepAlive", draftValue.supervisorKeepAlive ?? "");
+          await scope.set("supervisorCare", draftValue.supervisorCare ?? "");
+          await scope.set("supervisorCareThresholdSeconds", draftValue.supervisorCareThresholdSeconds ?? "");
+          await scope.set("supervisorCareRecheckSeconds", draftValue.supervisorCareRecheckSeconds ?? "");
+          await scope.set("executionProfile", draftValue.executionProfile ?? "");
           setSaved(dgT("profileSettings.saved"));
           setDraft(null); // 成功后才归位草稿（快照已更新）
         } catch (e) {
@@ -544,6 +561,46 @@
              h("option", { value: "zh" }, dgT("profileSettings.promptLanguageZh")),
              h("option", { value: "en" }, dgT("profileSettings.promptLanguageEn"))),
            h("span", { style: GSS.hint }, dgT("profileSettings.promptLanguageHint"))),
+        // v1.4.0-B：执行档位（三档密度）。与「子代理默认执行模式」（工具集过滤）是两件事，
+        // 故各自独立成项并写明差别——两者名字相近，是最容易被用户混淆的一对。
+        h("div", { style: GSS.field },
+          h("label", { style: GSS.label }, dgT("profileSettings.executionProfileLabel")),
+          h("select", { style: GSS.select, value: draftValue.executionProfile ?? "", disabled: !writable,
+            onChange: (e) => setField("executionProfile", e.target.value) },
+            h("option", { value: "" }, dgT("profileSettings.executionProfileDefault")),
+            h("option", { value: "minimal" }, dgT("profileSettings.executionProfileMinimal")),
+            h("option", { value: "standard" }, dgT("profileSettings.executionProfileStandard")),
+            h("option", { value: "guided" }, dgT("profileSettings.executionProfileGuided"))),
+          h("span", { style: GSS.hint }, dgT("profileSettings.executionProfileHint"))),
+        // g-505 / g-506：保活与关照开关。三态字符串（""/on/off），"" = 跟随受控默认。
+        h("div", { style: GSS.field },
+          h("label", { style: GSS.label }, dgT("profileSettings.keepAliveLabel")),
+          h("select", { style: GSS.select, value: draftValue.supervisorKeepAlive ?? "", disabled: !writable,
+            onChange: (e) => setField("supervisorKeepAlive", e.target.value) },
+            h("option", { value: "" }, dgT("profileSettings.keepAliveDefault")),
+            h("option", { value: "on" }, dgT("profileSettings.toggleOn")),
+            h("option", { value: "off" }, dgT("profileSettings.toggleOff"))),
+          h("span", { style: GSS.hint }, dgT("profileSettings.keepAliveHint"))),
+        h("div", { style: GSS.field },
+          h("label", { style: GSS.label }, dgT("profileSettings.careLabel")),
+          h("select", { style: GSS.select, value: draftValue.supervisorCare ?? "", disabled: !writable,
+            onChange: (e) => setField("supervisorCare", e.target.value) },
+            h("option", { value: "" }, dgT("profileSettings.careDefault")),
+            h("option", { value: "on" }, dgT("profileSettings.toggleOn")),
+            h("option", { value: "off" }, dgT("profileSettings.toggleOff"))),
+          h("span", { style: GSS.hint }, dgT("profileSettings.careHint"))),
+        h("div", { style: GSS.field },
+          h("label", { style: GSS.label }, dgT("profileSettings.careThresholdLabel")),
+          h("input", { type: "number", min: "30", max: "86400", style: GSS.select, value: draftValue.supervisorCareThresholdSeconds ?? "", disabled: !writable,
+            placeholder: dgT("profileSettings.careThresholdPlaceholder"),
+            onChange: (e) => setField("supervisorCareThresholdSeconds", e.target.value) }),
+          h("span", { style: GSS.hint }, dgT("profileSettings.careThresholdHint"))),
+        h("div", { style: GSS.field },
+          h("label", { style: GSS.label }, dgT("profileSettings.careRecheckLabel")),
+          h("input", { type: "number", min: "30", max: "86400", style: GSS.select, value: draftValue.supervisorCareRecheckSeconds ?? "", disabled: !writable,
+            placeholder: dgT("profileSettings.careRecheckPlaceholder"),
+            onChange: (e) => setField("supervisorCareRecheckSeconds", e.target.value) }),
+          h("span", { style: GSS.hint }, dgT("profileSettings.careRecheckHint"))),
          h("div", { style: GSS.field },
            h("label", { style: GSS.label }, dgT("profileSettings.promptLabel")),
           h("textarea", { style: GSS.textarea, value: draftValue.subagentPrompt, disabled: !writable,
