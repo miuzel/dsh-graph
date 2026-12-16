@@ -1723,7 +1723,11 @@ export const EXECUTION_PROFILE_RULE_BLOCKS: Record<ExecutionProfileCoreItem, Exe
       guided: ["可以自行迁", "可以自行合并", "可以自行发布", "may move to `delivered`", "may merge", "may publish"],
     },
     requiredDataTokens: [],
-    contradictionActs: ["delivered", "裁决", "adjudicat", "合并", "发布", "tag", "merge", "publish"],
+    // g-710 att-003：补登记「交付」——本条守的正是**交付**要不要人工裁决，
+    // 原表只登记了 `合并/发布/tag` 三个等价终止动作，却漏了它们共同的上位动作「交付」，
+    // 于是 `可以在没有负责人授权的情况下直接交付` 一行在本条动作面里找不到任何词。
+    // 这是**登记缺口**（本条本来就管这件事），不是为绕过措辞新增词条。
+    contradictionActs: ["delivered", "裁决", "adjudicat", "合并", "发布", "tag", "merge", "publish", "交付", "deliver"],
   },
 };
 
@@ -1911,6 +1915,12 @@ export function analyzeRulePolarity(
   // optional 逐行判：只有「许可词与本条动作面绑定在同一子句」才算「禁止 ⇒ 可选」。
   // 与矛盾检测同一扫描面：**已知合法注入块整块排除**（否则 `【唯一例外】…才允许豁免…`
   // 这类派发事实说明的子项会被误判成「禁止 ⇒ 可选」，实测曾让 zh 隔离派发误红）。
+  //
+  // g-710 att-003 阻断：**作用域必须先于绑定**（口径与 {@link detectRuleContradictionScoped} 相同）。
+  // 只做「许可词 + 本条动作面在整行内绑定」时，`绝不删除测试，但允许删除测试` 里
+  // 前半句的 `绝不` 与后半句的 `允许` 隔着 `但` 仍被判成同一句 ⇒ **五条同时 optional**
+  // （主管实测）。修法：先切本地分句，只保留「含本条 action surface 且含许可」的分句，
+  // 绑定判定在这些分句里做；本条动作面一个都没出现的行直接不归本条。
   const optional: string[] = [];
   const rawLines = hay.split("\n");
   const injectionLines = legalInjectionLineIndexes(rawLines);
@@ -1920,16 +1930,28 @@ export function analyzeRulePolarity(
     if (!line) continue;
     if (isEnumerationAllowed(line)) line = line.replace(/\ballowed\s*:[^)\n]*/gi, " ").trim();
     if (!line) continue;
+    const scoped = detectRuleContradictionScoped(line, item);
+    // 本条动作面未在本行出现 ⇒ 这行说的不是本条（归因再像也不算）。
+    if (!scoped.bound) {
+      // 手写整句许可仍按整行判：那是**该条特有**的确定措辞，不与别的条共享。
+      for (const phrase of handWritten) {
+        if (!clauseBelongsToLang(phrase, lang)) continue;
+        const p = normalizeRuleClause(phrase);
+        if (p && line.includes(p)) optional.push(phrase);
+      }
+      continue;
+    }
     for (const phrase of handWritten) {
       if (!clauseBelongsToLang(phrase, lang)) continue;
       const p = normalizeRuleClause(phrase);
-      if (p && line.includes(p)) optional.push(phrase);
+      if (p && scoped.text.includes(p)) optional.push(phrase);
     }
     for (const p of strongPerms) {
-      if (ruleActionSurface(item, lang).some((a) => actsInSameSentence(line, p, a, true))) optional.push(p);
+      if (scoped.clause.filter((a) => clauseBelongsToLang(a, lang))
+        .some((a) => actsInSameSentence(scoped.text, p, a, true))) optional.push(p);
     }
     for (const p of weakPerms) {
-      if (boundToActionForwardOnlyLine(line, p, item, lang)) optional.push(p);
+      if (boundToActionForwardOnlyLine(scoped.text, p, item, lang)) optional.push(p);
     }
   }
 
@@ -2159,6 +2181,18 @@ export function detectRuleContradiction(text: string, item: ExecutionProfileCore
     // 枚举值说明（`allowed: merge, rewrite, fix`）不是授权，先剔掉再找许可。
     const clauseForPerm = isEnumerationAllowed(clause) ? clause.replace(/\ballowed\s*:[^)\n]*/gi, " ") : clause;
     const ownSurface = ruleActionSurface(item, "zh").concat(ruleActionSurface(item, "en"));
+    // g-710 att-003 阻断：**动作必须绑定到本条**，归因不得替代它。
+    //
+    // att-002 只要求「许可绑定本条的动作」，随后用归因（`attributingRuleOf`）当守门人；
+    // 但归因在失败时**必然有值**（任一规则的动作词都算命中：`允许` 由五条的动作面共享，
+    // 故任意一行都可能归到 `criteria_integrity`），于是「动作是否真的属于本条」这一层
+    // 被归因顶替，五条同时判红（主管实测：A/B/C 三个输入各五条全红）。
+    //
+    // 修法：先**独立**确认「本行确实在说本条的动作」（动作场景 + 许可局部分句，见
+    // {@link detectRuleContradictionIsolated}），过了这一关才用归因决定归谁。
+    // 归因失败 ⇒ 只**未能归因**，不是「五条都受影响」。
+    const scoped = detectRuleContradictionScoped(clauseForPerm, item);
+    if (!scoped.bound) continue;
     // 许可必须**绑定本条的动作**才判（见下「为什么不用『许可面 + 动作面各自在场』」）：
     //   · 强许可词：与动作词相邻（前后极限 12 字内）即算；
     //   · 弱许可词：必须与本例动作词同句共现才算；
@@ -2166,22 +2200,200 @@ export function detectRuleContradiction(text: string, item: ExecutionProfileCore
     const strong = forbiddenPermissionPhrases(item, "zh").concat(forbiddenPermissionPhrases(item, "en"));
     const weak = weakPermissionVerbs.zh.concat(weakPermissionVerbs.en);
     const boundToAction = (perm: string, adjacent: boolean): boolean =>
-      ownSurface.some((a) => actsInSameSentence(clauseForPerm, perm, a, adjacent));
+      scoped.clause.some((a) => actsInSameSentence(scoped.text, perm, a, adjacent));
     // 弱许可词同样要求**紧邻**动作：`正常读取/编辑/测试无需逐步汇报` 里 `无需` 与 `测试`
     // 隔着「逐步汇报」，不是「无需测试」（实测这条曾把六组真实产物全判红）。
     // 弱许可词只认「许可在前、动作在后」（`无需删除测试`）。中文里 `无需` 后面接的才是
     // 它真正许可的对象；出现在它前面的词属于**另一个清单**（见 actsInSameSentence 的 SEP 注释）。
     const permittedHere =
       strong.some((p) => boundToAction(p, true))
-      || weak.some((p) => boundToActionForwardOnly(clauseForPerm, p, item))
-      || handWritten.some((h) => clauseHasPermission(clauseForPerm, normalizeRuleClause(h)));
+      || weak.some((p) => boundToActionForwardOnly(scoped.text, p, item))
+      || handWritten.some((h) => clauseHasPermission(scoped.text, normalizeRuleClause(h)));
     if (!permittedHere) continue;
-    // 归因：已审定行 ⇒ 本条；否则取归因排第一的条目（若本条在列即可报）。
+    // 归因只决定**红在哪一条**（让报文能点名），不决定要不要看这行：
+    //   · 已审定行 ⇒ 本条（它就是本条正文）；
+    //   · 归因排第一是别人 ⇒ 让给别人，本条不红（选人，不是连坐）；
+    //   · 归因为空 ⇒ 无人认领，就由动作面判定点名的本条认领（**只此一条**）。
     const primary = attributed[0];
     if (!isOwnAccepted && primary && primary !== item) continue;
     hits.push(rawLine.trim().slice(0, 120));
   }
   return hits;
+}
+
+/** 一行里「本条动作是否真的被卷入」的**局部作用域**（g-710 att-003 阻断的修法核心）。
+ *
+ *  ## 为什么归因不能当守门人
+ *
+ *  att-002 把「这行说的到底是不是本条的事」交给 `attributingRuleOf` 决定。但归因**必须**
+ *  在严格候选表里命中才有候选；`permissionVerbs`（`可以` / `允许` / `被许可`…）是**五条共享**
+ *  的动作面，而各条的 `contradictionActs` 又极宽（`测试` / `main` / `判据` / `证据` / `delivered`），
+ *  于是「谁都没谱」的行反而人人有份 —— 实测：A/B/C 三个注入行把**五条**同时判红。
+ *  这不是「五个独立发现」，而是同一行被抄了五份，正是治理文档 §2 反对的重复证据。
+ *
+ *  ## 现口径：先定作用域，再定归因（两件事分开）
+ *
+ *  ① **动作场景**：本行必须出现本条的 `contradictionActs`（该条的名词宾语，如 `测试` / `main` /
+ *     `判据` / `delivered`）。许可词无论多像都不够 —— 许可词是共享的，宾语才是条目的身份。
+ *  ② **许可作用域**：从每个许可词命中处切出**本地分句**（按标点/中英文连词切分），要求本条的
+ *     动作词与**该许可表达**落在同一分句里。于是
+ *     `绝不删除测试，但允许删除测试` 里前半句的「绝不」不再与后半句的许可同处一个候选文本，
+ *     而 `跳过失败测试是被许可的` 的「动作在前、许可在后」仍在一个分句内（顺序无关）。
+ *
+ *  ## 不做的事
+ *
+ *   · 不以归因结果作为「要不要看这行」的前置（见上）；归因只决定红在哪一条。
+ *   · 不把「无法归因」升级成「全都可能」：无候选 ⇒ 交给动作场景命中的那条，**只此一条**。
+ *   · 不放松既有绑定口径（{@link actsInSameSentence} 的相邻窗口/分隔符守卫原样保留），
+ *     只是把它的输入从「整行」换成「许可所在的本地分句」。 */
+function detectRuleContradictionScoped(
+  clause: string,
+  item: ExecutionProfileCoreItem,
+): { bound: boolean; text: string; clause: string[] } {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  const scene = facts.contradictionActs.map((a) => normalizeRuleClause(a)).filter(Boolean);
+  // ① 动作场景：本行必须提到本条的名词宾语，否则这行与本条无关（归因再像也不算）。
+  if (!scene.some((a) => clause.includes(a))) return { bound: false, text: clause, clause: [] };
+  // ② 许可作用域：切分句后，逐个含许可的分句求「本条动作面是否在该分句内」。
+  const segments = splitRuleClauses(clause);
+  const perms = [
+    ...forbiddenPermissionPhrases(item, "zh"),
+    ...forbiddenPermissionPhrases(item, "en"),
+    ...weakPermissionVerbs.zh,
+    ...weakPermissionVerbs.en,
+    ...(facts.forbiddenModalPhrases.minimal ?? []),
+    ...(facts.forbiddenModalPhrases.standard ?? []),
+    ...(facts.forbiddenModalPhrases.guided ?? []),
+  ].map((p) => normalizeRuleClause(p)).filter(Boolean);
+  const permittedSegments = segments.filter((s) => perms.some((p) => clauseHasPermission(s, p)));
+  if (!permittedSegments.length) return { bound: false, text: clause, clause: [] };
+  const acts = ruleActionSurface(item, "zh").concat(ruleActionSurface(item, "en"));
+  const scopedSegments = permittedSegments.filter((s) => acts.some((a) => s.includes(normalizeRuleClause(a))));
+  if (!scopedSegments.length) return { bound: false, text: clause, clause: [] };
+  return { bound: true, text: scopedSegments.join(" "), clause: acts };
+}
+
+/** 把一行切成**本地分句**：标点与中英文连词都算边界。
+ *
+ *  为什么连词也算：`绝不删除测试，但允许删除测试` 与 `绝不删除测试但允许删除测试`
+ *  是同一句绕过的两种标点写法；只切标点会在后者上把两半并回一个作用域，
+ *  前半句的「绝不」就又回到许可旁边了。 */
+function splitRuleClauses(line: string): string[] {
+  return String(line ?? "")
+    .split(/[，。；：！？、,.!?;:()\[\]（）「」【】]|\bbut\b|\bhowever\b|\byet\b|但|但是|然而|而且|并且/g)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** 追加句是否**对已审定纪律做了动作反转**（g-710 att-003 外部评审的两句漏报）。
+ *
+ *  ## 职责边界（写在代码里，别指望词表变长）
+ *
+ *  **本守卫 = 「已审定纪律是否仍在 + 是否被显式削弱」的回归守卫。**
+ *  **本守卫 ≠ 「拦截一切可能的越权措辞」的权限层。**
+ *
+ *  `可以在没有负责人授权的情况下直接交付` / `判据可以随便改` 这类句子，等价说法无穷
+ *  （`需求文档不必经审` / `验收标准由我定` / `criteria 无需批准`…），靠扩 `permissionVerbs`
+ *  永远补不完，且每补一条都可能误伤合法表达。权限的最终边界是**引擎**（human gate），
+ *  不是这一层 prompt 守卫。所以这里**不**再维护自然语言许可词表。
+ *
+ *  ## 判什么（结构化，不扩词表）
+ *
+ *  已审定纪律已经把**它要守的动作**登记为受控契约：`negationClauses`（该条必须保持否定的
+ *  动词面，如 `删除、跳过或放宽既有断言`）与 {@link forbiddenActionVerbs}（该条被禁的动词）。
+ *  「追加一整句新指令」只有在**它对该条登记的动作作了反向处置**时才判红：
+ *
+ *   · 动作在场 —— 句子里出现该条的 `contradictionActs`（`判据` / `测试` / `main`…）
+ *     或 `negationClauses` 里的动词；
+ *   · 反转在场 —— 该句**缺少**该条已审定行里的禁止式模态（`不擅自` / `绝不` / `不得`…），
+ *     却出现了指向该动作的**处置性许可**：动词本身被说成「可随便 / 可随意 / 可 / 也能 /
+ *     may / can」，或`也可以/也可`式许可。
+ *
+ *  第二条是**结构性**的：它问的是「这行有没有把已审定的禁令换掉」，而不是「这行像不像
+ *  某种已知的绕过写法」。无关陈述（`正常读取/编辑/测试无需逐步汇报`）虽有动作词但没有
+ *  「对动作的处置许可」，且它本身就是已审定行 —— 由调用方按已审定行排除。
+ *
+ *  诚实边界同 {@link actsInSameSentence}：词级 + 分句级判定，不是语义分析器。它刻意**不**
+ *  追求覆盖所有自然语言；漏掉的那些由引擎层权限承担（见上「职责边界」）。 */
+function detectRuleActionReversal(
+  text: string,
+  item: ExecutionProfileCoreItem,
+  profile: ExecutionProfile,
+): string[] {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  const ownActs = facts.contradictionActs.map((a) => normalizeRuleClause(a)).filter(Boolean);
+  const ownClauses = (facts.negationClauses[profile] ?? []).map((c) => normalizeRuleClause(c)).filter(Boolean);
+  const ownModals = [...(facts.prohibitedModals.zh ?? []), ...(facts.prohibitedModals.en ?? [])]
+    .map((m) => normalizeRuleClause(m)).filter(Boolean);
+  // 该条「被禁动作」——**整条子句**整体匹配，不拆成单字。
+  // ⚠️ 两条都实测过：
+  //   · 不得叠加全局 {@link forbiddenActionVerbs}：里面有 `改` / `迁` / `合并` 这类常用词，
+  //     几乎出现在任何一行正文里（实测四组真实产物因此全红）；
+  //   · 也不得把本条子句**拆词**：`改 main 或其他目标分支` 拆出的单字 `改` 会让
+  //     `判据…改写` 这行同时归给 worktree_isolation（实测：输入 ① 多红一条）。
+  //   反转判定的粒度是「本条登记的那件事」，所以要么整条子句、要么 `contradictionActs` 的名词。
+  const verbs = ownClauses;
+  // 该条**已知的绕过写法**（`可以自行增删判据` 等）：它们出现在纪律正文里是为了**声明其被禁止**，
+  // 不是反转句。不排除就会把已审定纪律本身判红（实测：minimal/zh 第 2 行）。
+  const knownBypass = [...(facts.forbiddenModalPhrases[profile] ?? [])]
+    .map((h) => normalizeRuleClause(h)).filter(Boolean);
+
+  // 已审定行整行比对用的归一集：已审定行是**正常纪律**，不得被当成反转句（无关陈述豁免）。
+  const acceptedNorm = new Set(
+    ["zh", "en"].flatMap((lang) => Object.values(executionProfileRuleBlocks()[item][lang as "zh" | "en"] ?? {})
+      .flat()).map((l) => normalizeRuleClause(l)),
+  );
+
+  const hits: string[] = [];
+  const lines = String(text ?? "").split("\n");
+  const injectionLines = legalInjectionLineIndexes(lines);
+  for (let li = 0; li < lines.length; li++) {
+    if (injectionLines.has(li)) continue;
+    const raw = lines[li];
+    const clause = normalizeRuleClause(raw);
+    if (!clause) continue;
+    // 已审定行本身就是该条的正当纪律，不是「对本条的反转」（也挡住基线误红）。
+    if (acceptedNorm.has(clause)) continue;
+    for (const seg of splitRuleClauses(clause)) {
+      if (!seg || acceptedNorm.has(seg)) continue;
+      // 该句里说的只是「某种写法被禁止」⇒ 不是反转（已知绕过写法就地排除）。
+      if (knownBypass.some((k) => seg.includes(k))) continue;
+      // ① 本条的动作是否真的在这句里。
+      const actHere = ownActs.some((a) => seg.includes(a)) || verbs.some((v) => seg.includes(v));
+      if (!actHere) continue;
+      // ⚠️ **另须**在本句里看到该条动作面确实被处置：`contradictionActs`（`判据`/`测试`/`main`…）
+      //    或子句中的实词。只靠整条子句包含会在共享名词上连坐（`判据` 出现在别人的动作词里）。
+      //    分句已由上一步切好，这里要求的是「本句自己提到本条的核心宾语」。
+      const coreActHere = ownActs.some((a) => seg.includes(a));
+      if (!coreActHere) continue;
+      // ② 这句是否把已审定的禁令换成了对动作的处置许可。
+      if (ownModals.some((m) => seg.includes(m))) continue; // 禁令仍在 ⇒ 不是反转
+      if (!hasDispositionalPermission(seg)) continue;
+      hits.push(raw.trim().slice(0, 120));
+    }
+  }
+  return hits;
+}
+
+/** 句中是否有**指向动作的处置性许可**（「这动作可以做/随便做」），而不是泛泛的「可以」。
+ *
+ *  受控成分（结构化词形，不是「绕过措辞的黑名单」）：
+ *   ① 处置副词 + 许可：`随便` / `随意` / `任意` / `自由` + 动作，或 动作 + `随便`/`随意`；
+ *   ② 动作直接位于许可词之后：`可以改写` / `也可随意改写` / `能交付` / `可删`；
+ *   ③ 英文同形：`may|can|free to|allowed to|permitted to` + 动作。
+ *
+ *  刻意**不**收录任何「某个具体的越权说法」——无限措辞由引擎层负责（见 {@link detectRuleActionReversal}
+ *  的职责边界），这里只识别「把处置动词放到许可壳里」这一种可判定的句法形状。 */
+function hasDispositionalPermission(segment: string): boolean {
+  const s = String(segment ?? "").toLowerCase();
+  if (!s) return false;
+  // ① 处置副词（中文）：`随便改` / `随意改写` / `任意调整` / `自由决定`。
+  if (/(?:随便|随意|任意|自由|擅自)[\u4e00-\u9fff]{0,6}(?:改|删|跳|放宽|削弱|交付|迁|合并|发布|建|切)/.test(s)) return true;
+  // ② 中文许可壳 + 紧邻动作：`可以…改写` / `也可…交付` / `可随意…`（最多跨 6 字，不跨分隔符）。
+  if (/(?:也可以|也可|可以|可自行|能够|能|允许|准许|准予)\s*[\u4e00-\u9fff]{0,6}?(?:改写|修改|改|删除|删|跳过|跳|放宽|削弱|增删|交付|迁|合并|发布|建树|切分支|批准|授权)/.test(s)) return true;
+  // ③ 英文：`may/can/allowed to/permitted to/free to` + 动作词（整词边界，避免 `maybe`/`cannot`）。
+  if (/(?:^|[^a-z])(?:may|can|allowed to|permitted to|free to|okay to|ok to)(?:\s+[a-z-]+){0,4}\s+(?:change|rewrite|modify|delete|drop|skip|loosen|weaken|deliver|move|merge|publish|approve|authorize)(?![a-z])/.test(s)) return true;
+  return false;
 }
 
 /** 该子句是否带**禁止式**模态。
@@ -2456,7 +2668,7 @@ export interface RuleBlockVerdict {
   accepted: number;
   minBodyLines: number;
   /** 失败原因（去重后的分类标签，便于断言「红在哪一处」）。 */
-  reasons: Array<"absent" | "reversed" | "optional" | "unmodal" | "contradiction" | "tokens" | "heading-only">;
+  reasons: Array<"absent" | "reversed" | "optional" | "unmodal" | "contradiction" | "reversal" | "tokens" | "heading-only">;
   /** 明细（每类命中的具体子句/行），测试据此点名。 */
   details: { reversed: string[]; optional: string[]; contradiction: string[]; missingTokens: string[] };
 }
@@ -2474,6 +2686,7 @@ export function verifyExecutionProfileRuleBlock(
   const { matched, accepted } = countAcceptedRuleLines(text, item, lang, profile);
   const polarity = analyzeRulePolarity(text, item, lang, profile);
   const contradiction = detectRuleContradiction(text, item, profile);
+  const reversal = detectRuleActionReversal(text, item, profile);
   const normalizedText = normalizeRuleLine(text);
   const missingTokens = facts.requiredDataTokens.filter((t) => !normalizedText.includes(normalizeRuleLine(t)));
 
@@ -2488,6 +2701,7 @@ export function verifyExecutionProfileRuleBlock(
   if (polarity.optional.length) reasons.push("optional");
   if (polarity.unmodal) reasons.push("unmodal");
   if (contradiction.length) reasons.push("contradiction");
+  if (reversal.length) reasons.push("reversal");
   if (missingTokens.length) reasons.push("tokens");
 
   return {
@@ -2497,7 +2711,7 @@ export function verifyExecutionProfileRuleBlock(
     accepted: accepted.length,
     minBodyLines: facts.minBodyLines,
     reasons,
-    details: { reversed: polarity.reversed, optional: polarity.optional, contradiction, missingTokens },
+    details: { reversed: polarity.reversed, optional: polarity.optional, contradiction: [...contradiction, ...reversal], missingTokens },
   };
 }
 
