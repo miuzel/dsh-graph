@@ -154,4 +154,4 @@ bash scripts/dsh-test-web.sh <DSH版本> [--port PORT]
 
 ## License
 
-MIT（Copyright © 2026 miuzel）—— 见 [dsh-graph-host/LICENSE](dsh-graph-host/LICENSE)。
+MIT（Copyright © 2026 miuzel）—— 见仓库根 [LICENSE](LICENSE)（与 [dsh-graph-host/LICENSE](dsh-graph-host/LICENSE) 内容一致）。

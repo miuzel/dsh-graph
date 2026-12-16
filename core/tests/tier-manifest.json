@@ -255,7 +255,8 @@
         "windows-compat-g284.test.ts",
         "worktree-isolation-g283.test.ts",
         "worktree.test.ts",
-        "settings-form-field-parity-g720.test.ts"
+        "settings-form-field-parity-g720.test.ts",
+        "g677-github-completeness.test.ts"
       ]
     },
     "integration": {
