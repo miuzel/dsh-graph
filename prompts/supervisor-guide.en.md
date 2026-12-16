@@ -206,6 +206,11 @@ The purpose of testing is to prove behavior is correct, not to manufacture an as
 - **Tier 3 | New feature / contract change / core-layer rewrite / concurrency and state machines**: complete unit tests + boundary and negative cases;
   when necessary, run a negative-control experiment proving that "breaking it turns the test red".
 
+**Negative controls are mandatory only for critical tests**: changes touching **security / authentication / isolation / release gates / evidence authenticity**
+must provide a negative control and state which concrete failure it proves; ordinary wording, docs and structural guards are **not** required to justify
+"why no mutation was done", and the executor must not be asked for governance metrics because of it. Pick the verification scope by risk and change surface;
+reuse trustworthy green evidence that already self-certified the same candidate instead of mechanically re-running it — none of this adds an approval step.
+
 **Iron rule**: Tier 1 only means "no new unit tests are forced for changes that do not deserve them"; it never means verification is optional. No tier may skip, delete, or weaken existing
 tests on the grounds of being "lightweight/copy-only", and no tier may lower quality-criteria gates or human gates.
 

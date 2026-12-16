@@ -107,7 +107,47 @@ test("g-374 F6/g-504：执行者 6 项逐项在列 + reviewer 段已解耦（rev
   // 反向：reviewer 契约并未丢失，而是由其**专属**资产承载（信息不丢，只是搬家）。
   const reviewAsset = readFileSync(promptPath("review-task.zh.md"), "utf8");
   for (const t of reviewerTitles) assert.ok(reviewAsset.includes(t), `review-task.zh.md 必须承载 reviewer 项：${t}`);
-  assert.ok(zh.includes("负向对照") && zh.includes("基线对照"), "第 4 项必须要求负向对照与基线对照");
+  // g-718：第 4 项由「无条件要求负向对照 + 基线对照」改为「按任务风险等级适用」。
+  // 判据二只对**关键**测试（安全/隔离/门禁/证据真实性）要求负向对照，普通文案/文档/结构守卫
+  // 不承担证明义务；无条件要求会让普通执行者背上多余举证负担。断言改为钉「分级语义仍在」：
+  //   · 能力未丢：两项仍在文本里出现（不是删掉了事）；
+  //   · 分级仍明写：必须有「按…风险…适用」的适用条件，且点名关键面与「不强制」的普通面。
+  assert.ok(zh.includes("负向对照") && zh.includes("基线对照"), "第 4 项必须仍提及负向对照与基线对照（按风险适用，而非删除）");
+  // g-718 修正：原断言用整篇 `zh` 匹配 `/关键/`，而第 2 项「关键设计」（`zh:8`）本身就含「关键」，
+  // 故它**没有独立判别力**——第 4 项哪怕删掉「关键」两字，整篇仍能匹配到。改为**限定第 4 项那一行**。
+  const item4zh = zh.split("\n").find((l) => l.includes("**测过什么 / 没测什么**")) ?? "";
+  assert.ok(item4zh, "骨架必须有第 4 项「测过什么 / 没测什么」");
+  assert.match(item4zh, /关键/, "第 4 项必须点明「关键」改动才须给出对照");
+  assert.match(item4zh, /按任务风险等级适用/, "第 4 项必须写明负向/基线对照按任务风险等级适用");
+  assert.match(item4zh, /不强制/, "第 4 项必须写明普通改动不强制（不得退回无条件要求）");
+  // 关键面枚举必须与其他四处（AGENTS.md / supervisor-guide / review-task / 骨架）**同为五类**：
+  // 漏掉「鉴权」「发布门禁」会让 PII 级改动看起来不必给负向对照。
+  // ⚠️ 已登记（g-718 att-004 注记 ④，本轮不改）：五类列表在 zh 断言 / en 断言 / zh 骨架 / en 骨架中
+  // **重复三份以上**，本轮为修文档漏补的 en 那几类（`docs/g718-guard-practices.md` 的 en 行）
+  // 正是这种多处列表只对齐一半造成的。真源化归周期性工程审查，本轮不新增运行时守卫。
+  for (const face of ["安全", "鉴权", "隔离", "发布门禁", "证据真实性"]) {
+    assert.ok(item4zh.includes(face), `第 4 项的关键面枚举漏「${face}」（应为安全/鉴权/隔离/发布门禁/证据真实性五类）`);
+  }
+  // en 对偶：同一分级语义必须逐项对应（否则英文执行者仍被无条件要求）。
+  const en = ATTEMPT_REPORT_SKELETON_EN;
+  const item4en = en.split("\n").find((l) => l.includes("**Tested / not tested**")) ?? "";
+  assert.ok(item4en, "en 骨架必须有第 4 项 Tested / not tested");
+  assert.match(item4en, /according to the task's risk level/, "en 第 4 项必须写明按风险等级适用");
+  assert.match(item4en, /do not require them/, "en 第 4 项必须写明普通改动不强制");
+  for (const face of ["security", "authentication", "isolation", "release gates", "evidence authenticity"]) {
+    assert.ok(item4en.includes(face), `en 第 4 项的关键面枚举漏「${face}」`);
+  }
+  // 负向对照（内存变异）：先证明合规文本**全绿**，再删掉「鉴权/」这一个关键面词元 ——
+  // 上面那条 for 循环的枚举断言（而非任何针对它的新断言）必须恰好撞出 1 条失败并点名「鉴权」。
+  // ⚠️ 早先这里写的是 `assert.ok(!item4zh.replace("鉴权/", "").includes("鉴权"))`：
+  // 同一字符串删掉某词后当然不再含该词，**恒真**，不证明任何东西；现改为真变异。
+  for (const face of ["安全", "鉴权", "隔离", "发布门禁", "证据真实性"]) {
+    assert.ok(item4zh.includes(face), `前提：合规文本必须含「${face}」`);
+  }
+  const mutated = item4zh.replace("鉴权/", "");
+  assert.notEqual(mutated, item4zh, "前提：变异必须真的改动了文本（否则下面的负向对照会假阴性）");
+  const failedFaces = ["安全", "鉴权", "隔离", "发布门禁", "证据真实性"].filter((f) => !mutated.includes(f));
+  assert.deepEqual(failedFaces, ["鉴权"], `删掉「鉴权/」后枚举断言必须恰好点红「鉴权」，实际点红：${failedFaces.join("/") || "无（负向对照失效）"}`);
   assert.ok(zh.includes("含被否方案与否决理由"), "第 2 项必须要求被否方案与否决理由");
 });
 

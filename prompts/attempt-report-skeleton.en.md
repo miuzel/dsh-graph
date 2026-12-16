@@ -7,7 +7,7 @@ This report is the main material for the completion summary (results.md): the mo
 1. **Delivery location and changes**: worktree / branch / commit / baseline, plus files and modules grouped by capability (one sentence per file on what it adds).
 2. **How it was changed**: key design, data flow, why this way (including rejected options and why they were rejected).
 3. **Impact surface**: who is affected (runtime environment, other goals, release meaning, compatibility, config migration).
-4. **Tested / not tested**: command plus a single-line evidence summary (including **negative controls** and **baseline comparison**); unverified items and why.
+4. **Tested / not tested**: command plus a single-line evidence summary; **negative controls and baseline comparison apply according to the task's risk level** — a **critical** change to security/authentication/isolation/release gates/evidence authenticity must provide them (and say which concrete failure the control proves); ordinary wording, docs and structural guards do not require them; unverified items and why.
 5. **Residual risks and criteria mapping**: risks, leftovers, known defects (one sentence each) plus each criterion to met or not met with where the evidence is.
 6. **Decisions needed from the supervisor**: listed one by one, each with a default recommendation.
 

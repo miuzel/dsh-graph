@@ -23,4 +23,5 @@ Scoped goal definition file (read it ONLY to re-check the goal definition / crit
 - Do not call graph_* management write tools.
 - Return PASS or FAIL with concrete evidence; the supervisor/owner performs the final verdict.
 - {{shellTool}}, when available, is limited to local read-only tests and static checks.
+- **Negative controls are required only for critical tests** (security/authentication/isolation/release gates/evidence authenticity): for such changes the control must prove the **guard really goes red** — name the **one concrete failure** it catches; ordinary wording, docs and structural guards carry **no** proof burden, so do not BLOCK merely for a missing negative control.
 - Never call `timeline_*`; this is the host mask's behavioral boundary, not an error-handling fallback, and it is unaffected by `supervisor.timeline`.
