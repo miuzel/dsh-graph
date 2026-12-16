@@ -101,7 +101,8 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-705: 返工四类分区新增提示词资产族 execution-rework-zones（zh+en）(+2) ⇒ 133 + 2 = 135.
 // g-690: 统一机器证据模型编译到 dist/core/domain/evidence.js（+1）⇒ 135 + 1 = 136.
 // g-677: 根 LICENSE 进入发布包 dist/LICENSE（+1）⇒ 136 + 1 = 137.
-const DIST_FILE_COUNT = 137;
+// g-692: 执行结果报文重构编译到 dist/core/domain/report.js（+1）⇒ 137 + 1 = 138.
+const DIST_FILE_COUNT = 138;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）
