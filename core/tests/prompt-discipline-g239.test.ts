@@ -349,3 +349,109 @@ test("g-239 判据 3：固定 fixture 修改前后 prompt 字符/token（cl100k_
   assert.ok(newDiscipline.includes("预创建并登记"));
   assert.ok(!newDiscipline.includes("git worktree add"));
 });
+
+/* ==========================================================================
+ * g-715 / 治理文档 §5 ①：旧收缩守卫回答不了的第二个问题
+ *
+ * 上面那组用例把**已登记增量剔除后**再比，它回答的是「旧段是否仍然收缩」。
+ * 它**不能**回答「执行者今天究竟收到多少」—— 后者才是真正在花钱的量。
+ * 治理文档原话：**今后增加例外不能代替减少真实输入。**
+ *
+ * 本组用例补上后一个问题，口径与上面正交（两件事都要，缺一不可）：
+ *   · 不改、不删、不弱化上面任何一条断言，也不动 `DISCIPLINE_INCREMENT_MARKERS`；
+ *   · 这里量的是**未剔除**的真实产物：真实渲染纪律段 + 未裁减的 Token 估算；
+ *   · 数字是**跨次可比的实测值**（不是阈值猜出来的），跑一次即可复算。
+ *
+ * 为什么不在本文件设「真实输入必须 ≤ N 字节」的阈值：那会逼着维护者改阈值来求绿
+ * （正是本目标要消灭的成本）。真实输入的方向由**展示表 + 结构化结果**守住（见
+ * `scripts/report-prompt-cost.mjs` 与 `core/tests/prompt-cost-report-g715.test.ts`），
+ * 这里只负责把「今天收到多少」**如实测出来并留在产物里**。
+ * ========================================================================== */
+
+test("g-715 §5①：执行者今天实际收到的纪律段字节与 Token（不剔除任何已登记增量）", () => {
+  const prompt = formatAttemptPrompt({
+    goal: "g-239",
+    attempt: "att-001",
+    goalRel: ".dsh-graph/versions/v0.9.2/goals/g-239/goal.md",
+    cardsSection: "## 已收集上下文卡片成果\n\n（无）",
+    worktreeBlock: resolveWorktreeGuide("task", true),
+  });
+  // 切片口径与上面一致：第二层从纪律标题起，到第三层标题（若存在）前止。
+  const disciplineStart = prompt.indexOf("## 通用执行纪律");
+  assert.ok(disciplineStart >= 0, "真实产物必须含第二层纪律段标题");
+  const tier3At = prompt.indexOf("## 条件性约束", disciplineStart);
+  const disciplineEnd = tier3At > disciplineStart ? prompt.lastIndexOf("\n", tier3At) : prompt.length;
+  const raw = prompt.slice(disciplineStart, disciplineEnd);
+
+  // ① 未剔除的真实输入（执行者实际收到的第二层正文）。
+  const rawChars = raw.length;
+  const rawTokens = estimateCl100kTokens(raw);
+  assert.ok(rawChars > 0 && rawTokens > 0, "真实输入必须非空（空串 ⇒ 本测空转）");
+
+  // ② 与「剔除已登记增量后」的旧口径**同时**给出：两个数都在，读者才知道差在哪。
+  const stripped = subtractRegisteredIncrements(raw);
+  const strippedChars = stripped.length;
+  const registeredIncrementChars = rawChars - strippedChars;
+  assert.ok(registeredIncrementChars > 0, `已登记增量必须真的存在（实测 ${registeredIncrementChars} 字符）`);
+
+  // ③ 旧口径可复算（判据 6）：剔除后的文本必须**不再含**任何已登记增量首行
+  //    —— 证明剔除精确、没有把别的正文一起吞掉，也不会因登记项排序/上下文变化而多剔。
+  //
+  //    注意这里**不能**用「再剔一次是否幂等」来证明：`subtractRegisteredIncrement` 的前提是
+  //    标记必须存在（它断言的是「这项改动真的在产物里」），剔除后标记当然不存在，
+  //    于是幂等检查会以「前提不成立」报错，而不是「剔多了」。故改为逐条核对消失。
+  for (const marker of DISCIPLINE_INCREMENT_MARKERS) {
+    assert.equal(
+      stripped.includes(marker),
+      false,
+      `剔除后不得残留已登记增量首行：${JSON.stringify(marker.slice(0, 40))}（残留 ⇒ 剔除没生效或登记项与实际不一致）`,
+    );
+  }
+  // 反向：真实产物里这些标记**必须都存在**（否则「已登记增量」不再是真实输入的一部分，
+  // 上面的算术就失去意义 —— 这条同时守住「登记表不被写成空转」）。
+  for (const marker of DISCIPLINE_INCREMENT_MARKERS) {
+    assert.equal(
+      raw.includes(marker),
+      true,
+      `真实纪律段必须含已登记增量首行：${JSON.stringify(marker.slice(0, 40))}（登记项失效 ⇒ 请同步 DISCIPLINE_INCREMENT_MARKERS）`,
+    );
+  }
+
+  console.log(`  g-715 §5① 执行者今天实际收到的第二层纪律段（未剔除已登记增量）:
+  - 真实输入: ${rawChars} 字符 / ${rawTokens} Token（cl100k_base 规范分词匹配器）
+  - 其中已登记增量: ${registeredIncrementChars} 字符（旧收缩口径会剔除这部分）
+  - 旧口径（剔除后）: ${strippedChars} 字符
+  - 声明：本数据只记录「今天收到多少」这一事实，不声称任何性能/延迟改善。`);
+
+  // ④ **独立**核对已登记增量本身（g-715 att-002：删掉原先的恒真断言）。
+  //
+  // 原写法是 `strippedChars + registeredIncrementChars === rawChars`，而
+  // `registeredIncrementChars` 第三行就定义成 `rawChars - strippedChars` ——
+  // 这个等式**算术上恒成立**，无论剔除逻辑对不对都不可能变红。
+  //
+  // 现在改为两条**独立**断言，各自从真实文本重算：
+  //   a. 已登记增量 = 各登记条目在真实文本里**首次出现**的整条字节和（逐条独立累加，
+  //      不复用 `subtractRegisteredIncrements` 的差值）；
+  //   b. 剔除后文本长度 = 真实文本长度 − 该累加和（两处独立计算的量必须相等）。
+  // 任一条不成立都说明「登记条目与实际文本不一致」或「剔除范围不精确」。
+  //
+  // ⚠️ 累加必须在**依次剔除后的文本**上做：相邻的两个登记条目共用同一个换行边界
+  //    （前一条的终点就是后一条的 `lastIndexOf("\n")` 起点），在原文上各自独立找边界
+  //    会把共用换行重复或漏算 —— 实测差 5 字符。故这里对「已剔除过的文本」逐步推进，
+  //    与剔除逻辑的推进顺序一致，但**单独累加**区间长度（不复用差值的减法）。
+  const independentIncrementChars = DISCIPLINE_INCREMENT_MARKERS.reduce((acc, marker) => {
+    const at = acc.rest.indexOf(marker);
+    assert.ok(at >= 0, `登记条目必须逐字出现在（依次剔除后的）文本里：${JSON.stringify(marker.slice(0, 30))}`);
+    const start = acc.rest.lastIndexOf("\n", at);
+    let end = acc.rest.indexOf("\n", at);
+    while (end >= 0 && acc.rest.startsWith("\n   - ", end)) end = acc.rest.indexOf("\n", end + 1);
+    if (end < 0) end = acc.rest.length;
+    return { rest: acc.rest.slice(0, start) + acc.rest.slice(end), sum: acc.sum + (end - start) };
+  }, { rest: raw, sum: 0 }).sum;
+  assert.ok(independentIncrementChars > 0, `独立累加的已登记增量必须为正（实测 ${independentIncrementChars}）`);
+  assert.equal(strippedChars, rawChars - independentIncrementChars,
+    `剔除后长度必须等于「真实长度 − 独立累加的登记条目字节」（独立量 ${independentIncrementChars} vs 差值 ${rawChars - strippedChars}）`);
+  // 与函数内部记录的增量互证（两条路径算出同一个数，不是同一句话重复两遍）。
+  assert.equal(registeredIncrementChars, independentIncrementChars,
+    "两条独立路径的登记增量必须相等（一条来自剔除差值，一条来自逐条直接累加）");
+});

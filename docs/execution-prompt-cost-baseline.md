@@ -2,7 +2,8 @@
 
 > **本目标是纯测量**：不改 `prompts/`、`core/`、`dsh-graph-host/`、`dist/`，不改任何行为。
 > 本文所有数字都来自**真实渲染产物**（经 `dispatchExecutionAttempt` 派发链路捕获的最终 prompt），
-> 不是模板源文件字节数。复跑：`node scripts/measure-execution-prompt.mjs`。
+> 不是模板源文件字节数。复跑：`node scripts/measure-execution-prompt.mjs --no-variant`
+> （变体开关必须显式二选一，不带即 `exit=2`；见 §8）。
 >
 > **核心修正（att-003 引入，att-004/att-005 沿用）**：核心指标由「八段整段归桶」改为**按字节真实来源归属**。
 > 旧数字「固定占 74%–81%」是错的，真实值是**框架固定占 94%–99%**。差异原因见 §3.1。
@@ -340,9 +341,9 @@
 
 | 校验 | 命令 | 结果 |
 |---|---|---|
-| 脚本可执行且全绿 | `node scripts/measure-execution-prompt.mjs` | `exit=0`，7/7 样本 5 项断言全真 |
-| **两次运行逐字段相等** | 连跑两次 `--json`，`diff -q` | **IDENTICAL**（0 处差异） |
-| **`--no-variant` 与默认模式逐字段相等** | 两种开关各跑一次 `--json`，去掉变体专属字段后深比较 | **0 处差异**（S6=14566、S7=13626、Δtotal=1047 两模式一致） |
+| 脚本可执行且全绿 | `node scripts/measure-execution-prompt.mjs --no-variant` | `exit=0`，7/7 样本 5 项断言全真 |
+| **两次运行逐字段相等** | 连跑两次 `--no-variant --json`，`diff -q` | **IDENTICAL**（0 处差异） |
+| **变体开关不改变被测字节** | `--no-variant` 与 `--with-variant` 各跑一次 `--json`，深比较 `standardSnapshot` | 两模式 `standardSnapshot` 逐项相等（变体只多算 brief 承载，不改字节口径） |
 | 八段覆盖精确 | 脚本内建 `coveredExact` | 7/7 `true`（段字节和 + 2 B 分隔符 = 全文） |
 | 归属不越界 | 脚本内建 `everyInputAttributed`（**唯一归属断言**） | 7/7 `true`（brief/验收项/描述/判据/卡片行/handoff 字段逐条命中，任意一条未命中即 `exit=1`） |
 | brief 原样承载 | 脚本内建 `briefVerbatim`（追加 N 字节 ⇒ 总量 +N±16） | 7/7 `true` |
@@ -561,6 +562,12 @@
 
 ### 7.6.2 基线锚点 = 骨架落地后的 `standard` 快照（定死）
 
+> 🧊 **已冻结为历史留档（g-715 att-003，负责人裁决 B）**：本节下面的锚点行记录的是
+> **1.4-F 落地当时**的快照，属于历史留档，**不再强制等于当前生成表**。
+> 当前值由 §7.9.9（三档表）与 §10.6（总/固定表）**由生成器写回**，那里才是「今天是多少」。
+> 本节的数字由测试守「**不得被悄悄改动**」（冻结值校验），而不是守「等于此刻实测」——
+> 后者会让每次普通措辞调整都连带手改历史留档，这正是本目标要消除的成本。
+
 **两套数字都记，不要混用**：
 
 | 口径 | 用途 | 数字 |
@@ -629,6 +636,10 @@ S1–S6 的两档 prompt 各**多带 231 B**「## 子代理执行模式（minima
 
 
 ### 7.6.4 1.4-F 回归守卫应断言什么
+
+> 🧊 **已冻结为历史留档（g-715 att-003，负责人裁决 B）**：本节记录的是「1.4-F 当时该断言什么」，
+> 其中 `S1=… S7=…` 与 `minimal 省 <N> B` 都是**当时的数字**，**不再强制等于当前生成表**。
+> 当前值只由 §7.9.9 / §10.6 的生成表给出。本节数字由测试守「**不得被悄悄改动**」。
 
 > **g-707 att-002 订正**：本节初版的锚点行是 **1.4-B/1.4-C 时代的旧值**（`S1=11103`、`S7=14189`，
 > 现已全部替换为当前实测），与 §7.6.2 的闸门基准**互相矛盾**，而当时只有 §7.6.2 被测试解析，
@@ -729,6 +740,10 @@ S1–S6 的两档 prompt 各**多带 231 B**「## 子代理执行模式（minima
 
 ### 7.7.2 字节（S2，zh，`--profiles` 关闭的默认口径）
 
+> 🧊 **已冻结为历史留档（g-715 att-003，负责人裁决 B）**：本节的七样本快照是
+> **1.4-C 落地当时**的实测，**不再强制等于当前生成表**；当前值见 §7.9.9 / §10.6。
+> 本快照由测试守「不得被悄悄改动」（原先**没有任何测试守卫**它）。
+
 | 参照 | 值 |
 |---|---:|
 | 1.4-B 锚点（51da684） | 14082 |
@@ -742,7 +757,7 @@ S1–S6 的两档 prompt 各**多带 231 B**「## 子代理执行模式（minima
 > 原因是分类器修复了**判据 4**——删除「`goalType === "improvement"` ⇒ 一律注入 `contract`」
 > 的无条件兜底后，S4（improvement、brief 无任何契约语义）不再被塞进空的「契约变更」条目，
 > 于是 `tier3` 与 S2/S3/S7 同宽（2872 B）。这是**修掉误注入**的收益，不是字节裁剪；
-> `S1` 不受影响（其 `tier3` 只有 `shared`，分类器改动不作用于它），**S1=11686 保持成立**。
+> `S1` 不受影响（其 `tier3` 只有 `shared`，分类器改动不作用于它），**S1=11673 保持成立**。
 > 其余 S2/S3/S5/S6/S7 逐项未变。
 > att-003 订正：初版写 `S2=13189`、回收 `893 B`、低 `330 B`，七样本 `S1=11141 S2=13189 S3=13187
 > S4=13555 S5=14003 S6=14402 S7=13296` —— **S2–S7 各项整体偏大 66 B**（S1 恰好无误，
@@ -1161,6 +1176,10 @@ G7 因新增"七类标记两侧都不得缺席"门槛，对空串同样判红。
 
 ### 7.9.8 与 v1.3.0 的比较口径（**如实处理，不编造**）
 
+> 🧊 **已冻结为历史留档（g-715 att-003，负责人裁决 B）**：本表「1.4-F 实测」列记录的是
+> **1.4-F 落地当时**的七个样本字节，**不再强制等于当前生成表**；当前值见 §7.9.9 / §10.6。
+> 本表数字由测试守「不得被悄悄改动」。
+
 Roadmap 写「普通任务固定管理 Prompt 较 **v1.3.0** 降低 35%–50%」。
 **`v1.3.0` 没有任何测量记录** —— 成本基线是 `g-688`（1.4-A）才建立的，起点就是 `g-688` 的冻结值。
 故本目标**不**声称"较 v1.3.0 降低 X%"，而是给出**相对 `g-688` 冻结值**的可复算降幅：
@@ -1196,7 +1215,7 @@ Roadmap 写「普通任务固定管理 Prompt 较 **v1.3.0** 降低 35%–50%」
 
 | 样本 | 一层（三档相等） | minimal 总/二层 | standard 总/二层 | guided 总/二层 | 三层（三档相等） |
 |---|---|---|---|---|---|
-| S1 | 2856 | 10267 / 4720 | 11879 / 6332 | 13637 / 8090 | 2691 |
+| S1 | 2843 | 10254 / 4720 | 11866 / 6332 | 13624 / 8090 | 2691 |
 | S2 | 2924 | 12492 / 6503 | 14104 / 8115 | 15862 / 9873 | 3065 |
 | S3 | 2922 | 12490 / 6503 | 14102 / 8115 | 15860 / 9873 | 3065 |
 | S4 | 3076 | 12644 / 6503 | 14256 / 8115 | 16014 / 9873 | 3065 |
@@ -1207,6 +1226,13 @@ Roadmap 写「普通任务固定管理 Prompt 较 **v1.3.0** 降低 35%–50%」
 不变式全部成立（`profileAssertions` 逐样本）：`profilesDispatchable` / `tier1IdenticalAcrossProfiles` /
 `tier3IdenticalAcrossProfiles` / `tier2StrictlyIncreasing` / `coreItemsComplete` 均为 true，
 `unavailableTools` 三档全部为 `[]`。
+
+> **本表数字的来源（g-715 起）**：上表由 `scripts/report-prompt-cost.mjs` 的 `renderReportTable()`
+> 从**同一份结构化测量结果**生成；`core/tests/prompt-cost-report-g715.test.ts` 再把它与本节
+> **逐格比对**（`compareWithDocument`）。维护者**不再手工抄这张表**：
+> 改完提示词后重跑 measure，由生成结果替换本节表格，比对会点名任何一格不符或缺失的行。
+> 生成器只读取 measure 已算好的字段（`totalBytes` / `tier1Bytes` / `tier2Bytes` / `tier3Bytes`），
+> **不重算字节**，故不构成第二个计数器。
 
 ### 7.9.10 att-002 返工：四处「守卫看着在守、实际没守」的订正
 
@@ -1302,6 +1328,10 @@ Roadmap 写「普通任务固定管理 Prompt 较 **v1.3.0** 降低 35%–50%」
 
 ### 7.10.2 `minimal` 档缺少正负例 → 在本文档写明差异（资产保持极简）
 
+> 🧊 **已冻结为历史留档（g-715 att-003，负责人裁决 B）**：本节引用的 `minimal` 省字节是
+> **当时**的值，**不再强制等于当前生成表**；当前档间差见 §7.9.9 与 §6 的生成列。
+> 本节数字由测试守「不得被悄悄改动」。
+
 **口径**：`minimal` 档的**存在理由就是极简**（省 **1612 B**（七样本完全一致，见 §7.9.9 的 minimal 列）），
 故**不**把正例/负例写进资产（那会把省下的字节又加回去，且与「极简」自相矛盾）。
 差异改为在文档与报文骨架里讲清楚：
@@ -1344,14 +1374,15 @@ Roadmap 写「普通任务固定管理 Prompt 较 **v1.3.0** 降低 35%–50%」
 ```bash
 # 前置：需先构建 dist/
 bash scripts/build.sh
+# ⚠️ 变体开关必须显式二选一（`--no-variant` / `--with-variant`）；两者都不传即 exit=2。
 # 人类可读摘要（exit 0 = 全绿）
-node scripts/measure-execution-prompt.mjs
-# 机器可读（1.4-F 断言用）；两次运行应逐字节相等
-node scripts/measure-execution-prompt.mjs --json --out tmp/baseline.json
-# 落盘原始渲染产物（人工核验分段边界用）
-node scripts/measure-execution-prompt.mjs --dump-dir tmp/dump
-# 跳过 brief 加长变体（更快的回归用）
 node scripts/measure-execution-prompt.mjs --no-variant
+# 机器可读（1.4-F 断言用）；两次运行应逐字节相等
+node scripts/measure-execution-prompt.mjs --no-variant --json --out tmp/baseline.json
+# 落盘原始渲染产物（人工核验分段边界用）；输出开关，不改变测量参数
+node scripts/measure-execution-prompt.mjs --no-variant --dump-dir tmp/dump
+# brief 加长变体（跑 brief/directive 逐字承载）
+node scripts/measure-execution-prompt.mjs --with-variant
 # 负向对照 D：禁用 handoff 认领（**期望 exit=1**，S5/S6 各报 droppedBytes=340）
 node scripts/measure-execution-prompt.mjs --no-variant --break-handoff-claim
 # 三档 profile 对照矩阵（v1.4.0-B；见 §7.6）
@@ -1387,3 +1418,247 @@ node scripts/measure-execution-prompt.mjs --no-variant --profiles
 | 7 可复跑脚本供 1.4-F 复用 | ✅ | §8 + §4 四组负向对照（A/B/C/D，含重叠吞噬 C 与 handoff 认领 D） |
 | 8 零行为改动 | ✅ | `git diff --stat 6646323 2b99cdc -- prompts/ core/ dsh-graph-host/ dist/` 为空（diff 仅 `docs/`、`scripts/` 两路径） |
 | 9 不伪绿（结论挂命令与输出） | ✅ | 每个数字来自 `--json` 实测；§4 负向对照四条；恒真断言（`attributedWithinTotal`/`spansDisjoint`）已删除 |
+
+---
+
+## 10. 测量简化（`g-715` / 治理文档 §5）
+
+本节记录「测量本身正在成为主要成本」这一问题的处置。**它不改变任何数字，只改变数字怎么被生产与核对。**
+（唯一例外是 §10.0 登记的那**一处**：S1 补了一个真实 directive 样本，故 S1 从 11686 变 11673。
+这是**测量夹具**的契约变更，不是产品提示词变短 —— 其余六个样本逐字未动。）
+
+### 10.0 数字变化的唯一来源（如实登记，不混进「测量简化」的账）
+
+| 样本 | 之前 | 现在 | 差额 | 原因 |
+|---|---:|---:|---:|---|
+| S1 简单文案 | 11686 | **11673** | **−13 B** | S1 之前没有 directive，`directive` 字段**零覆盖**（见 §10.4）。给它一个 84 B 的真实 directive 后，替换掉了 97 B 的「未提供」占位行 |
+| S2–S7 | 不变 | 不变 | 0 | 逐字未动 |
+
+> **不要把 −13 B 记成「简化收益」**：它不是提示词变短，而是测量夹具补了一个此前从未覆盖的字段。
+> 本节其余部分只谈「数字怎么被生产与核对」，不产生任何字节变化。
+
+### 10.1 一次生成，多处读同一样东西
+
+三者读的是**同一份** `measure --json`：`scripts/report-prompt-cost.mjs` 的 `readMeasurement()` 是唯一解读层，
+它只读取 measure 已算好的字段（`method: "byte-exact-source-attribution"`、`fixedVsVariable.*`、
+`profileMatrix[*].rows[*]`），**不重算字节、不重新归类** —— 故不是第二个计数器（判据 4）。
+
+### 10.2 G1 期望改为声明式期望表
+
+修前 measure 在 `main()` 里用一组正则**再实现一遍**条件分类，与产品 `resolveExecutionConditions`
+是两份实现；`g-709` 改分类器后两份分叉，直接产生假红。现在：期望是**数据**
+（`scripts/g1-expectations.json`，每行 = `{派发事实, expect[条件键], why}`），measure **只查表**
+（字面量比对 `worktree` / `taskType` / `rounds`），表过期 ⇒ `expectation-table-stale`，
+表里缺样本 ⇒ `expectation-table-missing-sample`。**刻意不**改成「直接调用产品判定」。
+
+### 10.3 来源绑定（判据 7）十项 —— 全部有生产者，缺一即拒
+
+`REQUIRED_SOURCES` 十项：`candidate.commit` / `candidate.dirty` / `candidate.dirtyFiles` /
+`build.artifactsDigest` / `build.promptsDigest` / `measure.scriptDigest` / `measure.samplesDigest` /
+`params.argv` / `deps.node` / `host.env`。
+
+| 项 | 生产者（**唯一**） | 算法 |
+|---|---|---|
+| `candidate.*` | measure 的 `sourceBinding` | `git rev-parse HEAD` + 同一次 `status --porcelain` 解析 |
+| `build.artifactsDigest` | 同上 | `dist/` 递归（相对路径 + 内容）逐个 sha256 串接 |
+| `build.promptsDigest` | 同上 | `dist/prompts/*` 排序后逐个 sha256 串接（= 渲染实际读取的那份资产） |
+| `measure.scriptDigest` | 同上 | 测量脚本 + 判定器 + 会话模块 + 期望表四份原文 |
+| `measure.samplesDigest` | 同上 | `SAMPLES` 规范化（含 args / directive / cards / handoff） |
+| `params.argv` | 同上 | **规格化**后的 argv（剔除 `--json` / `--out` / `--dump-dir`） |
+| `deps.node` | 同上 | `process.version` + `dist/index.js` 解析到的外部包实装版本 |
+| `host.env` | 同上 | `platform/arch/native|wsl2/kernel` |
+
+**两层校验，缺一不可**：
+
+1. `validateSourceBinding()`：十项**齐不齐**（`null` 与缺键同等对待；`dirtyFiles` 必须与 `dirty` 自洽）；
+2. `verifySourceBindingAgainstCurrent()`：十项**对不对** —— 逐项与当前 git / `dist/` / 脚本 / 参数 / 宿主重算比对。
+
+> **⚠️ att-003 订正（旧文案「逐项重算比对」名不副实）**：修前 CLI 写的是
+> `expectedArgs: src.params?.argv` —— 拿 binding 与**它自己**比较，于是把 `params.argv` 改成任何值都 `exit=0`；
+> 而 `scriptDigest` / `samplesDigest` 的上下文参数（`ctx.*Digest`）**从未传入**，那两项其实从来没人对账。
+>
+> 现在的真实口径（**能重算的都重算**）：
+>
+> | 项 | 谁算 | 是否独立于 binding 自身 |
+> |---|---|---|
+> | `measure.scriptDigest` | `recomputeScriptDigest()` 读四份脚本原文，算法与 measure **逐字相同** | ✅ 独立 |
+> | `measure.samplesDigest` | `recomputeSamplesDigest()` 从 measure 模块导出的真实 `SAMPLES` 重算 | ✅ 独立 |
+> | `params.argv` | 调用方 `--expect-args` 声明，与 payload 登记的 `params.argv` 对账 | ✅ 声明来自调用方（**不给则不做该项对账并如实标注**） |
+> | `candidate.*` / `build.*` / `deps.*` / `host.*` | 各自从当前 git / `dist/` / 运行时重算 | ✅ 独立 |
+>
+> 报告里的 `sourceBindingRecalculation.argvCheck` 会写 `caller-declared` 或 `self-registered`，
+> 读表的人不用猜「这条到底对没对账」。重算失败（脚本缺文件 / 样本形状对不上）同样 `exit≠0`。
+
+CLI 端到端（`node scripts/report-prompt-cost.mjs`）：
+
+| 输入 | 退出码 |
+|---|---|
+| 完整且与当前一致 | `0` |
+| **缺 `--binding`** | **`2`**（用法错误；修前是 `0` 且放过 —— 本目标阻断 2 的原形） |
+| 绑定错候选（`candidate.commit` 不符） | **`1`**，`mismatches` 点名 `candidate.commit` |
+| digest 不符（`build.promptsDigest` / `artifactsDigest`） | **`1`**，点名对应字段 |
+| 十项里缺一项（如 `host.env`） | **`1`**，`missing` 点名 |
+| `measure.scriptDigest` / `measure.samplesDigest` 不符 | **`1`**，点名对应字段（**att-003 新腿**：修前这两项从未对账） |
+| `--expect-args` 与 payload 登记的参数不符 | **`1`**，点名 `params.argv`（**att-003 新腿**：修前是拿 binding 自己比） |
+
+测试里**不使用占位 digest**：断言四项摘要都是可独立复算的 sha256（`promptsDigest` 与 `artifactsDigest`
+由测试自己重算比对，必须相等），且四项**互不相同**、字符多样性足够。
+
+### 10.4 测量进程数：**每个测量口径各一次**，且 brief 承载不再靠参数复用
+
+> ⚠️ 本节替换 att-001 的「3 次 → 2 次（并说明为什么不是一次）」。那一版的说法**不成立**。
+
+**att-001 错在哪**：它让「无参正常路径」复用 `--profiles --no-variant` 的产物，理由写的是
+「实测等价：同 7 个样本、同 `standardSnapshot`、同 7 条 assertion」。复核逐字段比对后，
+`briefCarried` / `assertions[*].briefVerbatim` **不等价**（后者为 `null` / 键缺失），
+而当时的判定写的是 `a.briefVerbatim === undefined || a.briefVerbatim` —— **键缺失时恒真**。
+后果：无参路径再没有任何执行过程，**brief 原样承载的回归全仓零覆盖**，
+而「3 次 → 2 次」与「snapshot 相同」都看不出来。
+
+**现在的口径**：
+
+| 测量口径 | 进程数 | 用途 |
+|---|---:|---|
+| `--profiles --no-variant` | 1 | profile 三档矩阵 + §7.9.9 表 + 七条守卫 |
+| `--no-variant`（无参正常路径） | 1 | G5/G6 **生产路径**端到端（真实无参派发） |
+| `--plant-normal-path`（污染） | 1 | 专用负向路径，**永不复用正常产物**（判据 8） |
+| `--with-variant` | 按需 1 | brief / directive 逐字承载实测 |
+
+**变体开关必须显式声明**（`--with-variant` 或 `--no-variant`），两者都不传即 `exit=2`。
+「不跑变体」因此是一个**被声明的参数**，不可能再被当作「默认参数」悄悄合并进别的口径。
+`briefCarried` 与 `assertions[*].briefVerbatim` 这两个键**永远存在**（`--no-variant` 下为 `null`，
+并在 `variantMode` 里显式声明），总账不再有 `=== undefined 即通过` 的分支。
+
+**brief / directive 各自逐行对账**（不再只测 brief）：渲染器把字段正文逐行放进引用块
+（每行前加 `> `，空行渲染为 `> `），故比对取「引用后」的形态，逐项核对
+①原字段每一行都以引用形态在场 ②加长部分逐字在场（证明没有截断）③每行**出现次数**与原文一致
+（无改写、无复制、无丢行）。空字段（如未提供 directive 的样本）登记为**不适用**，
+并单独核对「仍是『未提供』形态、且不泄漏内容」。
+
+> ⚠️ 本节**不**声称任何性能改善。减少的是进程启动次数，提示词字节数一个都没变；
+> 墙钟时间在本机实测波动很大（同候选 4 s–33 s），不作为证据。
+
+**⚠️ att-003 订正：同参数跨进程不共享这一事实，必须如实登记并计量（判据 1）**
+
+> 负责人裁决（原文）：「目标是要简化提示成本测量，不要本末倒置了。……不新增跨进程缓存。」
+
+修前本节含糊地说「进程数由 2 回到 3」，只描述了 `execution-guards-g707.test.ts` 一侧，
+没有计入 `prompt-cost-report-g715.test.ts` 内部的独立启动，也没有说明**为什么**不能共享。
+
+**事实**：`node --test` 下**每个测试文件是独立进程**，进程内的内存桶
+（`scripts/measure-session.mjs`）无法跨文件共享。故：
+
+| 测试文件 | 独立启动的测量进程 |
+|---|---:|
+| `core/tests/execution-guards-g707.test.ts` | 自证 `--profiles --no-variant`（1）＋ 正常 `--no-variant`（1）＋ 污染 `--plant-normal-path`（1） |
+| `core/tests/prompt-cost-report-g715.test.ts` | 共享桶 `--profiles --no-variant --dump-dir`（1）＋ `--with-variant`（1） |
+
+**成本计量**：耗时走 **`--timing`**（打到 stderr 的一行机器可读 JSON：`{"measureProcess":{"elapsedMs":N}}`），
+`--profiles` 口径本机约 **4–8 s**，无参约 **4 s**。
+> ⚠️ **att-004 订正**：修前耗时写在 `--json` 主体的 `measureProcess.elapsedMs` 里，
+> 于是连跑两次 `--json` 的 `diff` **只剩这一项**（如 `3744` vs `3976`），而本文多处承诺「逐字节相等」。
+> 耗时是**诊断信息**，已移出参与深比较的结构化结果：`--json`/`--out` 主体里**没有** `elapsedMs`，
+> 可复现性契约因此重新成立（§4）。`measure-session.mjs` 用 `--timing` 取回实测墙钟并记进 `launches`。
+>
+> `crossProcessCache: false` 仍是机器可读的**如实登记**，`report-prompt-cost.mjs` 的 `measureProcess` 原样透传。
+
+**刻意不做的事**：不实现跨进程持久缓存。为一个「省 10–15 秒」的指标引入有状态缓存，
+反而增加维护成本与出错面 —— 而本目标正是为减少治理成本。**同参数跨进程必然各起一次，如实记账即可。**
+文件内同参数仍只起一次（见判据 12 的输出开关归一化）。
+
+### 10.5 三项成本检查：每条都有**独立**判别力
+
+| 检查 | 它问的问题 | 判别力来源（不止一条腿） |
+|---|---|---|
+| `conservation` | 字节被记到了**该去的地方**吗 | ① `executor + framework === total`（生产方等式，保留但不单独立项）② `coverage.coveredBytes === totalBytes`（八段+分隔符覆盖全文，**独立于归属**）③ `bySource` 恰好是登记的 `executorSources` ④ `bySource` 之和 === `executorBytes` |
+| `unattributed` | 有没有输入**没进任何来源** | `attribution.dropped` 非空即红；`consumedBytes` / `expectedClaimedBytes` 必须存在 |
+| `silent-deletion` | 内容有没有被**无声吞掉** | ① 已登记输入全部认领（`expectedCount/claimedCount`）② **框架正文逐字在场**（`frameworkVerbatim`） |
+
+**修前的两条为什么没有判别力**：
+
+- 守恒只比 `executor + framework === total`，而 measure 侧就是 `framework = total - executor`
+  —— 这个等式**由生产方定义保证**，只有人为篡改读视图才能红。现在加了 ②③④ 三条**不依赖该定义**的腿：
+  构造性用例把 `coverage.coveredBytes` 减 7（不改 executor/framework）⇒ 红；给 `bySource` 塞一个未登记来源 ⇒ 红。
+- 静默删除只看 `attribution.expectedCount / claimedCount`，而 `expected` 是**已登记的输入清单**
+  （brief / 验收项 / 目标描述 / 判据 / 卡片 / handoff）。删掉一段**框架提示正文**时 measure 按新文本重算，
+  登记过的输入仍全部命中 ⇒ **旧检查完全不红**。
+
+**`frameworkVerbatim` 怎么补上这个洞**：拿 git HEAD 的 `prompts/**` 原文，按资产自己的
+`<!-- dsh-graph:phrase:<key> -->` 片段切开，逐片核对「这片原文是否逐字出现在产物的对应层」——
+标题三片必须全在；纪律资产**本档那一片**必须在第二层且 `   - ` 条目一条不少；
+条件性资产**真实触发的那几片**必须在第三层。它比的是**正文本身**，不读 attribution 的登记清单。
+
+**覆盖范围如实登记**（`runCostChecks().silentDeletionScope`，与测试同一口径）：
+
+| 覆盖 | 不覆盖 |
+|---|---|
+| 已登记的任务输入（brief/验收项/描述/判据/卡片/handoff） | 未登记的框架段落（既不在资产里、也不在 expected 清单里） |
+| 框架正文：`execution-tier-headings` / `execution-profile-discipline`（本档）/ `execution-conditional`（已触发） | 资产内部的**措辞改写**（条目数与片段原文同时变时，只能靠 G2/G6 守卫与文档对账发现） |
+| — | en 侧资产（由 g-708 的位置守卫负责） |
+
+### 10.6 总字节 / 固定管理 / 占比（由生成器写回）
+
+| 样本 | standard 总字节 | 执行内容 | 固定管理 | 固定占比 |
+|---|---:|---:|---:|---:|
+| S1 | 11866 | 177 | 11689 | 98.51% |
+| S2 | 14104 | 328 | 13776 | 97.67% |
+| S3 | 14102 | 241 | 13861 | 98.29% |
+| S4 | 14256 | 479 | 13777 | 96.64% |
+| S5 | 15265 | 529 | 14736 | 96.53% |
+| S6 | 15727 | 645 | 15082 | 95.9% |
+| S7 | 14211 | 206 | 14005 | 98.55% |
+
+> 本表同样由 `--write-doc` 写回（`renderTotalsTable()`），与 §7.9.9 是同一次测量的两种视图：
+> 三档表回答「切档能省多少」，本表回答「固定管理占多少」——**固定管理成本与总字节分列**（判据 4）。
+
+### 10.7 写回机制：**改一句普通措辞不再手改表**
+
+`node scripts/report-prompt-cost.mjs --measure <m.json> --binding <b.json> --write-doc docs/execution-prompt-cost-baseline.md`
+
+`writeBackDocument()` 把 `renderReportTable()` 的结果**替换进** §7.9.9 的表格块（只动表头两行 + 七个样本行），
+表后的说明段原样保留；写回成功后 CLI **立刻复算比对**并作为退出码的一部分。
+写回与比对读的是**同一份**生成结果，故「写回之后比对必绿」是结构性的，不是巧合。
+
+**「改一句措辞」触及什么（实测对照）**：
+
+| 时机 | 需要动的文件 | 需要动的表 |
+|---|---|---|
+| **一次性迁移**（本目标） | `scripts/report-prompt-cost.mjs` + 测试 + 本文件 §10 | 一次性重写表格管线 |
+| **每次普通措辞维护** | **0 个代码文件** | 重跑 1 条命令：`--write-doc` 直接改写 §7.9.9 与 §10.6 两张表 |
+
+**att-003 订正（原报告的四处自报数据有误）**：
+
+1. 原写「`--write-doc` 只改 **1 行**」—— **实测不是**。给全部样本的 standard 总字节各 +1 后，
+   `writeBackDocument()` 的 diff 为 **7 行**（§7.9.9 与 §10.6 里的样本行内容随之变化；表头与
+   说明段不动）。「1 行」低估了写回的真实触及面，本行改为实测口径；
+2. 原写「改一句措辞需要人工跟随 §7.6.2 / §7.6.4 / §7.9.8 / §7.10.2」—— 这条**已作废**，见下；
+3. 原写「四项摘要可独立复算」—— 实测当时测试只复算了 **两项**（`artifacts` / `prompts`），
+   `script` / `samples` 两项在 att-003 才补上（见 §10.3）；
+4. 原写「删段正则得 5512→3970」—— 实为 **5512→2911**。
+
+**历史留档节正式冻结（负责人裁决 B）**：
+
+§7.6.2 / §7.6.4 / §7.7.2 / §7.9.8 / §7.10.2 记的是「**某版本当时的数字**」，不随当前变化。
+它们已带冻结标记，并由测试守「**不得被悄悄改动**」（改了就红），而**不再**要求等于当前生成表。
+「今天是多少」只由 §7.9.9 / §10.6 的生成表回答（`--write-doc` 写回，测试断言 `changed === false`）。
+
+> 这消掉了复核指出的矛盾表述：**不再「一边保留需人工跟随，一边宣称不再手改表格数字」。**
+> 冻结约束见 `core/tests/execution-guards-g707.test.ts` 的「g-715 裁决 B：
+> 五个历史留档节必须带冻结标记」与「……数字等于**冻结值**」；
+> 当前值同步由「g-715 判据 13：§7.9.9 的『三层』列与 §10.6 总表都等于当前生成表」守。
+
+### 10.8 「执行者今天究竟收到多少」
+
+旧收缩守卫（`prompt-discipline-g239.test.ts`）在测量前剔除已登记增量，只能回答「旧段是否仍然收缩」。
+新增用例（同文件，**追加而非替换**）给出未剔除的真实输入：
+
+- 真实输入 **2852 字符 / 796 Token**（cl100k_base 规范分词匹配器）；
+- 其中**已登记增量 872 字符**（旧口径会剔除这部分）；
+- 旧口径（剔除后）1980 字符。
+
+> **att-001 的恒真断言已删**：原写法 `strippedChars + registeredIncrementChars === rawChars`，
+> 而 `registeredIncrementChars` 就是 `rawChars - strippedChars` —— 算术上恒真、永不红。
+> 现改为**两条独立计算**：逐条把登记条目在真实文本里的整条字节直接累加，再断言
+> ① `strippedChars === rawChars − 独立累加和` ② `registeredIncrementChars === 独立累加和`。
+
+本文件**不给**「真实输入必须 ≤ N 字节」的阈值：那会逼维护者改阈值求绿。方向由 §10.6 / §10.7 的生成表守住。

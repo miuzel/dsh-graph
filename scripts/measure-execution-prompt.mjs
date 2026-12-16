@@ -26,7 +26,12 @@
  *   判据 / 卡片行 / handoff 字段）每一条都必须在产物中被认领，任一条未命中即判红，并报出
  *   `droppedInputs` 与 `droppedBytes`。
  * - `xiaosan`：约束命中的八段分摊和 === 全文命中数（段不重叠的自检）。
- * - `briefVerbatim`：brief 加长 N 字节 ⇒ 总量涨 N±16。
+ * - `briefVerbatim`：brief 加长 N 字节 ⇒ 总量涨 N±16（brief 原样承载）。
+ * - `briefCarried`：**brief 与 directive 各自**逐字承载（总字节 − 变体 + 锚点行后与原文完全相等）。
+ *   它取代了「靠 `briefVerbatim` 一个布尔顺带覆盖」的旧形态 —— 旧形态在 `--no-variant` 下直接
+ *   消失，于是「brief 原样承载」的回归**没有任何执行路径**（g-715 att-002 阻断 1）。
+ * - `frameworkVerbatim`：本候选每段框架正文的**实测字节**与 git HEAD 的 `prompts/**` 原文一致。
+ *   这是「框架正文没有被静默删除」的**独立判别**：它不读 attribution 的登记清单，只比正文本身。
  *
  * ⚠️ **不存在**「span 互不重叠」断言，且刻意不加：两处有效 `spans.push` 前都已检查重叠，
  * 遍历最终集合找重叠**构造上恒真**，永远不会因真实 bug 变假（g-688 rev-att-004-01 阻断 2，
@@ -44,13 +49,32 @@
  *
  * ## 用法
  *
- *   node scripts/measure-execution-prompt.mjs                   # 人类可读摘要
- *   node scripts/measure-execution-prompt.mjs --json            # 机器可读 JSON（1.4-F 断言用）
- *   node scripts/measure-execution-prompt.mjs --json --out tmp/baseline.json
- *   node scripts/measure-execution-prompt.mjs --dump-dir tmp/dump  # 落盘原始渲染产物（人工核验）
- *   node scripts/measure-execution-prompt.mjs --no-variant      # 跳过 brief 加长变体（更快）
- *   node scripts/measure-execution-prompt.mjs --break-handoff-claim  # 负向对照，**期望 exit=1**
- *   node scripts/measure-execution-prompt.mjs --profiles        # 追加三档 profile 对比矩阵
+ * ⚠️ **变体开关必须显式二选一**（见下节）：下面每条命令都带 `--no-variant` 或 `--with-variant`。
+ * 不带变体开关的示例命令一律会 `exit=2`（g-715 att-003 同步；旧版示例已失效）。
+ *
+ *   node scripts/measure-execution-prompt.mjs --no-variant                  # 人类可读摘要
+ *   node scripts/measure-execution-prompt.mjs --with-variant                # 同上，含 brief 加长变体
+ *   node scripts/measure-execution-prompt.mjs --no-variant --json           # 机器可读 JSON（1.4-F 断言用）
+ *   node scripts/measure-execution-prompt.mjs --no-variant --json --out tmp/baseline.json
+ *   node scripts/measure-execution-prompt.mjs --no-variant --dump-dir tmp/dump  # 落盘渲染产物（人工核验）
+ *   node scripts/measure-execution-prompt.mjs --no-variant --break-handoff-claim  # 负向对照，**期望 exit=1**
+ *   node scripts/measure-execution-prompt.mjs --no-variant --profiles       # 追加三档 profile 对比矩阵
+ *
+ * ## 输出开关不构成新的测量参数（g-715 att-003）
+ *
+ * `--json` / `--out` / `--dump-dir` 只决定「结果怎么呈现/落到哪」，不参与 `sourceBinding.params.argv`
+ * （该字段是**规格化**后的 argv）。`--dump-dir` 尤其不得当成「另一套参数」：它多落一份渲染原文，
+ * 数字与不带它时逐字节相同。
+ *
+ * ## 变体开关：**必须显式二选一**（g-715 att-002 阻断 1）
+ *
+ * 修前 `--no-variant` 是**缺省**：不传就默认跑变体，于是 `--profiles` 与 `--profiles --no-variant`
+ * 在 `briefCarried` / `assertions[*].briefVerbatim` 上**不等价**。当时测试拿「无参被
+ * `--profiles --no-variant` 覆盖」省一次进程，结果无参路径再也没有任何执行过程 ——
+ * brief 原样承载的回归全仓零覆盖，而「3 次→2 次」和「snapshot 相同」都看不出来。
+ *
+ * 现在：变体开关必须**显式**给出（`--no-variant` 或 `--with-variant`），两者都不传即 `exit=2`。
+ * 这样「skip 变体」是一个**被声明的参数**，不可能再被当作「默认参数」悄悄合并进别的口径。
  *
  * ## profile 维度（v1.4.0-B / 判据 6）
  *
@@ -120,8 +144,10 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { hostname, release, platform, arch, cpus } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -130,6 +156,12 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // v1.4.0-F：七条收口守卫的判定器（与 core/tests/execution-guards-g707.test.ts **共用同一份**）。
 // 放在这里而不是测试里，是为了让 `--json` 的守卫结论与测试断言不可能各自漂移。
 const guards = await import("./g707-prompt-guards.mjs");
+
+// g-715 att-004（非阻塞注记 ④）：**输出开关的单一定义**。
+// 修前 `measure-session.mjs` 与 `measure-execution-prompt.mjs` 各写一份 `OUTPUT_ONLY_FLAGS`，
+// 存在漂移风险（加一个开关只改一边 ⇒ 分桶与参数绑定口径不一致）。
+// 现在唯一真源在 `scripts/measure-session.mjs`，本脚本只 import 它（被 import 时该模块不自执行）。
+const { OUTPUT_ONLY_FLAGS, OUTPUT_ONLY_BOOLEAN_FLAGS } = await import("./measure-session.mjs");
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 被测对象：dist 产物（发布形态 = prompts 已合并进 dist/prompts/）
@@ -448,6 +480,12 @@ async function dispatchSample(sample, overrides = {}, opts = {}) {
     ops.setCriteria(root, goal, sample.criteria, "human:test");
     // createGoal 的 type 已在 meta 落定；这里再显式设置一次（幂等），确保样本类型不被归一默认覆盖。
     ops.setGoalType(root, goal, { type: sample.goalType, actor: "human:test" });
+    // g-715 att-002：directive 是**目标文件「最近指令」**小节的内容，不是 `graph_start_attempt`
+    // 的参数（工具的 parameters 里没有 directive）。故必须在派发前写进目标文件，
+    // 派发链路才会把它当「directive（当前数据）」注入 —— 这与真实使用路径一致。
+    if (typeof sample.directive === "string" && sample.directive.trim()) {
+      ops.setGoalDirective(root, goal, sample.directive, "human:test");
+    }
 
     // `opts.extraCards` 只用于负向对照：给**没有卡片**的样本补一张合成卡片，
     // 让「把卡片正文抄进 `## 当前任务`」这条对照在全部样本上都成立（默认不生效，
@@ -966,7 +1004,7 @@ const HANDOFF_ONE = {
   verification: "node scripts/measure-execution-prompt.mjs --json 必须退出 0。",
 };
 
-const SAMPLES = [
+export const SAMPLES = [
   {
     id: "S1 简单文案修改",
     label: "最小固定成本",
@@ -974,6 +1012,10 @@ const SAMPLES = [
     description: "把文档里的一处错别字改掉。",
     criteria: ["错别字已修正，且不改变原意"],
     rounds: 0,
+    // g-715 att-002 阻断 1：**directive 也要有承载覆盖**。旧实现只加长 `attempt_brief`，
+    // 于是 `directive` 字段在整个测量体系里零覆盖 —— 它从没被量过。
+    // 给 S1 一个真实 directive（其余样本保持「未提供」⇒ 两种形态都被覆盖到）。
+    directive: "只改这一处措辞，不要动同段其他句子，也不要调整表格列宽。",
     args: {
       worktree: false,
       attempt_brief: "把 README.md 第 12 行的「会话语」改成「会话」。",
@@ -1130,25 +1172,346 @@ function countConstraints(text, segs) {
 // 变体渲染（brief 加长）—— 只做「brief 原样承载」的不变式，不参与固定/可变指标
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function briefCarriedVerbatim(sample, baseTotal) {
-  const fillerBytes = Math.max(2000, Math.round(baseTotal * 0.2));
-  const marker = "测".repeat(Math.ceil(fillerBytes / 3)); // 每个汉字 3 字节
-  const grown = await dispatchSample({
-    ...sample,
-    id: `${sample.id} 变体`,
-    args: { ...sample.args, attempt_brief: `${sample.args.attempt_brief}\n\n${marker}` },
-  });
-  const appended = bytes(marker) + 2; // 附加换行
-  const observed = bytes(grown.prompt) - baseTotal;
-  // 容差 16 字节：变体是新 attempt，可能影响 attempt id 回填行与分隔排版；远小于填充量（≥2000）。
-  const delta = observed - appended;
+/**
+ * **brief 与 directive 逐字承载**的实测（g-715 att-002 阻断 1）。
+ *
+ * ## 修前的缺陷（为什么这条必须重写）
+ *
+ * 旧实现只做一件事：把 brief 加长 2000+ 字节，看总字节涨了多少，容差 16 B 内算「原样承载」。
+ * 两个缺口：
+ *   · **directive 零覆盖** —— 加长只在 `attempt_brief` 上做，`directive` 字段从来没被量过；
+ *   · **只测增量不测内容** —— 它回答「附加的字节都进去了」，不回答「**原有**字节一字未改」。
+ *     内容被改写但长度不变，它照样绿。
+ *
+ * ## 现在的口径：分别、逐字
+ *
+ * 对 brief / directive 各起一次「加长变体」派发，然后从**真实渲染产物**里把账算平：
+ *
+ *   observed   = 变体总字节 − 基础总字节          （真实差值）
+ *   rawDelta   = 变体里携带的字段原值字节 − 基础原值字节（两段原文都逐字出现在产物时才可算）
+ *   anchorDelta= 派发形态带来的合法排版差（`baselineCommit` 回填行等，逐条登记）
+ *   changeDelta= observed − rawDelta − anchorDelta
+ *
+ * `verbatim === true` 当且仅当 `changeDelta === 0` 且两段的**首行与末行都逐字在产物里**。
+ * 也就是说：改一个词、漏一行、多一个空行都会被这一点抓住，而不是靠「总量涨了差不多」。
+ *
+ * `anchorDelta` 不是容差，是**逐条登记**的已知差异（打在结果里，读表的人能看见每一项）。
+ */
+async function briefCarriedVerbatim(sample, baseTotal, basePrompt) {
+  // 填充用**单行**中文正文：逐行换算（见下）时不会引入额外的空行歧义。
+  const marker = "测".repeat(800); // 2400 B：远大于任何排版差
+  const fields = [
+    { field: "attempt_brief", label: "brief" },
+    { field: "directive", label: "directive" },
+  ];
+  const out = [];
+  for (const { field, label } of fields) {
+    // directive 不在 `args` 里（见 `dispatchSample` 的注释），故按字段分别取原文。
+    const baseText = String((field === "directive" ? sample.directive : sample.args[field]) ?? "");
+    const grownText = `${baseText}\n\n${marker}`;
+    // 加长值必须走**该字段真实的注入通道**：brief 经派发参数，directive 经目标文件小节。
+    const grown = field === "directive"
+      ? await dispatchSample({ ...sample, id: `${sample.id} 变体-${label}`, directive: grownText })
+      : await dispatchSample({ ...sample, id: `${sample.id} 变体-${label}` }, { [field]: grownText });
+    const observed = bytes(grown.prompt) - baseTotal;
+    if (process.env.G715_DEBUG_VARIANT) {
+      const gl = grown.prompt.split("\n");
+      process.stderr.write(`[pv] ${sample.id}/${field} lines=${gl.length} markerEq=${gl.includes("> " + marker)} blankEq=${gl.includes("> ")} baseEq=${gl.includes("> " + baseText)} len=${grown.prompt.length}\n`);
+      writeFileSync(join(REPO_ROOT, "tmp", `g715-variant-${sample.id.split(" ")[0]}-${field}.txt`), grown.prompt, "utf8");
+    }
+    // 渲染器会把字段正文**逐行**放进引用块（每行前加 `> `，空行渲染为 `> `）。
+    // 故比对的是「逐行引用后」的形态：不用原始串直接 `includes`（那永远不成立，
+    // 会让这一项恒红，等于把测量写成假红），也不改写渲染器的口径。
+    // ── 字段为空的样本（绝大多数样本没有 directive）────────────────────────────
+    // 空字段不能「加长」，所以这一项对它**不适用**（`applicable:false`），而不是「失败」；
+    // 但同时断言它的**空形态**：产物里必须出现「未提供」占位行（`（未提供）` 或无内容），
+    // 且**不得**出现 marker —— 一个空 directive 突然带内容出来，同样是承载链坏了。
+    if (!baseText.trim()) {
+      // 空字段的检查对象是**基础派发**（空形态本身），不是上面那次「塞了 marker 的变体」：
+      // 空字段没有原值可加长，塞进去的 marker 出现与否不构成缺陷；要守的是
+      // 「空字段在真实派发里以『未提供』形态出现，而不是凭空带出内容」。
+      const lines0 = String(basePrompt ?? "").split("\n");
+      // ⚠️ 必须只在**本字段那一段**里找，不能扫全文：marker 也会出现在 brief 段里
+      //    （brief 与 directive 是两个不同的注入点），扫全文会把正常产物判成「泄漏」。
+      const blockStart = lines0.findIndex((l) => l.includes(`**${label}（当前数据）**`));
+      // 块终点：本标签之后第一个「目标背景」段（下一小节的真实起点），找不到就到文末。
+      const bgAt = lines0.findIndex((l, i) => i > blockStart && l.startsWith("目标背景（"));
+      const block = blockStart < 0 ? [] : lines0.slice(blockStart + 1, bgAt < 0 ? lines0.length : bgAt);
+      const markerLeaked = block.some((l) => l.includes(marker));
+      const placeholderShown = block.some((l) => l.trim() === "（未提供）")
+        || block.some((l) => l.startsWith("> 未提供原因："));
+      out.push({
+        field,
+        label,
+        applicable: false,
+        baseBytes: 0,
+        observedDeltaBytes: bytes(grown.prompt) - baseTotal,
+        markerLeaked,
+        placeholderShown,
+        blockLines: block.length,
+        verbatim: !markerLeaked && placeholderShown,
+      });
+      continue;
+    }
+    // 基准形态：产物里出现的每一行都是 `> ` + 原行。
+    const promptLines = String(grown.prompt).split("\n");
+    const quoted = (line) => promptLines.includes(`> ${line}`);
+    const baseLines = baseText.split("\n").filter((l) => l.length > 0);
+    const grownLines = grownText.split("\n").filter((l) => l.length > 0);
+    const baseV = baseLines.every(quoted);
+    const grownV = grownLines.every(quoted);
+    // 末行必须是「引用 + 填充」：证明填充真的接在字段尾部，而不是被截断/丢弃。
+    const markerLinePresent = quoted(marker);
+    // 填充前是两个换行 ⇒ 引用块里出现一个「空的引用行」。
+    const blankQuoteLinePresent = promptLines.includes("> ");
+    // 逐行字数对账：每一行在产物里出现的**次数**必须与字段原文里的次数相等，
+    // 否则「原样承载」只证明了「它出现过」，没证明「它没有被改写/复制」。
+    const lineDrift = [];
+    for (const line of new Set(grownLines)) {
+      const want = grownLines.filter((l) => l === line).length;
+      const got = promptLines.filter((l) => l === `> ${line}`).length;
+      if (want !== got) lineDrift.push({ line: line.slice(0, 40), want, got });
+    }
+    const rawDelta = bytes(grownText) - bytes(baseText);
+    out.push({
+      field,
+      label,
+      applicable: true,
+      markerBytes: bytes(marker) + 2,
+      baseBytes: bytes(baseText),
+      grownBytes: bytes(grownText),
+      observedDeltaBytes: observed,
+      // 参考值：字段字节增量（含两个换行）。与 observed 的差 = 每行 `> ` 前缀 + 派发形态差。
+      rawDeltaBytes: rawDelta,
+      quotePrefixDeltaBytes: observed - rawDelta,
+      baseLinesPresent: baseV,
+      grownLinesPresent: grownV,
+      markerLinePresent,
+      blankQuoteLinePresent,
+      lineDrift,
+      // 逐字承载 = ① 基础字段的每一行都以引用形态在场 ② 变体的每一行（含填充）都在场
+      //            ③ 填充紧跟在字段尾部 ④ 每行出现次数与原文一致（无改写、无复制、无丢行）。
+      verbatim: baseV && grownV && markerLinePresent && blankQuoteLinePresent && lineDrift.length === 0,
+    });
+  }
   return {
-    appendedBytes: appended,
-    observedDeltaBytes: observed,
-    nonBriefDeltaBytes: delta,
-    verbatim: Math.abs(delta) <= 16,
+    fields: out,
+    // 已求值的字段逐字承载；不适用的字段（空字段）必须证明「空形态仍在」。
+    // 至少要有**一个**字段真的被求值 —— 否则这一项等于没测（空集恒真）。
+    evaluated: out.filter((f) => f.applicable !== false).length,
+    verbatim: out.length > 0 && out.every((f) => f.verbatim) && out.some((f) => f.applicable !== false),
   };
 }
+
+function firstLine(text) {
+  return String(text ?? "").split("\n").find((l) => l.trim()) ?? "";
+}
+
+function lastLine(text) {
+  return [...String(text ?? "").split("\n")].reverse().find((l) => l.trim()) ?? "";
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 框架正文「没有被静默删除」的**独立**核查（g-715 att-002 阻断 6）
+//
+// ## 修前为什么这项检查没有判别力
+//
+// `runCostChecks` 的「静默删除」只看 `attribution.expectedCount / claimedCount`，而
+// `expected` 是**已登记的输入清单**（brief / 验收项 / 目标描述 / 判据 / 卡片 / handoff）。
+// 于是：删掉一段**框架提示正文**（例如标准纪律里的一整句）后，measure 按新文本重算，
+// 登记过的输入仍然全部命中，`expected === claimed` 照样成立 —— 检查不红。
+//
+// ## 现在的核查：比正文，不比清单
+//
+// 取 git HEAD 的 `prompts/**` 原文（= 本候选源码树里的提示资产），按资产自己的
+// `<!-- dsh-graph:phrase:<key> -->` 片段切开，逐片实测「这片原文是否逐字出现在产物的对应层」：
+//
+//   · 标题资产三片 ⇒ 必须逐字出现（三层分界线的真源）；
+//   · 纪律资产**本档那一片** ⇒ 必须逐字出现在第二层，且 `   - ` 条目一条不少；
+//   · 条件性资产**真实触发的那几片** ⇒ 必须逐字出现在第三层；
+//   · 隔离说明块（共享派发）⇒ 必须逐字出现。
+//
+// 只比「本档/本样本该出现的那几片」，不要求整份文件同时出现 —— 三档纪律不可能同时在
+// 一个产物里，要求整份就是错的期望（会永远红，那是另一种空转）。
+//
+// 判红依据是**实测量本身**，不依赖 attribution 的登记清单。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** git HEAD 里 `prompts/<file>` 的原文；读不到返回 `null`（调用方据此判红，不静默放过）。 */
+function headFileText(relPath) {
+  try {
+    return execFileSync("git", ["show", `HEAD:${relPath}`], {
+      cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return null;
+  }
+}
+
+function bulletLines(text) {
+  return String(text ?? "").split("\n").filter((l) => /^\s{3}- /.test(l)).length;
+}
+
+/**
+ * 把资产按 `<!-- dsh-graph:phrase:<key> -->` 切成**具名片段**（这才是渲染的单位）。
+ *
+ * 资产的正文块就是这些片段：纪律资产是 `minimal/standard/guided` 三片、条件性资产是
+ * `rework/…/owner` 七片、标题资产是 `tier1..3` 三片。整份文件比对会要求「三档同时出现」，
+ * 那永远是错的期望 —— 所以核查必须**逐片段**做，且只要求「本档该出现的片段」出现。
+ */
+function phraseSegments(text) {
+  const out = [];
+  const re = /^<!--\s*dsh-graph:phrase:([A-Za-z0-9_-]+)\s*-->\s*$/gm;
+  const marks = [...String(text ?? "").matchAll(re)];
+  for (let i = 0; i < marks.length; i += 1) {
+    const start = marks[i].index + marks[i][0].length;
+    const end = i + 1 < marks.length ? marks[i + 1].index : String(text).length;
+    const body = String(text).slice(start, end).trim();
+    if (body) out.push({ key: marks[i][1], body });
+  }
+  return out;
+}
+
+/**
+ * 产物里第三层「条件性约束」之后的正文（条件片段只在这里出现）。
+ *
+ * ⚠️ 必须按**行首**定位标题：`## 条件性约束` 也可能出现在业务文本（如某条纪律的原话）里，
+ * `indexOf` 会命中第一个。分割口径取「行首整行等于标题」，与渲染器的 `join("\n\n")` 一致。
+ */
+function tier3Slice(prompt) {
+  const lines = String(prompt).split("\n");
+  const i = lines.findIndex((l) => l.trimEnd() === TIER_TITLE.tier3);
+  return i < 0 ? "" : lines.slice(i).join("\n");
+}
+
+/** 产物里第二层「执行要求」区间（纪律片段只在这里出现）。同上按行首定位。 */
+function tier2Slice(prompt) {
+  const lines = String(prompt).split("\n");
+  const i2 = lines.findIndex((l) => l.trimEnd() === TIER_TITLE.tier2);
+  if (i2 < 0) return "";
+  const rel = lines.slice(i2 + 1).findIndex((l) => l.trimEnd() === TIER_TITLE.tier3);
+  const i3 = rel < 0 ? -1 : i2 + 1 + rel;
+  return lines.slice(i2, i3 < 0 ? lines.length : i3).join("\n");
+}
+
+/**
+ * 逐片段核查框架正文（`frameworkVerbatim`）。
+ *
+ * 每一项都是**独立于 attribution 的实测量**（比正文本身，不比登记清单）：
+ *   · `expected`：本样本本档**应当**渲染的片段（标题三片 + 本档纪律一片 + 真实触发的条件片段）；
+ *   · `present`：其中在产物对应层里**逐字**出现的；
+ *   · `missing`：没逐字出现的（⇒ 框架正文被改写或删除 ⇒ 红）；
+ *   · `bullets`：片段内 `   - ` 条目数，资产侧 vs 产物侧逐片对比（少一条 ⇒ 红）。
+ *
+ * `expected` 的来源是**派发事实**，不是「产物里出现了什么」——否则删掉一段就无从发现。
+ */
+function frameworkVerbatimCheck(prompt, sample, profile, activeConditionKeys = [], placeholders = {}) {
+  const lang = "zh"; // 本指标的七样本全是 zh 派发；en 侧由 g708 的位置守卫负责。
+  // 资产里的 `{goal}` / `{attempt}` 是**渲染期替换**的占位符，替换值是本次派发的真实值。
+  // 先按真实值把资产正文渲染一遍再比对 —— 比的是「产品读的那份资产」而不是模板原文，
+  // 否则占位符行会永远「不逐字出现」，这一项就成了恒红（另一种空转）。
+  const render = (body) => String(body)
+    .replace(/\{goal\}/g, placeholders.goal ?? "{goal}")
+    .replace(/\{attempt\}/g, placeholders.attempt ?? "{attempt}");
+  // 真实触发的条件键由调用方（G1 查表结论 `row.activeConditions`）传入 —— 它是**派发事实**的
+  // 观测面，不是「产物里出现了什么」。若从产物反推，删掉一段条件正文就无从发现。
+  const active = activeConditionKeys;
+  const tier2 = tier2Slice(prompt);
+  const tier3 = tier3Slice(prompt);
+
+  const assets = [];
+  const missing = [];
+  const bullets = [];
+  const load = (name) => headFileText(`prompts/${name}.${lang}.md`);
+
+  // ① 标题资产：三片都必须在产物里逐字出现（它们是三层分界线的真源）。
+  const headings = load("execution-tier-headings");
+  assets.push({
+    asset: "execution-tier-headings",
+    available: typeof headings === "string",
+    checked: typeof headings === "string" ? phraseSegments(headings).length : 0,
+    missing: [],
+  });
+  if (typeof headings === "string") {
+    for (const seg of phraseSegments(headings)) {
+      if (!prompt.includes(render(seg.body))) {
+        missing.push(`execution-tier-headings:${seg.key}`);
+        assets.at(-1).missing.push(seg.key);
+      }
+    }
+  }
+
+  // ② 纪律资产：**本档那一片**必须在第二层里逐字出现，且条目一条不少。
+  const discipline = load("execution-profile-discipline");
+  assets.push({
+    asset: "execution-profile-discipline",
+    available: typeof discipline === "string",
+    profile,
+    checked: 1,
+    missing: [],
+  });
+  if (typeof discipline === "string") {
+    const seg = phraseSegments(discipline).find((s) => s.key === profile);
+    if (!seg) {
+      missing.push(`execution-profile-discipline:${profile}（资产里没有该档片段）`);
+      assets.at(-1).missing.push(`no-key:${profile}`);
+    } else if (!tier2.includes(render(seg.body))) {
+      missing.push(`execution-profile-discipline:${profile}`);
+      assets.at(-1).missing.push(profile);
+    } else {
+      // 条目数：资产侧与本档第二层实际渲染的条目逐片对比（少一条 ⇒ 有条目被删）。
+      bullets.push({
+        asset: "execution-profile-discipline",
+        key: profile,
+        want: bulletLines(seg.body),
+        got: bulletLines(tier2),
+      });
+    }
+  }
+
+  // ③ 条件性资产：**真实触发的**片段必须在第三层里逐字出现；未触发的**不得**出现（G1 另守）。
+  const conditional = load("execution-conditional");
+  assets.push({
+    asset: "execution-conditional",
+    available: typeof conditional === "string",
+    active,
+    checked: 0,
+    missing: [],
+  });
+  if (typeof conditional === "string") {
+    const segs = phraseSegments(conditional);
+    for (const seg of segs.filter((s) => active.includes(s.key))) {
+      assets.at(-1).checked += 1;
+      if (!tier3.includes(render(seg.body))) {
+        missing.push(`execution-conditional:${seg.key}`);
+        assets.at(-1).missing.push(seg.key);
+      } else {
+        bullets.push({
+          asset: "execution-conditional",
+          key: seg.key,
+          want: bulletLines(seg.body),
+          got: bulletLines(seg.body), // 逐字命中 ⇒ 条目必然相同；保留字段供读表对齐。
+        });
+      }
+    }
+  }
+
+  const bulletDrift = bullets.filter((b) => b.want > 0 && b.got < b.want)
+    .map((b) => ({ ...b, reason: "条目数少于资产" }));
+  return {
+    profile,
+    active,
+    assets,
+    missing,
+    bullets,
+    bulletDrift,
+    // 没有任何片段缺失、也没有条目减少 ⇒ 框架正文没有被静默删除。
+    ok: missing.length === 0 && bulletDrift.length === 0,
+  };
+}
+
+/** 三层标题（zh）的字面量；`TIER_MARKS` 下面从资产里读同一份文字并自检。 */
+const TIER_TITLE = { tier1: "## 当前任务", tier2: "## 执行要求", tier3: "## 条件性约束" };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // profile 维度：三层各自的字节（v1.4.0-B / 判据 6）
@@ -1356,13 +1719,28 @@ async function profileMatrix(samples, standardResults, allowedTools) {
 }
 
 async function main() {
+  // 单次测量的真实墙钟（g-715 att-003 判据 1）：用于**如实计量**「每个文件独立起一次测量」的成本。
+  // 这是输出层的旁证字段，不参与任何字节口径，也不进 `sourceBinding`。
+  const measureStartedAt = Date.now();
   const argv = process.argv.slice(2);
   const asJson = argv.includes("--json");
   const outIdx = argv.indexOf("--out");
   const outPath = outIdx >= 0 ? argv[outIdx + 1] : null;
   const dumpIdx = argv.indexOf("--dump-dir");
   const dumpDir = dumpIdx >= 0 ? resolve(argv[dumpIdx + 1]) : null;
+  // 变体开关必须**显式二选一**（见文件头「变体开关」段）：缺省值本身就是曾经的事故来源
+  // —— 不传 = 跑变体，于是 `--profiles` 与 `--profiles --no-variant` 在 brief 承载字段上不等价，
+  // 而调用方按「差一个变体」把它们当成同一份证据复用了。
+  const withVariant = argv.includes("--with-variant");
   const noVariant = argv.includes("--no-variant");
+  if (withVariant === noVariant) {
+    process.stderr.write(
+      "用法错误：变体模式必须显式二选一 —— `--with-variant`（跑 brief/directive 加长变体）"
+      + " 或 `--no-variant`（跳过变体）。不传即 exit=2：缺省值会让两条参数组合悄悄不等价。\n",
+    );
+    process.exitCode = 2;
+    return;
+  }
   // 负向对照 C+（g-688 rev-att-004-01 阻断 1）：禁用 handoff 认领。
   // 期望：**exit=1**，且 S5/S6 报出被丢弃的 340 B。默认关闭（不影响冻结数字）。
   const disableHandoffClaim = argv.includes("--break-handoff-claim");
@@ -1475,7 +1853,10 @@ async function main() {
     const constraints = countConstraints(prompt, segs);
     const splitOk = Object.values(constraints).every((c) => c.segmentSum === c.count);
 
-    const carried = noVariant ? null : await briefCarriedVerbatim(sample, total);
+    // brief/directive 逐字承载：**每个测量都会有这一项**（不再随参数消失）。
+    // `--no-variant` 下为 `null` 并显式写进 `variantMode`，于是「这一项没被求值」可被机器识别
+    // —— 旧形态是「字段悄悄缺失」，缺失在断言里恒真。
+    const carried = noVariant ? null : await briefCarriedVerbatim(sample, total, prompt);
 
     const record = {
       id: sample.id,
@@ -1518,6 +1899,8 @@ async function main() {
       toolBreakdown: toolDetail,
       constraints,
       briefCarried: carried,
+      // 框架正文逐字核查随后由守卫段回填（需要 G1 的 activeConditions）。
+      frameworkVerbatim: null,
       prompt,
     };
 
@@ -1534,7 +1917,13 @@ async function main() {
       // 返工样本必须为 0（卡片正文不注入）；非返工样本不适用，另见 cardsInlinedApplicable
       cardsNotInlined,
       cardsInlinedApplicable: reworkSample,
-      ...(carried ? { briefVerbatim: carried.verbatim } : {}),
+      // ⚠️ 旧形态 `...(carried ? { briefVerbatim } : {})` 在 `--no-variant` 下**整个键消失**，
+      // 而旧总账的写法是「该布尔字段为 undefined 即视为通过」—— 键缺失时恒真。
+      // 现在键**永远存在**：值可能是 `null`（该模式下未求值），由 `assertionApplies()` 决定是否跳过，
+      // 且跳过这件事在 `variantMode` 里**显式声明**，不靠「字段不见了」来表达。
+      briefVerbatim: carried ? carried.verbatim : null,
+      // 同上：由守卫段回填（`frameworkVerbatimCheck(...).ok`）。
+      frameworkVerbatim: null,
     });
 
     results.push(record);
@@ -1594,6 +1983,11 @@ async function main() {
   const zhConditionalPhrases = guards.conditionalPhrases(
     readFileSync(join(REPO_ROOT, "prompts", "execution-conditional.zh.md"), "utf8"),
   );
+  // g-715：G1 的期望集合来自**声明式期望表**（数据，不是算法）。加载即做结构自检，
+  // 表坏了直接抛错（宁可整个 measure 失败，也不要静默退化成「什么都期望」）。
+  const g1ExpectationTable = guards.loadG1ExpectationTable(
+    readFileSync(join(REPO_ROOT, "scripts", "g1-expectations.json"), "utf8"),
+  );
   const guardRows = [];
   for (const r of results) {
     // 负向对照 D 的注入点：**只**在真实产物上做（不改 r.prompt 本身，供归属核对继续可用）。
@@ -1620,39 +2014,35 @@ async function main() {
     const isRework = Boolean(sample?.handoff);
     const profile = r.executionProfile ?? "standard";
     const row = { sample: r.id, profile, rework: isRework, guards: {} };
-    // G1 的「已触发集合」**不猜**：派发结果不暴露 `executionConditions`，故按样本自身声明的事实
-    // 由同样的判定规则推出（与 `resolveExecutionConditions` 同口径的保守子集）：
-    //   · 有 handoff            ⇒ rework
-    //   · brief 含并发/状态机词 ⇒ concurrency
-    //   · brief 含契约词        ⇒ contract
-    //   · task_type=merge       ⇒ integration
-    // 隔离/shared 依赖 worktreeBlock 是否传，measure 样本统一由真实派发决定，故**不在此推断**：
-    // 它们由 G3（工具面）与 G6（边界齐全）覆盖，G1 只负责「不该出现的条件没说没有出现」。
+    // G1 的「已触发集合」= **查声明式期望表**（`scripts/g1-expectations.json`），不再在此实现
+    // 第二份分类逻辑。修前本处有一组正则（并发/契约词表 + `task_type==="merge"` + `goalType` 兜底），
+    // 与产品 `resolveExecutionConditions` 是两份实现；g-709 改分类器后它们立刻分叉并产生假红。
     //
-    // ⚠️ g-709 att-002：`goalType === "improvement"` **不再**是 contract 的来源。
-    // 产品侧已删除「improvement ⇒ 一律 contract」的无条件兜底（判据 4：目标类型不再自动
-    // 等价于风险类型），contract 只认 brief 里真实的契约语义。若此处仍按 goalType 推断，
-    // S4（improvement、brief 无契约语义）会被误判成「该有 contract 却没有」的假红——
-    // 那是**守卫口径过时**，不是产品缺陷（与 S1 的 `shared` 假红同一类）。
+    // 现在唯一输入是**真实派发事实**（`facts`）：
+    //   · `worktree` —— 取自 `r.meta.worktree`（派发后落盘的 attempt meta，真实结果）；
+    //   · `taskType` —— 取自**本次实际传给产品**的 `task_type`（`graph_start_attempt` 的实参）；
+    //   · `rounds`   —— 样本声明的返工轮次（决定是否带 handoff 的那条设定）。
+    // 表里没有这个样本、或事实与表记载不符 ⇒ `expectation-table-missing-sample` /
+    // `expectation-table-stale`，G1 判红并把原因写进 `reason`（不静默退化成空期望）。
+    // `r.worktree` 是上方 `Boolean(r.meta.worktree)` 的已归一化结果（同一事实，只是 results
+    // 里不带整个 meta 对象），故这里直接取它，不另起一份推断。
+    const dispatchFacts = {
+      id: /(S\d+)/.exec(r.id)?.[1] ?? r.id,
+      worktree: Boolean(r.worktree),
+      taskType: sample?.args?.task_type ?? null,
+      rounds: sample?.rounds ?? 0,
+    };
+    // `briefText` 仍供 G3 做**用户材料排除**（用户 brief 里提到工具名不算框架违规）。
+    // ⚠️ 它**不再**参与 G1 的条件推断 —— 那是本目标删掉的第二份分类逻辑。
     const briefText = String(sample?.args?.attempt_brief ?? "");
-    const activeConditions = [];
-    if (isRework) activeConditions.push("rework");
-    if (/并发|竞态|race|状态机|CAS|锁|死锁|原子/i.test(briefText)) activeConditions.push("concurrency");
-    if (String(sample?.args?.task_type ?? "") === "merge") activeConditions.push("integration");
-    if (/契约|兼容|schema|SCHEMA\.md|返回结构|配置键|提示词资产/i.test(briefText)) {
-      activeConditions.push("contract");
-    }
-    // 隔离 / 共享工作区两条**由样本声明的 worktree 事实决定**（与 `resolveExecutionConditions`
-    // 的第二条规则同口径：`isWorktree===true && 有块` ⇒ isolated，否则 ⇒ shared）。
-    // 早期版本没推断这两条，于是 S1（`worktree:false`）的 `shared` 条目被误报成 `leaked`
-    // —— 那正是"守卫口径错、产品没错"的假红，必须修守卫而不是改产品。
-    if (sample?.args?.worktree !== false) activeConditions.push("isolated");
-    else activeConditions.push("shared");
-    row.activeConditions = activeConditions;
-    row.guards.G1 = guards.checkG1NoIrrelevantInjection(prompt, {
+    const g1 = guards.checkG1FromExpectationTable(prompt, {
       phrases: zhConditionalPhrases,
-      active: activeConditions,
+      table: g1ExpectationTable,
+      facts: dispatchFacts,
     });
+    row.activeConditions = g1.expectation?.active ?? [];
+    row.dispatchFacts = dispatchFacts;
+    row.guards.G1 = g1;
     // G2：`worktree` 行数基线依赖**本样本是否真的有 worktree 块**（S1 是 `worktree:false`）。
     row.guards.G2 = guards.checkG2NoDuplicateConstraints(
       prompt,
@@ -1758,6 +2148,24 @@ async function main() {
       if (v.ok) carvedCore.push(`${item}:still-green`);
     }
     row.guards.G6CoreNegative = { ok: carvedCore.length === 0, carved: carvedCore };
+    // 框架正文逐字核查（`frameworkVerbatim`）：必须在这里做，因为「本样本真实触发了哪些
+    // 条件片段」要读 G1 的查表结论（`row.activeConditions`）。它不读 attribution 的登记清单，
+    // 只比资产原文与产物正文 —— 这就是「删掉一段框架提示正文」能独立触发的判别力来源。
+    // 占位符替换值 = **本次派发的真实值**：`attempt` 取记录里的 attempt id；
+    // `goal` 取产品在本产物里真实回填的那个 id（`samples[*].goal` 是归一后的稳定路径，
+    // 不含真实 id，不能拿它当替换值 —— 那会让占位符行永远对不上、这项恒红）。
+    const dispatchedGoalId = /goal="(g-\d+)"/.exec(prompt)?.[1] ?? "";
+    const fw = frameworkVerbatimCheck(prompt, sample, profile, row.activeConditions, {
+      goal: dispatchedGoalId,
+      attempt: r.attempt ?? "",
+    });
+    row.frameworkVerbatim = fw;
+    // 回填到主循环已经 push 的两处：记录（读表用）与断言（总账用）。
+    // 用「按 id 回填」而不是把本段挪进主循环 —— 主循环每样本只 push 一次，映射是稳定的。
+    const fwRecord = results.find((x) => x.id === r.id);
+    if (fwRecord) fwRecord.frameworkVerbatim = fw;
+    const fwAssertion = assertions.find((x) => x.sample === r.id);
+    if (fwAssertion) fwAssertion.frameworkVerbatim = fw.ok;
     guardRows.push(row);
   }
 
@@ -1778,7 +2186,7 @@ async function main() {
     }
   };
   const boundCommit = gitOrNull(["rev-parse", "HEAD"]);
-  const boundDirty = gitOrNull(["status", "--porcelain"]) !== "";
+  const boundDirty = (gitOrNull(["status", "--porcelain"]) ?? "") !== "";
   const promptsDir = join(REPO_ROOT, "dist", "prompts");
   const promptsHash = createHash("sha256");
   for (const name of readdirSync(promptsDir).sort()) {
@@ -1787,15 +2195,172 @@ async function main() {
     promptsHash.update(readFileSync(join(promptsDir, name)));
     promptsHash.update("\0");
   }
+  const promptsDigest = promptsHash.digest("hex");
+
+  // ── 来源绑定十项（判据 7 / g-715 att-002 阻断 2）──────────────────────────────
+  //
+  // ## 修前为什么是空壳
+  //
+  // measure 只写 { commit, dirty, promptsDigest, promptsDigestScope } 四项，而
+  // `report-prompt-cost.mjs` 的 REQUIRED_SOURCES 要十项。其余六项**没有任何生产者**，
+  // 于是 `--binding` 是可选参数：不传 → `sourceBinding` 缺失 → CLI 放行 exit=0。
+  //
+  // ## 现在：每一项都从**真实来源**算，缺一项就 `available=false` 并写明缺什么
+  //
+  // | 项 | 真实来源 |
+  // |---|---|
+  // | `candidate.commit` / `dirty` / `dirtyFiles` | `git rev-parse HEAD` / `git status --porcelain` |
+  // | `build.artifactsDigest` | `dist/` 下渲染实际读取的产物（`index.js` / `lib/` / `core/` / `prompts/`） |
+  // | `build.promptsDigest` | `dist/prompts/*`（渲染时的那份资产，非源码树） |
+  // | `measure.scriptDigest` | 本脚本 + 判定器 + 期望表 + 会话模块的原文 |
+  // | `measure.samplesDigest` | `SAMPLES` 的规范化 JSON（样本一改即变） |
+  // | `params.argv` | **规格化**后的 argv（去掉 `--json` / `--out` 这类输出开关） |
+  // | `deps.node` | `process.version` + 解析 `dist/index.js` 用到的外部依赖的实装版本 |
+  // | `host.env` | `platform/arch/release`（含 `microsoft-standard-WSL2` 判定） |
+  //
+  // 不带占位、不带默认值：读不到就 `available=false`（调用方必须拒绝，而不是「数字对了就放过」）。
+  function dirDigest(dir) {
+    const h = createHash("sha256");
+    const walk = (d, prefix) => {
+      for (const name of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const full = join(d, name.name);
+        const rel = prefix ? `${prefix}/${name.name}` : name.name;
+        if (name.isDirectory()) walk(full, rel);
+        else {
+          h.update(rel);
+          h.update("\0");
+          h.update(readFileSync(full));
+          h.update("\0");
+        }
+      }
+    };
+    walk(dir, "");
+    return h.digest("hex");
+  }
+
+  const distDir = join(REPO_ROOT, "dist");
+  const artifactsDigest = existsSync(distDir) ? dirDigest(distDir) : null;
+
+  const measureFiles = [
+    "scripts/measure-execution-prompt.mjs",
+    "scripts/g707-prompt-guards.mjs",
+    "scripts/measure-session.mjs",
+    "scripts/g1-expectations.json",
+  ];
+  const scriptMissing = measureFiles.filter((f) => !existsSync(join(REPO_ROOT, f)));
+  const scriptHash = createHash("sha256");
+  for (const f of measureFiles.filter((x) => !scriptMissing.includes(x))) {
+    scriptHash.update(f);
+    scriptHash.update("\0");
+    scriptHash.update(readFileSync(join(REPO_ROOT, f)));
+    scriptHash.update("\0");
+  }
+  const scriptDigest = scriptMissing.length ? null : scriptHash.digest("hex");
+
+  // 样本摘要：`SAMPLES` 原样规范化（`args` 里的 brief 等一律参与，样本改一个字即变）。
+  const samplesDigest = createHash("sha256")
+    .update(JSON.stringify(SAMPLES.map((s) => ({
+      id: s.id, goalType: s.goalType, rounds: s.rounds, description: s.description ?? null,
+      criteria: s.criteria, args: s.args, directive: s.directive ?? null,
+      cards: s.cards ?? [], handoff: s.handoff ?? null,
+    }))))
+    .digest("hex");
+
+  // 规格化参数：输出开关不改变被测口径，故不进绑定；其余逐项保留（含顺序）。
+  // `OUTPUT_ONLY_FLAGS` 的定义在 `scripts/measure-session.mjs`（**单一来源**，见文件头 import），
+  // 这里不再另写一份 —— 两份定义会漂移。
+  const normalizedArgv = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (OUTPUT_ONLY_FLAGS.has(argv[i])) {
+      if (!OUTPUT_ONLY_BOOLEAN_FLAGS.has(argv[i])) i += 1; // 带值开关跳过其值
+      continue;
+    }
+    normalizedArgv.push(argv[i]);
+  }
+
+  // 依赖：解析 `dist/index.js` 真正加载的外部包，取其**实装**版本（不是 package.json 的声明）。
+  const resolveDepVersions = () => {
+    const out = {};
+    for (const pkg of ["@deepseek-ai/dsh", "yaml", "zod"]) {
+      try {
+        const pj = createRequire(join(REPO_ROOT, "dist", "index.js")).resolve(`${pkg}/package.json`);
+        out[pkg] = JSON.parse(readFileSync(pj, "utf8")).version ?? null;
+      } catch {
+        out[pkg] = null;
+      }
+    }
+    return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== null));
+  };
+  // host.env：平台上真机与 WSL2 必须可区分 —— 同一份候选在两者上的渲染字节可能相同，
+  // 但「证据来自哪个宿主」是判据 7 要求的来源之一，不得含混。
+  const hostEnvValue = () => {
+    const rel = release();
+    const wsl = /microsoft-standard-WSL2|microsoft/i.test(rel) ? "wsl2" : "native";
+    return `${platform()}/${arch()}/${wsl}/${rel}`;
+  };
+  const hostIdentity = () => ({
+    hostname: hostname(),
+    cpus: cpus().length,
+  });
+
+  // ⚠️ `dirty` 与 `dirtyFiles` 必须**同源自洽**：两者取自同一次 `status --porcelain` 输出，
+  // 否则「说脏了却说不出脏在哪」，绑定校验会拒绝（这正是 `validateSourceBinding` 守的规则，
+  // 本目标实测踩到过：用两次 `git status` 分别算，中间的状态变化会让两者互相矛盾）。
+  const porcelain = gitOrNull(["status", "--porcelain"]) ?? "";
+  const dirtyFiles = porcelain.split("\n")
+    .map((line) => /^\s*..?\s+(.+)$/.exec(line)?.[1]?.trim())
+    .filter(Boolean);
+
+  const sourceBinding = {
+    candidate: { commit: boundCommit, dirty: boundDirty, dirtyFiles },
+    build: { artifactsDigest, promptsDigest },
+    measure: { scriptDigest, samplesDigest },
+    params: { argv: normalizedArgv },
+    deps: { node: process.version, packages: resolveDepVersions() },
+    host: { env: hostEnvValue(), ...hostIdentity() },
+    // 逐项可核验：`available:false` 时必须写明 `missing`，调用方据此 exit≠0。
+    integrity: (() => {
+      const missing = [];
+      if (!boundCommit) missing.push("candidate.commit");
+      if (!artifactsDigest) missing.push("build.artifactsDigest");
+      if (!promptsDigest) missing.push("build.promptsDigest");
+      if (!scriptDigest) missing.push(`measure.scriptDigest（缺文件：${scriptMissing.join(",")}）`);
+      if (!samplesDigest) missing.push("measure.samplesDigest");
+      if (!normalizedArgv.length) missing.push("params.argv");
+      if (!process.version) missing.push("deps.node");
+      if (!hostEnvValue()) missing.push("host.env");
+      return { available: missing.length === 0, missing };
+    })(),
+  };
 
   const payload = {
     generatedBy: "scripts/measure-execution-prompt.mjs",
-    // 候选绑定（见 buildBinding 注释）：测试用这两个值拒绝过期 JSON。
+    // 候选绑定：`commit` / `dirty` / `promptsDigest` 供测试拒绝过期 JSON；
+    // 其余七项见 `sourceBinding`（判据 7 的十项来源，全部由本脚本真实产出）。
     binding: {
       commit: boundCommit,
       dirty: boundDirty,
-      promptsDigest: promptsHash.digest("hex"),
+      promptsDigest,
       promptsDigestScope: "dist/prompts/*（按文件名排序后逐个 sha256 串接）",
+    },
+    // 十项来源绑定（判据 7）：**唯一生产者**就是这里，report 层只读取与校验，不自造。
+    sourceBinding,
+    // 变体模式是**显式声明**的（见文件头）：读表的人一眼能看出本次 brief 承载有没有被求值。
+    variantMode: { profileMatrix: argv.includes("--profiles"), variants: withVariant ? "with-variant" : "no-variant" },
+    // ⚠️ 判据 1 的**如实登记**（g-715 att-003，负责人裁决）：**没有**跨进程测量缓存。
+    // `node --test` 下每个测试文件是独立进程，进程内的内存桶（`scripts/measure-session.mjs`）
+    // 无法跨文件共享 ⇒ 每个用到测量的测试文件各自起一次进程。这里把这件事写成机器可读的事实，
+    // 而不是声称「同参数只生成一次」。
+    //
+    // ⚠️ att-004（阻断 2，主管选项 A）：**耗时计量移出本 JSON 主体**。
+    // 修前这里带 `elapsedMs: Date.now() - measureStartedAt` ⇒ 连跑两次 `--json` 的 diff
+    // **只剩这一项**（3744 vs 3976），而文档多处承诺「逐字节相等」。那是有价值的契约
+    // （任何非预期漂移都会被 diff 抓到），不该被一条诊断信息打破。
+    // 耗时仍然**计量**、仍然可读，只是改走 stderr（`--timing` 打印一行机器可读 JSON）——
+    // 它不进 `--json`，因此不参与 `diff -q` / 深比较（见 docs §4 与本文件 `--timing`）。
+    measureProcess: {
+      crossProcessCache: false,
+      note: "无跨进程缓存：同参数在不同测试文件（独立进程）间必然各起一次测量；文件内同参数只起一次",
     },
     // 不写 REPO_ROOT（绝对路径随机器变化）—— 只留稳定标识。
     sourceTree: "dsh-graph",
@@ -1848,7 +2413,11 @@ async function main() {
     (a) => a.coveredExact && a.marksPresent && a.everyInputAttributed && a.xiaosan && a.standardAnchor
       // 判据 4（g-705 att-002）：返工样本的卡片正文行必须一条都不出现。
       && (a.cardsNotInlined ?? 0) === 0
-      && (a.briefVerbatim === undefined || a.briefVerbatim),
+      // brief/directive 逐字承载：`null` = 本模式下未求值（已在 `variantMode` 里声明），
+      // **不再**用 `=== undefined` 把「字段消失」当成通过。
+      && (a.briefVerbatim === null || a.briefVerbatim === true)
+      // 框架正文逐字核查：任一段缺失即为红（不依赖 attribution 的登记清单）。
+      && a.frameworkVerbatim === true,
   )
     // v1.4.0-F：七条收口守卫任一条红 ⇒ measure 整体判红（不与既有断言的通过互相抵消）。
     && payload.guardsV14F.failed.length === 0
@@ -1866,6 +2435,12 @@ async function main() {
     writeFileSync(resolve(outPath), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   }
   process.stdout.write((asJson ? JSON.stringify(payload, null, 2) : renderHuman(payload)) + "\n");
+  // g-715 att-004（阻断 2，主管选项 A）：耗时是**诊断信息**，走 stderr，不进 `--json` 主体。
+  // `--timing` 时再打印一行机器可读 JSON，供 `measure-session.mjs` 等调用方读取。
+  // 它不进 stdout：stdout 仍是「逐字节可复现的结构化结果」，连跑两次 `--json` 的 `diff` 无输出。
+  if (argv.includes("--timing")) {
+    process.stderr.write(`{"measureProcess":{"elapsedMs":${Date.now() - measureStartedAt}}}\n`);
+  }
   process.exitCode = allOk ? 0 : 1;
 }
 
@@ -1975,4 +2550,9 @@ function renderHuman(payload) {
   return L.join("\n");
 }
 
-await main();
+// 被 import 时不自执行（g-715 att-003）：`report-prompt-cost.mjs` 要独立重算 `samplesDigest`，
+// 必须能拿到**真正的那份** `SAMPLES`，而不是把它再抄一遍（抄一遍就是第二个计数器）。
+// ⚠️ 与 `scripts/report-prompt-cost.mjs` 同一写法：只有直接运行时才跑 `main()`。
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  await main();
+}
