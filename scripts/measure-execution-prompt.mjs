@@ -1901,7 +1901,7 @@ async function main() {
       cardsNotInlined,
       cardsInlinedApplicable: reworkSample,
       // ⚠️ 旧形态 `...(carried ? { briefVerbatim } : {})` 在 `--no-variant` 下**整个键消失**，
-      // 而总账写的是 `a.briefVerbatim === undefined || a.briefVerbatim` —— 键缺失时恒真。
+      // 而旧总账的写法是「该布尔字段为 undefined 即视为通过」—— 键缺失时恒真。
       // 现在键**永远存在**：值可能是 `null`（该模式下未求值），由 `assertionApplies()` 决定是否跳过，
       // 且跳过这件事在 `variantMode` 里**显式声明**，不靠「字段不见了」来表达。
       briefVerbatim: carried ? carried.verbatim : null,

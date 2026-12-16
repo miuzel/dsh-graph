@@ -103,6 +103,8 @@ import {
   CONDITION_KEYS,
 } from "../../scripts/g707-prompt-guards.mjs";
 import { createMeasurementSession } from "../../scripts/measure-session.mjs";
+// g-715 att-002 阻断 4：§7.6.2/§7.6.4/§7.9.8/§7.10.2 的引用数字必须与**生成表**一致。
+import { readMeasurement, renderReportTable } from "../../scripts/report-prompt-cost.mjs";
 
 const repoRoot = join(import.meta.dirname, "../..");
 const asset = (name: string) => readFileSync(join(repoRoot, "prompts", name), "utf8");
@@ -1203,6 +1205,56 @@ test("冻结值与实测对账：unavailableTools 主守卫在 --profiles 口径
  * 本组用例把 `§7.6.4` 的这一处与 measure 的 `tier2Bytes` 档间差**直接**绑定：
  * 文档写多少由解析器读出，实测多少由 measure 算出，两者不等即红。
  * ───────────────────────────────────────────────────────────────────────── */
+
+/**
+ * g-715 att-002 阻断 4：**「改一句提示词触及文件数」对照必须成立**。
+ *
+ * att-001 把「生成器会输出 markdown」当成了「有写回机制」——实际上 `report-prompt-cost.mjs`
+ * 只渲染表格做比对，**从不写回**文档；§7.6.2 / §7.6.4 / §7.9.8 / §7.10.2 里的 S1..S7 数字
+ * 仍是**人抄**的，改一句措辞之后它们会与 §7.9.9 的生成表**悄悄分叉**（各自都是一张「看着有断言」的表）。
+ *
+ * 现在：这四个小节里**引用的数字**必须与生成表**逐项一致**，不一致即点名。
+ * 它们不能像 §7.9.9 那样被自动改写（那里是历史留档与口径解释，数字不同 ≠ 过期），
+ * 所以由这条断言兜住「必须人工决定是否跟随」的那一步 —— 而不是让它静默过期。
+ */
+test("g-715 阻断 4：§7.6.2 / §7.6.4 / §7.9.8 / §7.10.2 的引用数字与生成表一致", () => {
+  const table = renderReportTable(readMeasurement(measurePayload()));
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  const snap: Record<string, number> = Object.fromEntries(table.rows.map((r: any) => [r.key, r.totalStandardBytes]));
+  const run = (keys: string[]) => keys.map((k) => `${k}=${snap[k]}`).join(" ");
+
+  // ① §7.6.2 / §7.6.4：`S1=… … S7=…` 七连锚点行必须逐项等于生成的 standard 总字节。
+  for (const heading of ["### 7.6.2", "### 7.6.4"]) {
+    const sec = sectionText(docText, heading);
+    assert.ok(sec, `文档必须含 ${heading}`);
+    const m = /`(S1=\d+ S2=\d+ S3=\d+ S4=\d+ S5=\d+ S6=\d+ S7=\d+)`/.exec(sec!);
+    assert.ok(m, `${heading} 必须有一条七项齐全的锚点行（缺项即口径退化，不得静默跳过）`);
+    assert.equal(m![1], run(["S1", "S2", "S3", "S4", "S5", "S6", "S7"]),
+      `${heading} 的锚点行必须与生成表逐项相等（人抄的数字一旦与实测分叉就是两张互相矛盾的「有断言」表）`);
+  }
+  // ② §7.9.8：降幅表的「1.4-F 实测」列必须逐项等于生成的 standard 总字节。
+  const sec798 = sectionText(docText, "### 7.9.8");
+  assert.ok(sec798, "文档必须含 §7.9.8");
+  const rows798 = [...sec798!.matchAll(/^\| (S\d) [^|]* \| (\d+) \| \*\*(\d+)\*\* \|/gm)];
+  assert.equal(rows798.length, 7, `§7.9.8 必须有七个样本行（实测 ${rows798.length}）`);
+  for (const r of rows798) {
+    assert.equal(Number(r[3]), snap[r[1]], `§7.9.8 的 ${r[1]} 实测值必须等于生成表（文档 ${r[3]} vs 实测 ${snap[r[1]]}）`);
+  }
+  // ③ §7.10.2：`minimal` 省字节必须等于生成表的 minimal/standard 二层档间差（七样本一致）。
+  const diffs = [...new Set(table.rows.map((r: any) => r.tier2Standard - r.tier2Minimal))];
+  assert.equal(diffs.length, 1, `七样本的 minimal 省字节必须一致（实测 ${JSON.stringify(diffs)}）`);
+  const sec7102 = sectionText(docText, "### 7.10.2");
+  assert.ok(sec7102, "文档必须含 §7.10.2");
+  const m102 = /省 \*\*(\d+) B\*\*/.exec(sec7102!);
+  assert.ok(m102, "§7.10.2 必须写出 minimal 省字节（读不到即红）");
+  assert.equal(Number(m102![1]), diffs[0], `§7.10.2 的 minimal 省字节必须等于生成表档间差（文档 ${m102![1]} vs 实测 ${diffs[0]}）`);
+  // ④ §7.9.9 的「三层」列同样来自生成表（它是最容易被措辞改动带偏的一列）。
+  for (const r of table.rows as any[]) {
+    const line = new RegExp(`^\\| ${r.key} \\|[^\\n]*$`, "m").exec(sectionText(docText, "### 7.9.9")!)?.[0];
+    assert.ok(line, `§7.9.9 必须有 ${r.key} 行`);
+    assert.equal(line!.trim().endsWith(`| ${r.tier3Bytes} |`), true, `${r.key} 的三层字节必须等于生成表（${r.tier3Bytes}）`);
+  }
+});
 
 test("冻结值与实测对账：§7.6.4 的 minimal 省字节 == measure 的 tier2Bytes 档间差（阻断 4）", () => {
   const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");

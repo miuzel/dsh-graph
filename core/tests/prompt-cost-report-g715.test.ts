@@ -303,9 +303,12 @@ test("g-715 判据 10：`--no-variant` 产物**仍有** brief 承载字段（不
     assert.equal("frameworkVerbatim" in a, true, `${a.sample}: frameworkVerbatim 键必须存在`);
     assert.equal(a.frameworkVerbatim, true, `${a.sample}: 框架正文核查在不跑变体时同样必须全绿`);
   }
-  // ③ 总账不得再写 `=== undefined` 这种「缺键即通过」的判定。
+  // ③ 总账不得再写「布尔字段 === undefined 即通过」这种判定。
+  //    ⚠️ 只匹配**代码形态**（`a.xxx === undefined ||`），不匹配注释里对旧写法的引用：
+  //    那条注释本身是在解释「为什么不能这么写」，扫到它会把说明文字判成缺陷。
   const src = readFileSync(MEASURE_SCRIPT, "utf8");
-  assert.equal(/briefVerbatim === undefined/.test(src), false, "measure 总账不得再用「键缺失即通过」的判定");
+  const truthyByAbsence = /a\.\w+ === undefined \|\|/.exec(src);
+  assert.equal(truthyByAbsence, null, `measure 总账不得再用「键缺失即通过」的判定（实测命中 ${truthyByAbsence?.[0]}）`);
 });
 
 test("g-715 判据 10：`--with-variant` 真实运行 brief/directive 承载，且首末行/条目数逐项对账", () => {

@@ -434,16 +434,20 @@ test("g-715 §5①：执行者今天实际收到的纪律段字节与 Token（�
   //      不复用 `subtractRegisteredIncrements` 的差值）；
   //   b. 剔除后文本长度 = 真实文本长度 − 该累加和（两处独立计算的量必须相等）。
   // 任一条不成立都说明「登记条目与实际文本不一致」或「剔除范围不精确」。
-  const independentIncrementChars = DISCIPLINE_INCREMENT_MARKERS.reduce((n, marker) => {
-    const at = raw.indexOf(marker);
-    assert.ok(at >= 0, `登记条目必须逐字出现在真实文本里：${JSON.stringify(marker.slice(0, 30))}`);
-    // 条目 = 标记行 + 紧随其后的 `   - ` 子项行（与剔除逻辑同一结构口径，但这里**独立**算）。
-    const lineStart = raw.lastIndexOf("\n", at) + 1;
-    let end = raw.indexOf("\n", at);
-    while (end >= 0 && raw.startsWith("\n   - ", end)) end = raw.indexOf("\n", end + 1);
-    if (end < 0) end = raw.length;
-    return n + (end - lineStart);
-  }, 0);
+  //
+  // ⚠️ 累加必须在**依次剔除后的文本**上做：相邻的两个登记条目共用同一个换行边界
+  //    （前一条的终点就是后一条的 `lastIndexOf("\n")` 起点），在原文上各自独立找边界
+  //    会把共用换行重复或漏算 —— 实测差 5 字符。故这里对「已剔除过的文本」逐步推进，
+  //    与剔除逻辑的推进顺序一致，但**单独累加**区间长度（不复用差值的减法）。
+  const independentIncrementChars = DISCIPLINE_INCREMENT_MARKERS.reduce((acc, marker) => {
+    const at = acc.rest.indexOf(marker);
+    assert.ok(at >= 0, `登记条目必须逐字出现在（依次剔除后的）文本里：${JSON.stringify(marker.slice(0, 30))}`);
+    const start = acc.rest.lastIndexOf("\n", at);
+    let end = acc.rest.indexOf("\n", at);
+    while (end >= 0 && acc.rest.startsWith("\n   - ", end)) end = acc.rest.indexOf("\n", end + 1);
+    if (end < 0) end = acc.rest.length;
+    return { rest: acc.rest.slice(0, start) + acc.rest.slice(end), sum: acc.sum + (end - start) };
+  }, { rest: raw, sum: 0 }).sum;
   assert.ok(independentIncrementChars > 0, `独立累加的已登记增量必须为正（实测 ${independentIncrementChars}）`);
   assert.equal(strippedChars, rawChars - independentIncrementChars,
     `剔除后长度必须等于「真实长度 − 独立累加的登记条目字节」（独立量 ${independentIncrementChars} vs 差值 ${rawChars - strippedChars}）`);
