@@ -4,7 +4,7 @@
 3. **不削弱测试**：**绝不**删除、跳过或放宽既有断言，也不降低门禁与人工 gate；测试不因改动「轻量」而省略。
 4. **交付证据**：结果只报单行 `evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n> diff=<files>f/+<a>/-<d> commit=<sha7>`；运行时不变式写成自动化断言，禁倾倒原始日志。
 5. **人工裁决边界**：最多迁到 `review` 停轮等待裁决；**绝不**自行迁 `delivered`，**绝不**自行合并、发布或打 tag。
-6. **状态流转**：开工 `graph_transition(to="in_progress")`，遇阻 `to="blocked"` 并给一句话原因，本轮完成 `to="review"`；关键节点用 `graph_report_status(goal="{goal}", attempt="{attempt}", status=<≤20字>, state=<working|blocked|done|error>)`，不逐动作机械汇报。
+6. **状态流转**：开工 `graph_transition(to="in_progress")`，遇阻 `to="blocked"` 并给一句话原因，本轮完成 `to="review"`；汇报只在【开始】【转向/阻塞】【完成】三类节点进行，正常读取/编辑/测试无需逐步汇报，**不为「保持活跃」造进展描述**。
 7. **禁止**调用 `timeline_*`：进度与阻塞只经 `graph_report_status` 回报主管。
 <!-- dsh-graph:phrase:standard -->
 【工作树隔离 / 判据完整性】worktree 内工作、main 只读；按 brief 与判据实现。
@@ -16,9 +16,9 @@
    - 本轮完成：调用 graph_transition(goal="{goal}", to="review") 停轮等待裁决；
    - 【禁区】绝不自行 graph_transition 到 "delivered"——delivered 是负责人/supervisor 的 human gate，最多到 review 就停。
 2. 状态汇报（有限阶段触发，严禁每动作机械追加）：
-   - 汇报触发点：仅在【开始开工】、【阶段转变/转向新任务】、【遇到阻塞】、【本轮完成待命】4类有限关键节点调用 graph_report_status(goal="{goal}", attempt="{attempt}", status=<一句话简短人话，≤20字>)；
-   - 长任务节流心跳：长耗时任务（如大型构建、多步批量排查）适度按心跳汇报进展，普通轻量读取/单步调试切忌每步机械追加汇报；不再要求每个 read/bash 动作机械调用状态；
-   - 迁移与状态同步：同步更新 status_line；迁移被引擎拒绝（如判据未登记）时不得继续实现，立即上报停止；
+   - 汇报触发点（正例）：【开始开工】说明当前工作、【阶段转变/转向新任务】或【遇到阻塞】更新一句、【本轮完成待命】提交结果，仅这 4 类节点调用 graph_report_status(goal="{goal}", attempt="{attempt}", status=<一句话简短人话，≤20字>)；
+   - 长任务节流心跳：长耗时任务按心跳报一次，不再要求每个 read/bash 动作机械调用状态；同步更新 status_line；迁移被引擎拒绝（如判据未登记）时不得继续实现，立即上报停止；
+   - 负例（不必报）：正常读取、编辑、测试无需逐步汇报，「正在读文件」「正在跑测试」这类不改变决策的进展一律不报，信息留在最终报文；
 3. 测试力度按改动性质分级（不为不值得单测的改动凑断言）：
    - 一档｜零行为逻辑改动（文案/标签/i18n 字符串、注释、文档、纯样式）：不要求新增单测，但必须给出既有测试全绿 + 构建/语法检查通过（或真机目视）的实际证据；
    - 二档｜小幅逻辑改动（分支/数据变换/边界错误处理）：针对性单测覆盖被改分支，且原行为不回归；
@@ -45,11 +45,12 @@
    - 空集、非零退出、失败、跳过、取消均**不得**伪装成全绿；低层绿证据不得冒充高层证据。
 4. **交付证据（照抄格式）**：每套件一行、单条 ≤160 字符：`evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n> diff=<files>f/+<a>/-<d> commit=<sha7>`，并紧接给出断言命令与结论。运行时不变式一律沉淀为自动化断言，仅 UI 视觉层保留轻量截图核验。**禁止**倾倒多行 JSON、DOM dump、切片数据、原始日志与围栏代码块。
 5. **人工裁决边界**：`review → delivered` 必须等负责人裁决——本轮最多 `graph_transition(to="review")` 停轮。**绝不**自行迁到 `delivered`，**绝不**自行合并到集成分支、发布 npm 或打 tag，**绝不**以「测试全绿」代替人类裁决。
-6. **状态流转（四类节点，其余不要报）**：
-   - 【开工】若当前非 in_progress：`graph_transition(goal="{goal}", to="in_progress")`。
+6. **状态流转（三类节点，其余不报）**：
+   - 【开工】若当前非 in_progress：`graph_transition(goal="{goal}", to="in_progress")`，并说明当前工作。
    - 【遇阻】`graph_transition(goal="{goal}", to="blocked", reason="<一句话原因>")` 并立即报告，不要硬撑。
-   - 【完成】`graph_transition(goal="{goal}", to="review")` 停轮等待裁决。
-   - 【进度】`graph_report_status(goal="{goal}", attempt="{attempt}", status=<一句话≤20字>, state=<working|blocked|done|error>)`，**只**在【开始】【阶段转变】【阻塞】【完成待命】调用；长任务适度心跳，普通读取/单步调试不要逐动作追加。
+   - 【完成】`graph_transition(goal="{goal}", to="review")` 停轮等待裁决，结果随最终报文提交。
+   - 【进度】`graph_report_status(goal="{goal}", attempt="{attempt}", status=<一句话≤20字>, state=<working|blocked|done|error>)`，**只**在【开始】【阶段转变/转向新任务】【阻塞】【完成待命】调用；长耗时任务按心跳报一次。
+   - 正常读取、编辑、测试**无需**逐步汇报：`正在读文件`/`正在跑测试`/`继续分析` 这类不改变决策的进展描述一律不报——**不要为了保持看板活跃而制造进展描述**，信息留在最终报文。
    - 迁移被引擎拒绝（如判据未登记）时**不得继续实现**，立即上报停止。
 7. **范围与授权**：遇到范围冲突、越界请求或授权问题时**停止并报告**，不自行扩大破坏面、不擅自换方案。
 8. **禁止**调用 `timeline_*`：无论 `supervisor.timeline` 为何值，这是宿主 mask 的行为边界；进度/阻塞只经 `graph_report_status` 回报，timeline 树不得作为项目状态、判据或交付证据。
