@@ -6982,6 +6982,54 @@ const MODULE_PROMPT_FACE = {
 
 // g-120：worktree 与 minor-task 指令按 locale 整体加载 prompts/*.md
 
+/** 极简模式下**未放行**的 graph_* 工具名：`graph_list_worktrees`。
+ *
+ *  极简模式只放行 6 项基础工具（bash / edit / read / write / graph_report_status /
+ *  graph_transition），`graph_list_worktrees` 不在其中。提示词若仍教子代理「跑
+ *  `graph_list_worktrees` 核实工作树」，就是在教它做一件它做不到的事。
+ *  该名字由 v1.4.0-B 基线**实测**得出（不是猜测）：`scripts/measure-execution-prompt.mjs`
+ *  的 `minimalMode.unavailableToolsMentioned` 曾因此非空（S7 样本）。 */
+const MINIMAL_MODE_UNAVAILABLE_TOOLS = ["graph_list_worktrees"];
+
+/** 摘掉极简模式不可用工具的提示，只留 shell 命令形式（`git worktree list` 照旧可用）。
+ *
+ *  ## 为什么在**渲染时**过滤而不是另写一份极简资产
+ *
+ *  正文其余部分（隔离纪律、cwd 事实、提交边界、命名约定）逐字相同；复制整份资产只会制造
+ *  两份会各自漂移的真源，而这里要删的只是一处可选的替代写法。
+ *
+ *  ## 边界（不得越界）
+ *
+ *  · 只删「（或 graph_list_worktrees）」这一种**显式替代**写法，正文其余字节不动；
+ *  · **不删除**隔离核验本身——`git worktree list` 仍在原位、仍是「动手前必须核实真实路径」；
+ *  · `git worktree list` 只核验工作树路径，**不替代**引擎的归属或清理判断；
+ *  · 非极简模式（`executionMode !== "minimal"`）**逐字**返回入参，既有产物零变化。
+ *
+ *  资产若被改写成别的形态，本函数只做保守的「裸露工具名」兜底删除；不会误删正文措辞。 */
+export function dropUnavailableWorktreeTools(text, executionMode) {
+  if (typeof text !== "string" || !text) return text;
+  if (executionMode !== "minimal") return text;
+  let out = text;
+  for (const tool of MINIMAL_MODE_UNAVAILABLE_TOOLS) {
+    // 第一遍：摘「（或 <tool>）」整体。中文原文写作 `` `git worktree list`（或 graph_list_worktrees）确认 ``
+    // —— 括号前后**都没有空格**，直接删会粘成 `` `git worktree list`确认 ``。故用回调判断：
+    // 若删除后左右两侧都是非空白字符，则补一个空格（英文原文括号前有空格，天然不需要补）。
+    out = out.replace(new RegExp(`[ \\t]*[（(]\\s*(?:或|or)?\\s*${tool}\\s*[）)]`, "g"), (m, offset, whole) => {
+      const before = whole[offset - 1];
+      const after = whole[offset + m.length];
+      const needsSpace = before !== undefined && after !== undefined && !/\s/.test(before) && !/\s/.test(after);
+      return needsSpace ? " " : "";
+    });
+    // 第二遍：兜底摘掉任何残留的裸工具名（含紧邻连接词）；同样按需补空格。
+    out = out.replace(new RegExp(`(?:\\s*(?:或|or))?\\s*${tool}`, "g"), (m, offset, whole) => {
+      const before = whole[offset - 1];
+      const after = whole[offset + m.length];
+      return before !== undefined && after !== undefined && !/\s/.test(before) && !/\s/.test(after) ? " " : "";
+    });
+  }
+  return out;
+}
+
 export function resolveWorktreeGuide(goalType, isolate, language = "zh") {
   // g-283：契约改为「已解析的 isolate: boolean」，提示词隔离声明必须与「本次是否真的建树」严格一致。
   if (isolate === true) return requirePromptAsset("worktree", language);
@@ -9249,7 +9297,14 @@ export function apply(ctx, config) {
     }
     const isolationDecision = resolveWorktreeIsolationDecision(gType, worktree, cleanliness);
     const isWorktree = !reuseChildId && isolationDecision.isolate;
-    const worktreeBlock = resolveWorktreeGuide(gType, isWorktree, promptLanguage);
+    // v1.4.0-C：极简模式下摘掉未放行的 graph_* 工具（`graph_list_worktrees` 不在极简 6 工具白名单内）。
+    // 过滤放在调用**之后**而不是当第四个实参，是为保持 g-283 的调用形态守卫
+    // （`resolveWorktreeGuide(gType, isWorktree, promptLanguage)`）逐字不变——那条守卫锁的是
+    // 「第二参必须是解析后的 isWorktree 布尔」，不因新增过滤而失效。非极简模式逐字返回原资产。
+    const worktreeBlock = dropUnavailableWorktreeTools(
+      resolveWorktreeGuide(gType, isWorktree, promptLanguage),
+      effModeRes.mode,
+    );
     // v1.4.0-B：负责人**真正**下达的补充指令（不含默认的批量豁免块），供第三层条件判定使用。
     let ownerSupplementary = null;
     const subagentPromptSection = (() => {
