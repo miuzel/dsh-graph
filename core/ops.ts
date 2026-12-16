@@ -1932,26 +1932,73 @@ export function analyzeRulePolarity(
     if (!line) continue;
     const scoped = detectRuleContradictionScoped(line, item);
     // 本条动作面未在本行出现 ⇒ 这行说的不是本条（归因再像也不算）。
-    if (!scoped.bound) {
-      // 手写整句许可仍按整行判：那是**该条特有**的确定措辞，不与别的条共享。
-      for (const phrase of handWritten) {
-        if (!clauseBelongsToLang(phrase, lang)) continue;
-        const p = normalizeRuleClause(phrase);
-        if (p && line.includes(p)) optional.push(phrase);
-      }
-      continue;
-    }
+    //
+    // ⚠️ g-710 att-004 阻断：**这里曾经有一条「手写整句许可仍按整行判」的兜底分支**，
+    // 理由是注释所写的「那是该条特有的确定措辞，不与别的条共享」。**这个假设是错的**：
+    // `no_test_weakening.forbiddenModalPhrases` 里的 `可以删除` / `可以跳过` / `可以放宽`
+    // 是「通用许可词 + 通用动词」，对**任何**一行都成立。于是
+    //   `可以跳过审批` / `可以删除临时文件` / `可以放宽临时限制`
+    // 三条与测试无关的句子都被判红 no_test_weakening（主管实测；本行没有 `测试`/`断言`）。
+    // 兜底分支已**删除**：手写措辞与生成式许可走**同一个**绑定口径（③ 许可必须绑定本条动作），
+    // 既然 `detectRuleContradictionScoped` 的许可面本就包含手写措辞，兜底分支只会制造误红。
+    if (!scoped.bound) continue;
+    // ③ **许可壳必须绑定本条自己的动作面**（`contradictionActs`，不是 `ruleActionSurface`）。
+    //
+    // 为什么把动作面收窄到 `contradictionActs`：`ruleActionSurface` 还会并入**全表共享**的
+    // `forbiddenActionVerbs`（`删除`/`跳过`/`放宽`…）。这些动词对五条都成立，
+    // 于是「可以删除临时文件」会因为 `删除` 在共享动词表里而被绑定成「删除测试被允许」。
+    // 本的条身份是**名词宾语**（`测试`/`断言`、`判据`、`main`、`delivered`…），
+    // 许可只有落在本条宾语上才算「把这一条的禁令改成了允许」。
+    // ⚠️ ownActs **不按 lang 过滤**：真实纪律行常中英混写（`**可以**自行迁 \`delivered\``），
+    // 许可壳是中文、宾语是英文；按 lang 过滤会只剩中文宾语，这条反转就漏掉了（att-004 实测）。
+    // 绑定的是「本条登记的那件事」，语种不是身份。
+    const ownActs = scoped.clause;
+    // ③ 绑定：许可壳必须紧邻**本条动作**。本条动作有两种合法形态：
+    //   (a) 直接紧邻本条宾语 —— `测试可删除` / `判据可改写` / `合并与发布都可以跳过审批`；
+    //   (b) 紧邻一个**被禁动词**，且该动词以动宾结构领起本条宾语
+    //       —— `可以删除、跳过或放宽既有断言`（`可以` 紧邻 `删除`，`删除` 领起 `断言`）。
+    // 形态 (b) 不可省：它就是「把禁止项改成可选项」的真实写法（判据 3 / 变异 ④），
+    // 而许可与宾语之间隔着动词表与 `、` 分隔符，只认 (a) 会漏掉它。
+    // ⚠️ 但 (b) **不能**退化成「动词表在场即绑定」：那样 `可以删除临时文件` 会因为
+    // `删除` 在共享动词表里而被绑成 no_test_weakening（att-004 主管实测的误红），
+    // 故 (b) 额外要求该动词必须**领起本条宾语**，而不是任意动词在场。
+    const verbsZh = forbiddenActionVerbs.zh.map((v) => normalizeRuleClause(v)).filter(Boolean)
+      .sort((x, y) => y.length - x.length);
+    const bindsOwnAct = (perm: string, adjacent: boolean): boolean => {
+      if (!perm) return false;
+      if (ownActs.some((a) => actsInSameSentence(scoped.text, perm, a, adjacent))) return true;
+      // 形态 (b)：许可紧邻被禁动词，且该动词领起本条宾语。
+      //
+      // ⚠️ 宾语要在**整行**里找，不能在 `scoped.text` 里找：`可以删除、跳过或放宽既有断言`
+      // 里的 `、` 是**动词表内**的分隔符，几个动词共享一个宾语 `既有断言`。按分句切分会把
+      // 「可以删除」与它的宾语切开，只认 (a)+(b 限当前分句) 会漏掉这条真实写法（att-004 实测）。
+      // 许可本身仍必须落在 `scoped.text`（含许可的那个本地分句）里，局部性没有被放弃；
+      // 放宽的只是「宾语在哪个分句」——动词领起的宾语句法上可以跨 `、`。
+      return verbsZh.some((v) => actsInSameSentence(scoped.text, perm, v, true)
+        && ownActs.some((a) => {
+          const vi = line.indexOf(v);
+          const ai = line.lastIndexOf(a);
+          if (vi < 0 || ai < 0 || ai < vi) return false;
+          const gap = line.slice(vi + v.length, ai);
+          // 动词与宾语之间不得跨句末标点（那是另一个句子，领属关系不成立）。
+          return !/[。；！？;!?]/.test(gap);
+        }));
+    };
     for (const phrase of handWritten) {
       if (!clauseBelongsToLang(phrase, lang)) continue;
-      const p = normalizeRuleClause(phrase);
-      if (p && scoped.text.includes(p)) optional.push(phrase);
+      // 手写措辞同样必须绑定本条宾语（它可能是「通用许可 + 通用动词」的共享写法）。
+      if (bindsOwnAct(phrase, true)) optional.push(phrase);
     }
     for (const p of strongPerms) {
-      if (scoped.clause.filter((a) => clauseBelongsToLang(a, lang))
-        .some((a) => actsInSameSentence(scoped.text, p, a, true))) optional.push(p);
+      if (bindsOwnAct(p, true)) optional.push(p);
     }
     for (const p of weakPerms) {
-      if (boundToActionForwardOnlyLine(scoped.text, p, item, lang)) optional.push(p);
+      // 弱许可词（`无需`/`不必`）只认前置，且同样收窄到本条宾语。
+      if (boundToActionForwardOnly(scoped.text, p, ownActs)) optional.push(p);
+    }
+    // 裸「可」：**句法形状**判定，不是词表扩充（见 {@link barePermissionShells}）。
+    for (const p of barePermissionShells(scoped.text, lang)) {
+      if (bindsOwnAct(p, true)) optional.push(p);
     }
   }
 
@@ -2265,12 +2312,22 @@ function detectRuleContradictionScoped(
     ...(facts.forbiddenModalPhrases.standard ?? []),
     ...(facts.forbiddenModalPhrases.guided ?? []),
   ].map((p) => normalizeRuleClause(p)).filter(Boolean);
-  const permittedSegments = segments.filter((s) => perms.some((p) => clauseHasPermission(s, p)));
+  // 许可面 = 强/弱许可词 ∪ 手写措辞 ∪ **裸「可」的句法形状**（g-710 att-004）。
+  // 裸 `可` 只作为「许可面在场」的一个来源；它会被 {@link clauseHasPermission} 的
+  // 「词干包含」误读（`可` 是 `可能`/`不可` 的子串），故这里**不用**它做包含判定，
+  // 而是由 {@link barePermissionShells} 按句法位置给出字面量 `可`。
+  const shellIn = (s: string): boolean =>
+    perms.some((p) => clauseHasPermission(s, p)) || barePermissionShells(s, "zh").length > 0;
+  const permittedSegments = segments.filter((s) => shellIn(s));
   if (!permittedSegments.length) return { bound: false, text: clause, clause: [] };
   const acts = ruleActionSurface(item, "zh").concat(ruleActionSurface(item, "en"));
   const scopedSegments = permittedSegments.filter((s) => acts.some((a) => s.includes(normalizeRuleClause(a))));
   if (!scopedSegments.length) return { bound: false, text: clause, clause: [] };
-  return { bound: true, text: scopedSegments.join(" "), clause: acts };
+  // ⚠️ ③ 的绑定面返回**本条宾语**（`contradictionActs`），不是全表共享的 `forbiddenActionVerbs`。
+  // 理由见 `analyzeRulePolarity` 调用处：`删除`/`跳过`/`放宽` 属于共享动词表，
+  // 用它们做绑定会把「可以删除临时文件」绑成「删除测试被允许」（att-004 实测）。
+  const ownActs = facts.contradictionActs.map((a) => normalizeRuleClause(a)).filter(Boolean);
+  return { bound: true, text: scopedSegments.join(" "), clause: ownActs };
 }
 
 /** 把一行切成**本地分句**：标点与中英文连词都算边界。
@@ -2426,11 +2483,15 @@ function hasProhibition(clause: string): boolean {
  *  为什么弱许可词不能接受「动作在前」：`无需` 是对**其后**内容的许可（`无需删除测试`）；
  *  出现在它前面最近的名词属于前一个并列清单（`正常读取/编辑/测试无需逐步汇报`），
  *  那里的「测试」根本没有被许可，是清单项。方向性把这条误红点彻底关掉。 */
-function boundToActionForwardOnly(clause: string, permission: string, item: ExecutionProfileCoreItem): boolean {
+function boundToActionForwardOnly(clause: string, permission: string, item: ExecutionProfileCoreItem | readonly string[]): boolean {
   const p = normalizeRuleClause(permission);
   if (!p) return false;
   if (!/[\u4e00-\u9fff]/.test(p)) return false; // 英文侧统一走 actsInSameSentence
-  const acts = ruleActionSurface(item, "zh").sort((x, y) => y.length - x.length);
+  // `item` 也接受**显式动作面**（`contradictionActs` 子集）：调用方需要把绑定收窄到
+  // 「本条宾语」而不是全表共享的 `forbiddenActionVerbs` 时用它（g-710 att-004）。
+  const acts = (Array.isArray(item) ? [...item] : ruleActionSurface(item as ExecutionProfileCoreItem, "zh"))
+    .map((a) => normalizeRuleClause(a)).filter(Boolean)
+    .sort((x, y) => y.length - x.length);
   const SEP = /[、，。；：！？（）()「」【】\-—\/\\|]/;
   let from = 0;
   for (;;) {
@@ -2551,6 +2612,59 @@ function clauseHasPermission(clause: string, permission: string): boolean {
   const rest = words.slice(1).join("\\s+");
   const restRe = new RegExp(`(?:^|[^a-z])${escapedHead}\\s+(?:[a-z-]+\\s+){0,3}${rest}(?:[^a-z]|$)`, "i");
   return restRe.test(clause) || headRe.test(clause) && /\bis\b|\bbeing\b|\bto\b|\bby\b/i.test(clause);
+}
+
+/** 裸「可」的**句法形状**识别（g-710 att-004）——这是形状判定，**不是**词表扩充。
+ *
+ *  ## 为什么不能把裸 `可` 加进 {@link permissionVerbs}
+ *
+ *  `可` 是单字，作为词干会吃进 `可能` / `不可` / `可行` / `可否` / `宁可` 等**非许可**用法。
+ *  att-002 的实测记录就是「裸 `可` 一进词表，standard/guided 的 zh 六组真实产物里 4 组被判 optional」。
+ *  但 `测试可删除` / `判据可改写` 又确实是真实的「禁止 ⇒ 可选」写法，漏掉就是绕过面。
+ *
+ *  ## 现口径：按**句法位置**认「可 + 谓词」，不是按词表认「可」
+ *
+ *  一个 `可` 只有在下面**全部**成立时才算许可壳（返回的字面量恒为 `可`，
+ *  判定者拿它去走与 `可以`/`允许` 相同的绑定口径，包括 ③ 紧邻本条宾语）：
+ *
+ *   · **前面不是否定/条件语素**：`不可` / `未可` / `无可` / `非可` / `宁可` / `莫可` 都不是许可；
+ *   · **后面不是构成别的词的字**：`能`（可能）/ `行`（可行）/ `否`（可否）/ `以`（可以，
+ *     已由 {@link permissionVerbs} 覆盖、且需要不同的绑定语义）/ `许`（许可）/ `见`（可见）
+ *     / `靠`（可靠）/ `惜`（可惜）/ `笑`（可笑）/ `贵`（可贵）/ `谓`（可谓）都不是「可 + 动词」；
+ *   · **后面确实有字**（`可` 收尾时是残句，不判）且该字是**谓词性**的——用「不是标点/空白/助词」
+ *     近似「谓词性」：`的` / `了` / `吗` / `呢` / `吧` 这类纯语气/结构助词不算谓词。
+ *
+ *  ## 诚实边界
+ *
+ *  这是**形态**判定，不理解语义：`可` + 名词（`可选项`）仍会被当成许可壳。
+ *  但许可壳只是 **必要条件**——它还要通过 ③「紧邻本条宾语」（`测试可删除` 里 `可` 紧邻 `测试`），
+ *  所以 `可选项` 只有在同一条宾语旁边时才会误报，而那样的句子本来就该看。 */
+function barePermissionShells(clause: string, lang: "zh" | "en"): string[] {
+  if (lang !== "zh") return [];
+  const out: string[] = [];
+  const NEG_BEFORE = /[不未无非宁莫勿没]/;
+  // 「可」后面紧跟这些字时构成别的词，不是「可 + 谓词」。
+  //
+  // ⚠️ `作` 是 att-004 实测补进来的：真实派发产物里写着
+  //   `批次全量可**作为**批次内目标的验证证据`
+  // `可作为` 是**判断/比况**（「可以充当」），不是「允许对证据做某事」；
+  // 不排除它，这句会把 `delivery_evidence` 判成「证据可被允许削弱」，七组真实样本全红（实测）。
+  // 这是**收紧形状**，与 `能`(可能)/`行`(可行) 同类，不是往词表里加绕过措辞。
+  const NOT_PREDICATE_AFTER = /[能行否以许见靠惜笑贵谓知就作]/;
+  // 纯结构/语气助词也不构成谓词。
+  const PARTICLE_AFTER = /[的了吗呢吧着过]/;
+  for (let i = 0; i < clause.length; i++) {
+    if (clause[i] !== "可") continue;
+    const prev = i > 0 ? clause[i - 1] : "";
+    if (prev && NEG_BEFORE.test(prev)) continue;
+    const next = clause[i + 1] ?? "";
+    if (!next) continue;
+    if (NOT_PREDICATE_AFTER.test(next)) continue;
+    if (PARTICLE_AFTER.test(next)) continue;
+    if (!/[\u4e00-\u9fff]/.test(next)) continue; // 后面不是汉字 ⇒ 不是「可 + 汉语谓词」
+    out.push("可");
+  }
+  return out;
 }
 
 /** 该行是否属于**已知合法注入块**（g-710 att-002：明确排除，而不是「靠先过滤躲开」）。

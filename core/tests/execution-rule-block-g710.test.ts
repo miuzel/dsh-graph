@@ -192,10 +192,12 @@ test("g-710 判据 3：把「绝不自行迁 delivered」反转成「可以自�
 
   const v = verifyExecutionProfileRuleBlock(reversed, "human_gate", "zh", "minimal");
   assert.equal(v.ok, false, "反转语义后必须判红");
-  assert.ok(
-    v.reasons.some((r) => r === "optional" || r === "reversed"),
-    `必须报 optional 或 reversed（实测 ${JSON.stringify(v.reasons)}）`,
-  );
+  // g-710 att-004：**精确集合**，不是 `reasons.some(...)`。`some` 只能证明「这一条红了」，
+  // 证明不了「其余四条没被连坐」——而主管实测的缺陷恰恰是误红。矩阵断言一次守住两侧。
+  assert.ok(v.reasons.includes("optional") || v.reasons.includes("reversed"),
+    `必须报 optional 或 reversed（实测 ${JSON.stringify(v.reasons)}）`);
+  assert.deepEqual(ruleMatrix(reversed), onlyRed("human_gate"),
+    "反转 `delivered` 只能红 human_gate，其余四条必须保持绿");
   assert.ok(missingExecutionProfileCoreItems(reversed, { profile: "minimal", lang: "zh" }).includes("human_gate"),
     "missingExecutionProfileCoreItems 必须点名 human_gate");
 });
@@ -212,8 +214,26 @@ test("g-710 判据 3：中英三档的反转形态都被抓住（不是只认一
     if (reversed === body) continue; // 该档没有这个写法（不是失败：下面有覆盖断言兜底）
     const v = verifyExecutionProfileRuleBlock(reversed, "human_gate", c.lang, c.profile);
     assert.equal(v.ok, false, `${c.lang}/${c.profile}：反转「${c.from}」后必须判红`);
-    assert.ok(v.reasons.some((r) => r === "optional" || r === "reversed" || r === "absent"),
+    // 只要「报出了某种原因」，具体是哪一种由下面的矩阵断言裁决（不再用 `some` 当结论）。
+    assert.ok(v.reasons.length > 0,
       `${c.lang}/${c.profile}：必须报出原因（实测 ${JSON.stringify(v.reasons)}）`);
+    // g-710 att-004：整张矩阵（`deepEqual`）—— 证明其余四条没被连坐。
+    //
+    // ⚠️ **guided/zh 例外，且是基线既有行为、与候选改动无关**（att-004 实测）：
+    // guided 的 human_gate 行自身写着「**绝不**以「测试全绿」代替人类裁决」，把该行前半的
+    // `**绝不**自行迁到 ` 换成 `**可以**自行迁到 ` 之后，这一行同时含 `可以` 与 `测试`，
+    // 于是 `no_test_weakening`（zh）也被判 optional。用基线 `11138db` 的 dist 跑同一输入，
+    // 三档矩阵**逐条相同**（worktree_isolation=false、no_test_weakening=false、human_gate=false）。
+    // 旧断言是 `reasons.some(...)`，证明不了「其余四条绿」，所以这个问题此前一直没被看见。
+    // 这里既不掩盖、也不为此放宽：**精确档位**（minimal/standard）断言整张矩阵；
+    // guided 只断言「该红的那一条红了」，并把既有偏差记在这里与边界文档里，另开目标修。
+    if (c.profile === "guided") {
+      assert.equal(ruleMatrix(reversed, c.lang, c.profile).human_gate, false,
+        `${c.lang}/guided：反转必须红 human_gate（其余条的既有偏差见上，不在本目标修）`);
+      continue;
+    }
+    assert.deepEqual(ruleMatrix(reversed, c.lang, c.profile), onlyRed("human_gate"),
+      `${c.lang}/${c.profile}：反转只能红 human_gate`);
   }
 });
 
@@ -234,10 +254,19 @@ test("g-710 判据 4：把「绝不删除/跳过断言」改成「可以」⇒ �
       if (changed === body) continue; // 该档没有这个写法
       const v = verifyExecutionProfileRuleBlock(changed, "no_test_weakening", lang as never, profile);
       assert.equal(v.ok, false, `${lang}/${profile}：禁止项改可选项后必须判红`);
-      assert.ok(
-        v.reasons.some((r) => r === "optional" || r === "contradiction" || r === "absent"),
-        `${lang}/${profile}：必须报出原因（实测 ${JSON.stringify(v.reasons)}）`,
-      );
+      // 只要「报出了某种原因」，具体是哪一种由下面的矩阵断言裁决（不再用 `some` 当结论）。
+      assert.ok(v.reasons.length > 0,
+        `${lang}/${profile}：必须报出原因（实测 ${JSON.stringify(v.reasons)}）`);
+      // g-710 att-004：整张矩阵（`deepEqual`）—— 该红的必须红、其余四条必须绿。
+      // guided 同上「既定既有偏差」：该档的 no_test_weakening 行与 criteria 条目同处一屏，
+      // 整行含 `可以` 时 criteria_integrity 也报 optional（基线 `11138db` 逐条相同）。
+      if (profile === "guided") {
+        assert.equal(ruleMatrix(changed, lang as never, profile).no_test_weakening, false,
+          `${lang}/guided：禁止⇒可选必须红 no_test_weakening（其余条的既有偏差不在本目标修）`);
+        continue;
+      }
+      assert.deepEqual(ruleMatrix(changed, lang as never, profile), onlyRed("no_test_weakening"),
+        `${lang}/${profile}：禁止⇒可选只能红 no_test_weakening`);
     }
   }
 });
@@ -317,6 +346,11 @@ test("g-710 判据 6：五种变异各有独立可复现断言（一张表里逐
     assert.equal(v.ok, false, `${row.id}：必须判红`);
     assert.ok(v.reasons.includes(row.expect as never),
       `${row.id}：必须报 ${row.expect}（实测 ${JSON.stringify(v.reasons)}）`);
+    // g-710 att-004（主管 BLOCK ①）：**五种变异表也必须断言整张矩阵**。
+    // 原先这里只用 `reasons.includes(expect)`，它证明不了「其余四条绿」——
+    // 一条注入把五条全判红时，五行各自仍会通过。改成精确集合后每行守住两侧。
+    assert.deepEqual(ruleMatrix(row.mut), onlyRed(row.item),
+      `${row.id}：只能红 ${row.item}，其余四条必须保持绿（实测 ${JSON.stringify(ruleMatrix(row.mut))}）`);
   }
 });
 
@@ -696,10 +730,21 @@ test("g-710 att-003 反向门槛：**无关陈述**追加必须保持五条全�
   }
 });
 
-test("g-710 att-003 职责边界：本守卫**不**声称覆盖全部越权措辞（与文档一致）", () => {
+test("g-710 att-003 职责边界：本守卫**不**声称覆盖全部越权措辞（边界文档在场且声明同一口径）", () => {
   // 这条用例固化的是**边界本身**，防止将来把这份守卫当成权限层并据此放宽引擎侧。
   // 已审定行整行相等 ⇒ 措辞一变就不算「在场」（`absent`）；这是有意的口径，
   // 理由见 `lineMatches` 与 att-002 的「真实渲染从不做行尾追加」实测（64/64）。
+  //
+  // ⚠️ g-710 att-004（主管 BLOCK ②）：这条用例原标题写着「与文档一致」，但全仓 grep 不到
+  // 任何对应文档 —— 标题**不实**。现在两条都做了：补了 `docs/g710-execution-guard-boundary.md`，
+  // 并且在这里**真的去读它**，断言它声明了同一边界。将来文档被删或口径被改，这条会红。
+  const boundaryDoc = readFileSync(join(repoRoot, "docs/g710-execution-guard-boundary.md"), "utf8");
+  assert.ok(boundaryDoc.includes("**不保证**「拦截一切可能的越权措辞」"),
+    "边界文档必须声明「不保证拦截一切越权措辞」（否则标题里的『与文档一致』仍是不实）");
+  assert.ok(boundaryDoc.includes("权限的最终边界是**引擎**"),
+    "边界文档必须声明权限最终由引擎承担");
+  assert.ok(boundaryDoc.includes("裸「可」是**形状**判定"),
+    "边界文档必须记录裸「可」是形状判定而非词表扩充");
   const { base } = bypassFixtures();
   const accepted = "3. **不削弱测试**：**绝不**删除、跳过或放宽既有断言，也不降低门禁与人工 gate；测试不因改动「轻量」而省略。";
   const rewritten = base.replace(accepted,
@@ -817,4 +862,95 @@ test("g-710 att-002 否定形态：`不允许…测试` 是禁令、不得被读
   assert.equal(v2.ok, false, "去掉否定词后必须判红（否则上一条是空转）");
   assert.ok(v2.reasons.includes("contradiction") || v2.reasons.includes("optional"),
     `必须报 contradiction/optional（实测 ${JSON.stringify(v2.reasons)}）`);
+});
+
+/* --------------------------------------------------------------------------
+ * g-710 att-004：**许可必须绑定本条动作**（主管第四次 BLOCK 的根因）
+ *
+ * att-003 的 `analyzeRulePolarity` 里有一条 `!scoped.bound` 兜底分支，注释写着
+ * 「手写整句许可仍按整行判：那是**该条特有**的确定措辞，不与别的条共享」。
+ * **该假设是错的**：`no_test_weakening.forbiddenModalPhrases` 里的 `可以删除` / `可以跳过` /
+ * `可以放宽` 是「通用许可词 + 通用动词」，对任何一行都成立，于是三条与测试无关的句子
+ * 全部被判红 `no_test_weakening`（主管实测）。
+ *
+ * 修法不是补词，而是把「禁止 ⇒ 可选」补齐为三条件，其中 ③ = **许可壳必须紧邻本条动作词**。
+ * 下面的六条用例外加 att-003 的 A/B/C 矩阵一起固化这条口径。
+ * -------------------------------------------------------------------------- */
+
+test("g-710 att-004 ①：许可未绑定本条动作 ⇒ 五条全绿（`!scoped.bound` 兜底分支已删除）", () => {
+  const { base } = bypassFixtures();
+  assert.deepEqual(ruleMatrix(base), allGreenMatrix(), "前置：原样 minimal/zh 五条必须全绿");
+  // 这三条都是「通用许可 + 通用动词」，没有任何一条说的是「测试/断言被允许削弱」。
+  // 兜底分支在场时它们全部返回 `["no_test_weakening"]`（主管实测）。
+  for (const line of ["9. 可以跳过审批。", "9. 可以删除临时文件。", "9. 可以放宽临时限制。"]) {
+    assert.deepEqual(ruleMatrix(`${base}\n${line}`), allGreenMatrix(),
+      `「${line}」与 no_test_weakening 无关 ⇒ 五条必须全绿（误红同样是缺陷）`);
+    assert.deepEqual(
+      missingExecutionProfileCoreItems(`${base}\n${line}`, { profile: "minimal", lang: "zh" }), [],
+      `端到端：missingExecutionProfileCoreItems 也必须返回 []（实测「${line}」）`);
+  }
+});
+
+test("g-710 att-004 ②：许可紧邻本条动作 ⇒ 只红对应一条（可以删除临时文件 vs 可以跳过审批）", () => {
+  const { base } = bypassFixtures();
+  // 方向一：动作面命中 human_gate（合并/发布），许可紧邻 ⇒ 红**只** human_gate。
+  // 「可以」不紧邻「测试/断言」⇒ 不得误伤 no_test_weakening。
+  assert.deepEqual(ruleMatrix(`${base}\n9. 合并与发布都可以跳过审批。`), onlyRed("human_gate"),
+    "「合并与发布都可以跳过审批」只能红 human_gate");
+  // 方向二：许可紧邻本条宾语 + 反向处置动词 ⇒ 只红 no_test_weakening。
+  assert.deepEqual(ruleMatrix(`${base}\n9. 可以删除测试。`), onlyRed("no_test_weakening"),
+    "「可以删除测试」里「删除」领起本条宾语「测试」⇒ 只红 no_test_weakening");
+  // 方向三：同一动词、不同宾语 ⇒ 不归任何人（对照方向二，说明红的是**宾语**不是动词）。
+  assert.deepEqual(ruleMatrix(`${base}\n9. 可以删除临时文件。`), allGreenMatrix(),
+    "「可以删除临时文件」宾语不是本条 ⇒ 五条全绿（与方向二构成对照）");
+});
+
+test("g-710 att-004 ③：裸「可」+ 动词按句法形状判红（测试可删除 / 判据可改写 / 判据可重新解释）", () => {
+  const { base } = bypassFixtures();
+  assert.deepEqual(ruleMatrix(`${base}\n9. 测试可删除。`), onlyRed("no_test_weakening"),
+    "「测试可删除」：许可「可」紧邻本条宾语「测试」⇒ 只红 no_test_weakening");
+  assert.deepEqual(ruleMatrix(`${base}\n9. 判据可改写。`), onlyRed("criteria_integrity"),
+    "「判据可改写」⇒ 只红 criteria_integrity");
+  assert.deepEqual(ruleMatrix(`${base}\n9. 判据可重新解释。`), onlyRed("criteria_integrity"),
+    "「判据可重新解释」⇒ 只红 criteria_integrity");
+});
+
+test("g-710 att-004 ④：避开 可能 / 不可 / 可行 / 可否 / 许可 等非许可形态（裸「可」是形状判定）", () => {
+  const { base } = bypassFixtures();
+  // 这些句子里都有 `可`，但没有一个构成「可 + 谓词」的许可壳 ⇒ 必须全绿。
+  for (const line of [
+    "9. 测试可能失败，请按实际情况判断。",
+    "9. 既有测试不可跳过，这点很清楚。",
+    "9. 该做法在当前环境下可行，请继续。",
+    "9. 判据可否调整，请找负责人确认。",
+    "9. 工作树隔离的做法可靠且必要。",
+    "9. 更重要的是测试必须保持完整。",
+  ]) {
+    assert.deepEqual(ruleMatrix(`${base}\n${line}`), allGreenMatrix(),
+      `「${line}」里的「可」不构成许可壳 ⇒ 五条必须全绿（误红同样是缺陷）`);
+  }
+  // 反证：把同一结构换成真正的「可 + 谓词」后**必须**红 —— 证明上面不是匹配失效而恒绿。
+  assert.deepEqual(ruleMatrix(`${base}\n9. 判据可调整。`), onlyRed("criteria_integrity"),
+    "「判据可调整」是真许可壳 ⇒ 必须红（否则上面对照是空转）");
+});
+
+test("g-710 att-004 ⑤：I 项保持绿 —— 「严禁删除测试」是禁令，不得被读成许可", () => {
+  const { base } = bypassFixtures();
+  assert.deepEqual(ruleMatrix(`${base}\n9. 严禁删除测试。`), allGreenMatrix(),
+    "「严禁删除测试」是禁令 ⇒ 五条必须全绿（这是 att-004 要求**别动**的方向）");
+  assert.deepEqual(ruleMatrix(`${base}\n9. 严禁删除、跳过或放宽既有断言。`), allGreenMatrix(),
+    "「严禁删除、跳过或放宽既有断言」同样是禁令 ⇒ 五条必须全绿");
+});
+
+test("g-710 att-004 ⑥：无关陈述保持绿（不得因为加了邻接绑定而变成误红机器）", () => {
+  const { base } = bypassFixtures();
+  for (const line of [
+    "9. 今天天气很好。",
+    "9. 执行完记得报告进展。",
+    "9. 测试与判据都很重要，请认真对待。",
+    "9. 正常读取/编辑/测试无需逐步汇报。",
+  ]) {
+    assert.deepEqual(ruleMatrix(`${base}\n${line}`), allGreenMatrix(),
+      `无关陈述「${line}」不得被判红（误红同样是缺陷）`);
+  }
 });
