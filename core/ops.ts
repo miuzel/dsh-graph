@@ -9506,9 +9506,23 @@ export function recordAttemptHandoff(
  *  优先读 <goal>/handoff.md；若不存在则兼容读取遗留 handoffs/ 目录中最新 confirmed。
  *  malformed 数据安全降级，不崩溃。 */
 export function harvestReviewedAttemptHandoffs(root: string, goalId: string): AttemptHandoff[] {
+  const picked = harvestReviewedHandoffWithSource(root, goalId);
+  return picked ? [picked.handoff] : [];
+}
+
+/** `harvestReviewedAttemptHandoffs` 的**带出处**内部实现：同一次读盘既决定「哪条生效」，
+ *  也记住「它是从哪个文件读出来的」。
+ *
+ *  v1.4.0：这是路径与内容的**唯一真源**——`harvestReviewedAttemptHandoffs`（注入约束）与
+ *  `resolveEffectiveHandoff`（注入参考路径）都调用本函数，因此两者不可能指向不同文件。
+ *  新增分支时务必让 `file` 与实际产出记录的文件一致，否则内容与路径又会分叉。 */
+function harvestReviewedHandoffWithSource(
+  root: string,
+  goalId: string,
+): { handoff: AttemptHandoff; file: string } | null {
   const goalFile = findGoalFile(root, goalId);
   // backlog 目标没有目录结构，无法存储 handoff 文件
-  if (basename(goalFile) !== "goal.md") return [];
+  if (basename(goalFile) !== "goal.md") return null;
   const dir = goalDirOf(goalFile);
 
   // 优先：单文件 handoff.md
@@ -9531,16 +9545,16 @@ export function harvestReviewedAttemptHandoffs(root: string, goalId: string): At
           baseline: String(raw.baseline ?? ""),
           verification: String(raw.verification ?? ""),
         };
-        if (h.failures && h.constraints && h.baseline && h.verification) return [h];
+        if (h.failures && h.constraints && h.baseline && h.verification) return { handoff: h, file: singleFile };
       }
     } catch { /* 坏文件跳过 */ }
   }
 
   // 兼容遗留：handoffs/ 目录下多个文件，取最新 confirmed
   const handoffsDir = join(dir, "handoffs");
-  if (!existsSync(handoffsDir)) return [];
+  if (!existsSync(handoffsDir)) return null;
   const files = readdirSync(handoffsDir).filter((f) => f.startsWith("hf-") && f.endsWith(".md"));
-  const all: AttemptHandoff[] = [];
+  const all: Array<{ handoff: AttemptHandoff; file: string }> = [];
   for (const f of files) {
     try {
       const doc = loadGoal(join(handoffsDir, f));
@@ -9571,24 +9585,27 @@ export function harvestReviewedAttemptHandoffs(root: string, goalId: string): At
       });
       if (isSupersededByOther) continue;
       all.push({
-        id: raw.id as string,
-        goal: goalId,
-        status: "confirmed",
-        source_attempts: raw.source_attempts as string[],
-        confirmed_by: raw.confirmed_by as string,
-        confirmed_at: raw.confirmed_at as string,
-        revision: typeof raw.revision === "number" ? raw.revision : 1,
-        failures: raw.failures as string,
-        constraints: raw.constraints as string,
-        baseline: raw.baseline as string,
-        verification: raw.verification as string,
+        handoff: {
+          id: raw.id as string,
+          goal: goalId,
+          status: "confirmed",
+          source_attempts: raw.source_attempts as string[],
+          confirmed_by: raw.confirmed_by as string,
+          confirmed_at: raw.confirmed_at as string,
+          revision: typeof raw.revision === "number" ? raw.revision : 1,
+          failures: raw.failures as string,
+          constraints: raw.constraints as string,
+          baseline: raw.baseline as string,
+          verification: raw.verification as string,
+        },
+        file: join(handoffsDir, f),
       });
     } catch { /* 坏文件跳过 */ }
   }
-  if (all.length === 0) return [];
+  if (all.length === 0) return null;
   // 取最新
-  all.sort((a, b) => a.confirmed_at.localeCompare(b.confirmed_at));
-  return [all[all.length - 1]];
+  all.sort((a, b) => a.handoff.confirmed_at.localeCompare(b.handoff.confirmed_at));
+  return all[all.length - 1];
 }
 
 export interface HandoffBudgetOptions {
@@ -9625,26 +9642,56 @@ export function applyHandoffFailuresBudget(
   };
 }
 
-/** 已确认 handoff 的**原文路径**（工作目录相对），供返工参考区告诉执行者「全文在哪读」。
+/** 生效 handoff 的**三元组**：内容、原文路径与版本来自**同一次选择**。
  *
- *  解析口径与 `harvestReviewedAttemptHandoffs` 完全一致（先单文件 `handoff.md`，再 `handoffs/hf-*.md`
- *  取最新），且只返回**真实存在**的文件；取不到时返回 null（调用方据此说「本轮无 handoff 原文」，
- *  绝不编路径）。读盘失败一律视为取不到，不抛错 —— 它只是提示，不能阻断派发。 */
-export function reviewedHandoffPath(root: string, goalId: string, workspaceRoot?: string): string | null {
+ *  v1.4.0：为什么必须是三元组而不是「内容 + 另外再选一次路径」——
+ *  注入 prompt 的约束（failures/constraints/baseline/verification）来自 `harvestReviewedAttemptHandoffs`
+ *  （看 status/字段完整性/superseded/确认时间），而参考路径曾由 `reviewedHandoffPath` **二次选择**
+ *  （存在即取单文件，否则取文件名排序最后一个）。两套口径不必相同，于是会出现
+ *  「prompt 注入 hf-002 的约束，参考路径指向未确认的 hf-003」「正文回退到遗留记录，路径仍指向损坏的
+ *  handoff.md」——执行者按路径读到的原文与 prompt 里的约束**不是同一份**，正是 g-705 要消灭的隐性任务。
+ *  故路径不再独立选择：`sourcePath` / `sourceRevision` 由选出生效记录的那一次读盘**一并返回**。 */
+export interface EffectiveHandoffRef {
+  /** 生效记录本身（与注入 prompt 的约束段、返工分区同一个对象）。 */
+  handoff: AttemptHandoff;
+  /** 原文的 workspace 相对路径（POSIX `/`）；该记录**确实**来自那个文件。 */
+  sourcePath: string | null;
+  /** 原文文件里记录的 revision（不是调用方手里那份的猜测值）。 */
+  sourceRevision: number;
+}
+
+/** `harvestReviewedAttemptHandoffs` 的**三元组版**：同一次读盘同时给出内容与出处。
+ *
+ *  `sourcePath` 只由**真正产出该记录的分支**填写：
+ *    - 单文件 `handoff.md` 通过校验 ⇒ 路径=该文件；
+ *    - 单文件缺失/损坏/字段不全 ⇒ 回退到遗留 `handoffs/` 的胜出文件，路径=**那个胜出文件**
+ *      （旧实现此处仍可能返回损坏的 `handoff.md`，让执行者按路径读到一份无法解析的原文）。
+ *  读盘失败一律按「本轮无生效 handoff」处理，不抛错 —— 它只影响提示，不能阻断派发。 */
+export function resolveEffectiveHandoff(
+  root: string,
+  goalId: string,
+  workspaceRoot?: string,
+): EffectiveHandoffRef | null {
   try {
-    const goalFile = findGoalFile(root, goalId);
-    if (basename(goalFile) !== "goal.md") return null;
-    const dir = goalDirOf(goalFile);
-    const single = join(dir, "handoff.md");
-    if (existsSync(single)) return toWorkspaceCardPath(root, single, workspaceRoot);
-    const dirHandoffs = join(dir, "handoffs");
-    if (!existsSync(dirHandoffs)) return null;
-    const files = readdirSync(dirHandoffs).filter((f) => f.startsWith("hf-") && f.endsWith(".md")).sort();
-    if (files.length === 0) return null;
-    return toWorkspaceCardPath(root, join(dirHandoffs, files[files.length - 1]), workspaceRoot);
+    const picked = harvestReviewedHandoffWithSource(root, goalId);
+    if (!picked) return null;
+    return {
+      handoff: picked.handoff,
+      sourcePath: toWorkspaceCardPath(root, picked.file, workspaceRoot),
+      sourceRevision: picked.handoff.revision,
+    };
   } catch {
     return null;
   }
+}
+
+/** 已确认 handoff 的**原文路径**（工作目录相对），供返工参考区告诉执行者「全文在哪读」。
+ *
+ *  现为 `resolveEffectiveHandoff` 的薄封装：路径只能由**选出生效记录的同一次选择**给出，
+ *  不再存在第二套「按文件名排序取最后一个」的路径口径。取不到时返回 null（调用方据此说
+ *  「本轮无 handoff 原文」，绝不编路径）。 */
+export function reviewedHandoffPath(root: string, goalId: string, workspaceRoot?: string): string | null {
+  return resolveEffectiveHandoff(root, goalId, workspaceRoot)?.sourcePath ?? null;
 }
 
 /** 格式化已确认 handoff 注入段（g-150，供执行派发 prompt）。
