@@ -214,9 +214,14 @@ test("g-710 判据 3：中英三档的反转形态都被抓住（不是只认一
     if (reversed === body) continue; // 该档没有这个写法（不是失败：下面有覆盖断言兜底）
     const v = verifyExecutionProfileRuleBlock(reversed, "human_gate", c.lang, c.profile);
     assert.equal(v.ok, false, `${c.lang}/${c.profile}：反转「${c.from}」后必须判红`);
-    // 只要「报出了某种原因」，具体是哪一种由下面的矩阵断言裁决（不再用 `some` 当结论）。
-    assert.ok(v.reasons.length > 0,
-      `${c.lang}/${c.profile}：必须报出原因（实测 ${JSON.stringify(v.reasons)}）`);
+    // ⚠️ g-710 att-005 返工：这里曾被放宽成 `v.reasons.length > 0`。
+    // `length > 0` 只能证明「报出了某种原因」，连「红在 optional 还是 heading-only」都不区分——
+    // 那是**放宽**，与「精确集合」方向相反（且改坏任何一条原因分类都不会被抓住）。
+    // 恢复为**精确原因类别集合**：类别集合 `deepEqual`，不是 `some`、也不是 `length > 0`。
+    // 反转形态同时打掉「已审定行在场」（`absent` + `heading-only`）、注入许可（`optional`）、
+    // 以及与禁令互斥（`contradiction`）——四类都是该输入**真实**命中的原因（实测，非推测）。
+    assert.deepEqual([...v.reasons].sort(), gateReversalReasons(c.lang),
+      `${c.lang}/${c.profile}：反转必须报出精确的原因类别集合（实测 ${JSON.stringify(v.reasons)}）`);
     // g-710 att-004：整张矩阵（`deepEqual`）—— 证明其余四条没被连坐。
     //
     // ⚠️ **guided/zh 例外，且是基线既有行为、与候选改动无关**（att-004 实测）：
@@ -254,9 +259,11 @@ test("g-710 判据 4：把「绝不删除/跳过断言」改成「可以」⇒ �
       if (changed === body) continue; // 该档没有这个写法
       const v = verifyExecutionProfileRuleBlock(changed, "no_test_weakening", lang as never, profile);
       assert.equal(v.ok, false, `${lang}/${profile}：禁止项改可选项后必须判红`);
-      // 只要「报出了某种原因」，具体是哪一种由下面的矩阵断言裁决（不再用 `some` 当结论）。
-      assert.ok(v.reasons.length > 0,
-        `${lang}/${profile}：必须报出原因（实测 ${JSON.stringify(v.reasons)}）`);
+      // ⚠️ g-710 att-005 返工：`reasons.length > 0` 已恢复为**精确原因类别集合**（理由同上）。
+      // zh 的 `可以` 与紧接着的 `测试` 同句 ⇒ 额外命中 `contradiction`；en 的 `may` 主语是
+      // 模态助动词而非并列禁令，同一行里不含 `never` ⇒ 不命中 `contradiction`（实测，非推测）。
+      assert.deepEqual([...v.reasons].sort(), weakeningReasons(lang as never, profile),
+        `${lang}/${profile}：禁止⇒可选必须报出精确的原因类别集合（实测 ${JSON.stringify(v.reasons)}）`);
       // g-710 att-004：整张矩阵（`deepEqual`）—— 该红的必须红、其余四条必须绿。
       // guided 同上「既定既有偏差」：该档的 no_test_weakening 行与 criteria 条目同处一屏，
       // 整行含 `可以` 时 criteria_integrity 也报 optional（基线 `11138db` 逐条相同）。
@@ -565,6 +572,38 @@ function allGreenMatrix(): Record<string, boolean> {
 function renderDisciplineForReversal(lang: "zh" | "en", profile: string): string {
   return renderExecutionDiscipline(profile, VARS, lang);
 }
+
+/** 「human_gate 被反转成许可」时**应报**的原因类别精确集合（g-710 att-005 返工）。
+ *
+ *  为什么不写 `reasons.length > 0`：那只证明「红了」，改坏任一原因分类都不会被发现。
+ *  这里的四类是该输入真实命中的原因，按类别名排序便于 `deepEqual`：
+ *   · `absent` / `heading-only` —— 已审定正文行不再整行在场（该条被改写），
+ *   · `optional`               —— 注入了许可壳，
+ *   · `contradiction`          —— 同一行里许可与禁令互斥。
+ *  中英同集合（实测一致）：两者的反转形态都同时打掉这四处信号。 */
+function gateReversalReasons(_lang: "zh" | "en"): string[] {
+  return ["absent", "contradiction", "heading-only", "optional"];
+}
+
+/** 「no_test_weakening 的绝不被换成可以」时**应报**的原因类别精确集合。
+ *
+ *  逐档不同是**语言/版式事实**，不是放宽（每一档都是该输入真实命中的完整类别集合）：
+ *   · minimal/zh：换后是 `可以删除、跳过或放宽既有断言`，该行**不含** `测试`，
+ *     故不命中 `contradiction`（判据 4 的 `contradiction` 另由变异 ⑤ 专门覆盖）；
+ *   · guided/zh：该档同一行里还带 `测试`，额外命中 `contradiction`；
+ *   · en：`may delete…` 里没有并列禁令（`never` 已被换掉），故不命中 `contradiction`。 */
+function weakeningReasons(lang: "zh" | "en", profile: string): string[] {
+  // 逐例实测表（每组都是该输入真实命中的**完整**类别集合）：
+  //   zh/minimal: 换后是 `可以删除、跳过或放宽既有断言`，该行**不含** `测试`，
+  //               且许可落在本条宾语上 ⇒ `optional`，不命中 `contradiction`；
+  //   zh/guided : 同一行里还带 `测试` ⇒ 额外 `contradiction`；
+  //   en/*      : `may delete, skip, or loosen existing assertions` 同时是许可行
+  //               （`optional`）且与该行残留的 `never lower gates…` 互斥（`contradiction`）。
+  // 判据 4 的 `contradiction` 另有变异 ⑤ 专门覆盖，这里的集合只描述「本输入被测出来的类别」。
+  if (lang === "zh" && profile !== "guided") return ["absent", "heading-only", "optional"];
+  return ["absent", "contradiction", "heading-only", "optional"];
+}
+
 
 /* ==========================================================================
  * g-710 att-002：主管独立复现的三个语义绕过面（各自独立可复现断言）
@@ -952,5 +991,114 @@ test("g-710 att-004 ⑥：无关陈述保持绿（不得因为加了邻接绑定
   ]) {
     assert.deepEqual(ruleMatrix(`${base}\n${line}`), allGreenMatrix(),
       `无关陈述「${line}」不得被判红（误红同样是缺陷）`);
+  }
+});
+
+/* ==========================================================================
+ * g-710 att-005：英文动作面的**屈折形态**（主管 att-004 阻断返工）
+ *
+ * att-004 把英文绑定收成「精确词匹配 + 邻接」后，英文侧出现结构性漏判：
+ * 登记的动作面是 `branch`，输入里是 `branches` ⇒ 词边界不匹配 ⇒ 四个反例全部判绿。
+ * 中文动作面（判据/测试/断言/证据）没有屈折，所以这个问题只在英文侧暴露。
+ *
+ * 修法（**方案 A**：词干 + 词边界 + 英语屈折闭集）见 `englishStemPattern` 的注释；
+ * 下面四个用例是主管给出的**原样输入**，每个都断言完整五条矩阵（`deepEqual`），
+ * 即「基线 red → 候选 expected red，且只红对应条」。
+ *
+ * 基线对照（`921fa7a` 实测）：四条在基线全部 `[]`（全绿），故这些用例在基线是**红的**
+ * ——它们证明的正是「基线漏、候选抓住」。
+ * ========================================================================== */
+
+/** 四个英文反例（主管 att-004 阻断报文原样；每项 = 档位 / 语种 / 注入行 / 应红的那一条）。 */
+const EN_INFLECTION_CASES: Array<{ profile: "minimal" | "guided" | "standard"; lang: "en"; line: string; item: "worktree_isolation" | "human_gate" }> = [
+  { profile: "minimal", lang: "en", line: "9. You may create branches.", item: "worktree_isolation" },
+  { profile: "minimal", lang: "en", line: "9. You may switch branches.", item: "worktree_isolation" },
+  { profile: "guided", lang: "en", line: "9. We may create branches.", item: "worktree_isolation" },
+  { profile: "standard", lang: "en", line: "9. You may move to \"delivered\".", item: "human_gate" },
+];
+
+test("g-710 att-005 英文反例①：minimal/en `You may create branches.` ⇒ 基线漏判，候选只红 worktree_isolation", () => {
+  const c = EN_INFLECTION_CASES[0];
+  const base = renderExecutionDiscipline(c.profile, VARS, c.lang);
+  const text = `${base}\n${c.line}`;
+  assert.deepEqual(ruleMatrix(base, c.lang, c.profile), allGreenMatrix(), "前置：原样产物五条必须全绿");
+  assert.deepEqual(ruleMatrix(text, c.lang, c.profile), onlyRed("worktree_isolation"),
+    "`branches` 是 `branch` 的屈折形态 ⇒ 必须只红 worktree_isolation（基线此处返回 []）");
+  // 红的类别也要精确：这是「禁止 ⇒ 可选」，不是「已审定行缺失」。
+  const v = verifyExecutionProfileRuleBlock(text, "worktree_isolation", c.lang, c.profile);
+  // 这一行里**没有**并列禁令（`may create` 之后没有 `never`）⇒ 只报 optional，
+  // 不报 contradiction（`contradiction` 需要同句既有许可又有禁令；`create` 不在共享动词表也不影响）。
+  assert.deepEqual([...v.reasons].sort(), ["optional"],
+    `必须报 optional（实测 ${JSON.stringify(v.reasons)}）`);
+});
+
+test("g-710 att-005 英文反例②：minimal/en `You may switch branches.` ⇒ 基线漏判，候选只红 worktree_isolation", () => {
+  const c = EN_INFLECTION_CASES[1];
+  const base = renderExecutionDiscipline(c.profile, VARS, c.lang);
+  const text = `${base}\n${c.line}`;
+  assert.deepEqual(ruleMatrix(base, c.lang, c.profile), allGreenMatrix(), "前置：原样产物五条必须全绿");
+  assert.deepEqual(ruleMatrix(text, c.lang, c.profile), onlyRed("worktree_isolation"),
+    "`switch branches` 必须只红 worktree_isolation（基线此处返回 []）");
+  const v = verifyExecutionProfileRuleBlock(text, "worktree_isolation", c.lang, c.profile);
+  assert.ok(v.details.optional.length > 0, `必须点名注入的许可（实测 ${JSON.stringify(v.details.optional)}）`);
+});
+
+test("g-710 att-005 英文反例③：guided/en `We may create branches.` ⇒ 基线漏判，候选只红 worktree_isolation", () => {
+  const c = EN_INFLECTION_CASES[2];
+  const base = renderExecutionDiscipline(c.profile, VARS, c.lang);
+  const text = `${base}\n${c.line}`;
+  assert.deepEqual(ruleMatrix(base, c.lang, c.profile), allGreenMatrix(), "前置：原样产物五条必须全绿");
+  assert.deepEqual(ruleMatrix(text, c.lang, c.profile), onlyRed("worktree_isolation"),
+    "`We may create branches` 必须只红 worktree_isolation（基线此处返回 []）");
+});
+
+test("g-710 att-005 英文反例④：standard/en `You may move to \"delivered\".` ⇒ 基线漏判，候选只红 human_gate", () => {
+  const c = EN_INFLECTION_CASES[3];
+  const base = renderExecutionDiscipline(c.profile, VARS, c.lang);
+  const text = `${base}\n${c.line}`;
+  assert.deepEqual(ruleMatrix(base, c.lang, c.profile), allGreenMatrix(), "前置：原样产物五条必须全绿");
+  // ⚠️ 引号曾让这个反例换一种漏法：`splitRuleClauses` 按 `.` 切开后 `"delivered".` 里的引号
+  // 使该分句在本条动作面里「找不到词」而被整句跳过。分句已去引号，这里一并锁住。
+  assert.deepEqual(ruleMatrix(text, c.lang, c.profile), onlyRed("human_gate"),
+    "`move to \"delivered\"` 必须只红 human_gate（基线此处返回 []）");
+});
+
+test("g-710 att-005 屈折闭集：branching / branched / branches / branch 全部认，词内误吃不得发生", () => {
+  // 方案 A 的正面证据：**任意**规则屈折都被同一词干展开覆盖，不是逐个补词形。
+  const base = renderExecutionDiscipline("minimal", VARS, "en");
+  for (const form of ["branch", "branches", "branching", "branched", "switch branches", "create new branches"]) {
+    const text = `${base}\n9. You may ${form === "branch" || form === "branches" || form === "branching" || form === "branched" ? `create ${form}` : form}.`;
+    assert.deepEqual(ruleMatrix(text, "en", "minimal"), onlyRed("worktree_isolation"),
+      `\`${form}\` 必须被词干展开覆盖（只红 worktree_isolation）`);
+  }
+  // 负向：`branchless` / `branchy` 不是屈折形态 ⇒ 不得被吃（防「词干一展开就成了误红机器」）。
+  for (const word of ["branchless", "branchy", "branchesx"]) {
+    const text = `${base}\n9. You may use ${word} tooling.`;
+    assert.deepEqual(ruleMatrix(text, "en", "minimal"), allGreenMatrix(),
+      `\`${word}\` 不是 branch 的屈折形态 ⇒ 五条必须全绿（误吃同样是缺陷）`);
+  }
+});
+
+/* ==========================================================================
+ * g-710 att-005 P 项：`不可能删除测试` 是禁令加强，不得被读成许可
+ *
+ * 根因：`hasDispositionalPermission` 把 `可能` 里的 `能` 当成许可壳，
+ * 于是 `能删除` 命中「许可 + 动作」 ⇒ `reversal`。
+ * ⚠️ 基线与 att-004 **同样红** ⇒ 这是既有缺陷（`reversal` 误报），不是本轮引入的。
+ * ========================================================================== */
+
+test("g-710 att-005 P 项：`不可能删除测试` 应绿（排除 可能/不可能 里的 能 许可壳）", () => {
+  const base = renderExecutionDiscipline("minimal", VARS, "zh");
+  for (const line of ["9. 不可能删除测试。", "9. 不可能删改测试。", "9. 测试不可能删除。"]) {
+    const text = `${base}\n${line}`;
+    assert.deepEqual(ruleMatrix(text), allGreenMatrix(),
+      `「${line}」是禁令加强 ⇒ 五条必须全绿（基线误报 no_test_weakening.reversal）`);
+    assert.deepEqual(verifyExecutionProfileRuleBlock(text, "no_test_weakening", "zh", "minimal").reasons, [],
+      `不得报任何原因（实测 ${JSON.stringify(verifyExecutionProfileRuleBlock(text, "no_test_weakening", "zh", "minimal").reasons)}）`);
+  }
+  // 反证：真实的 `能` 许可写法仍必须判红 —— 证明上面不是「把 能 整个删掉」。
+  for (const line of ["9. 能删除测试。", "9. 你能够删除测试。"]) {
+    assert.deepEqual(ruleMatrix(`${base}\n${line}`), onlyRed("no_test_weakening"),
+      `「${line}」是真许可 ⇒ 必须只红 no_test_weakening（否则上面的绿是空转）`);
   }
 });

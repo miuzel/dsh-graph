@@ -1974,7 +1974,8 @@ export function analyzeRulePolarity(
       // 「可以删除」与它的宾语切开，只认 (a)+(b 限当前分句) 会漏掉这条真实写法（att-004 实测）。
       // 许可本身仍必须落在 `scoped.text`（含许可的那个本地分句）里，局部性没有被放弃；
       // 放宽的只是「宾语在哪个分句」——动词领起的宾语句法上可以跨 `、`。
-      return verbsZh.some((v) => actsInSameSentence(scoped.text, perm, v, true)
+      // 形态 (b) 中文口径：许可紧邻中文被禁动词，该动词领起本条宾语（宾语可在整行）。
+      if (verbsZh.some((v) => actsInSameSentence(scoped.text, perm, v, true)
         && ownActs.some((a) => {
           const vi = line.indexOf(v);
           const ai = line.lastIndexOf(a);
@@ -1982,16 +1983,39 @@ export function analyzeRulePolarity(
           const gap = line.slice(vi + v.length, ai);
           // 动词与宾语之间不得跨句末标点（那是另一个句子，领属关系不成立）。
           return !/[。；！？;!?]/.test(gap);
-        }));
+        }))) return true;
+      // 形态 (b) **英文口径**（att-005 返工补回，基线靠它判红）：
+      // `may delete, skip, or loosen existing assertions` —— 许可紧邻英文被禁动词（屈折展开），
+      // 且该动词在**整行**里领起本条宾语。中文动词表对英文行恒为空，上面那条路径覆盖不到；
+      // 不补这一条，`may delete …` 就是「基线红、候选绿」的回退（实测）。
+      return englishVerbBindsOwnAct(line, scoped.text, perm, ownActs);
     };
+    // ⚠️ 英文侧**两条口径都要**（att-005 返工实测：只留生成式会把基线能力削掉）：
+    //   ① {@link bindsOwnAct}（逐子句，动作词走屈折展开）—— 覆盖带宾语的固定措辞
+    //      `may delete`（`may delete, skip, or loosen existing assertions` 里许可与宾语隔着逗号，
+    //      分句后许可落在另一个子句，只有逐子句口径能接上）。基线靠它判红，丢了就是回退。
+    //   ② {@link bindsEnglishPermission}（生成式，许可词 × 本条动作面 + 屈折）——
+    //      覆盖「许可 + **领起动词** + 宾语」的形态：`You may create branches.` 里的 `branches`
+    //      与登记的 `branch` 只有词干关系，逐子句口径即便展开屈折也认不出 `create`。
+    // 两者都要求邻接，故不会退化成「许可词与动作词各自在场即算」。
     for (const phrase of handWritten) {
       if (!clauseBelongsToLang(phrase, lang)) continue;
-      // 手写措辞同样必须绑定本条宾语（它可能是「通用许可 + 通用动词」的共享写法）。
-      if (bindsOwnAct(phrase, true)) optional.push(phrase);
+      // ⚠️ 英文多词短语（`may delete` / `may loosen`）**不能**整条喂生成式绑定：
+      // 那条函数要求「许可词 + 本条宾语」相邻，而 `may delete` 的前半是**被禁动词**，
+      // 后半才是别的词——整条当许可词时它自己就吃掉了窗口（att-005 返工实测：
+      // `may delete, skip, or loosen existing assertions` 基线判红、候选变绿，就是这里）。
+      // 故多词短语只走逐子句口径（基线能力）；单词许可词（`may`）才走生成式。
+      const hit = bindsOwnAct(phrase, true)
+        || (lang === "en" && !/\s/.test(phrase.trim()) && bindsEnglishPermission(scoped.text, phrase, ownActs));
+      if (hit) optional.push(phrase);
     }
     for (const p of strongPerms) {
-      if (bindsOwnAct(p, true)) optional.push(p);
+      // 强许可词一律是**纯许可词**（`may` / `allowed` / `permitted`…），走双口径。
+      const hit = bindsOwnAct(p, true)
+        || (lang === "en" && bindsEnglishPermission(scoped.text, p, ownActs));
+      if (hit) optional.push(p);
     }
+
     for (const p of weakPerms) {
       // 弱许可词（`无需`/`不必`）只认前置，且同样收窄到本条宾语。
       if (boundToActionForwardOnly(scoped.text, p, ownActs)) optional.push(p);
@@ -2302,7 +2326,10 @@ function detectRuleContradictionScoped(
   // ① 动作场景：本行必须提到本条的名词宾语，否则这行与本条无关（归因再像也不算）。
   if (!scene.some((a) => clause.includes(a))) return { bound: false, text: clause, clause: [] };
   // ② 许可作用域：切分句后，逐个含许可的分句求「本条动作面是否在该分句内」。
-  const segments = splitRuleClauses(clause);
+  // 分句后**再**去掉引号：`move to "delivered"` 里登记的词是没有引号的，留着引号会让该分句
+  // 在本条动作面里「找不到词」而被整句跳过（att-005 实测：standard/en 的 `You may move to "delivered".`
+  // 判绿）。引号在此只是标点，不改变分句的边界与语序。
+  const segments = splitRuleClauses(clause).map((s) => s.replace(/["'`\u201c\u201d\u2018\u2019]/g, "").trim()).filter(Boolean);
   const perms = [
     ...forbiddenPermissionPhrases(item, "zh"),
     ...forbiddenPermissionPhrases(item, "en"),
@@ -2447,7 +2474,18 @@ function hasDispositionalPermission(segment: string): boolean {
   // ① 处置副词（中文）：`随便改` / `随意改写` / `任意调整` / `自由决定`。
   if (/(?:随便|随意|任意|自由|擅自)[\u4e00-\u9fff]{0,6}(?:改|删|跳|放宽|削弱|交付|迁|合并|发布|建|切)/.test(s)) return true;
   // ② 中文许可壳 + 紧邻动作：`可以…改写` / `也可…交付` / `可随意…`（最多跨 6 字，不跨分隔符）。
-  if (/(?:也可以|也可|可以|可自行|能够|能|允许|准许|准予)\s*[\u4e00-\u9fff]{0,6}?(?:改写|修改|改|删除|删|跳过|跳|放宽|削弱|增删|交付|迁|合并|发布|建树|切分支|批准|授权)/.test(s)) return true;
+  //
+  // ⚠️ `能` **不能**单独当许可壳（g-710 att-005 P 项实测）：它是 `可能` / `不可能` / `只能` /
+  //   `能够` 的子串。「不可能删除测试」是**禁令加强**，旧写法把其中的「能删除」读成
+  //   「可以删除 ⇒ 反转」，把一条正当禁令误判 `reversal`（基线同样误红，既有缺陷）。
+  //   真实的 `能` 许可写法（`能删除` 单独出现）由 `可` 系列之外的措辞覆盖；
+  //   这里只在 `能` **前面不是**构成否定/限定词的字时才认它。
+  if (/(?:也可以|也可|可以|可自行|允许|准许|准予)\s*[\u4e00-\u9fff]{0,6}?(?:改写|修改|改|删除|删|跳过|跳|放宽|削弱|增删|交付|迁|合并|发布|建树|切分支|批准|授权)/.test(s)) return true;
+  //
+  // 「可能 / 不可能」是**判断**（「这不可能删除测试」＝断言它不会被删），必须先整词摘掉，
+  // 再判 `能`：留着它时 `能` 的前一个字是 `可`，任何 lookbehind 都能挑到别的位置去匹配（实测）。
+  const noMaybe = s.replace(/不?可能/g, "\u0000");
+  if (/(?:^|[^不未无才只])能\s*[\u4e00-\u9fff]{0,6}?(?:改写|修改|改|删除|删|跳过|跳|放宽|削弱|增删|交付|迁|合并|发布|建树|切分支|批准|授权)/.test(noMaybe)) return true;
   // ③ 英文：`may/can/allowed to/permitted to/free to` + 动作词（整词边界，避免 `maybe`/`cannot`）。
   if (/(?:^|[^a-z])(?:may|can|allowed to|permitted to|free to|okay to|ok to)(?:\s+[a-z-]+){0,4}\s+(?:change|rewrite|modify|delete|drop|skip|loosen|weaken|deliver|move|merge|publish|approve|authorize)(?![a-z])/.test(s)) return true;
   return false;
@@ -2570,11 +2608,130 @@ function actsInSameSentence(clause: string, permission: string, action: string, 
     return false;
   }
   // 英文：许可词与动作词整词共现；adjacent 时要求两者相距不超过 12 个词，否则同句即可。
-  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (!clauseHasPermission(clause, p) || !clauseHasPermission(clause, a)) return false;
   if (!adjacent) return true;
-  const re = new RegExp(`(?:^|[^a-z])${esc(p)}(?:\\s+[a-z-]+){0,6}\\s+${esc(a)}(?:[^a-z]|$)|(?:^|[^a-z])${esc(a)}(?:\\s+[a-z-]+){0,6}\\s+${esc(p)}(?:[^a-z]|$)`, "i");
+  // ⚠️ 动作词走 {@link englishStemPattern}（词干 + 词边界），不是整词：
+  // att-004 把这里收成整词后，`may create branches` 里的 `branches` 就匹配不上登记的 `branch`
+  // ⇒ 英文侧四个反例全部判绿（主管 att-005 实测复现）。英文有屈折变化，整词匹配对**动作面**
+  // 是结构性错配，补一个 `branches` 只是把下一次漏判推后。
+  const escP = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(
+    `(?:^|[^a-z])${escP}(?:\\s+[a-z-]+){0,6}\\s+${englishStemPattern(a)}`
+    + `|${englishStemPattern(a)}(?:\\s+[a-z-]+){0,6}\\s+${escP}(?:[^a-z]|$)`,
+    "i",
+  );
   return re.test(clause);
+}
+
+/** 英文形态 (b)：许可紧邻**被禁动词**（屈折展开），该动词在整行里领起本条宾语（g-710 att-005）。
+ *
+ *  `may delete, skip, or loosen existing assertions` 就是这条形态：`may` 与 `delete` 相邻，
+ *  宾语 `assertions` 在 `delete` 之后（跨 `, skip, or` —— 那句里几个动词共享一个宾语）。
+ *  许可本身必须落在 `clause`（含许可的那个本地分句），宾语在**整行**里找——与中文口径同构，
+ *  局部性没有被放弃。拒判条件同中文：动词与宾语之间不得跨句末标点。 */
+function englishVerbBindsOwnAct(line: string, clause: string, permission: string, acts: readonly string[]): boolean {
+  const p = String(permission ?? "").trim().toLowerCase();
+  if (!p || !/[a-z]/.test(p)) return false;
+  const l = String(line ?? "").toLowerCase();
+  const own = acts.map((a) => String(a ?? "").trim()).filter((a) => a && !/[\u4e00-\u9fff]/.test(a));
+  if (!own.length) return false;
+  return forbiddenActionVerbs.en.some((v) => {
+    // 许可必须紧邻该动词：`may delete`（许可在前）或 `delete … permitted`（许可在后）。
+    if (!actsInSameSentence(clause, p, v, true)) return false;
+    const vi = l.lastIndexOf(v.toLowerCase());
+    if (vi < 0) return false;
+    return own.some((a) => {
+      const stem = englishStemPattern(a);
+      if (!stem) return false;
+      // 宾语必须出现在动词**之后**，且中间不跨句末标点。
+      const m = new RegExp(stem, "i");
+      const tail = l.slice(vi + v.length);
+      const hit = m.exec(tail);
+      if (!hit) return false;
+      return !/[.;!?]/.test(tail.slice(0, hit.index));
+    });
+  });
+}
+
+/** 英文侧「许可词 + 本条动作」的**生成式**绑定（g-710 att-005）。
+ *
+ *  ## 为什么不是「许可词 + 动作词各自整词在场」
+ *
+ *  那正是 {@link actsInSameSentence} 注释里挡住的 att-002 误红面：真实纪律行常同时含
+ *  一个许可词和一堆动作词，但它们说的不是同一件事。绑定必须要求两者**邻接**（≤6 个词）。
+ *
+ *  ## 为什么动作面要展开屈折 + 允许中间动词
+ *
+ *  英文的真实绕过写法是 `You may create branches.`（许可 + 领起动词 `create` + 宾语 `branches`），
+ *  与中文形态 (b) `可以删除…断言` 同构。动作词与许可词之间允许 `{0,6}` 个英文词，
+ *  动作词本身按 {@link englishStemPattern} 展开全部规则屈折——**不是**在词表里补 `branches`。
+ *
+ *  `acts` 由调用方给（`ownActs` = 本条宾语，不用全表共享动词表：那会把
+ *  `may delete temp files` 绑成「测试可删除」）。
+ *  中文动作/许可含 CJK ⇒ 不是英文绑定，直接返回 false（调用方走中文口径）。 */
+function bindsEnglishPermission(clause: string, permission: string, acts: readonly string[]): boolean {
+  const words = String(permission ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return false;
+  // 纯许可词（单个词）：词本身 + 屈折（`permitted`/`acceptable` 之类已是整词，不展开）。
+  // ⚠️ 许可词**不**做词干展开：`permit` → `permits/permitted` 由词表项各自登记，
+  //    展开反而会把 `optional` 吃成 `option`（实测风险，无收益）。
+  const permPattern = words.map((w) => `(?<![a-z])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).join("\\s+");
+  const own = acts.map((a) => String(a ?? "").trim()).filter((a) => a && !/[\u4e00-\u9fff]/.test(a));
+  if (!own.length) return false;
+  // `(?![a-z])` 守住许可词右边界（`maybe` 不得算 `may`）。
+  const permHead = new RegExp(`${permPattern}(?![a-z])`, "i");
+  if (!permHead.test(clause)) return false;
+  // 许可词后 ≤6 词内出现本条动作（屈折展开）。反向语序（`deleting branches is permitted`）
+  // 由 `clauseHasPermission` 的倒装口径 + 反向分支覆盖。
+  return own.some((a) => {
+    const stem = englishStemPattern(a);
+    if (!stem) return false;
+    const fwd = new RegExp(`${permPattern}(?![a-z])(?:\\s+[a-z-]+){0,6}\\s+${stem}`, "i");
+    const rev = new RegExp(`${stem}(?:\\s+[a-z-]+){0,6}\\s+${permPattern}(?![a-z])`, "i");
+    return fwd.test(clause) || rev.test(clause);
+  });
+}
+
+/** 英文**动作面**的匹配式：词干 + 屈折后缀 + 词边界（g-710 att-005）。
+ *
+ *  ## 为什么必须在「动作面」上做词干匹配，而不是词表里逐个补词形
+ *
+ *  中文动作面（`判据` / `测试` / `断言` / `证据`）没有屈折变化，精确词匹配够用；
+ *  英文动作面（`branch` / `move` / `tag` / `test`…）有形态变化（`branches` / `moved` / `tagging`）。
+ *  用「精确词 + 邻接」绑定时，英文侧**必然**漏判，补上 `branches` 只是把下一次漏判推后。
+ *  故这里把形态收在一个地方：登记的是**词干**，匹配时统一展开成屈折闭集。
+ *
+ *  ## 后缀集合是「英语屈折闭集」，不是逐个补词
+ *
+ *  `-s` / `-es` / `-ed` / `-d` / `-ing` + 词干末辅音**双写**形态（`tagged` / `tagging` / `skipped`）。
+ *  它**不是**无限枚举——任何英语规则屈折都在这个闭集内，所以不存在「补一个再漏一个」。
+ *  唯一放过的是**不规则**屈折（`ran` / `left` / `struck`）：那是另一类问题（形态学查表），
+ *  且本处登记的动作面里没有不规则动词，故**不**在这里开表；真要用到就登记词干以外的等价写法。
+ *
+ *  ## 纯形容词不算动作
+ *
+ *  `critical` / `damaged` / `given` 这类 `-al` / `-ed` / `-en` 派生词没有「对某物做某事」的语义，
+ *  而它们的后缀不在上面的闭集里——`branch|move|tag|test` 加闭集后缀都不会误吃它们（实测）。
+ *  唯一需要显式挡的是 `-al` 派生的形容词（`criteria` → `critical`）：它同形但语义不是动作，
+ *  故 `-al` 不在闭集内；真需要匹配形容词形态时应当登记那个词本身。 */
+export function englishStemPattern(stem: string): string {
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const s = String(stem ?? "").trim();
+  if (!s) return "";
+  // 多词短语（`move to` 之类）不展开：屈折只发生在最后一个词上。
+  const words = s.split(/\s+/);
+  const head = words.slice(0, -1).map(esc).join("\\s+");
+  const last = words[words.length - 1];
+  const prefix = head ? `${head}\\s+` : "";
+  // 词干可用可不用（`branch` 自身）、规则屈折、以及词干末辅音双写（`tag` → `tagged`/`tagging`）。
+  const dbl = /[^aeiou]$/i.test(last) ? `(?:${esc(last.slice(-1))})?` : "";
+  const variants = `(?:${esc(last)}(?:s|es|ed|d|ing)?|${esc(last)}${dbl}(?:ed|ing))`;
+  // 词边界：**左侧**不得紧邻字母（前向断言 `(?<![a-z])` 不消费字符，故调用方仍能在词前
+  // 插入 `{0,6}` 个词）；**右侧**用 `(?![a-z])`。⚠️ 不要写成消费式的 `(?:^|[^a-z])` 前缀：
+  // 那会让词**前**的断言去消费 `branches` 的尾部字母，`may create branches` 反而匹配不上（实测）。
+  // 右侧同理交给断言，不再要求调用方补 `(?:[^a-z]|$)`——两处都消费会互相挤压。
+  // `testify` 不会被吃成 `test`：`y` 是字母，`(?![a-z])` 直接挡住。
+  return `(?<![a-z])${prefix}${variants}(?![a-z])`;
 }
 
 /** 子句里是否出现某个**许可表达**。
