@@ -134,8 +134,17 @@ test("g-374 F6/g-504：执行者 6 项逐项在列 + reviewer 段已解耦（rev
   for (const face of ["security", "authentication", "isolation", "release gates", "evidence authenticity"]) {
     assert.ok(item4en.includes(face), `en 第 4 项的关键面枚举漏「${face}」`);
   }
-  // 负向对照（内存变异）：删掉某一关键面后本断言必须判红，证明五类枚举是真的在守。
-  assert.ok(!item4zh.replace("鉴权/", "").includes("鉴权"), "第 4 项删掉「鉴权」后枚举断言必须能判红");
+  // 负向对照（内存变异）：先证明合规文本**全绿**，再删掉「鉴权/」这一个关键面词元 ——
+  // 上面那条 for 循环的枚举断言（而非任何针对它的新断言）必须恰好撞出 1 条失败并点名「鉴权」。
+  // ⚠️ 早先这里写的是 `assert.ok(!item4zh.replace("鉴权/", "").includes("鉴权"))`：
+  // 同一字符串删掉某词后当然不再含该词，**恒真**，不证明任何东西；现改为真变异。
+  for (const face of ["安全", "鉴权", "隔离", "发布门禁", "证据真实性"]) {
+    assert.ok(item4zh.includes(face), `前提：合规文本必须含「${face}」`);
+  }
+  const mutated = item4zh.replace("鉴权/", "");
+  assert.notEqual(mutated, item4zh, "前提：变异必须真的改动了文本（否则下面的负向对照会假阴性）");
+  const failedFaces = ["安全", "鉴权", "隔离", "发布门禁", "证据真实性"].filter((f) => !mutated.includes(f));
+  assert.deepEqual(failedFaces, ["鉴权"], `删掉「鉴权/」后枚举断言必须恰好点红「鉴权」，实际点红：${failedFaces.join("/") || "无（负向对照失效）"}`);
   assert.ok(zh.includes("含被否方案与否决理由"), "第 2 项必须要求被否方案与否决理由");
 });
 
