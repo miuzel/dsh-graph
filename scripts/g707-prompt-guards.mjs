@@ -74,7 +74,106 @@ export function unavailableToolsIn(text, allowedTools = MINIMAL_DEFAULT_ALLOWED_
  * 的 phrase 片段；调用方传入「本样本实际触发的条件键集合」，未列出的条件正文必须零出现。
  * 这样做而不是按关键字猜「无关」，是因为条件触发判定本身在 `resolveExecutionConditions`
  * 里（已被 g-704 覆盖），G1 只负责**渲染产物与触发集合一致**这一步。
+ *
+ * ── g-715：期望集合的来源改为**声明式期望表**（`scripts/g1-expectations.json`）──────────
+ *
+ * 修前：measure 在 `main()` 里用一组正则**再实现一遍**条件分类（`/并发|竞态|race|…/`、
+ * `/契约|兼容|schema|…/`、`task_type === "merge"`、`goalType === "improvement"`），
+ * 与产品的 `resolveExecutionConditions` 是**两份实现**。g-709 改分类器后两份立刻分叉
+ * （`improvement ⇒ contract` 兜底已删、词边界已收紧），measure 侧的旧推断把 S4 误判成
+ * 「该有 contract」，产生**假红**。此后每次改分类器都要人工同步两处 —— 这正是本目标要消掉的成本。
+ *
+ * 现在：期望集合是数据，不是算法。`resolveG1Expectation()` **只做查表**：
+ *   ① 按样本 id 找表项；
+ *   ② 把表项声明的派发事实（`worktree` / `taskType` / `rounds`）与**真实派发事实**逐字段
+ *      字面量比较（不做归一化、不做语义推理、不碰 brief 文本）；
+ *   ③ 不符即报 `factsMismatch`（表过期），返回的 `active` 仅为该行的**字面量数组**。
+ *
+ * 这**不是**「直接调用产品判定」：产品判定改了而表没改 ⇒ 产物里出现的条件与表不符 ⇒ G1 红。
+ * 红得正确，因为执行者收到的行为确实变了；维护者改一行 JSON 即可，不必再同步第二套正则。
+ * 也没有第二份分类逻辑：本函数里没有任何关键词、正则或 `goalType` 分支。
  * ========================================================================== */
+
+/** 条件键闭集（与 `resolveExecutionConditions` 的返回值域一致；出现全集外的键即判红）。 */
+export const CONDITION_KEYS = ["rework", "integration", "contract", "concurrency", "isolated", "shared", "owner"];
+
+/** 期望表里参与「派发事实」比对的字段（字面量，就这三项；增删需同步 product 侧派发事实来源）。 */
+const G1_FACT_FIELDS = ["worktree", "taskType", "rounds"];
+
+/**
+ * 读期望表并做**结构自检**（表坏了必须炸，不能静默退化成空期望集）。
+ *
+ * @param {string} jsonText `scripts/g1-expectations.json` 的原文
+ * @returns {{ samples: Array<{sample: Record<string, any>, expect: string[], why: string}> }}
+ * @throws 表结构不合法时抛错（调用方据此判红）
+ */
+export function loadG1ExpectationTable(jsonText) {
+  let doc;
+  try {
+    doc = JSON.parse(String(jsonText ?? ""));
+  } catch (err) {
+    throw new Error(`g1-expectations.json 不是合法 JSON：${err?.message ?? err}`);
+  }
+  const samples = doc?.samples;
+  if (!Array.isArray(samples) || samples.length === 0) {
+    throw new Error("g1-expectations.json 必须含非空 samples 数组（空表不得伪装成全绿）");
+  }
+  const seen = new Set();
+  for (const entry of samples) {
+    const id = entry?.sample?.id;
+    if (typeof id !== "string" || !id) throw new Error(`g1-expectations.json 有表项缺少 sample.id：${JSON.stringify(entry)}`);
+    if (seen.has(id)) throw new Error(`g1-expectations.json 的样本 id 重复：${id}`);
+    seen.add(id);
+    if (!Array.isArray(entry?.expect)) throw new Error(`${id} 的 expect 必须是数组`);
+    for (const key of entry.expect) {
+      if (!CONDITION_KEYS.includes(key)) throw new Error(`${id} 的 expect 含闭集外的条件键 ${JSON.stringify(key)}（允许：${CONDITION_KEYS.join("/")}）`);
+    }
+    if (typeof entry?.why !== "string" || !entry.why.trim()) {
+      throw new Error(`${id} 缺少 why（期望表是给人读的声明，必须写清为什么这样期望）`);
+    }
+    for (const field of G1_FACT_FIELDS) {
+      if (!(field in (entry.sample ?? {}))) throw new Error(`${id} 的 sample 缺少派发事实字段 ${field}`);
+    }
+  }
+  return { samples };
+}
+
+/**
+ * 查表得出某样本的**期望条件集合**。只做查找与字面量比对，不做分类。
+ *
+ * @param {{samples: Array<any>}} table `loadG1ExpectationTable()` 的返回值
+ * @param {{id: string, worktree: boolean, taskType: string|null, rounds: number}} facts 真实派发事实
+ * @returns {{ found: boolean, active: string[], factsMismatch: Array<{field: string, expected: any, actual: any}>, why: string }}
+ */
+export function resolveG1Expectation(table, facts) {
+  const entry = (table?.samples ?? []).find((e) => e?.sample?.id === facts?.id);
+  if (!entry) return { found: false, active: [], factsMismatch: [], why: "" };
+  const factsMismatch = [];
+  for (const field of G1_FACT_FIELDS) {
+    const expected = entry.sample[field] ?? null;
+    const actual = facts?.[field] ?? null;
+    if (expected !== actual) factsMismatch.push({ field, expected, actual });
+  }
+  return { found: true, active: [...entry.expect], factsMismatch, why: entry.why };
+}
+
+/**
+ * G1 的**表驱动求值**：期望来自表，产物检查仍交给 `checkG1NoIrrelevantInjection`。
+ *
+ * 期望表过期（派发事实变了）或表里没这个样本 ⇒ 一律 `ok:false`，**不**退化成「什么都期望」。
+ * @returns {{ ok: boolean, leaked: string[], missing: string[], expectedCount: number, expectation: any }}
+ */
+export function checkG1FromExpectationTable(prompt, { phrases, table, facts }) {
+  const expectation = resolveG1Expectation(table, facts);
+  if (!expectation.found) {
+    return { ok: false, leaked: [], missing: [], expectedCount: 0, expectation, reason: "expectation-table-missing-sample" };
+  }
+  if (expectation.factsMismatch.length) {
+    return { ok: false, leaked: [], missing: [], expectedCount: expectation.active.length, expectation, reason: "expectation-table-stale" };
+  }
+  const r = checkG1NoIrrelevantInjection(prompt, { phrases, active: expectation.active });
+  return { ...r, expectation };
+}
 
 /** 从 `execution-conditional` 资产正文里切出 phrase 片段（与 core `readPromptAssetPhrases` 同形）。 */
 export function conditionalPhrases(assetText) {

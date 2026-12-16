@@ -96,7 +96,13 @@ import {
   runAllGuards,
   signaturesForProfile,
   signatureLineCount,
+  // g-715：G1 期望来自**声明式期望表**（数据），不再是 measure 里的第二份分类逻辑。
+  loadG1ExpectationTable,
+  resolveG1Expectation,
+  checkG1FromExpectationTable,
+  CONDITION_KEYS,
 } from "../../scripts/g707-prompt-guards.mjs";
+import { createMeasurementSession } from "../../scripts/measure-session.mjs";
 
 const repoRoot = join(import.meta.dirname, "../..");
 const asset = (name: string) => readFileSync(join(repoRoot, "prompts", name), "utf8");
@@ -913,6 +919,15 @@ test("冻结值解析器自证：表格整数解析器能读粗体与千分位�
 
 const MEASURE_SCRIPT = join(repoRoot, "scripts", "measure-execution-prompt.mjs");
 
+/**
+ * g-715：**一次生成**的共享测量会话（全文件共用一个实例）。
+ *
+ * 修前本文件起 3 次测量进程（自证 / 正常 / 污染）；现在同路径同参数只起一次，
+ * 其余调用方复用同一份结构化结果。会话按 (路径, 参数, 候选绑定) 分桶，
+ * **不跨正常/污染复用**（判据 8），候选或提示资产一变旧桶即作废。
+ */
+const measureSession = createMeasurementSession({ script: MEASURE_SCRIPT, cwd: repoRoot });
+
 type MeasurePayload = {
   standardSnapshot: Record<string, number>;
   profileMatrix?: any[];
@@ -992,19 +1007,19 @@ function measurePayload(): MeasurePayload {
   } else {
     // 自证路径：测试自己跑 measure（不需要任何手工 env）。
     // `--no-variant` 已固定进 profile 矩阵口径；这里带 `--profiles` 覆盖三档不变式与 §7.9.9。
+    // g-715：改由**共享测量会话**发起（`scripts/measure-session.mjs`）——同候选同参数只起一次进程，
+    // 反复调用方（本文件的多个用例）复用同一份结构化结果，不再各自 spawn。
     // 注意：本路径产物落在 tempdir，**不写仓库**（不进 git、不污染工作树）。
-    const out = join(mkdtempSync(join(tmpdir(), "g707-measure-")), "measure.json");
-    const res = spawnSync(process.execPath, [MEASURE_SCRIPT, "--profiles", "--no-variant", "--json", "--out", out], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      env: process.env,
-      timeout: 600_000,
+    const res = measureSession.run({
+      path: "normal",
+      args: ["--profiles", "--no-variant"],
+      binding: { commit: headNow(), buildDigest: promptsDigestNow() },
     });
     if (res.status !== 0) {
-      measureCacheError = `自跑 measure 失败（exit=${res.status}）：${(res.stderr ?? "").slice(-1500)}`;
+      measureCacheError = `自跑 measure 失败（exit=${res.status}）：${res.stderr ?? ""}`;
       throw new Error(measureCacheError);
     }
-    payload = JSON.parse(readFileSync(out, "utf8"));
+    payload = res.payload;
     const head = headNow();
     assert.ok(payload.binding, "自跑 measure 产出的 JSON 必须含 binding");
     assert.equal(payload.binding!.commit, head, "自跑 measure 的 binding.commit 必须等于当前 HEAD");
@@ -1022,13 +1037,26 @@ function measurePayload(): MeasurePayload {
  * 为什么要能带参跑：阻断 1 要求「**正常路径**上的端到端负向」——
  * 正常产物必须 `exit=0`，而把真实卡片正文抄进 `## 当前任务` 后必须 `exit=1` 且点名 `<样本>/G5`。
  * 这两条都只能在**真实派发**产物上验证，不能拿手工拼的字符串凑。
+ *
+ * g-715：改为走共享测量会话，且**必须显式声明证据路径**。
+ *   · `path: "normal"`   —— 不带污染开关的产物（正常路径）；
+ *   · `path: "polluted"` —— 带污染开关的产物（专用负向路径）。
+ * 两者**不共用缓存桶**（判据 8）：拿污染产物冒充正常产物，或反之，都会被 `createMeasurementSession`
+ * 的路径签名拒绝/分开记账，而不是靠调用方自觉。
  */
-function runMeasureWithArgs(extraArgs: string[] = []): { status: number | null; payload: any; stderr: string } {
-  const out = join(mkdtempSync(join(tmpdir(), "g707-measure-args-")), "measure.json");
-  const args = [MEASURE_SCRIPT, ...extraArgs, "--json", "--out", out];
-  const res = spawnSync(process.execPath, args, { cwd: repoRoot, encoding: "utf8", env: process.env, timeout: 900_000 });
-  const payload = existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : null;
-  return { status: res.status, payload, stderr: (res.stderr ?? "").slice(-1500) };
+function runMeasureWithArgs(extraArgs: string[] = [], path: "normal" | "polluted" = "normal") {
+  // 正常路径的空参运行被 `--profiles --no-variant` 那次**覆盖**（实测同候选下两者：
+  // 同 7 个样本、同 `standardSnapshot`、同 7 条 assertion、`guardsV14F.failed` 同为 `[]`，
+  // 且超集那次额外带 `profileMatrix` / `profileAssertions`）。故声明 `subsumes` 复用同一份产物，
+  // 而不再为「无参」单独起一次进程 —— 这是**少起一次进程**，不是把证据合并到别的路径。
+  // 污染路径（`--plant-normal-path`）**不**声明覆盖，永远单独起进程、单独记账。
+  const subsumes = path === "normal" && extraArgs.length === 0 ? [["--profiles", "--no-variant"]] : [];
+  return measureSession.run({
+    path,
+    args: extraArgs,
+    binding: { commit: headNow(), buildDigest: promptsDigestNow() },
+    subsumes,
+  });
 }
 
 test("measure 产物：测试能在没有任何手工 env 的情况下自证（阻断 3 正向）", () => {
@@ -1408,12 +1436,13 @@ test("measure 侧：G6 对**真实派发产物**求值，不是对重新渲染�
 
 test("G5 生产路径端到端：正常产物 exit=0；抄真实卡片正文后 exit=1 且点名 <样本>/G5（阻断 1）", () => {
   // ① 正常路径（不带任何专用开关）：必须整体绿、退出码 0。
-  const normal = runMeasureWithArgs([]);
+  //    g-715：`path: "normal"` 显式签名，与下面的 `"polluted"` **分桶**（判据 8 不跨路径复用）。
+  const normal = runMeasureWithArgs([], "normal");
   assert.equal(normal.status, 0, `正常 measure 必须 exit=0（实测 ${normal.status}）；stderr=${normal.stderr}`);
   assert.deepEqual(normal.payload.guardsV14F.failed, [], `正常产物的守卫总账必须为空：${JSON.stringify(normal.payload.guardsV14F.failed)}`);
 
   // ② 负向：把**真实卡片正文**抄进 `## 当前任务`，且判定器**不补任何参**（锚点从抄写后产物重新结构化）。
-  const planted = runMeasureWithArgs(["--plant-normal-path"]);
+  const planted = runMeasureWithArgs(["--plant-normal-path"], "polluted");
   assert.equal(planted.status, 1, `抄正文后 measure 必须 exit=1（实测 ${planted.status}）`);
   const failed: string[] = planted.payload.guardsV14F.failed;
   const g5 = failed.filter((f) => f.endsWith("/G5"));

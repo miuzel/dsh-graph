@@ -1594,6 +1594,11 @@ async function main() {
   const zhConditionalPhrases = guards.conditionalPhrases(
     readFileSync(join(REPO_ROOT, "prompts", "execution-conditional.zh.md"), "utf8"),
   );
+  // g-715：G1 的期望集合来自**声明式期望表**（数据，不是算法）。加载即做结构自检，
+  // 表坏了直接抛错（宁可整个 measure 失败，也不要静默退化成「什么都期望」）。
+  const g1ExpectationTable = guards.loadG1ExpectationTable(
+    readFileSync(join(REPO_ROOT, "scripts", "g1-expectations.json"), "utf8"),
+  );
   const guardRows = [];
   for (const r of results) {
     // 负向对照 D 的注入点：**只**在真实产物上做（不改 r.prompt 本身，供归属核对继续可用）。
@@ -1620,39 +1625,35 @@ async function main() {
     const isRework = Boolean(sample?.handoff);
     const profile = r.executionProfile ?? "standard";
     const row = { sample: r.id, profile, rework: isRework, guards: {} };
-    // G1 的「已触发集合」**不猜**：派发结果不暴露 `executionConditions`，故按样本自身声明的事实
-    // 由同样的判定规则推出（与 `resolveExecutionConditions` 同口径的保守子集）：
-    //   · 有 handoff            ⇒ rework
-    //   · brief 含并发/状态机词 ⇒ concurrency
-    //   · brief 含契约词        ⇒ contract
-    //   · task_type=merge       ⇒ integration
-    // 隔离/shared 依赖 worktreeBlock 是否传，measure 样本统一由真实派发决定，故**不在此推断**：
-    // 它们由 G3（工具面）与 G6（边界齐全）覆盖，G1 只负责「不该出现的条件没说没有出现」。
+    // G1 的「已触发集合」= **查声明式期望表**（`scripts/g1-expectations.json`），不再在此实现
+    // 第二份分类逻辑。修前本处有一组正则（并发/契约词表 + `task_type==="merge"` + `goalType` 兜底），
+    // 与产品 `resolveExecutionConditions` 是两份实现；g-709 改分类器后它们立刻分叉并产生假红。
     //
-    // ⚠️ g-709 att-002：`goalType === "improvement"` **不再**是 contract 的来源。
-    // 产品侧已删除「improvement ⇒ 一律 contract」的无条件兜底（判据 4：目标类型不再自动
-    // 等价于风险类型），contract 只认 brief 里真实的契约语义。若此处仍按 goalType 推断，
-    // S4（improvement、brief 无契约语义）会被误判成「该有 contract 却没有」的假红——
-    // 那是**守卫口径过时**，不是产品缺陷（与 S1 的 `shared` 假红同一类）。
+    // 现在唯一输入是**真实派发事实**（`facts`）：
+    //   · `worktree` —— 取自 `r.meta.worktree`（派发后落盘的 attempt meta，真实结果）；
+    //   · `taskType` —— 取自**本次实际传给产品**的 `task_type`（`graph_start_attempt` 的实参）；
+    //   · `rounds`   —— 样本声明的返工轮次（决定是否带 handoff 的那条设定）。
+    // 表里没有这个样本、或事实与表记载不符 ⇒ `expectation-table-missing-sample` /
+    // `expectation-table-stale`，G1 判红并把原因写进 `reason`（不静默退化成空期望）。
+    // `r.worktree` 是上方 `Boolean(r.meta.worktree)` 的已归一化结果（同一事实，只是 results
+    // 里不带整个 meta 对象），故这里直接取它，不另起一份推断。
+    const dispatchFacts = {
+      id: /(S\d+)/.exec(r.id)?.[1] ?? r.id,
+      worktree: Boolean(r.worktree),
+      taskType: sample?.args?.task_type ?? null,
+      rounds: sample?.rounds ?? 0,
+    };
+    // `briefText` 仍供 G3 做**用户材料排除**（用户 brief 里提到工具名不算框架违规）。
+    // ⚠️ 它**不再**参与 G1 的条件推断 —— 那是本目标删掉的第二份分类逻辑。
     const briefText = String(sample?.args?.attempt_brief ?? "");
-    const activeConditions = [];
-    if (isRework) activeConditions.push("rework");
-    if (/并发|竞态|race|状态机|CAS|锁|死锁|原子/i.test(briefText)) activeConditions.push("concurrency");
-    if (String(sample?.args?.task_type ?? "") === "merge") activeConditions.push("integration");
-    if (/契约|兼容|schema|SCHEMA\.md|返回结构|配置键|提示词资产/i.test(briefText)) {
-      activeConditions.push("contract");
-    }
-    // 隔离 / 共享工作区两条**由样本声明的 worktree 事实决定**（与 `resolveExecutionConditions`
-    // 的第二条规则同口径：`isWorktree===true && 有块` ⇒ isolated，否则 ⇒ shared）。
-    // 早期版本没推断这两条，于是 S1（`worktree:false`）的 `shared` 条目被误报成 `leaked`
-    // —— 那正是"守卫口径错、产品没错"的假红，必须修守卫而不是改产品。
-    if (sample?.args?.worktree !== false) activeConditions.push("isolated");
-    else activeConditions.push("shared");
-    row.activeConditions = activeConditions;
-    row.guards.G1 = guards.checkG1NoIrrelevantInjection(prompt, {
+    const g1 = guards.checkG1FromExpectationTable(prompt, {
       phrases: zhConditionalPhrases,
-      active: activeConditions,
+      table: g1ExpectationTable,
+      facts: dispatchFacts,
     });
+    row.activeConditions = g1.expectation?.active ?? [];
+    row.dispatchFacts = dispatchFacts;
+    row.guards.G1 = g1;
     // G2：`worktree` 行数基线依赖**本样本是否真的有 worktree 块**（S1 是 `worktree:false`）。
     row.guards.G2 = guards.checkG2NoDuplicateConstraints(
       prompt,

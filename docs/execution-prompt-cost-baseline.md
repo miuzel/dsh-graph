@@ -1203,6 +1203,13 @@ Roadmap 写「普通任务固定管理 Prompt 较 **v1.3.0** 降低 35%–50%」
 `tier3IdenticalAcrossProfiles` / `tier2StrictlyIncreasing` / `coreItemsComplete` 均为 true，
 `unavailableTools` 三档全部为 `[]`。
 
+> **本表数字的来源（g-715 起）**：上表由 `scripts/report-prompt-cost.mjs` 的 `renderReportTable()`
+> 从**同一份结构化测量结果**生成；`core/tests/prompt-cost-report-g715.test.ts` 再把它与本节
+> **逐格比对**（`compareWithDocument`）。维护者**不再手工抄这张表**：
+> 改完提示词后重跑 measure，由生成结果替换本节表格，比对会点名任何一格不符或缺失的行。
+> 生成器只读取 measure 已算好的字段（`totalBytes` / `tier1Bytes` / `tier2Bytes` / `tier3Bytes`），
+> **不重算字节**，故不构成第二个计数器。
+
 ### 7.9.10 att-002 返工：四处「守卫看着在守、实际没守」的订正
 
 > `rev-att-001-01` 判 **BLOCK**，指出的都是**同类**问题：断言存在，但不依赖被测逻辑。
@@ -1382,3 +1389,70 @@ node scripts/measure-execution-prompt.mjs --no-variant --profiles
 | 7 可复跑脚本供 1.4-F 复用 | ✅ | §8 + §4 四组负向对照（A/B/C/D，含重叠吞噬 C 与 handoff 认领 D） |
 | 8 零行为改动 | ✅ | `git diff --stat 6646323 2b99cdc -- prompts/ core/ dsh-graph-host/ dist/` 为空（diff 仅 `docs/`、`scripts/` 两路径） |
 | 9 不伪绿（结论挂命令与输出） | ✅ | 每个数字来自 `--json` 实测；§4 负向对照四条；恒真断言（`attributedWithinTotal`/`spansDisjoint`）已删除 |
+
+---
+
+## 10. 测量简化（`g-715` / 治理文档 §5）
+
+本节记录「测量本身正在成为主要成本」这一问题的处置。**它不改变任何数字，只改变数字怎么被生产与核对。**
+
+### 10.1 一次生成，多处读同一样东西
+
+| 事项 | 修前 | 现在 |
+|---|---|---|
+| 测量进程启动次数（g707 套件内） | **3 次**（自证 / 正常 / 污染） | **2 次**（正常含三档 / 污染），见 §10.4 |
+| 展示表数字来源 | 人工从 JSON 抄进 Markdown | `renderReportTable()` 从结构化结果生成 |
+| 文档 ↔ 实测核对 | Markdown 解析器读回手抄表再比 | 同一份生成结果与文档逐格比对，点名行列 |
+| 成本归属守恒 / 未归属 / 静默删除 | 分散在 measure 内部断言 | `runCostChecks()` 三项集中输出 |
+
+三者读的是**同一份** `measure --json`：`scripts/report-prompt-cost.mjs` 的 `readMeasurement()` 是唯一解读层，
+它只读取 measure 已算好的字段（`method: "byte-exact-source-attribution"`、`fixedVsVariable.*`、
+`profileMatrix[*].rows[*]`），**不重算字节、不重新归类** —— 故不是第二个计数器（判据 4）。
+
+### 10.2 G1 期望改为声明式期望表
+
+修前 measure 在 `main()` 里用一组正则**再实现一遍**条件分类，与产品 `resolveExecutionConditions`
+是两份实现；`g-709` 改分类器后两份分叉，直接产生假红。现在：
+
+- 期望是**数据**：`scripts/g1-expectations.json`，每行 = `{派发事实, expect[条件键], why}`；
+- measure **只查表**（`resolveG1Expectation`：字面量比对 `worktree` / `taskType` / `rounds`），
+  函数里没有任何关键词、正则或 `goalType` 分支；
+- 表过期（派发事实不符）⇒ `expectation-table-stale` 判红；表里缺样本 ⇒ `expectation-table-missing-sample` 判红；
+- **刻意不**改成「直接调用产品判定」—— 那会变成用被测代码验证被测代码。
+
+判别力实测（`core/tests/prompt-cost-report-g715.test.ts`）：篡改期望表让 S1 多要 `rework` ⇒ 判定红并点名
+`missing:["rework"]`；把某样本的 `worktree` 事实改反 ⇒ `expectation-table-stale` 并点名不符字段。
+
+### 10.3 来源绑定（判据 7）与证据复用（判据 8）
+
+`REQUIRED_SOURCES` 九项：`candidate.commit` / `candidate.dirty` / `candidate.dirtyFiles` /
+`build.artifactsDigest` / `build.promptsDigest` / `measure.scriptDigest` / `measure.samplesDigest` /
+`params.argv` / `deps.node` / `host.env`。`validateSourceBinding()` 缺任一即 `ok:false`；
+`null` 与缺键同等对待（「没测到」不等于「没问题」）；`dirtyFiles` 必须与 `dirty` 自洽。
+
+证据复用的路径是**签名**而非约定：`createMeasurementSession()` 按 `(path, 参数, 候选绑定)` 分桶，
+`path` 只允许 `normal` / `polluted`，未知路径直接抛错；`canReuseEvidence()` 拒绝跨路径 / 跨候选 /
+跨构建 / 跨参数的旧证据。**污染路径永不复用正常路径产物**，反之亦然。
+
+### 10.4 三次启动 → 两次（并说明为什么不是一次）
+
+`--profiles --no-variant`（自证）与无参（正常路径）在同候选下实测**等价**：同 7 个样本、
+同 `standardSnapshot`、同 7 条 assertion、`guardsV14F.failed` 同为 `[]`，且前者额外带
+`profileMatrix` / `profileAssertions`。故无参那次复用超集产物（`subsumes` 显式声明，不是猜测）。
+
+**污染路径必须独立**：`--plant-normal-path` 是专用负向路径，其产物不得充当正常证据（判据 8）。
+因此下限是 **2 次**，而不是 1 次 —— 不能再合。
+
+> ⚠️ 本节**不**声称任何性能改善。减少的是进程启动次数，提示词字节数一个都没变；
+> 墙钟时间在本机实测波动很大（同候选 18.5 s–33 s），不作为证据。
+
+### 10.5 「执行者今天究竟收到多少」
+
+旧收缩守卫（`prompt-discipline-g239.test.ts`）在测量前剔除已登记增量，只能回答「旧段是否仍然收缩」。
+新增用例（同文件，**追加而非替换**）给出未剔除的真实输入：
+
+- 真实输入 **2852 字符 / 796 Token**（cl100k_base 规范分词匹配器）；
+- 其中**已登记增量 872 字符**（旧口径会剔除这部分）；
+- 旧口径（剔除后）1980 字符；且 `1980 + 872 = 2852`（算术自洽，不是第三个口径）。
+
+本文件**不给**「真实输入必须 ≤ N 字节」的阈值：那会逼维护者改阈值求绿。方向由 §10.1 的展示表守住。

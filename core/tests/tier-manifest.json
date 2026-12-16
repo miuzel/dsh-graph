@@ -226,6 +226,7 @@
         "model-metadata.test.ts",
         "plugin.test.ts",
         "postpone-goal.test.ts",
+        "prompt-cost-report-g715.test.ts",
         "prompt-discipline-g239.test.ts",
         "prompt-i18n-parity.test.ts",
         "prompt-readonly-g238.test.ts",
