@@ -1131,13 +1131,13 @@ test("冻结值解析器自证：§7.6.4 的 minimal 省字节解析器非空转
   assert.notEqual(tampered, docText, `前置：篡改必须命中（实测 real=${real}）`);
   assert.equal(parseMinimalSavesBytes(tampered, "### 7.6.4"), 1666, "篡改后解析器必须读到新值（否则解析器读的不是这段文本）");
   // 负向对照 B：该节没有这处写法 ⇒ null（不得返回默认值蒙混）。
-  const stripped = docText.split("纯净口径下 `minimal` 省 **1733 B**").join("纯净口径下 minimal 的省量见 §7.9.9。");
+  const stripped = docText.split(`纯净口径下 \`minimal\` 省 **${real} B**`).join("纯净口径下 minimal 的省量见 §7.9.9。");
   assert.notEqual(stripped, docText, "前置：删除必须命中");
   assert.equal(parseMinimalSavesBytes(stripped, "### 7.6.4"), null, "读不到时必须返回 null");
   // 负向对照 C：小节不存在 ⇒ null。
   assert.equal(parseMinimalSavesBytes(docText, "### 不存在的小节"), null, "小节缺失时必须返回 null");
   // 负向对照 D：同一节出现两次 ⇒ 歧义 ⇒ null（不得挑第一个）。
-  const duplicated = docText.replace("纯净口径下 `minimal` 省 **1733 B**", "纯净口径下 `minimal` 省 **1733 B**，另处约省 **1700 B**");
+  const duplicated = docText.replace(`纯净口径下 \`minimal\` 省 **${real} B**`, `纯净口径下 \`minimal\` 省 **${real} B**，另处约省 **${real - 3} B**`);
   assert.equal(parseMinimalSavesBytes(duplicated, "### 7.6.4"), null, "同一节出现两处时必须判歧义（null）");
 });
 
