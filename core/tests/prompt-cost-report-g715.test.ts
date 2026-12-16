@@ -46,6 +46,8 @@ import {
   renderReportTable,
   renderSectionBody,
   renderTotalsTable,
+  recomputeSamplesDigest,
+  recomputeScriptDigest,
   runCostChecks,
   sectionText,
   sha256OfDir,
@@ -60,7 +62,7 @@ import {
   loadG1ExpectationTable,
   resolveG1Expectation,
 } from "../../scripts/g707-prompt-guards.mjs";
-import { createMeasurementSession } from "../../scripts/measure-session.mjs";
+import { createMeasurementSession, normalizeArgsForBucket } from "../../scripts/measure-session.mjs";
 import { formatAttemptPrompt } from "../../dist/index.js";
 
 const repoRoot = join(import.meta.dirname, "../..");
@@ -89,12 +91,19 @@ const HEAD = headNow();
  */
 const session = createMeasurementSession({ script: MEASURE_SCRIPT, cwd: repoRoot });
 const ANSWER = ["--profiles", "--no-variant"];
+/**
+ * 本文件共享桶的 dump 目录（g-715 att-003 判据 12）。
+ *
+ * `--dump-dir` 是**输出开关**，不改变测量参数 ⇒ 把它挂在**首次**测量上就同时得到
+ * 「一份结构化结果」与「渲染原文」，后续取 dump 不再起进程。
+ */
+const SHARED_DUMP_DIR = mkdtempSync(join(tmpdir(), "g715-shared-dump-"));
 let payloadCache: any = null;
 function payload(): any {
   if (payloadCache) return payloadCache;
   const r = session.run({
     path: "normal",
-    args: ANSWER,
+    args: [...ANSWER, "--dump-dir", SHARED_DUMP_DIR],
     binding: { commit: HEAD, buildDigest: sha256OfDir(join(repoRoot, "dist", "prompts"), readdirSync) },
   });
   assert.equal(r.status, 0, `measure 必须 exit=0（实测 ${r.status}）；stderr=${r.stderr}`);
@@ -104,10 +113,14 @@ function payload(): any {
 }
 
 /* ==========================================================================
- * 判据 1：一次生成 + 真实 commit
+ * 判据 1：每次测量带完整来源绑定；**同参数跨进程不共享**如实登记并计量成本
+ *
+ * ⚠️ 本判据已被负责人裁决改写（g-715 att-003 返工）。旧文案是「同一候选同参数只生成一次」，
+ * 那要求**跨进程持久缓存** —— 为一个省 10-15 秒的指标引入有状态缓存，反而增加维护成本与出错面，
+ * 而本目标正是为减少治理成本。现在：**不新增跨进程缓存**，改为如实登记 + 计量。
  * ========================================================================== */
 
-test("g-715 判据 1：同一候选同参数只起一次测量进程，且产物带真实 commit", () => {
+test("g-715 判据 1：同一候选同参数在**同一进程内**只起一次测量，且产物带真实 commit", () => {
   payload();
   // 再读几次：必须全部命中同一桶，不得再起进程。
   for (let i = 0; i < 3; i += 1) {
@@ -121,12 +134,41 @@ test("g-715 判据 1：同一候选同参数只起一次测量进程，且产物
   const launches = session.launches();
   assert.equal(launches.length, 1, `本文件只应起过 1 次测量进程（实测 ${launches.length}）`);
   assert.equal(launches[0].path, "normal", "起的那次必须是正常路径");
-  assert.deepEqual(launches[0].args, ANSWER, `起的参数必须就是本文件声明的答案（实测 ${JSON.stringify(launches[0].args)}）`);
+  // 唯一那次真实测量带上了输出开关（`--dump-dir`），**测量参数**仍是本文件声明的答案。
+  assert.deepEqual(
+    normalizeArgsForBucket(launches[0].args), ANSWER,
+    `起的**测量参数**必须就是本文件声明的答案（实测 ${JSON.stringify(launches[0].args)}）`,
+  );
   // 真实 commit：`null` / 与 HEAD 不符都意味着「这份产物不属于当前候选」。
   assert.ok(HEAD, "前置：git HEAD 必须可读");
   assert.equal(payload().binding?.commit, HEAD, "measure 产物必须绑定**当前** HEAD（不得 commit:null）");
   assert.equal(payload().sourceBinding?.candidate?.commit, HEAD, "十项来源绑定里的候选 commit 同样必须是真实 HEAD");
   assert.deepEqual(payload().variantMode, { profileMatrix: true, variants: "no-variant" }, "变体模式必须显式声明（不是靠字段缺失表达）");
+});
+
+test("g-715 判据 1：同参数**跨进程不共享**这一事实被如实登记，且单次测量成本可计量（无跨进程缓存）", () => {
+  const p = payload();
+  // ① 机器可读的**如实登记**：measure 自己写明没有跨进程缓存。
+  assert.ok(p.measureProcess, "measure 必须产出 measureProcess（判据 1 的如实登记，不能只写在文档里）");
+  assert.equal(p.measureProcess.crossProcessCache, false, "必须如实登记「没有跨进程缓存」");
+  assert.match(p.measureProcess.note, /跨进程/, "登记文案必须点明「跨进程」这件事");
+  // ② 成本必须**计量**：本次实测墙钟是正数毫秒（不是占位 0）。
+  assert.equal(typeof p.measureProcess.elapsedMs, "number", "单次测量耗时必须是数字");
+  assert.ok(p.measureProcess.elapsedMs > 0, `单次测量耗时必须实测为正（实测 ${p.measureProcess.elapsedMs}）`);
+  // ③ 会话确实**每次新实例都重新起进程**（这就是「不跨进程共享」的运行态证据）：
+  //    两个独立会话各起一次，各自 `reused === false`。
+  const calls: string[][] = [];
+  const fakeSpawn = (_cmd: string, argv: string[]) => {
+    calls.push(argv);
+    return { status: 0, stderr: "" };
+  };
+  const b = { commit: null, buildDigest: "x" };
+  const a1 = createMeasurementSession({ script: MEASURE_SCRIPT, cwd: repoRoot, spawn: fakeSpawn as any });
+  const a2 = createMeasurementSession({ script: MEASURE_SCRIPT, cwd: repoRoot, spawn: fakeSpawn as any });
+  assert.equal(a1.run({ path: "normal", args: ["--no-variant"], binding: b }).reused, false, "会话 1 首次必须真实起进程");
+  assert.equal(a2.run({ path: "normal", args: ["--no-variant"], binding: b }).reused, false,
+    "另一会话（等价于另一进程）的同参数请求必须**再次**起进程 —— 没有跨进程缓存，这里不得复用");
+  assert.equal(calls.length, 2, `两个独立会话各起一次（实测 ${calls.length}）`);
 });
 
 /* ==========================================================================
@@ -261,15 +303,21 @@ test("g-715 判据 5 构造性：从**真实产物**删掉一段框架正文 ⇒
   assert.equal(s.frameworkVerbatim?.ok, true, "前置：真实产物的框架正文核查必须全绿");
   assert.ok((s.frameworkVerbatim.assets ?? []).some((a: any) => a.checked > 0), "前置：必须真的核查过片段（checked>0）");
   // 真实产物**不在** payload 里（`samples` 里没有 prompt 字段），故用 measure 的 dump 机制现取一份。
-  const dumpDir = mkdtempSync(join(tmpdir(), "g715-fw-"));
+  // ⚠️ g-715 att-003 判据 12：**不**为 dump 另起一次测量。共享桶在首次测量时就带了 `--dump-dir`，
+  // 这里只是再请求一次**同参数**的产物：必须命中同一个桶（`reused === true`），并从该目录取文本。
+  payload(); // 确保共享桶已建立（带 dump 目录的那一次真实测量）
+  const dumpDir = SHARED_DUMP_DIR;
   const r = session.run({
     path: "normal",
     args: ["--profiles", "--no-variant", "--dump-dir", dumpDir],
     binding: { commit: HEAD, buildDigest: sha256OfDir(join(repoRoot, "dist", "prompts"), readdirSync) },
   });
   assert.equal(r.status, 0, `带 dump 的测量必须 exit=0（实测 ${r.status}）`);
-  assert.equal(r.reused, false, "参数不同（多一个 --dump-dir）必须是**不同**的桶，不得拿旧产物冒充");
-  const dumped = readdirSync(dumpDir).find((f) => /^S1_/.test(f));
+  // ⚠️ g-715 att-003 判据 12：`--dump-dir` 是**输出开关**，不是测量参数 ⇒ 必须命中同一个桶。
+  // 修前这里断言 `reused === false`，那是在**要求**「--dump-dir 必须是新桶」，即测试在保护错误行为。
+  assert.equal(r.reused, true, "`--dump-dir` 只是输出开关，必须复用同一测量参数的桶（不得因此再起一次完整测量）");
+  // dump 文本从**首次测量真实落盘**的目录里取（绝不为此再起进程）。
+  const dumped = readdirSync(dumpDir).find((f) => /^S1_/.test(f)) ?? null;
   assert.ok(dumped, `dump 目录里必须有 S1 的渲染产物（实测 ${JSON.stringify(readdirSync(dumpDir))}）`);
   const text = readFileSync(join(dumpDir, dumped!), "utf8");
   // 删掉标准纪律那一整段（真实框架正文），产物的长度与「已登记输入」都不受影响。
@@ -464,9 +512,74 @@ test("g-715 判据 7：绑定与**当前**候选/构建不符必须被判定为�
   assert.ok(r4.mismatches.some((m: any) => m.field === "params.argv"), "必须点名 params.argv");
 });
 
+test("g-715 判据 7：scriptDigest / samplesDigest 由**同一算法独立重算**后传入，改错即拒（阻断 2）", async () => {
+  const sb = payload().sourceBinding;
+  const ctx = { repoRoot, nodeMajor: process.version.replace(/^v/, "").split(".")[0], hostPlatform: process.platform };
+  // ① 重算必须**真的算出值**（修前这两项从未传入，`ctx.*Digest` 恒 undefined ⇒ 从来没人对账）。
+  const script = recomputeScriptDigest(repoRoot);
+  assert.ok(script.digest, `脚本摘要必须可重算（缺文件：${JSON.stringify(script.missing)}）`);
+  assert.equal(script.digest, sb.measure.scriptDigest, "按 measure 同算法重算的脚本摘要必须等于 measure 产出的那份");
+  const samples = await recomputeSamplesDigest(repoRoot);
+  assert.ok(samples, "样本摘要必须可重算（SAMPLES 来自 measure 模块本身，不抄第二份）");
+  assert.equal(samples, sb.measure.samplesDigest, "按 measure 同算法重算的样本摘要必须等于 measure 产出的那份");
+  // ② 传入正确重算值 ⇒ 一致（前置）。
+  const okCtx = { ...ctx, scriptDigest: script.digest, samplesDigest: samples };
+  assert.equal(verifySourceBindingAgainstCurrent(sb, okCtx).ok, true, "真实绑定 + 真实重算必须一致");
+  // ③ 负向：scriptDigest 改错 ⇒ 必须点名（修前 exit=0）。
+  const wrongScript = JSON.parse(JSON.stringify(sb));
+  wrongScript.measure.scriptDigest = "a".repeat(64);
+  const r1 = verifySourceBindingAgainstCurrent(wrongScript, okCtx);
+  assert.equal(r1.ok, false, "scriptDigest 不符必须被拒");
+  assert.ok(r1.mismatches.some((m: any) => m.field === "measure.scriptDigest"), `必须点名 measure.scriptDigest（实测 ${JSON.stringify(r1.mismatches)}）`);
+  // ④ 负向：samplesDigest 改错 ⇒ 必须点名（修前 exit=0）。
+  const wrongSamples = JSON.parse(JSON.stringify(sb));
+  wrongSamples.measure.samplesDigest = "b".repeat(64);
+  const r2 = verifySourceBindingAgainstCurrent(wrongSamples, okCtx);
+  assert.equal(r2.ok, false, "samplesDigest 不符必须被拒");
+  assert.ok(r2.mismatches.some((m: any) => m.field === "measure.samplesDigest"), `必须点名 measure.samplesDigest（实测 ${JSON.stringify(r2.mismatches)}）`);
+});
+
 /* ==========================================================================
  * 判据 8：只读证据复用不跨正常/污染路径；旧绿不覆盖新候选
  * ========================================================================== */
+
+/* ==========================================================================
+ * 判据 12：输出开关不构成新的测量参数（`--dump-dir` 归一化）
+ *
+ * ⚠️ 修前的测试**在保护错误行为**：它断言 `--dump-dir` 必须是另一个桶（`reused === false`），
+ * 即「多要一份渲染原文 ⇒ 再起一次完整测量」。复核认定为错误 —— `--dump-dir` 只是输出开关。
+ * ========================================================================== */
+
+test("g-715 判据 12：`--dump-dir` / `--json` / `--out` 是输出开关，不进桶键，同参数只起一次", () => {
+  // ① 归一化本身：输出开关连值剔除，测量参数逐项保留（含顺序）。
+  assert.deepEqual(normalizeArgsForBucket(["--profiles", "--no-variant"]), ["--profiles", "--no-variant"], "无输出开关时原样保留");
+  assert.deepEqual(
+    normalizeArgsForBucket(["--profiles", "--no-variant", "--dump-dir", "/tmp/x"]), ["--profiles", "--no-variant"],
+    "`--dump-dir <dir>` 必须被整对剔除",
+  );
+  assert.deepEqual(normalizeArgsForBucket(["--json", "--out", "/tmp/o.json", "--with-variant"]), ["--with-variant"], "`--json` 与 `--out <file>` 同样剔除");
+  // ② 负向：`--with-variant` 是**测量参数**，绝不能一起被剔除。
+  assert.notDeepEqual(normalizeArgsForBucket(["--profiles", "--with-variant"]), ["--profiles"], "变体开关是测量参数，不得被当成输出开关丢掉");
+  // ③ 真实会话：带 dump 的请求必须命中不带 dump 的那个桶（同一测量参数 ⇒ 只起一次进程）。
+  const calls: string[][] = [];
+  const fakeSpawn = (_cmd: string, argv: string[]) => {
+    calls.push(argv);
+    return { status: 0, stderr: "" };
+  };
+  const s = createMeasurementSession({ script: MEASURE_SCRIPT, cwd: repoRoot, spawn: fakeSpawn as any });
+  const b = { commit: null, buildDigest: "x" };
+  const first = s.run({ path: "normal", args: ["--profiles", "--no-variant"], binding: b });
+  assert.equal(first.reused, false, "首次必须真实起进程");
+  const withDump = s.run({ path: "normal", args: ["--profiles", "--no-variant", "--dump-dir", "/tmp/whatever"], binding: b });
+  assert.equal(withDump.reused, true, "`--dump-dir` 只是输出开关 ⇒ 必须命中同一桶（判据 12）");
+  assert.equal(calls.length, 1, `同测量参数只应起 1 次进程（实测 ${calls.length}）`);
+  // ④ 反向：测量参数真的变了（变体开关）⇒ 必须另起一次（不得把归一化做成「什么都归一化」）。
+  const variant = s.run({ path: "normal", args: ["--profiles", "--with-variant"], binding: b });
+  assert.equal(variant.reused, false, "变体开关是测量参数 ⇒ 必须单独起进程");
+  assert.equal(calls.length, 2, `真实参数差异必须真实起进程（实测 ${calls.length}）`);
+  // ⑤ 未签名路径在取 dump 时同样被拒绝（不变式不因新增入口而松动）。
+  assert.throws(() => s.dumpText("whatever", ["--profiles", "--no-variant"], "S1"), /未知证据路径/, "未签名路径必须被拒绝");
+});
 
 test("g-715 判据 8：测量会话按证据路径分桶，正常/污染互不复用", () => {
   const calls: string[][] = [];
@@ -712,6 +825,19 @@ test("g-715 真接线：CLI 正例 exit=0；无 binding / 错候选 / digest 不
   assert.equal(rep.sourceBinding.ok, true, "来源绑定必须完整");
   assert.equal(rep.sourceBindingConsistency.ok, true, "来源绑定必须与当前环境一致");
   assert.equal(rep.table.rows.length, 7, "展示表必须七行");
+  // ①‴ 判据 1 的如实登记必须**透传进报告**（不是只躺在 measure 产物里）。
+  assert.equal(rep.measureProcess?.crossProcessCache, false, "报告必须登记「没有跨进程测量缓存」");
+  assert.ok(rep.measureProcess?.elapsedMs > 0, "报告必须带单次测量的实测耗时");
+  // ①″ 参数对账的两条腿：调用方声明时必须真对账（判据 7 / 阻断 2）。
+  const declared = run(["--measure", measurePath, "--binding", bindingPath, "--expect-args", ANSWER.join(" ")]);
+  assert.equal(declared.status, 0, `调用方声明的参数与产物登记一致时必须 exit=0（实测 ${declared.status}）`);
+  assert.equal(JSON.parse(declared.out).sourceBindingRecalculation.argvCheck, "caller-declared", "必须标记为调用方声明对账");
+  const wrongArgs = run(["--measure", measurePath, "--binding", bindingPath, "--expect-args", "--with-variant"]);
+  assert.equal(wrongArgs.status, 1, `拿别的参数组合冒充必须 exit=1（实测 ${wrongArgs.status}）`);
+  assert.ok(
+    JSON.parse(wrongArgs.out).sourceBindingConsistency.mismatches.some((m: any) => m.field === "params.argv"),
+    "必须点名 params.argv",
+  );
   // ①′ 文档比对也接进了 CLI。
   const withDoc = run(["--measure", measurePath, "--binding", bindingPath, "--doc", BASELINE_DOC]);
   assert.equal(typeof JSON.parse(withDoc.out).docComparison?.ok, "boolean", "带 --doc 时必须产出 docComparison");

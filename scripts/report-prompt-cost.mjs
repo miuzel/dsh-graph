@@ -39,7 +39,7 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /* ==========================================================================
@@ -609,6 +609,73 @@ export function sha256OfDir(dir, readdir) {
 }
 
 /* ==========================================================================
+ * 绑定的**独立重算**（g-715 att-003 阻断 2）
+ *
+ * ⚠️ 修前 CLI 写的是 `expectedArgs: src.params?.argv` —— 拿 binding 与**它自己**比较，
+ * 于是把 `params.argv` 改成任何值都 `exit=0`；`scriptDigest` / `samplesDigest` 更是从未传入
+ * （`ctx.scriptDigest` 恒为 undefined ⇒ 那两项从来没人对账），而文档 §10.3 却声称「逐项重算比对」。
+ *
+ * 现在这三项都由**本次 measure 产物 + 仓库原文**独立重算：
+ *   · `params.argv` ← payload 的 `sourceBinding.params.argv`（不是 binding 文件自己的那份）；
+ *   · `measure.scriptDigest` ← 仓库里那四份测量脚本的原文（算法与 measure **逐字相同**）；
+ *   · `measure.samplesDigest` ← payload 的 `samples[*]` 折回同样的规范化形状后重算。
+ * ========================================================================== */
+
+/** 与 measure 的 `scriptDigest` 完全相同的文件清单与算法（顺序即参与摘要的顺序）。 */
+export const MEASURE_SCRIPT_FILES = [
+  "scripts/measure-execution-prompt.mjs",
+  "scripts/g707-prompt-guards.mjs",
+  "scripts/measure-session.mjs",
+  "scripts/g1-expectations.json",
+];
+
+/** 按 measure 的算法重算「测量脚本」摘要；任一文件缺失返回 `null`（缺就拒，不编）。 */
+export function recomputeScriptDigest(repoRoot) {
+  const missing = MEASURE_SCRIPT_FILES.filter((f) => !existsSync(join(repoRoot, f)));
+  if (missing.length) return { digest: null, missing };
+  const h = createHash("sha256");
+  for (const f of MEASURE_SCRIPT_FILES) {
+    h.update(f);
+    h.update("\0");
+    h.update(readFileSync(join(repoRoot, f)));
+    h.update("\0");
+  }
+  return { digest: h.digest("hex"), missing: [] };
+}
+
+/**
+ * 用 measure 模块**导出的** `SAMPLES` 重算样本摘要。
+ *
+ * ⚠️ 不能拿 payload 的 `samples[*]`：那是**派发后**的实测结果（`totalBytes` / `segments` …），
+ * 与 `SAMPLES`（派发**前**的输入定义）形状完全不同。旧版把两者混同，结果「重算」与真值永远不等 ——
+ * 那不但没在对账，还会把正确绑定判成错的。
+ *
+ * 也不能把 `SAMPLES` 在报告侧**再抄一遍**（那就成了第二个计数器）。现在的口径：`import` measure
+ * 模块拿到**真正的那份** `SAMPLES`，按 measure 的同一算法重算。被 import 时 measure 不自执行
+ * （见其文件末尾的 `main()` 守卫）。
+ *
+ * 这仍然是**独立于 measure 运行时**的一条腿：measure 若真的换了 `SAMPLES`，两边算出的都是新值 ——
+ * 而 binding 里那份**旧摘要**（来自另一次测量）就会对不上 ⇒ 拒绝。拿不到模块即返回 `null`（缺就拒）。
+ */
+export async function recomputeSamplesDigest(repoRoot) {
+  let samples;
+  try {
+    const mod = await import(new URL("./measure-execution-prompt.mjs", import.meta.url).href);
+    samples = mod.SAMPLES;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(samples) || samples.length === 0) return null;
+  // 与 measure 的规范化**逐字段一致**（顺序也一致）。
+  const normalized = samples.map((s) => ({
+    id: s.id, goalType: s.goalType, rounds: s.rounds, description: s.description ?? null,
+    criteria: s.criteria, args: s.args, directive: s.directive ?? null,
+    cards: s.cards ?? [], handoff: s.handoff ?? null,
+  }));
+  return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+}
+
+/* ==========================================================================
  * CLI
  *
  *   node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json>
@@ -625,7 +692,15 @@ async function cli() {
   };
   const measurePath = argOf("--measure");
   const bindingPath = argOf("--binding");
-  const USAGE = "用法：node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json> [--doc <md>] [--write-doc <md>]\n";
+  // `--expect-args`：**调用方声明**这份产物是哪个参数组合测出来的（g-715 att-003 阻断 2）。
+  // 这是 argv 对账里**唯一不来自 payload 自身**的一条腿：参数值由读表的人给，payload 只能登记。
+  // 不传时退化为「只校验 payload 自己登记的参数格式合法」，并在报告里如实标注 `argvCheck: "self-registered"`。
+  const expectArgsRaw = argOf("--expect-args");
+  const expectArgs = expectArgsRaw
+    ? expectArgsRaw.split(/\s+/).filter(Boolean)
+    : null;
+  const USAGE = "用法：node scripts/report-prompt-cost.mjs --measure <measure.json> --binding <binding.json>"
+    + " [--expect-args \"--profiles --no-variant\"] [--doc <md>] [--write-doc <md>]\n";
   if (!measurePath) {
     process.stderr.write(USAGE);
     process.exitCode = 2;
@@ -648,6 +723,7 @@ async function cli() {
     tokenModel: view.tokenModel,
     variantMode: view.variantMode,
     measureBinding: view.binding,
+    measureProcess: payload.measureProcess ?? null,
     table: { markdown: table.markdown, rows: table.rows, totals: table.totals },
     costChecks: costs,
   };
@@ -655,16 +731,36 @@ async function cli() {
   const src = JSON.parse(readFileSync(bindingPath, "utf8"));
   report.sourceBinding = validateSourceBinding(src);
   // 十项齐全之后还要**与当前环境一致**（绑定错候选 / digest 不符 ⇒ 拒绝）。
+  //
+  // ⚠️ g-715 att-003 阻断 2：**不得用 binding 自己的字段自比**。
+  //   · `params.argv` 取 **payload** 的 `sourceBinding.params.argv`（measure 如实登记的规格化参数），
+  //     不是 `src.params.argv` —— 后者拿 binding 和自己比，改什么都 exit=0；
+  //   · `scriptDigest` / `samplesDigest` 以前从未传入（`ctx.*Digest` 恒 undefined ⇒ 两项从不核对），
+  //     现在按 measure 的同算法从仓库原文 / payload 样本重算后传入。
   const repoRoot = join(import.meta.dirname, "..");
+  const scriptRecalc = recomputeScriptDigest(repoRoot);
+  const samplesRecalc = await recomputeSamplesDigest(repoRoot);
   const consistency = report.sourceBinding.ok
     ? verifySourceBindingAgainstCurrent(src, {
         repoRoot,
-        expectedArgs: src.params?.argv,
+        // `--expect-args` 给了就用**调用方声明**的那份与 payload 登记对账；没给则不传
+        // （`expectedArgs` 只能是「调用方声明」，绝不能回落到 `src.params.argv` —— 那是自比）。
+        expectedArgs: expectArgs,
+        scriptDigest: scriptRecalc.digest,
+        samplesDigest: samplesRecalc,
         nodeMajor: process.version.replace(/^v/, "").split(".")[0],
         hostPlatform: process.platform,
       })
     : { ok: false, mismatches: [{ field: "sourceBinding", bound: "incomplete", actual: report.sourceBinding.missing }] };
   report.sourceBindingConsistency = consistency;
+  // 重算过程本身必须可核验：脚本缺文件 / 样本形状对不上都显式登记，不静默跳过。
+  report.sourceBindingRecalculation = {
+    // argv 对账的两条腿各是什么，写死在报告里（读表的人不用猜）。
+    paramsFrom: expectArgs ? "调用方 --expect-args（对账 payload.sourceBinding.params.argv）" : "仅 payload 自身登记（未给 --expect-args）",
+    argvCheck: expectArgs ? "caller-declared" : "self-registered",
+    scriptDigest: scriptRecalc.missing.length ? { ok: false, missing: scriptRecalc.missing } : { ok: true },
+    samplesDigest: samplesRecalc ? { ok: true } : { ok: false, reason: "samples-shape-mismatch" },
+  };
 
   const docPath = argOf("--doc");
   if (docPath) {
@@ -690,6 +786,9 @@ async function cli() {
   const ok = costs.ok
     && report.sourceBinding.ok
     && consistency.ok
+    // 重算失败（脚本缺文件 / 样本形状对不上）同样不得放行 —— 那等于「没对账」。
+    && report.sourceBindingRecalculation.scriptDigest.ok
+    && report.sourceBindingRecalculation.samplesDigest.ok
     && (report.docComparison ? report.docComparison.ok : true)
     && (report.writeBack ? report.writeBack.ok && report.writeBack.verify?.ok !== false : true);
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

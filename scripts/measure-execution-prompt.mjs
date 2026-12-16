@@ -49,14 +49,22 @@
  *
  * ## 用法
  *
- *   node scripts/measure-execution-prompt.mjs                   # 人类可读摘要
- *   node scripts/measure-execution-prompt.mjs --json            # 机器可读 JSON（1.4-F 断言用）
- *   node scripts/measure-execution-prompt.mjs --json --out tmp/baseline.json
- *   node scripts/measure-execution-prompt.mjs --dump-dir tmp/dump  # 落盘原始渲染产物（人工核验）
- *   node scripts/measure-execution-prompt.mjs --no-variant      # 跳过 brief 加长变体（更快，须显式）
- *   node scripts/measure-execution-prompt.mjs --with-variant    # 跑 brief/directive 加长变体（须显式）
- *   node scripts/measure-execution-prompt.mjs --break-handoff-claim  # 负向对照，**期望 exit=1**
- *   node scripts/measure-execution-prompt.mjs --profiles        # 追加三档 profile 对比矩阵
+ * ⚠️ **变体开关必须显式二选一**（见下节）：下面每条命令都带 `--no-variant` 或 `--with-variant`。
+ * 不带变体开关的示例命令一律会 `exit=2`（g-715 att-003 同步；旧版示例已失效）。
+ *
+ *   node scripts/measure-execution-prompt.mjs --no-variant                  # 人类可读摘要
+ *   node scripts/measure-execution-prompt.mjs --with-variant                # 同上，含 brief 加长变体
+ *   node scripts/measure-execution-prompt.mjs --no-variant --json           # 机器可读 JSON（1.4-F 断言用）
+ *   node scripts/measure-execution-prompt.mjs --no-variant --json --out tmp/baseline.json
+ *   node scripts/measure-execution-prompt.mjs --no-variant --dump-dir tmp/dump  # 落盘渲染产物（人工核验）
+ *   node scripts/measure-execution-prompt.mjs --no-variant --break-handoff-claim  # 负向对照，**期望 exit=1**
+ *   node scripts/measure-execution-prompt.mjs --no-variant --profiles       # 追加三档 profile 对比矩阵
+ *
+ * ## 输出开关不构成新的测量参数（g-715 att-003）
+ *
+ * `--json` / `--out` / `--dump-dir` 只决定「结果怎么呈现/落到哪」，不参与 `sourceBinding.params.argv`
+ * （该字段是**规格化**后的 argv）。`--dump-dir` 尤其不得当成「另一套参数」：它多落一份渲染原文，
+ * 数字与不带它时逐字节相同。
  *
  * ## 变体开关：**必须显式二选一**（g-715 att-002 阻断 1）
  *
@@ -136,7 +144,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { hostname, release, platform, arch, cpus } from "node:os";
@@ -990,7 +998,7 @@ const HANDOFF_ONE = {
   verification: "node scripts/measure-execution-prompt.mjs --json 必须退出 0。",
 };
 
-const SAMPLES = [
+export const SAMPLES = [
   {
     id: "S1 简单文案修改",
     label: "最小固定成本",
@@ -1705,6 +1713,9 @@ async function profileMatrix(samples, standardResults, allowedTools) {
 }
 
 async function main() {
+  // 单次测量的真实墙钟（g-715 att-003 判据 1）：用于**如实计量**「每个文件独立起一次测量」的成本。
+  // 这是输出层的旁证字段，不参与任何字节口径，也不进 `sourceBinding`。
+  const measureStartedAt = Date.now();
   const argv = process.argv.slice(2);
   const asJson = argv.includes("--json");
   const outIdx = argv.indexOf("--out");
@@ -2329,6 +2340,15 @@ async function main() {
     sourceBinding,
     // 变体模式是**显式声明**的（见文件头）：读表的人一眼能看出本次 brief 承载有没有被求值。
     variantMode: { profileMatrix: argv.includes("--profiles"), variants: withVariant ? "with-variant" : "no-variant" },
+    // ⚠️ 判据 1 的**如实登记**（g-715 att-003，负责人裁决）：**没有**跨进程测量缓存。
+    // `node --test` 下每个测试文件是独立进程，进程内的内存桶（`scripts/measure-session.mjs`）
+    // 无法跨文件共享 ⇒ 每个用到测量的测试文件各自起一次进程。这里把这件事写成机器可读的事实，
+    // 连同本次实测墙钟一起，而不是声称「同参数只生成一次」。
+    measureProcess: {
+      crossProcessCache: false,
+      note: "无跨进程缓存：同参数在不同测试文件（独立进程）间必然各起一次测量；文件内同参数只起一次",
+      elapsedMs: Date.now() - measureStartedAt,
+    },
     // 不写 REPO_ROOT（绝对路径随机器变化）—— 只留稳定标识。
     sourceTree: "dsh-graph",
     tokenModel: "cjk-char=1 token, other=4 bytes/token",
@@ -2511,4 +2531,9 @@ function renderHuman(payload) {
   return L.join("\n");
 }
 
-await main();
+// 被 import 时不自执行（g-715 att-003）：`report-prompt-cost.mjs` 要独立重算 `samplesDigest`，
+// 必须能拿到**真正的那份** `SAMPLES`，而不是把它再抄一遍（抄一遍就是第二个计数器）。
+// ⚠️ 与 `scripts/report-prompt-cost.mjs` 同一写法：只有直接运行时才跑 `main()`。
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  await main();
+}

@@ -104,7 +104,7 @@ import {
 } from "../../scripts/g707-prompt-guards.mjs";
 import { createMeasurementSession } from "../../scripts/measure-session.mjs";
 // g-715 att-002 阻断 4：§7.6.2/§7.6.4/§7.9.8/§7.10.2 的引用数字必须与**生成表**一致。
-import { readMeasurement, renderReportTable } from "../../scripts/report-prompt-cost.mjs";
+import { readMeasurement, renderReportTable, renderTotalsTable, writeBackDocument } from "../../scripts/report-prompt-cost.mjs";
 
 const repoRoot = join(import.meta.dirname, "../..");
 const asset = (name: string) => readFileSync(join(repoRoot, "prompts", name), "utf8");
@@ -1217,43 +1217,121 @@ test("冻结值与实测对账：unavailableTools 主守卫在 --profiles 口径
  * 它们不能像 §7.9.9 那样被自动改写（那里是历史留档与口径解释，数字不同 ≠ 过期），
  * 所以由这条断言兜住「必须人工决定是否跟随」的那一步 —— 而不是让它静默过期。
  */
-test("g-715 阻断 4：§7.6.2 / §7.6.4 / §7.9.8 / §7.10.2 的引用数字与生成表一致", () => {
-  const table = renderReportTable(readMeasurement(measurePayload()));
-  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
-  const snap: Record<string, number> = Object.fromEntries(table.rows.map((r: any) => [r.key, r.totalStandardBytes]));
-  const run = (keys: string[]) => keys.map((k) => `${k}=${snap[k]}`).join(" ");
+/**
+ * **历史留档节正式冻结（g-715 att-003，负责人裁决 B）**
+ *
+ * 复核的核心质询：**不能一边保留「需人工跟随」，一边宣称「不再手改表格数字」。**
+ * 修前这四个节 + §7.7.2 被断言「必须等于当前生成表」⇒ 每次普通措辞调整都要人工跟随改数字，
+ * 那正是本目标要消除的治理成本；而它们记的其实是「某版本当时的数字」，本来就该冻结。
+ *
+ * 现在改为**两条腿**：
+ *  ① 这些节必须**带冻结标记**（🧊 历史留档）—— 声明它们不随当前变化；
+ *  ② 它们里面的数字必须**等于冻结值**（改了就红）—— 「冻结」不等于「没人看」。
+ * 当前值由 §7.9.9 / §10.6 **由生成器写回**，并由下面「§10.6 与生成表同步」用例守。
+ */
+const FROZEN_SECTIONS: Array<{ heading: string; why: string }> = [
+  { heading: "### 7.6.2", why: "1.4-F 闸门基准快照" },
+  { heading: "### 7.6.4", why: "1.4-F 当时该断言什么" },
+  { heading: "### 7.7.2", why: "1.4-C 落地时的七样本快照" },
+  { heading: "### 7.9.8", why: "1.4-F 实测列" },
+  { heading: "### 7.10.2", why: "当时的 minimal 省字节" },
+];
 
-  // ① §7.6.2 / §7.6.4：`S1=… … S7=…` 七连锚点行必须逐项等于生成的 standard 总字节。
-  for (const heading of ["### 7.6.2", "### 7.6.4"]) {
+/** 冻结值（历史留档的真值；改动这里等于改写历史，必须显式且有理由）。 */
+const FROZEN_VALUES = {
+  anchorLine: "S1=11673 S2=13911 S3=13909 S4=14063 S5=15072 S6=15534 S7=14018",
+  snapshot772: "S1=11673 S2=13911 S3=13909 S4=14063 S5=15072 S6=15534 S7=14018",
+  rows798: {
+    S1: 11673, S2: 13911, S3: 13909, S4: 14063, S5: 15072, S6: 15534, S7: 14018,
+  },
+  minimalSavesBytes: 1612,
+};
+
+test("g-715 裁决 B：五个历史留档节必须带冻结标记（不得再要求它们「等于当前生成表」）", () => {
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  for (const { heading, why } of FROZEN_SECTIONS) {
     const sec = sectionText(docText, heading);
-    assert.ok(sec, `文档必须含 ${heading}`);
-    const m = /`(S1=\d+ S2=\d+ S3=\d+ S4=\d+ S5=\d+ S6=\d+ S7=\d+)`/.exec(sec!);
-    assert.ok(m, `${heading} 必须有一条七项齐全的锚点行（缺项即口径退化，不得静默跳过）`);
-    assert.equal(m![1], run(["S1", "S2", "S3", "S4", "S5", "S6", "S7"]),
-      `${heading} 的锚点行必须与生成表逐项相等（人抄的数字一旦与实测分叉就是两张互相矛盾的「有断言」表）`);
+    assert.ok(sec, `文档必须含 ${heading}（${why}）`);
+    // ⚠️ 用 🧊 标记而不是泛匹配「冻结」：这些节的正文里本来就有「g-688 冻结基线」这类词，
+    // 泛匹配会让守卫恒真（负向对照实测踩到）。标记本身才是「本节已正式冻结」的声明。
+    assert.match(sec!, /🧊 \*\*已冻结为历史留档/, `${heading}（${why}）必须显式声明「已冻结为历史留档」——否则「需人工跟随」与「不再手改」的矛盾表述依旧存在`);
   }
-  // ② §7.9.8：降幅表的「1.4-F 实测」列必须逐项等于生成的 standard 总字节。
-  const sec798 = sectionText(docText, "### 7.9.8");
-  assert.ok(sec798, "文档必须含 §7.9.8");
-  const rows798 = [...sec798!.matchAll(/^\| (S\d) [^|]* \| (\d+) \| \*\*(\d+)\*\* \|/gm)];
+});
+
+test("g-715 裁决 B：五个历史留档节的数字等于**冻结值**（改了就红，不是没人看）", () => {
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  // ① §7.6.2 / §7.6.4：七连锚点行 == 冻结值。
+  for (const heading of ["### 7.6.2", "### 7.6.4"]) {
+    const sec = sectionText(docText, heading)!;
+    const m = /`(S1=\d+ S2=\d+ S3=\d+ S4=\d+ S5=\d+ S6=\d+ S7=\d+)`/.exec(sec);
+    assert.ok(m, `${heading} 必须有一条七项齐全的锚点行（缺项即口径退化，不得静默跳过）`);
+    assert.equal(m![1], FROZEN_VALUES.anchorLine, `${heading} 的锚点行被改动 ⇒ 历史留档被悄悄改写`);
+  }
+  // ② §7.7.2：七样本快照 == 冻结值（**修前这一处没有任何测试守卫**）。
+  const sec772 = sectionText(docText, "### 7.7.2")!;
+  const m772 = /`(S1=\d+ S2=\d+ S3=\d+ S4=\d+ S5=\d+ S6=\d+ S7=\d+)`/.exec(sec772);
+  assert.ok(m772, "§7.7.2 必须有一条七样本快照（原先是人工更新、零守卫）");
+  assert.equal(m772![1], FROZEN_VALUES.snapshot772, "§7.7.2 的快照被改动 ⇒ 历史留档被悄悄改写");
+  // ③ §7.9.8：降幅表「1.4-F 实测」列 == 冻结值。
+  const sec798 = sectionText(docText, "### 7.9.8")!;
+  const rows798 = [...sec798.matchAll(/^\| (S\d) [^|]* \| (\d+) \| \*\*(\d+)\*\* \|/gm)];
   assert.equal(rows798.length, 7, `§7.9.8 必须有七个样本行（实测 ${rows798.length}）`);
   for (const r of rows798) {
-    assert.equal(Number(r[3]), snap[r[1]], `§7.9.8 的 ${r[1]} 实测值必须等于生成表（文档 ${r[3]} vs 实测 ${snap[r[1]]}）`);
+    assert.equal(Number(r[3]), (FROZEN_VALUES.rows798 as any)[r[1]], `§7.9.8 的 ${r[1]} 实测列被改动`);
   }
-  // ③ §7.10.2：`minimal` 省字节必须等于生成表的 minimal/standard 二层档间差（七样本一致）。
-  const diffs = [...new Set(table.rows.map((r: any) => r.tier2Standard - r.tier2Minimal))];
-  assert.equal(diffs.length, 1, `七样本的 minimal 省字节必须一致（实测 ${JSON.stringify(diffs)}）`);
-  const sec7102 = sectionText(docText, "### 7.10.2");
-  assert.ok(sec7102, "文档必须含 §7.10.2");
-  const m102 = /省 \*\*(\d+) B\*\*/.exec(sec7102!);
+  // ④ §7.10.2：minimal 省字节 == 冻结值。
+  const sec7102 = sectionText(docText, "### 7.10.2")!;
+  const m102 = /省 \*\*(\d+) B\*\*/.exec(sec7102);
   assert.ok(m102, "§7.10.2 必须写出 minimal 省字节（读不到即红）");
-  assert.equal(Number(m102![1]), diffs[0], `§7.10.2 的 minimal 省字节必须等于生成表档间差（文档 ${m102![1]} vs 实测 ${diffs[0]}）`);
-  // ④ §7.9.9 的「三层」列同样来自生成表（它是最容易被措辞改动带偏的一列）。
+  assert.equal(Number(m102![1]), FROZEN_VALUES.minimalSavesBytes, "§7.10.2 的 minimal 省字节被改动");
+});
+
+test("g-715 裁决 B 负向对照：冻结守卫 / 冻结标记 / §10.6 同步断言都**真的会红**（不是恒真）", () => {
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  const table = renderReportTable(readMeasurement(measurePayload()));
+  // ① 冻结标记：删掉 §7.7.2 的冻结标记 ⇒ 该节不再满足「必须带标记」。
+  const noMark = sectionText(docText, "### 7.7.2")!.split("\n").filter((l) => !l.startsWith("> 🧊")).join("\n");
+  assert.notEqual(noMark, sectionText(docText, "### 7.7.2"), "前置：删标记必须命中该节");
+  assert.equal(/🧊 \*\*已冻结为历史留档/.test(noMark), false, "删掉标记后该节不得再匹配冻结标记（守卫因此判红）");
+  // ② 冻结值：把 §7.7.2 的 S1 改一个数字 ⇒ 必须与冻结值不等（守卫因此变红）。
+  //    ⚠️ 必须**定向**改 §7.7.2：同一串快照在 §7.6.2 也出现，`String.replace` 会先命中那里。
+  const sec772Orig = sectionText(docText, "### 7.7.2")!;
+  const sec772Drifted = sec772Orig.replace(FROZEN_VALUES.snapshot772, FROZEN_VALUES.snapshot772.replace("S1=11673", "S1=11674"));
+  assert.notEqual(sec772Drifted, sec772Orig, "前置：篡改必须命中 §7.7.2 的快照串");
+  const drifted = docText.replace(sec772Orig, sec772Drifted);
+  assert.notEqual(drifted, docText, "前置：篡改必须命中 §7.7.2 快照");
+  const m = /`(S1=\d+ S2=\d+ S3=\d+ S4=\d+ S5=\d+ S6=\d+ S7=\d+)`/.exec(sectionText(drifted, "### 7.7.2")!)!;
+  assert.notEqual(m[1], FROZEN_VALUES.snapshot772, "篡改后必须与冻结值不等（冻结守卫因此判红）");
+  // ③ §10.6 同步：改一个数字 ⇒ 不再逐字包含生成表，且写回 changed===true。
+  const sec106 = sectionText(docText, "### 10.6")!;
+  const t1 = /^\| S1 \|[^\n]*$/m.exec(sec106)![0];
+  const tampered = docText.replace(t1, t1.replace(/\d+/g, (n, i) => (i === 0 ? n : String(Number(n) + 1))));
+  assert.notEqual(tampered, docText, "前置：篡改必须命中 §10.6");
+  assert.equal(sectionText(tampered, "### 10.6")!.includes(renderTotalsTable(table).markdown), false,
+    "篡改 §10.6 后不得再逐字包含生成表（同步断言因此判红）");
+  assert.equal(writeBackDocument(tampered, {}, table).changed, true, "篡改后写回必须 changed===true（漂移可被发现）");
+});
+
+test("g-715 判据 13：§7.9.9 的「三层」列与 §10.6 总表都等于当前生成表（同步断言，漂移即红）", () => {
+  const table = renderReportTable(readMeasurement(measurePayload()));
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  // ① §7.9.9 的「三层」列同样来自生成表（它是最容易被措辞改动带偏的一列）。
   for (const r of table.rows as any[]) {
     const line = new RegExp(`^\\| ${r.key} \\|[^\\n]*$`, "m").exec(sectionText(docText, "### 7.9.9")!)?.[0];
     assert.ok(line, `§7.9.9 必须有 ${r.key} 行`);
     assert.equal(line!.trim().endsWith(`| ${r.tier3Bytes} |`), true, `${r.key} 的三层字节必须等于生成表（${r.tier3Bytes}）`);
   }
+  // ② §10.6 总/固定表：**逐格**等于 `renderTotalsTable()` 的生成结果（判据 13）。
+  //    修前对当前文档只断言 `same.ok`，没断言 `same.changed === false` —— §10.6 数字漂移不会被发现。
+  const totals = renderTotalsTable(table);
+  const sec106 = sectionText(docText, "### 10.6");
+  assert.ok(sec106, "文档必须含 §10.6 总/固定表");
+  assert.equal(sec106!.includes(totals.markdown), true,
+    "§10.6 必须逐字包含生成的总/固定表（数字漂移必须被这条断言发现，而不是靠人看）");
+  // ③ 用写回函数再核一次：当前文档**无需改动**（changed === false）即为同步。
+  const same = writeBackDocument(docText, {}, table);
+  assert.equal(same.ok, true, `当前文档必须可写回（实测 ${same.reason}）`);
+  assert.equal(same.changed, false, "当前文档写回必须 changed===false ⇒ §7.9.9 与 §10.6 都与生成表同步；changed===true 即数字漂移");
 });
 
 test("冻结值与实测对账：§7.6.4 的 minimal 省字节 == measure 的 tier2Bytes 档间差（阻断 4）", () => {

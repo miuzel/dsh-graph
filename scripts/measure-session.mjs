@@ -25,13 +25,39 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 
 /** 证据路径的闭集。只读证据复用**不得**跨这两者。 */
 export const EVIDENCE_PATHS = ["normal", "polluted"];
+
+/**
+ * **输出开关**（g-715 att-003，判据 12）：只决定「结果落到哪 / 怎么呈现」，不改变被测口径。
+ *
+ * ⚠️ 修前 `--dump-dir` 会被当成「另一套测量参数」分到另一个桶，于是同一个口径要再起一次
+ * 完整测量 —— 测试甚至断言 `reused === false`，**在保护错误行为**。`--json` / `--out` 同理
+ * （会话自己本来就会追加这两个，但调用方若显式传了也不该另起一桶）。
+ *
+ * 现在的口径：分桶前先**归一化**掉输出开关，同一测量参数只有一个桶。
+ * 需要 dump 的调用方第一次测量时就把 `--dump-dir` 带上（或从已生成的产物里取文本）。
+ */
+export const OUTPUT_ONLY_FLAGS = new Set(["--json", "--out", "--dump-dir"]);
+
+/** 归一化参数：剔除输出开关（带值的连值一起去掉）。导出供测试单独立证。 */
+export function normalizeArgsForBucket(args = []) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (OUTPUT_ONLY_FLAGS.has(a)) {
+      if (a !== "--json") i += 1; // `--json` 是布尔开关；`--out` / `--dump-dir` 带一个值
+      continue;
+    }
+    out.push(a);
+  }
+  return out;
+}
 
 /**
  * @param {{script: string, cwd: string, env?: any, timeoutMs?: number, spawn?: Function}} opts
@@ -49,7 +75,8 @@ export function createMeasurementSession({ script, cwd, env = process.env, timeo
     if (!EVIDENCE_PATHS.includes(path)) {
       throw new Error(`未知证据路径 ${JSON.stringify(path)}（允许：${EVIDENCE_PATHS.join("/")}）——不得让未签名的路径进缓存`);
     }
-    return [path, digestOf(args), binding?.commit ?? "none", binding?.buildDigest ?? "none"].join("|");
+    // 输出开关不进桶键（判据 12）：`--dump-dir` / `--json` / `--out` 不改变被测口径。
+    return [path, digestOf(normalizeArgsForBucket(args)), binding?.commit ?? "none", binding?.buildDigest ?? "none"].join("|");
   }
 
   /**
@@ -74,15 +101,22 @@ export function createMeasurementSession({ script, cwd, env = process.env, timeo
       if (covered) return { ...v, reused: true, path };
     }
 
-    const out = join(mkdtempSync(join(tmpdir(), "g715-measure-")), "measure.json");
+    const workDir = mkdtempSync(join(tmpdir(), "g715-measure-"));
+    const out = join(workDir, "measure.json");
+    // g-715 att-003 判据 12：`--dump-dir` 由调用方给时**随这一次测量**一起生效（首次就落盘），
+    // 不再为了拿 dump 再起一次完整测量。落盘位置记进 `launches`，供 `dumpText()` 复用。
+    const dumpDir = (() => {
+      const i = args.indexOf("--dump-dir");
+      return i >= 0 ? resolve(args[i + 1]) : null;
+    })();
     const argv = [script, ...args, "--json", "--out", out];
     const started = Date.now();
     const res = spawn(process.execPath, argv, { cwd, encoding: "utf8", env, timeout: timeoutMs });
     const elapsedMs = Date.now() - started;
     const payload = existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : null;
-    const entry = { status: res.status, payload, stderr: (res.stderr ?? "").slice(-1500) };
+    const entry = { status: res.status, payload, stderr: (res.stderr ?? "").slice(-1500), dumpDir };
     buckets.set(key, entry);
-    launches.push({ path, args, status: res.status, elapsedMs, commit: payload?.binding?.commit ?? null });
+    launches.push({ path, args, status: res.status, elapsedMs, commit: payload?.binding?.commit ?? null, dumpDir });
     return { ...entry, reused: false, path };
   }
 
@@ -92,5 +126,26 @@ export function createMeasurementSession({ script, cwd, env = process.env, timeo
     launches: () => launches.slice(),
     /** 已建立的桶（path 维度），供测试断言正常/污染各自独立。 */
     bucketPaths: () => [...new Set([...buckets.keys()].map((k) => k.split("|")[0]))],
+    /**
+     * 取某样本的渲染原文（g-715 att-003 判据 12）—— **只看已落盘的产物，绝不再起进程**。
+     *
+     * 从 `launches` 登记的真实 dump 目录里找 `<I>_*`。找不到就抛错并说明「该桶未带 --dump-dir」，
+     * 而不是悄悄再起一次测量（那正是判据 12 要禁止的行为）。
+     */
+    dumpText(path, args, sampleKey) {
+      // 路径签名必须合法（未签名路径一律拒绝，和 `run()` 同一条不变式）。
+      if (!EVIDENCE_PATHS.includes(path)) {
+        throw new Error(`未知证据路径 ${JSON.stringify(path)}（允许：${EVIDENCE_PATHS.join("/")}）`);
+      }
+      const launch = launches.find((l) => l.path === path && l.dumpDir && normalizeArgsForBucket(l.args).join("\0") === normalizeArgsForBucket(args).join("\0"));
+      if (!launch) {
+        throw new Error(`该测量桶未带 --dump-dir（path=${path}, args=${JSON.stringify(normalizeArgsForBucket(args))}）：` +
+          "调用方应在第一次测量时就带上 dump 目录，或从已生成产物取文本；不得为拿 dump 再起一次测量");
+      }
+      const dir = launch.dumpDir;
+      const file = existsSync(dir) ? readdirSync(dir).find((f) => f.startsWith(`${sampleKey}_`)) : null;
+      if (!file) throw new Error(`dump 目录 ${dir} 里没有 ${sampleKey}_* 产物（实测 ${JSON.stringify(existsSync(dir) ? readdirSync(dir) : "目录不存在")}）`);
+      return readFileSync(join(dir, file), "utf8");
+    },
   };
 }
