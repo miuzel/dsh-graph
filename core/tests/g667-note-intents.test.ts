@@ -32,6 +32,9 @@ import {
 } from "../ops.ts";
 import { adoptChannelAuthority, closeBoardNotes, readBoardNotes } from "../board-notes.ts";
 import { diffTrees, makePrivateWorkspace, snapshotTree } from "./fixtures/g623-service.ts";
+import {
+  describeLeaseSnapshot, diffLeaseSnapshots, leaseDirOf, listLeaseFiles, snapshotLeaseDir,
+} from "./_g667-archive-fixtures.ts";
 
 const TMP = join(process.cwd(), "tmp");
 
@@ -275,8 +278,18 @@ test("g-667 ⑪ 投影只读：连读三态与看板载荷对整棵 graph 树零
     const snapshotAll = () => snapshotTree(ws.graphRoot);
     const before = snapshotAll();
     const eventsBefore = readEvents(ws.graphRoot).map((e) => e.event).filter((n) => n.startsWith("request."));
-    const authDir = join(ws.graphRoot, ".authorities");
-    const authFilesBefore = existsSync(authDir) ? readdirSync(authDir).sort().join(",") : "<absent>";
+    // ⚠️ g-714：这里原本快照的是 `join(ws.graphRoot, ".authorities")` —— **少了 `requests` 一层**。
+    // 生产端租约写在 `join(root, "requests", ".authorities")`（`core/requests.ts` 的 `#path`/`#leasePath`），
+    // 旧路径永远不存在 ⇒ 前后两次都是 `<absent>`，`assert.equal` 天生成立、什么也没观测。
+    // 注意：上面的 `snapshotTree(ws.graphRoot)` 全树对比是**对的**（它覆盖整棵根，含 requests/.authorities），
+    // 所以这不是「整套只读测试失效」，只是**租约专项观察点看错了地方**。
+    const authDir = leaseDirOf(ws.graphRoot);
+    // 判据 2：`seedNotes` 已构造真实 `RequestAuthority` ⇒ 本场景**应当有租约**，先证明它非空。
+    assert.ok(existsSync(authDir), `本用例应当有租约目录：${authDir}`);
+    const authFilesList = listLeaseFiles(ws.graphRoot);
+    assert.ok(authFilesList.length > 0, `前置：夹具中必须确实存在预期租约（否则又是比对空目录），实际=${authFilesList.length}`);
+    const leasesBefore = snapshotLeaseDir(ws.graphRoot);
+    assert.equal(leasesBefore.present, true);
     const rawEventsBefore = readFileSync(join(ws.graphRoot, "events.jsonl"), "utf8");
     // 连续多次只读请求（正是「看板反复刷新」的真实形态）。
     for (let i = 0; i < 3; i++) { readBoardNotes(ws.graphRoot, { fresh: true }); boardPayload(ws.graphRoot); }
@@ -284,9 +297,10 @@ test("g-667 ⑪ 投影只读：连读三态与看板载荷对整棵 graph 树零
     assert.deepEqual(diffTrees(before, after), [], "只读投影不得新增/改写事件流与三态目录（含 .authorities）");
     const eventsAfter = readEvents(ws.graphRoot).map((e) => e.event).filter((n) => n.startsWith("request."));
     assert.deepEqual(eventsAfter, eventsBefore, "只读投影不得新增 request.* 事件（不领用、不结单、不判拒）");
-    // 返工要求的两条硬证据：`.authorities/` 文件数不变、events.jsonl 逐字节不变。
-    const authFilesAfter = existsSync(authDir) ? readdirSync(authDir).sort().join(",") : "<absent>";
-    assert.equal(authFilesAfter, authFilesBefore, `.authorities/ 文件集必须不变（before=${authFilesBefore} after=${authFilesAfter}）`);
+    // 硬证据：租约目录的**文件名与内容摘要**都不变（只比摘要，不打印租约内容）、events.jsonl 逐字节不变。
+    const leasesAfter = snapshotLeaseDir(ws.graphRoot);
+    assert.deepEqual(diffLeaseSnapshots(leasesBefore, leasesAfter), [],
+      `requests/.authorities/ 的文件集与内容摘要必须不变（after=${describeLeaseSnapshot(leasesAfter)}）`);
     assert.equal(readFileSync(join(ws.graphRoot, "events.jsonl"), "utf8"), rawEventsBefore, "events.jsonl 必须逐字节不变");
     // 关键边界：**在线/离线绝不从心跳表推导** —— 载荷里没有任何 heartbeat/online 字段，
     // 独立看板只显示「最后汇报于 X 前」（见 ⑤⑥ 用例）。这里断言载荷确实没有这类字段。
