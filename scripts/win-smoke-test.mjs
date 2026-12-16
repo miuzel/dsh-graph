@@ -596,7 +596,7 @@ const OS_SITE_ROWS = [
   ["core/ops.ts", "chmodSync", 2, ["setGoalTags"],
    "标签写保留原 mode（Windows 分支跳过 fchmod）",
    "ws:T3.tags_write"],
-  ["core/ops.ts", "crlf", 4, ["sanitizeResultsHeaderValue", "writeAttemptResults", "refreshGoalResults", "readPromptAssetPhrases"],
+  ["core/ops.ts", "crlf", 5, ["sanitizeResultsHeaderValue", "writeAttemptResults", "refreshGoalResults", "readPromptAssetPhrases", "buildAcceptedLines"],
    "用户文本 CRLF 归一（纯字符串，无 FS 语义）",
    "exempt:字符串归一、无平台分叉；Windows 真机由 T3 全链路读写间接覆盖"],
   ["core/ops.ts", "fstatSync", 5, ["acquireTagsLock", "releaseTagsLock", "setGoalTags"],

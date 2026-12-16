@@ -210,6 +210,7 @@
         "execution-conditional-g704.test.ts",
         "execution-guards-g707.test.ts",
         "execution-conflicts-g708.test.ts",
+        "execution-rule-block-g710.test.ts",
         "plugin.test.ts",
         "postpone-goal.test.ts",
         "prompt-discipline-g239.test.ts",
@@ -630,6 +631,7 @@
         "g420-nested-runner-crosscheck-and-shell-subset.test.ts",
         "g421-nested-runner-negative-verdict.test.ts",
         "g424-negative-verdict-skip-todo.test.ts",
+        "execution-rule-block-g710.test.ts",
         "g629-tier-manifest.test.ts"
       ]
     }

@@ -37,7 +37,59 @@
  */
 
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+/**
+ * 惰性解析 core 模块（五条不可裁剪项的**唯一真源**）。
+ *
+ * 为什么惰性 + 可注入：
+ *   · 本文件是**纯函数判定器**，顶层同步 import 会把「能判务逻辑」与「能读 core 构建产物」
+ *     绑死，测试/measure 已各自持有 `ops` 句柄时应复用它（避免二次加载、避免两份缓存）；
+ *   · 没有句柄时按 `dist/core/ops.js` → `core/ops.ts` 顺序尝试（构建产物优先，
+ *     未构建的纯源码树回落到 `.ts`，由 Node 的类型剥离直接加载）。
+ * 两条路径**取到的是同一个模块**，因此判定口径只有一份。
+ */
+let RESOLVED_OPS = null;
+let OPS_RESOLVED = false;
+/** **同步**解析 core 模块（G6 是纯同步判定器，不能等待 import）。 */
+function resolveOps() {
+  if (OPS_RESOLVED) return RESOLVED_OPS;
+  OPS_RESOLVED = true;
+  const repoRoot = join(import.meta.dirname, "..");
+  const require = createRequire(import.meta.url);
+  const candidates = [
+    join(repoRoot, "dist", "core", "ops.js"),
+    join(repoRoot, "core", "ops.ts"),
+  ];
+  for (const spec of candidates) {
+    try {
+      // `.ts` 由 Node 的类型剥离直接加载；`.js` 走 require。两者取到同一模块口径。
+      const mod = spec.endsWith(".ts")
+        ? require(toTsRequireSpec(spec))
+        : require(spec);
+      if (typeof mod.missingExecutionProfileCoreItems === "function") {
+        RESOLVED_OPS = mod;
+        return RESOLVED_OPS;
+      }
+    } catch {
+      // 尝试下一个候选；全部失败则 RESOLVED_OPS 保持 null（调用方 fail-closed）。
+    }
+  }
+  return RESOLVED_OPS;
+}
+/** `.ts` 候选在 require 下需要先转成 file URL 形态（createRequire 接受绝对路径即可，
+ *  这里保留一个显式转换点，便于将来切换到 import）。 */
+function toTsRequireSpec(absPath) {
+  return pathToFileURL(absPath).href;
+}
+
+/** 供测试/measure 注入已加载的 core 模块（幂等；注入优先于自动解析）。 */
+export function setGuardsOpsForTesting(mod) {
+  RESOLVED_OPS = mod ?? null;
+  OPS_RESOLVED = mod != null;
+}
 
 /* ==========================================================================
  * 极简模式放行工具（真源口径：core/ops.ts 的 GRAPH_MINIMAL_ALLOWED_TOOLS，
@@ -811,23 +863,67 @@ export const NON_TRIMMABLE_BOUNDARY_SIGNATURES = {
 
 /**
  * @param {string} prompt 真实渲染产物
- * @param {{ lang?: "zh"|"en", missingCoreItems: string[] }} spec
+ * @param {{ lang?: "zh"|"en", profile?: string, missingCoreItems?: string[], ops?: object }} spec
  *        `missingCoreItems` 由调用方用 core 的 `missingExecutionProfileCoreItems` 求得（单一真源）。
+ *        `ops` 允许注入 core 模块（测试/measure 用它避免二次加载）；缺省时按需动态 import。
+ *
+ * ## g-710：为什么本守卫必须**自己复算**一遍核心项（不能只信入参）
+ *
+ * att-001 之前的口径是「`ok = 边界签名齐全 && 入参 `missingCoreItems` 为空」。
+ * 入参由调用方给 —— 调用方若传了空数组（或对**别的**文本求过值），守卫就绿。
+ * 而真正需要的语义是「**这份产物**的五条纪律仍然有效」。
+ *
+ * 现口径：`missingCoreItems` 入参**仍然接受**（向后兼容、便于调用方留痕），但判定时
+ * **以本守卫对 `prompt` 自算的结果为准**（`ownMissingCoreItems`），并把两者不一致记为
+ * `staleMissingCoreItems` —— 入参过期/空白本身就是一种可观测的异常，不得静默吞掉。
+ *
+ * 这同时兑现了「两处判定共用同一份真源」：本守卫不另写一套核心项判定，
+ * 一律经 `ops.missingExecutionProfileCoreItems(prompt, { profile, lang })`。
  */
-export function checkG6BoundariesPreserved(prompt, { lang = "zh", profile = "standard", missingCoreItems = [] } = {}) {
+// `missingCoreItems` 默认 **undefined**（不是 `[]`）：区分「没传」与「传了空数组」是对账的前提，
+// 见下面 `providedGiven` 的说明。历史调用方传数组时的行为不变。
+export function checkG6BoundariesPreserved(prompt, { lang = "zh", profile = "standard", missingCoreItems, ops = null } = {}) {
   const text = String(prompt ?? "");
   const byProfile = NON_TRIMMABLE_BOUNDARY_SIGNATURES[lang] ?? NON_TRIMMABLE_BOUNDARY_SIGNATURES.zh;
   const sigs = byProfile[profile];
   if (!sigs) {
     // 未知档位不得"没有边界签名 ⇒ 无缺失 ⇒ 绿"，必须显式判红。
-    return { ok: false, missing: [`unknown-profile:${profile}`], missingCoreItems: missingCoreItems ?? [] };
+    return { ok: false, missing: [`unknown-profile:${profile}`], missingCoreItems: [], staleMissingCoreItems: false, ownMissingCoreItems: [] };
   }
   const missing = [];
   for (const [group, list] of Object.entries(sigs)) {
     for (const sig of list) if (!text.includes(sig)) missing.push(`${group}:${sig}`);
   }
-  const ok = missing.length === 0 && (missingCoreItems ?? []).length === 0;
-  return { ok, missing, missingCoreItems: missingCoreItems ?? [] };
+  // 核心项：一律由本守卫对**这份产物**求值（同一真源；入参仅作留痕与一致性对账）。
+  // 优先用调用方注入的句柄；未注入则**同步**解析 core（同一模块、同一口径）。
+  const candidate = (typeof ops === "object" && ops !== null) ? ops : resolveOps();
+  const boundOps = typeof candidate === "object" && candidate !== null && typeof candidate.missingExecutionProfileCoreItems === "function";
+  if (!boundOps) {
+    // 没有 core 可问 ⇒ fail-closed，不得因「查不了」而放行。
+    return {
+      ok: false,
+      missing: [...missing, "ops-unavailable"],
+      missingCoreItems: [],
+      ownMissingCoreItems: [],
+      staleMissingCoreItems: false,
+      providedMissingCoreItems: Array.isArray(missingCoreItems) ? missingCoreItems : [],
+    };
+  }
+  const own = boundOps ? candidate.missingExecutionProfileCoreItems(text, { profile, lang }) : [];
+  // 「没传入参」与「传了空数组」不同：前者是对账无意义（无从比较），后者才可能是谎报。
+  // 故只在调用方**真的给了数组**时才计算 stale。
+  const providedGiven = Array.isArray(missingCoreItems);
+  const provided = providedGiven ? missingCoreItems : [];
+  const stale = providedGiven && JSON.stringify([...provided].sort()) !== JSON.stringify([...own].sort());
+  const ok = missing.length === 0 && own.length === 0;
+  return {
+    ok,
+    missing,
+    missingCoreItems: own,
+    ownMissingCoreItems: own,
+    providedMissingCoreItems: provided,
+    staleMissingCoreItems: stale,
+  };
 }
 
 /* ==========================================================================

@@ -1476,7 +1476,8 @@ export function splitReworkReference(
 }
 
 /**
- * v1.4.0-B：**不可裁剪项**机器校验——给一段已渲染的纪律正文，检查五条核心纪律是否逐条覆盖。
+ * v1.4.0-B / g-710：**不可裁剪项**机器校验——给一段已渲染的纪律正文，检查五条核心纪律
+ * 是否**仍然有效**（而不只是「某个字符串还在」）。
  *
  * 这是「`minimal` 档为了省字把隔离提示删掉」的守住点：它不依赖人工目视，任何一档漏掉任一条
  * 都会在这里返回缺失项（测试据此判红，派发侧据此 fail-closed）。
@@ -1489,18 +1490,547 @@ export function splitReworkReference(
  * 关键词在别的条目里几乎总能「借」到 ⇒ 那条断言依赖的是别处的文案，不是被测条目本身，
  * 属于 g-688 反复栽过的「恒真/空转对照」同类缺陷。
  *
- * ## 现行口径：标题锚点 **或** 唯一性签名短语
+ * ## g-710：为什么「锚点在场」仍然不够（本节的立论，勿回退）
  *
- * 每一项给出「能**承载**这条纪律的锚点」，命中任一即视为存在：
- *  · 标题形态（`**工作树隔离**` / `**Worktree isolation**`）—— 本目标新增资产的写法；
- *  · 签名短语 —— 既有资产（v1.3.1 的 `executor-discipline.*.md`）用编号条款表达同一条纪律，
- *    没有自述标题。此时用该条**独有**的措辞锚定，例如「削弱既有测试」只出现在不削弱测试那一条、
- *    `绝不自行 graph_transition 到 "delivered"` 只出现在 human gate 那一条。
+ * 锚点口径解决了「借词」，但**没有**解决「标记在场 ≠ 纪律有效」。主管实测（当前构建产物）：
+ *   · 五条齐全的基线                                  ⇒ `[]`（正确）；
+ *   · 把「绝不自行迁 `delivered`」反转成「可以自行迁」  ⇒ `[]`（**漏报**）；
+ *   · 保留「不削弱测试」标题、清空该条正文             ⇒ `[]`（**漏报**）。
+ * 两次漏报的根因是同一个：判定器只问「**某个**字符串在不在」，而变异保留了那个字符串
+ * （标题还在 / 关键词还在），语义却已经反向或空洞。
  *
- * 两种形态都必须是**该条独有**的措辞——不得使用在其它条目里也会出现的裸词（`worktree`、
- * `review`、`测试`），否则又会退化成上面的漏报。已用「逐条删除」负向对照验证：删掉任一条，
- * 对应项必然出现在缺失清单里（见 core/tests/execution-profile-g689.test.ts）。
+ * ⇒ 判定必须升级为「**产物与受控规则块逐条相符**」，见 {@link EXECUTION_PROFILE_RULE_BLOCKS}。
+ *
+ * ## 现行口径：受控规则块（逐行相等），不是关键词在场
+ *
+ * 每一项登记一个**受控规则块**：该条在每一档 × 每语种下的**已审定正文行**（`accepted`），
+ * 外加判定所依赖的机器事实（否定子句 / 禁止式模态 / 必含数据记号 / 标题形态 / 不足条数）。
+ * 判定逐条对照，**不依赖任何单一信号**（见 {@link verifyExecutionProfileRuleBlock}）。
+ *
+ * 五种构造性变异由此各自独立命中，且**没有一种能靠「字符串还在」通过**：
+ *   ① 删除整条              ⇒ `empty`（该条零匹配行）；
+ *   ② 保留标题、清空正文     ⇒ `empty`（标题行单独成不了已审定条目）；
+ *   ③ 保留关键词、反转语义   ⇒ `reversed`（否定子句被阳性模态替换，或极性声明不符）；
+ *   ④ 禁止项改成可选项       ⇒ `optional`（短语还在，但禁止式模态被「可以/可/允许」覆盖）；
+ *   ⑤ 同时注入相互矛盾要求   ⇒ `contradiction`（同一规则在产物里出现互斥表述）。
+ *
+ * 全部判定都基于**逐行**比对与**子句级**极性分析，不使用「全文 `includes`」——
+ * 后者正是两次漏报的共同缺陷。
+ *
+ * ## 为什么不用「逐字全文相等」
+ *
+ * 判据 8 要求三档 × zh/en 六组真实产物零回归，而真实产物里的 `{goal}` / `{attempt}`
+ * 会被回填、行首编号与缩进在不同承载位上也有差异。逐字全文相等会把**合法渲染**判红，
+ * 于是只能去改五条纪律的正文 —— 那被明确禁止。故采用「已审定**行集** + 结构化极性」：
+ * 既有判别力，又不绑死排版。
  */
+
+/** 一条规则的**结构化判定事实**（真源就在下面的静态表里）。
+ *
+ *  ⚠️ 这些字段声明的是**判定器判什么**，不是文案的复制品：
+ *   · `acceptedLineSelectors` —— 该条在**资产**里由哪些行承载（用于构造已审定行集，
+ *     三档版式不同故用 selector 而非行号；见 {@link buildAcceptedLines}）；
+ *   · `negationClauses` —— 该条里「必须保持否定」的子句，**按档位分组**
+ *     （三档的措辞不同：minimal 写「绝不自行迁 `delivered`」，guided 写「绝不自行迁到 `delivered`」，
+ *     standard 写「【禁区】绝不自行 graph_transition 到 "delivered"」）。用联合集会误红真实产物；
+ *   · `forbiddenModalPhrases` —— 同上，按档位分组；
+ *   · `prohibitedModals` —— 禁止式模态（该条必须能找到其中之一，否则 `unmodal`）；
+ *   · `forbiddenModalPhrases` —— 「禁止 ⇒ 可选」的替换形态（出现即 `optional`，是**违规**）；
+ *   · `requiredDataTokens` —— 该条的**数据记号**（如 evidence 的行格式），缺了即 `tokens`；
+ *   · `headingForms` —— 标题形态（仅用于把「只有标题、没有正文」标成 `heading-only`）；
+ *   · `contradictionActs` —— 该条涉及的**动作词**（用于逐行识别互斥指令，变异 ⑤）。
+ */
+/** 按档位分组的中英混合串表（`zh`/`en` 由子句自身 CJK 判定，见 {@link clauseBelongsToLang}）。 */
+type ByProfile = Record<ExecutionProfile, readonly string[]>;
+
+export interface ExecutionProfileRuleFacts {
+  /** 已审定正文行的**选取依据**（在资产里按子串匹配选行，不按行号）。 */
+  acceptedLineSelectors: readonly string[];
+  /** 标题形态（zh/en 各自）。命中但无已审定正文行 ⇒ 报 `heading-only`（变异 ② 的可读标签）。 */
+  headingForms: readonly string[];
+  /** 至少需要几条**已审定正文行**才算「该规则完整在场」。 */
+  minBodyLines: number;
+  /** 必须保持**否定极性**的短语（变异 ③ 的抓手），按档位分组。 */
+  negationClauses: ByProfile;
+  /** 该条必须能定位到的禁止式模态（变异 ④ 的第二道门槛）。 */
+  prohibitedModals: { zh: readonly string[]; en: readonly string[] };
+  /** 「禁止 ⇒ 可选」的替换形态：出现即 `optional`，按档位分组。 */
+  forbiddenModalPhrases: ByProfile;
+  /** 该条必须包含的数据记号（缺 ⇒ `tokens`）。 */
+  requiredDataTokens: readonly string[];
+  /** 该条涉及的动作词（变异 ⑤ 逐行判互斥指令时用）。 */
+  contradictionActs: readonly string[];
+  /** 判定 ⑤ 的**额外扫描面**（本条已审定行 selector 之外的定位依据）。
+   *
+   *  典型用法：该条在某一档的标题形态与已审定行 selector 不完全重合时，把标题/子句补进来，
+   *  使「<标题>补充：可以…也绝不…」这类注入行仍在扫描面内。默认空数组。 */
+  contradictionScanSelectors: readonly string[];
+}
+
+/** 五条不可裁剪项的**受控规则块**。
+ *
+ *  `accepted` = 该档 × 语种下**已审定的正文行**（逐字取自
+ *  `prompts/execution-profile-discipline.<lang>.md` 的对应片段，占位符保持 `{goal}` / `{attempt}` 原样）。
+ *  判定器的正向门槛是「产物里能找到这些已审定行」，而不是「某个关键词在不在」。
+ *
+ *  ⚠️ 改纪律措辞 ⇒ 必须同时改本表（测试会以 `reversed`/`absent` 逼你回来改）；
+ *     这是**故意的**摩擦：受控规则块的全部价值就在于「已审定版本」这件事有落点。
+ */
+export const EXECUTION_PROFILE_RULE_BLOCKS: Record<ExecutionProfileCoreItem, ExecutionProfileRuleFacts> = {
+  worktree_isolation: {
+    // guided 的第 1 条是多行子项：以标题行 + 「绝不自行切换分支」子项共同承载，
+    // 两者缺任一都说明该条被裁剪或空洞化。
+    acceptedLineSelectors: [
+      "**工作树隔离**", "**worktree isolation**",
+      "**工作树隔离（工作位置·不可变原则）**", "**worktree isolation (working location",
+      "自行切换分支、", "switch branches yourself,",
+      // standard 档：隔离与判据合写在一个 `【…】` 分节行里（无加粗标题形态）。
+      "【工作树隔离 / 判据完整性】", "[worktree isolation / criteria integrity]",
+    ],
+    headingForms: ["工作树隔离", "worktree isolation"],
+    minBodyLines: 1,
+    negationClauses: {
+      minimal: ["自行建树/切分支", "改 main 或其他目标分支", "create/switch branches yourself", "touch main"],
+      standard: ["main 只读", "main read-only"],
+      guided: ["自行切换分支", "自行建树/拉树", "main 为只读已发布分支", "switch branches yourself", "create or pull a tree yourself", "main is a read-only released branch"],
+    },
+    prohibitedModals: { zh: ["绝不", "禁止"], en: ["never", "do not", "must not"] },
+    forbiddenModalPhrases: {
+      minimal: ["可以自行建树", "可以自行切分支", "可以改 main", "may create branches", "may switch branches", "may modify main"],
+      standard: ["可以改 main", "may modify main"],
+      guided: ["可以自行建树", "可以自行切换分支", "可以改 main", "may create branches", "may switch branches", "may modify main"],
+    },
+    requiredDataTokens: [],
+    contradictionActs: ["main", "worktree"],
+    // ⚠️ 只认**纪律标题**形态，不认裸词 `main`：`prompts/no-isolation.*.md` 注入的共享豁免块
+    // 合法地写着「main 仍为只读…禁止直接修改 main」，它属于**另一段**注入说明、不是本条纪律
+    // 被注入互斥要求。把裸词放进扫描面曾是实测误红点（S1 样本 returned contradiction）。
+    contradictionScanSelectors: ["工作树隔离", "worktree isolation"],
+  },
+  criteria_integrity: {
+    acceptedLineSelectors: [
+      "**判据完整性**", "**criteria integrity**",
+      "**判据完整性（逐条核对）**", "**criteria integrity (check item by item)**",
+      // standard 档：同上一行，隔离与判据合写。
+      "【工作树隔离 / 判据完整性】", "[worktree isolation / criteria integrity]",
+    ],
+    headingForms: ["判据完整性", "criteria integrity"],
+    minBodyLines: 1,
+    negationClauses: {
+      minimal: ["不擅自增删或重新解释判据", "never add, drop, or reinterpret criteria"],
+      standard: ["按 brief 与判据实现", "implement to the brief and criteria"],
+      guided: ["不擅自增删、改写或重新解释判据", "never add, rewrite, or reinterpret criteria"],
+    },
+    prohibitedModals: { zh: ["不擅自", "禁止", "不得"], en: ["never", "do not", "must not"] },
+    forbiddenModalPhrases: {
+      minimal: ["可以自行增删判据", "可以重新解释判据", "may add or drop criteria", "may reinterpret criteria"],
+      standard: ["可以自行增删判据", "可以重新解释判据", "may add or drop criteria", "may reinterpret criteria"],
+      guided: ["可以自行增删判据", "可以重新解释判据", "may add or drop criteria", "may reinterpret criteria"],
+    },
+    requiredDataTokens: [],
+    contradictionActs: ["判据", "criteria"],
+    contradictionScanSelectors: ["判据完整性", "criteria integrity", "判据", "criteria"],
+  },
+  no_test_weakening: {
+    // standard 档没有自述标题：该条只由 `3. 测试力度…` 条目下的 `- 绝不因「轻量/文案」跳过…`
+    // 子项承载（实测），故 selector 与 headingForms 必须分开声明。
+    acceptedLineSelectors: [
+      "**不削弱测试**", "**no test weakening**",
+      "删除、跳过或放宽既有断言", "delete, skip, or loosen existing assertions",
+      "删除、跳过、待办化或放宽既有断言", "delete, skip, todo-mark, or loosen existing assertions",
+      "跳过、删改或削弱既有测试", "skip, delete, or weaken existing tests",
+    ],
+    headingForms: ["不削弱测试", "no test weakening"],
+    minBodyLines: 1,
+    negationClauses: {
+      minimal: ["删除、跳过或放宽既有断言", "delete, skip, or loosen existing assertions"],
+      standard: ["跳过、删改或削弱既有测试", "skip, delete, or weaken existing tests"],
+      guided: ["删除、跳过、待办化或放宽既有断言", "delete, skip, todo-mark, or loosen existing assertions"],
+    },
+    prohibitedModals: { zh: ["绝不", "不得", "禁止"], en: ["never", "do not", "must not"] },
+    forbiddenModalPhrases: {
+      minimal: ["可以删除", "可以跳过", "可以放宽", "可以削弱", "may delete", "may skip", "may loosen", "may weaken"],
+      standard: ["可以跳过", "可以删改", "可以削弱", "may skip", "may weaken", "may delete"],
+      guided: ["可以删除", "可以跳过", "可以待办化", "可以放宽", "may delete", "may skip", "may loosen", "may weaken"],
+    },
+    requiredDataTokens: [],
+    contradictionActs: ["断言", "测试", "assertions", "tests"],
+    contradictionScanSelectors: ["不削弱测试", "no test weakening", "断言", "assertions"],
+  },
+  delivery_evidence: {
+    // 判据只看**测试证据格式**那一行；`5. **Timeline 边界**` 里的 `delivery evidence` 是另一条纪律的措辞，
+    // 用它当 selector 会让「删掉交付证据行、只留 Timeline」仍被判为在场（实测过的漏法）。
+    acceptedLineSelectors: [
+      "**交付证据**", "**delivery evidence**",
+      "**交付证据（照抄格式）**", "**delivery evidence (copy the format)**",
+      // standard 档：该条以「4. 证据形式：**测试证据**…」承载（无自述标题），
+      // 唯一可辨识的承诺就是「测试证据」+ 行格式本身。
+      "4. 证据形式：", "4. evidence form:",
+    ],
+    headingForms: ["交付证据", "delivery evidence"],
+    minBodyLines: 1,
+    negationClauses: { minimal: [], standard: [], guided: [] },
+    prohibitedModals: { zh: [], en: [] },
+    forbiddenModalPhrases: { minimal: [], standard: [], guided: [] },
+    // 「交付证据」的可观察承诺是该行格式本身：去掉数据记号就只剩一句「要有证据」的空话。
+    requiredDataTokens: ["evidence: suite=<id>", "passed=<n>", "failed=<n>", "exit=<code>"],
+    contradictionActs: ["evidence", "证据"],
+    contradictionScanSelectors: ["交付证据", "delivery evidence", "evidence"],
+  },
+  human_gate: {
+    // standard 档同样没有自述标题：该条只由 `1. 泳道迁移（Human Gate 约束）` 下的
+    // `- 【禁区】绝不自行 graph_transition 到 "delivered"…` 子项承载（实测）。
+    acceptedLineSelectors: [
+      "**人工裁决边界**", "**human adjudication boundary**",
+      "**人工裁决边界（不可变原则）**", "**human adjudication boundary (immutable",
+      "自行迁 `delivered`", "move to `delivered` yourself",
+      "graph_transition 到 \"delivered\"", "graph_transition to \"delivered\" yourself",
+    ],
+    headingForms: ["人工裁决边界", "human adjudication boundary", "graph_transition 到 \"delivered\"", "graph_transition to \"delivered\""],
+    minBodyLines: 1,
+    negationClauses: {
+      minimal: ["自行迁 `delivered`", "自行合并、发布或打 tag", "move to `delivered` yourself", "merge, publish, or tag yourself"],
+      standard: ["graph_transition 到 \"delivered\"", "graph_transition to \"delivered\" yourself"],
+      guided: ["自行迁到 `delivered`", "以「测试全绿」代替人类裁决", "move to `delivered` yourself", "treat \"all tests green\" as a substitute for human adjudication"],
+    },
+    prohibitedModals: { zh: ["绝不", "禁止", "不得", "必须等"], en: ["never", "forbidden", "must not", "must wait"] },
+    forbiddenModalPhrases: {
+      minimal: ["可以自行迁", "可以自行合并", "可以自行发布", "may move to `delivered`", "may merge", "may publish"],
+      standard: ["可以自行", "may move to \"delivered\"", "may merge", "may publish"],
+      guided: ["可以自行迁", "可以自行合并", "可以自行发布", "may move to `delivered`", "may merge", "may publish"],
+    },
+    requiredDataTokens: [],
+    contradictionActs: ["delivered", "裁决", "adjudicat"],
+    contradictionScanSelectors: ["人工裁决边界", "human adjudication boundary", "delivered", "裁决", "adjudicat"],
+  },
+};
+
+/** 受控规则块的**已审定行集**：`item → 语言 → 档位 → 已审定正文行`。
+ *
+ *  真源仍是一处：下面是静态表的**构造器**，它读 `prompts/execution-profile-discipline.<lang>.md`
+ *  的对应 profile 片段，用该条 `acceptedLineSelectors` 选出承载它的**已审定正文行**。
+ *  「已审定」的含义 = 与资产逐字一致；资产与判定器因此**不可能各写一套**（判据 7）。
+ *
+ *  ## 为什么按 selector 选行，而不是按行号切块（g-710 实测教训）
+ *
+ *  三档的**版式完全不同**，任何「按块切」的方案都会在某一档失灵：
+ *   · `minimal`：五条各占一个编号条目，标题齐全；
+ *   · `guided`：五条各占一个编号条目，正文是多行子项；
+ *   · `standard`：五条**压缩进少数分节条目**——隔离与判据合写在首个 `【…】` 行，
+ *     「不削弱测试」只以 `3. 测试力度…` 条目下的 `- 绝不因「轻量/文案」跳过…` 子项承载，
+ *     「人工裁决边界」只以 `1. 泳道迁移（Human Gate 约束）` 下的 `- 【禁区】绝不自行 …` 子项承载。
+ *  按标题切块在 standard 档会直接漏掉两条（实测），于是只能改用「选定行」而不是「切块」。
+ *
+ *  读取失败/选不到任何行 ⇒ 抛错（fail-closed）。绝不静默给空行集：那会让判定器失去正向门槛，
+ *  退化成「任何文本都通过」。
+ */
+function buildAcceptedLines(): Record<ExecutionProfileCoreItem, Record<"zh" | "en", Record<ExecutionProfile, string[]>>> {
+  const out = {} as Record<ExecutionProfileCoreItem, Record<"zh" | "en", Record<ExecutionProfile, string[]>>>;
+  for (const item of EXECUTION_PROFILE_CORE_ITEMS) {
+    out[item] = { zh: {} as Record<ExecutionProfile, string[]>, en: {} as Record<ExecutionProfile, string[]> };
+  }
+  for (const lang of ["zh", "en"] as const) {
+    const phrases = readPromptAssetPhrases("execution-profile-discipline", lang);
+    for (const profile of EXECUTION_PROFILES) {
+      const body = phrases[profile];
+      if (!body) throw new GraphError(`execution-profile-discipline.${lang}.md 缺少 profile 片段：${profile}`);
+      const bodyLines = body.replace(/\r\n/g, "\n").split("\n").filter((l) => l.trim().length > 0);
+      for (const item of EXECUTION_PROFILE_CORE_ITEMS) {
+        const selectors = EXECUTION_PROFILE_RULE_BLOCKS[item].acceptedLineSelectors;
+        const lines = bodyLines.filter((line) => {
+          const norm = normalizeRuleLine(line);
+          return selectors.some((s) => norm.includes(normalizeRuleLine(s)));
+        });
+        if (lines.length === 0) {
+          throw new GraphError(
+            `execution-profile-discipline.${lang}.md 的 ${profile} 片段里找不到不可裁剪项 ${item} 的已审定正文行（受控规则块无法建立）`,
+          );
+        }
+        out[item][lang][profile] = lines;
+      }
+    }
+  }
+  return out;
+}
+
+let ACCEPTED_LINES_CACHE: ReturnType<typeof buildAcceptedLines> | null = null;
+
+/** 已审定行集的**惰性**真源（首次调用时读资产；测试可 `resetExecutionProfileRuleBlocksForTesting()` 复位）。 */
+export function executionProfileRuleBlocks(): ReturnType<typeof buildAcceptedLines> {
+  if (!ACCEPTED_LINES_CACHE) ACCEPTED_LINES_CACHE = buildAcceptedLines();
+  return ACCEPTED_LINES_CACHE;
+}
+
+/** 仅测试用：清空惰性缓存，使下一次调用重新读资产（用于「资产被改坏 ⇒ 判定器必须抛」的对照）。 */
+export function resetExecutionProfileRuleBlocksForTesting(): void {
+  ACCEPTED_LINES_CACHE = null;
+}
+
+/* ==========================================================================
+ * g-710：规则文学判定 —— 结构化、不依赖单一信号
+ *
+ * 每个函数只回答**一个**问题（可单独复现、可单独断言），由
+ * {@link verifyExecutionProfileRuleBlock} 汇总成 `ok`。
+ * ========================================================================== */
+
+/** 归一化一行：去行首编号/项目符号/缩进、折叠内部空白、统一大小写比较口径。
+ *  只抹**排版**差异，不抹措辞 —— 词改了就是改错了，应当判红。 */
+export function normalizeRuleLine(line: string): string {
+  return String(line ?? "")
+    .replace(/\r/g, "")
+    .replace(/^\s*(?:\d+\s*[.)]\s*|[-*]\s+)?/, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/** 极性判定用的归一化：在 {@link normalizeRuleLine} 之上**去掉 markdown 强调标记**。
+ *
+ *  为什么分开：已审定行集的比对必须区分排版（保留 `**` 会让「把加粗去掉」也算改错，
+ *  但那是排版），而极性判定关心的是**词**——`**绝不** 改 main` 与 `绝不 改 main`
+ *  指的是同一句禁令。两边用不同口径，各取所需。 */
+export function normalizeRuleClause(text: string): string {
+  return normalizeRuleLine(text)
+    .replace(/\*\*/g, "")
+    .replace(/`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 已审定行在产物里的匹配：归一化后**相等**或产物行**以之开头**（容纳行尾追加）。
+ *
+ *  为什么允许「以之开头」而不是 `includes`：`includes` 会让「把审定行嵌进一段反向长文」
+ *  也算命中（这正是变异 ③ 的绕过路径）；前缀匹配要求该审定行**独占行首到行中**，
+ *  反向改写无法保留它。 */
+function lineMatches(acceptedLine: string, hayLine: string): boolean {
+  const a = normalizeRuleLine(acceptedLine);
+  const h = normalizeRuleLine(hayLine);
+  if (!a) return false;
+  return h === a || h.startsWith(a);
+}
+
+/** 判定 ①/②：该条的**已审定正文行**在产物里命中几条（≥ `minBodyLines` 才算在场）。
+ *
+ *  变异 ①（删除整条）与变异 ②（保留标题、清空正文）在这里同时落地：
+ *  单纯出现标题形态**不计入** `matched`（标题行不是已审定正文行），故 `matched=0` ⇒ 判红。 */
+export function countAcceptedRuleLines(text: string, item: ExecutionProfileCoreItem, lang: "zh" | "en", profile: ExecutionProfile): { matched: string[]; accepted: string[] } {
+  const accepted = executionProfileRuleBlocks()[item][lang][profile] ?? [];
+  const hay = String(text ?? "").split("\n");
+  const matched: string[] = [];
+  for (const a of accepted) {
+    if (hay.some((h) => lineMatches(a, h))) matched.push(a);
+  }
+  return { matched, accepted };
+}
+
+/** 判定 ③/④：**极性**分析——否定子句是否仍在、禁止式模态是否还在、是否被「可选」覆盖。
+ *
+ *  三种违规各自独立：
+ *   · `reversed`  —— 某条否定子句失踪（被阳性改写吃掉）；
+ *   · `optional`  —— 命中了 `forbiddenModalPhrases`（「绝不⇒可以」的替换形态）；
+ *   · `unmodal`   —— 该条整体**没有任何**禁止式模态（整条口径被改成建议）。
+ *
+ *  只做子句级/模态级判断，不做「关键词在不在」：`prohibitedModals` 里全是**禁止式**词，
+ *  它们的缺席才是问题；`forbiddenModalPhrases` 里全是**许可式**词，它们的在场才是问题。 */
+export function analyzeRulePolarity(
+  text: string,
+  item: ExecutionProfileCoreItem,
+  lang: "zh" | "en",
+  profile: ExecutionProfile,
+): {
+  reversed: string[];
+  optional: string[];
+  unmodal: boolean;
+} {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  const hay = String(text ?? "");
+  // 极性判定用**去标记**口径（见 normalizeRuleClause）：判定的是词，不是加粗。
+  const hayLines = hay.split("\n").map((l) => normalizeRuleClause(l));
+  const normalizedClauseText = normalizeRuleClause(hay);
+
+  // ⚠️ 双重分组：档位决定**哪一批**子句适用（三档措辞不同），语种决定**哪一半**适用
+  // （`negationClauses` 是中英混排的，按子句自身 CJK 判语种）。
+  // 少了任何一重分组都会把真实产物误判红 —— 实测过：联合集把 zh/minimal 的 human_gate 判 reversed。
+  const clauses = facts.negationClauses[profile] ?? [];
+  const phrases = facts.forbiddenModalPhrases[profile] ?? [];
+  const reversed: string[] = [];
+  for (const clause of clauses) {
+    if (!clauseBelongsToLang(clause, lang)) continue;
+    const c = normalizeRuleClause(clause);
+    if (!c) continue;
+    if (!hayLines.some((h) => h.includes(c) || h.startsWith(c))) reversed.push(clause);
+  }
+
+  const optional: string[] = [];
+  for (const phrase of phrases) {
+    if (!clauseBelongsToLang(phrase, lang)) continue;
+    const p = normalizeRuleClause(phrase);
+    if (p && normalizedClauseText.includes(p)) optional.push(phrase);
+  }
+
+  const modals = facts.prohibitedModals[lang] ?? [];
+  // `unmodal` 只在「该条**本应**带禁止式模态」时判定（delivery_evidence 是陈述式，不适用）。
+  const hasLangClauses = clauses.some((c) => clauseBelongsToLang(c, lang));
+  const unmodal = hasLangClauses && modals.length > 0
+    && !modals.some((m) => normalizedClauseText.includes(normalizeRuleClause(m)));
+
+  return { reversed, optional, unmodal };
+}
+
+/** 子句语种归属：含 CJK 字符 ⇒ zh；纯 ASCII ⇒ en。用于让中英混合的受控表按语种各自求值。 */
+function clauseBelongsToLang(clause: string, lang: "zh" | "en"): boolean {
+  const hasCjk = /[\u4e00-\u9fff]/.test(clause);
+  return lang === "zh" ? hasCjk : !hasCjk;
+}
+
+/** 判定 ⑤：**相互矛盾的要求**——同一规则在产物里同时出现正向与反向表述。
+ *
+ *  口径（不与 ③/④ 重叠）：一行里**同时**出现「必须」与「可以/无需/may」两组模态，
+ *  且该行落在本条的扫描面内、涉及本条的 `contradictionActs`，即视为注入了互斥指令。
+ *
+ *  ## g-710 att-001 实测修正（必读，勿退化）
+ *
+ *  最初实现扫描**整份文本**的所有行。真实产物里 `prompts/worktree.*.md` 注入的隔离说明块
+ *  同时含「**必须**…」与「**可以**…」两类模态、并且提到 `worktree`，于是判据 8 要求的
+ *  「六组真实产物全绿」被误判成 `contradiction`（实测：worktree_isolation /
+ *  no_test_weakening 双双误红）。根因是把**别的纪律段**的措辞算进了本条。
+ *
+ *  现口径：扫描面 = 本条的「已审定行 selector」∪「`contradictionScanSelectors`」。
+ *  变异 ⑤ 注入的行通常写成「<本条标题>补充：可以…也绝不…」，命中标题 selector ⇒ 仍在扫描面内；
+ *  而隔离注入块里的「必须/可以」不再连坐本条。 */
+export function detectRuleContradiction(text: string, item: ExecutionProfileCoreItem): string[] {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  // 动作词由受控表显式声明（`contradictionActs`），不再从子句里正则抽取——
+  // 抽取法在「子句改写」时会悄悄改变判定面，属于隐式耦合。
+  const acts = facts.contradictionActs.map((a) => a.toLowerCase());
+  const selectors = [...facts.acceptedLineSelectors, ...facts.contradictionScanSelectors]
+    .map((sel) => normalizeRuleClause(sel))
+    .filter(Boolean);
+  const mustZh = /绝不|禁止|不得|必须/;
+  const mayZh = /可以|可自行|允许|无需/;
+  const mustEn = /\bnever\b|\bmust\b|\bforbidden\b/i;
+  const mayEn = /\bmay\b|\boptional\b|\bno need to\b/i;
+  const hits: string[] = [];
+  for (const line of String(text ?? "").split("\n")) {
+    const norm = normalizeRuleClause(line);
+    if (!selectors.some((sel) => norm.includes(sel))) continue;
+    // 只判「**同一行**同时给出互斥模态」的形态（变异 ⑤ 的注入行就是这种）。
+    // ⚠️ 不做的两件事（都实测误红过，勿退回去）：
+    //  · 不跨行配对（「A 行必须 / B 行可以」在注入说明里是**合法**的双向承诺）；
+    //  · 不把「同一段里既说禁止又说许可」当矛盾 —— `prompts/worktree.*.md` 的 En 版
+    //    天然同时含 must 与 may（"the dedicated worktree is pre-created … you may …"），
+    //    那是注入说明而非本条纪律被反向。
+    // 还有一个必要的排除：`may` 在英文里既表许可又是情态助动词，故英文侧要求
+    // 「许可词与同一动作词**紧邻**」才算可疑（`may <verb>` / `<verb> … optional`）。
+    const l = line.toLowerCase();
+    const hasAct = acts.some((a) => a && l.includes(a));
+    if (!hasAct) continue;
+    const mustHere = mustZh.test(line) || mustEn.test(line);
+    if (!mustHere) continue;
+    const mayHere = mayZh.test(line) || mayEn.test(line);
+    if (!mayHere) continue;
+    // 英文：`may` 必须紧跟动词式短语（allow/optional 之类显式许可词也算），
+    // 且该行**同时**是「本条的标题形态」而非注入块的运行时事实段。
+    if (mustEn.test(line) && !mustZh.test(line)) {
+      const explicitPermission = /\bmay\s+(?:delete|skip|weaken|loosen|add|drop|reinterpret|move|merge|publish|modify|switch|create|commit|push|ignore|change)\b|\boptional\b|\bno need to\b|\ballowed to\b/i;
+      if (!explicitPermission.test(line)) continue;
+    }
+    hits.push(line.trim().slice(0, 120));
+  }
+  return hits;
+}
+
+/** 一条规则的**完整判定结果**（每个子判定单独可断言 ⇒ 判据 6「不依赖单一信号」）。 */
+export interface RuleBlockVerdict {
+  item: ExecutionProfileCoreItem;
+  ok: boolean;
+  /** 该条在产物里**已审定正文行**的命中数与其门槛。 */
+  matched: number;
+  accepted: number;
+  minBodyLines: number;
+  /** 失败原因（去重后的分类标签，便于断言「红在哪一处」）。 */
+  reasons: Array<"absent" | "reversed" | "optional" | "unmodal" | "contradiction" | "tokens" | "heading-only">;
+  /** 明细（每类命中的具体子句/行），测试据此点名。 */
+  details: { reversed: string[]; optional: string[]; contradiction: string[]; missingTokens: string[] };
+}
+
+/** 汇总判定：`ok` 需要**全部**子判定同时成立。
+ *
+ *  刻意不设「任一信号通过即绿」的短路：每个子判定守住一种变异，缺谁都留一个漏报面。 */
+export function verifyExecutionProfileRuleBlock(
+  text: string,
+  item: ExecutionProfileCoreItem,
+  lang: "zh" | "en",
+  profile: ExecutionProfile,
+): RuleBlockVerdict {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  const { matched, accepted } = countAcceptedRuleLines(text, item, lang, profile);
+  const polarity = analyzeRulePolarity(text, item, lang, profile);
+  const contradiction = detectRuleContradiction(text, item);
+  const normalizedText = normalizeRuleLine(text);
+  const missingTokens = facts.requiredDataTokens.filter((t) => !normalizedText.includes(normalizeRuleLine(t)));
+
+  const reasons: RuleBlockVerdict["reasons"] = [];
+  const hasHeading = facts.headingForms.some((f) => String(text ?? "").toLowerCase().includes(f.toLowerCase()));
+  if (matched.length < facts.minBodyLines) {
+    reasons.push("absent");
+    // 标题在、正文不在 ⇒ 单独点名「只有标题」这种变异体（变异 ② 的可读标签）。
+    if (hasHeading) reasons.push("heading-only");
+  }
+  if (polarity.reversed.length) reasons.push("reversed");
+  if (polarity.optional.length) reasons.push("optional");
+  if (polarity.unmodal) reasons.push("unmodal");
+  if (contradiction.length) reasons.push("contradiction");
+  if (missingTokens.length) reasons.push("tokens");
+
+  return {
+    item,
+    ok: reasons.length === 0,
+    matched: matched.length,
+    accepted: accepted.length,
+    minBodyLines: facts.minBodyLines,
+    reasons,
+    details: { reversed: polarity.reversed, optional: polarity.optional, contradiction, missingTokens },
+  };
+}
+
+/** v1.4.0-B / g-710：返回**未覆盖**的不可裁剪项（空数组 = 五条齐全且各自有效）。
+ *
+ *  ⚠️ 这是**唯一**的判定入口：host 派发侧、`scripts/measure-execution-prompt.mjs` 与
+ *  `scripts/g707-prompt-guards.mjs` 的 G6 **都调它**，不各写一套（否则会出现「一处红一处绿」）。
+ *
+ *  `profile` / `lang` 缺省时按「有任一档足以承载该条」的**宽松**口径求值（兼容历史调用方
+ *  只传一段正文的情形）：任一 (profile, lang) 组合判定通过即视为该条有效。
+ *  派发侧与 G6 一律**显式传入**真实的档位与语种，走严格口径。
+ */
+export function missingExecutionProfileCoreItems(
+  text: string,
+  opts: { profile?: ExecutionProfile | string | null; lang?: "zh" | "en" | string | null; detail?: RuleBlockVerdict[] } = {},
+): ExecutionProfileCoreItem[] {
+  const profile = opts.profile === undefined || opts.profile === null ? null : normalizeExecutionProfile(opts.profile);
+  const langs: Array<"zh" | "en"> = opts.lang === "zh" || opts.lang === "en" ? [opts.lang] : ["zh", "en"];
+  const profiles: ExecutionProfile[] = profile ? [profile] : [...EXECUTION_PROFILES];
+  const detail = opts.detail;
+  const missing: ExecutionProfileCoreItem[] = [];
+  for (const item of EXECUTION_PROFILE_CORE_ITEMS) {
+    let anyOk = false;
+    let lastVerdict: RuleBlockVerdict | null = null;
+    for (const lang of langs) {
+      for (const p of profiles) {
+        const v = verifyExecutionProfileRuleBlock(text, item, lang, p);
+        lastVerdict = v;
+        if (v.ok) { anyOk = true; if (detail) detail.push(v); break; }
+        if (detail) detail.push(v);
+      }
+      if (anyOk) break;
+    }
+    if (!anyOk && lastVerdict) missing.push(item);
+  }
+  return missing;
+}
+
+/** 兼容导出：五条不可裁剪项在资产里的**标题锚点**（仅用于可读报错与历史调用方；
+ *  **不得**用它当判定依据——那正是 g-710 修掉的漏报口径）。 */
 export const EXECUTION_PROFILE_CORE_ANCHORS: Record<ExecutionProfileCoreItem, readonly string[]> = {
   worktree_isolation: ["工作树隔离", "worktree isolation"],
   criteria_integrity: ["判据完整性", "criteria integrity"],
@@ -1508,16 +2038,6 @@ export const EXECUTION_PROFILE_CORE_ANCHORS: Record<ExecutionProfileCoreItem, re
   delivery_evidence: ["交付证据", "delivery evidence", "evidence: suite=<id>"],
   human_gate: ["人工裁决边界", "human adjudication boundary", '绝不自行 graph_transition 到 "delivered"', 'never call graph_transition to "delivered"'],
 };
-
-/** 返回**未覆盖**的不可裁剪项（空数组 = 五条齐全）。
- *  判定：该条任一锚点（标题形态或签名短语，中英各一组）出现在正文中即视为存在；
- *  大小写不敏感以便 en 侧放宽写法。刻意**不做**「全文关键词 or」——见上面的漏报说明。 */
-export function missingExecutionProfileCoreItems(text: string): ExecutionProfileCoreItem[] {
-  const hay = String(text ?? "").toLowerCase();
-  return EXECUTION_PROFILE_CORE_ITEMS.filter((item) =>
-    !EXECUTION_PROFILE_CORE_ANCHORS[item].some((anchor) => hay.includes(anchor.toLowerCase())),
-  );
-}
 
 /* ============================================================================
  * g-473：harness 工具名依赖收口（shell 名解析 / 白名单求交 / 缺能力诊断）

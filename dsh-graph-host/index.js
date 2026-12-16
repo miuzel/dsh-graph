@@ -7743,7 +7743,7 @@ function formatAttemptDiscipline({ goal, attempt, worktreeBlock, subagentPromptS
   // 由 `prompts/worktree.*.md` / `no-isolation.*.md` 承载，只查纪律正文会把它误判为缺失。
   // 校验面 = **纪律正文本身**：每一档都必须在自己的正文里自带五条，不得依赖可选的注入块
   // （否则 worktreeBlock 缺省的直接调用方会被守卫误杀，且 minimal 档可借此「省掉隔离」）。
-  const missingCore = missingExecutionProfileCoreItems(disciplineBody);
+  const missingCore = missingExecutionProfileCoreItems(disciplineBody, { profile, lang: "zh" });
   if (missingCore.length > 0) {
     throw new GraphError(`执行纪律 profile=${profile} 缺少不可裁剪项：${missingCore.join("/")}（拒绝派发）`);
   }
@@ -7869,7 +7869,7 @@ function formatAttemptPromptEnglish({ goal, attempt, goalRel, goalRelEn, attempt
     attempt: promptText(attempt) || missing,
   }, "en");
   // Same broadened scope as the zh path: the injected worktree / no-isolation block carries the isolation item.
-  const enMissingCore = missingExecutionProfileCoreItems(enDisciplineBody);
+  const enMissingCore = missingExecutionProfileCoreItems(enDisciplineBody, { profile: enProfile, lang: "en" });
   if (enMissingCore.length > 0) {
     throw new GraphError(`discipline profile=${enProfile} is missing non-negotiable items: ${enMissingCore.join("/")} (dispatch refused)`);
   }
