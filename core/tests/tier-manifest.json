@@ -259,7 +259,8 @@
         "g677-github-completeness.test.ts",
         "g690-evidence-model.test.ts",
         "g691-auto-collect.test.ts",
-        "g692-executor-report.test.ts"
+        "g692-executor-report.test.ts",
+        "g693-lifecycle.test.ts"
       ]
     },
     "integration": {
@@ -830,7 +831,8 @@
         "g628-resumed-care-effects.test.ts",
         "g630-events-index.test.ts",
         "g667-note-archive-perf.test.ts",
-        "g667-note-archive.test.ts"
+        "g667-note-archive.test.ts",
+        "g693-lifecycle.test.ts"
       ]
     }
   },
@@ -856,6 +858,14 @@
         "perf"
       ],
       "why": "token 起点/脱敏含真实等待；按安全家族硬约束留日常层（shakedown），成本中。"
+    },
+    {
+      "file": "g693-lifecycle.test.ts",
+      "tier": "shakedown",
+      "labels": [
+        "perf"
+      ],
+      "why": "生命周期分层属状态机/门禁家族，硬约束留 shakedown；判据 4 断言「最近活动前进」需跨秒边界真实等待 2×1.1s（事件 ts 为秒精度），故同时打 perf。"
     },
     {
       "file": "g618-care-wake-compact.test.ts",

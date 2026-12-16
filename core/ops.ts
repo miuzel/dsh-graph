@@ -214,6 +214,58 @@ export {
   type EvidenceRecord,
   type EvidenceParseResult,
 } from "./domain/evidence.ts";
+// g-693：执行生命周期分层（本轮结束 ≠ 工作完成）+ 交付完整性检查（纯函数）。
+// 与 g-690/g-691/g-692 同一条依赖方向纪律：域模块只接受值，本文件负责从原子真源映射。
+import {
+  projectLifecycle,
+  checkDeliveryCompleteness,
+  classifyTurnEnd,
+  renderLifecycleBlock,
+  parseLifecycleBlock,
+  LIFECYCLE_BLOCK_BEGIN,
+  LIFECYCLE_BLOCK_END,
+  LIFECYCLE_PHASES,
+  LIFECYCLE_PHASE_LABELS,
+  DELIVERY_GAPS,
+  DELIVERY_GAP_LABELS,
+  HOST_ABNORMAL_STOP_REASONS,
+  silentForMs,
+  shouldReclassifyOnSilence,
+  type LifecycleInput,
+  type LifecycleState,
+  type LifecyclePhase,
+  type TurnEndKind,
+  type DeliveryCheck,
+  type DeliveryCheckInput,
+  type DeliveryGap,
+  type LifecycleParseResult,
+} from "./domain/lifecycle.ts";
+export {
+  projectLifecycle,
+  checkDeliveryCompleteness,
+  classifyTurnEnd,
+  renderLifecycleBlock,
+  parseLifecycleBlock,
+  LIFECYCLE_BLOCK_BEGIN,
+  LIFECYCLE_BLOCK_END,
+  LIFECYCLE_PHASES,
+  LIFECYCLE_PHASE_LABELS,
+  DELIVERY_GAPS,
+  DELIVERY_GAP_LABELS,
+  HOST_ABNORMAL_STOP_REASONS,
+  silentForMs,
+  shouldReclassifyOnSilence,
+};
+export type {
+  LifecycleInput,
+  LifecycleState,
+  LifecyclePhase,
+  TurnEndKind,
+  DeliveryCheck,
+  DeliveryCheckInput,
+  DeliveryGap,
+  LifecycleParseResult,
+};
 // g-692：执行结果报文三段的解析/对账/渲染（纯函数；与 g-690/g-691 同一条依赖方向纪律）。
 // 本文件只做**从原子真源映射**（采集结果 + 报文本体），域模块只接受值。
 import {
@@ -12615,6 +12667,8 @@ export interface WriteAttemptResultsOptions {
   keepExisting?: boolean;
   /** g-690：默认嵌入三类证据段；显式 false 时不嵌（占位文件 / 精确字节用例）。 */
   evidence?: boolean;
+  /** g-693：默认嵌入执行生命周期段（本轮结束 ≠ 工作完成）；显式 false 时不嵌。 */
+  lifecycle?: boolean;
 }
 
 export interface AttemptResultsWriteResult {
@@ -12667,6 +12721,7 @@ function renderAttemptResultsFile(
   warnLine: string | null,
   evidenceBlock: string | null = null,
   reportBlock: string | null = null,
+  lifecycleBlock: string | null = null,
 ): string {
   const head = [
     RESULTS_HEADER_BEGIN,
@@ -12697,7 +12752,11 @@ function renderAttemptResultsFile(
   // g-692：执行报文段（三段 + 机器事实 + 对账）紧随证据段之后 —— 证据段的**位置与内容逐字不变**
   // （g-690 的格式演进策略：只追加新段落，不改旧段落），正文仍逐字不动。
   const report = reportBlock ? `${reportBlock}\n\n` : "";
-  return `${head.join("\n")}\n\n${notes.join("\n")}\n\n## ${sanitizeResultsHeaderValue(h.attempt)} 完成摘要\n\n${evidence}${report}${body}\n`;
+  // g-693：执行生命周期段紧随报文段之后 —— 前两段的位置与内容逐字不变（g-690/g-692 的
+  // 格式演进策略：只追加新段落），正文仍逐字不动。本段**显式**写明「本轮结束 ≠ 工作完成」，
+  // 并把交付完整性缺项一并落盘，使读取方不可能从「有结果文件」推出「已完成」。
+  const lifecycle = lifecycleBlock ? `${lifecycleBlock}\n\n` : "";
+  return `${head.join("\n")}\n\n${notes.join("\n")}\n\n## ${sanitizeResultsHeaderValue(h.attempt)} 完成摘要\n\n${evidence}${report}${lifecycle}${body}\n`;
 }
 
 /**
@@ -12779,6 +12838,39 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     } catch {
       reportBlock = null;
     }
+    // g-693：执行生命周期段。**判定与写入同一时刻**：用「本次将要写入的结果事实」而不是重新读盘
+    // （事件先行写入时磁盘上还是上一版，重读会得到过期事实）。异常终止 ⇒ phase=aborted，
+    // 永远不会因为「有结果文件」被渲染成完成/待审（判据 1/2）。
+    let lifecycleBlock: string | null = null;
+    if (opts.lifecycle !== false) try {
+      const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      const attMeta = existsSync(attFile) ? (loadGoal(attFile).meta as Record<string, any>) : {};
+      const wt = attMeta?.worktree && typeof attMeta.worktree === "object" ? attMeta.worktree : null;
+      // 迁移合法性：结果落盘本身不改目标状态 ⇒ 这里传 true 只表示「本动作不违反状态机」；
+      // 真正进入待审仍要由既有门禁 + 人工裁决决定（can_enter_review 只是条件之一，不是授权）。
+      const delivery = checkDeliveryCompleteness({
+        baseline_commit: typeof attMeta?.baseline_commit === "string" ? attMeta.baseline_commit : null,
+        candidate_commit: wt?.head ? String(wt.head) : (typeof attMeta?.commit === "string" ? attMeta.commit : null),
+        transition_legal: true,
+        results_present: true,
+        results_placeholder: placeholder,
+        results_truncated: cut.truncated,
+        results_source: source,
+      });
+      const activity = attemptActivityFacts(root, goalId, attempt);
+      lifecycleBlock = renderLifecycleBlock(projectLifecycle({
+        dispatched: true,
+        started: true,
+        last_activity_at: generatedAt,
+        blocked: activity.blocked,
+        // 本次落盘就是本轮结束的证据（`subagent/end`）；其它来源不构成「回合结束」。
+        stop_reason: source === "subagent/end" ? stopReason : null,
+        turn_ended_seen: source === "subagent/end" ? true : activity.turn_ended_seen,
+        delivery,
+      }));
+    } catch {
+      lifecycleBlock = null;
+    }
     const contentWithEvidence = renderAttemptResultsFile(
       header, cut.text,
       abnormal && hasText
@@ -12786,6 +12878,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         : null,
       evidenceBlock,
       reportBlock,
+      lifecycleBlock,
     );
     const keepExisting = opts.keepExisting === true;
 
@@ -13370,6 +13463,159 @@ export function attemptRunTiming(root: string, goalId: string, attempt: string):
     return { started_at: null, ended_at: null, ended_source: null };
   }
   return { started_at: started, ended_at: ended, ended_source: endedSource };
+}
+
+/* ============================================================================
+ * g-693：生命周期观测的**原子真源映射**（域模块只接受值，本处负责读盘）
+ * ========================================================================== */
+
+/** 从事件流读一个 attempt 的「可观察活动」事实（时间戳一律取真实 `ts`，不另造）。 */
+export interface AttemptActivityFacts {
+  /** `attempt.started` 的 ts（未派发 ⇒ null）。 */
+  dispatched_at: string | null;
+  /** 是否观察到子代理实际启动（`attempt.child_bound` 或 `subagent/start` 留痕）。 */
+  started: boolean;
+  /** 最近一次可观察活动（取所有相关事件 ts 的最大值）。 */
+  last_activity_at: string | null;
+  /** 结构化阻塞（`attempt.status_reported` 的 `status_state==="blocked"`，取**最后一次**）。 */
+  blocked: boolean;
+  /** 收到 `subagent/end` 对应的结束原因（`attempt.results_written` 的 `stop_reason`）。 */
+  stop_reason: string | null;
+  /** 是否已观察到「本轮输出结束」（`subagent/end` 来源的结果落盘）。 */
+  turn_ended_seen: boolean;
+}
+
+/**
+ * g-693：读该 attempt 的可观察活动事实。
+ *
+ * 三处口径刻意分开，避免「停止运行」被压成「完成」：
+ *  - `started` 只认**绑定/启动**留痕，不认「有 status_line」——旧记录里一句人话状态不是启动证据；
+ *  - `turn_ended_seen` 只认 `source==="subagent/end"` 的结果落盘（`child_error`/`abandon`/
+ *    `detach` 是**异常/管理**占位，不是「子代理结束」）；
+ *  - `stop_reason` 逐字来自落盘事件；**缺失 ⇒ null**（`indeterminate`），绝不默认成 `completed`。
+ */
+export function attemptActivityFacts(root: string, goalId: string, attempt: string): AttemptActivityFacts {
+  const out: AttemptActivityFacts = {
+    dispatched_at: null, started: false, last_activity_at: null,
+    blocked: false, stop_reason: null, turn_ended_seen: false,
+  };
+  let events: ReturnType<typeof readEvents>;
+  try {
+    events = readEvents(root);
+  } catch {
+    return out;
+  }
+  const bump = (ts: string | null): void => {
+    if (!ts) return;
+    // 时间戳是 ISO 8601 且**带时区偏移**（事件流实测为 `+08:00`），字符串字典序在
+    // 同一偏移下成立、跨偏移不成立 ⇒ 一律按**解析后的绝对时刻**比较，取最大者。
+    // 解析失败的 ts 不参与比较（宁可少推进一次，也不写一个错的"最近活动"）。
+    const at = Date.parse(ts);
+    if (!Number.isFinite(at)) return;
+    if (out.last_activity_at === null) { out.last_activity_at = ts; return; }
+    const cur = Date.parse(out.last_activity_at);
+    if (!Number.isFinite(cur) || at > cur) out.last_activity_at = ts;
+  };
+  for (const ev of events) {
+    if (ev.goal !== goalId) continue;
+    const details = (ev.details ?? {}) as any;
+    if (String(details.attempt ?? "") !== String(attempt)) continue;
+    const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
+    if (ev.event === "attempt.started") {
+      if (out.dispatched_at === null) out.dispatched_at = ts;
+      bump(ts);
+      continue;
+    }
+    // 任何与 attempt 相关的事件都算「可观察活动」（判据 4：随活动更新最近活动时间）。
+    if (ts) bump(ts);
+    if (ev.event === "attempt.status_reported") {
+      // 结构化状态优先：只有 status_state 才算「主动报告的阻塞」；文本一句话不做语义猜测。
+      if (normalizeAttemptStatusState(details.status_state) === "blocked") out.blocked = true;
+      else if (normalizeAttemptStatusState(details.status_state) !== null) out.blocked = false;
+      continue;
+    }
+    if (details.child_id || ev.event === "attempt.child_bound") out.started = true;
+    if (ev.event === "attempt.results_written") {
+      if (String(details.source ?? "") === "subagent/end") {
+        out.turn_ended_seen = true;
+        // 同一 attempt 可能多次落盘（复用 child）；以**最后一次**结束原因为准。
+        out.stop_reason = typeof details.stop_reason === "string" && details.stop_reason.trim()
+          ? details.stop_reason.trim()
+          : null;
+      }
+    }
+  }
+  if (out.dispatched_at !== null) out.started = out.started || true; // 派发必有子代理（绑定前也算已知）
+  return out;
+}
+
+/**
+ * g-693：把「原子事实 ⇒ 交付完整性 ⇒ 生命周期分层」串起来（判据 1/2/3/4/5）。
+ *
+ * 这就是全项目**唯一**的生命周期投影入口：GUI、结果文件、CLI 都读它，
+ * 因此不存在「一处显示完成、一处显示异常」的第二套口径。
+ *
+ * `transitionLegal` 由调用方传入既有状态机的判定结论（本函数**不**重新实现迁移规则，
+ * 也不放宽任何门禁）—— 传 null 表示无法判定 ⇒ 完整性检查按不成立处理（fail-closed）。
+ */
+export function attemptLifecycle(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: {
+    /** 既有状态机对该 attempt 迁移的判定结论；null/缺省 ⇒ 无法判定（按不成立）。 */
+    transitionLegal?: boolean | null;
+    /** 活动事实（已读过可传入，避免重复读事件流）。 */
+    activity?: AttemptActivityFacts;
+    /** 覆盖「现在」的时间（测试用）；缺省用真实时钟。 */
+    now?: string | number | Date;
+  } = {},
+): LifecycleState {
+  const activity = opts.activity ?? attemptActivityFacts(root, goalId, attempt);
+  let meta: Record<string, any> = {};
+  let resultsInfo: { present: boolean; placeholder: boolean; truncated: boolean; source: string | null } = {
+    present: false, placeholder: false, truncated: false, source: null,
+  };
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) === "goal.md") {
+      const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      if (existsSync(attFile)) meta = loadGoal(attFile).meta as Record<string, any>;
+      const rf = attemptResultsFile(goalFile, attempt);
+      const view = readAttemptResultsFile(rf, attempt);
+      if (view) {
+        resultsInfo = {
+          present: true,
+          placeholder: view.placeholder === true,
+          truncated: view.truncated === true,
+          source: view.source ?? null,
+        };
+      }
+    }
+  } catch {
+    /* 读盘失败 ⇒ 保持「未采集」口径，不猜 */
+  }
+  const wt = meta?.worktree && typeof meta.worktree === "object" ? meta.worktree : null;
+  const baseline = typeof meta?.baseline_commit === "string" ? meta.baseline_commit : null;
+  const candidate = (wt?.head ? String(wt.head) : (typeof meta?.commit === "string" ? meta.commit : null));
+  const delivery = checkDeliveryCompleteness({
+    baseline_commit: baseline,
+    candidate_commit: candidate,
+    transition_legal: opts.transitionLegal === true,
+    results_present: resultsInfo.present,
+    results_placeholder: resultsInfo.placeholder,
+    results_truncated: resultsInfo.truncated,
+    results_source: resultsInfo.source,
+  });
+  return projectLifecycle({
+    dispatched: activity.dispatched_at !== null,
+    started: activity.started,
+    last_activity_at: activity.last_activity_at,
+    blocked: activity.blocked,
+    stop_reason: activity.stop_reason,
+    turn_ended_seen: activity.turn_ended_seen,
+    delivery,
+  });
 }
 
 /**
@@ -13987,6 +14233,8 @@ function stripMachineBlocks(source: string): string {
   for (const [beginMarker, endMarker] of [
     [EVIDENCE_BLOCK_BEGIN, EVIDENCE_BLOCK_END],
     [REPORT_BLOCK_BEGIN, REPORT_BLOCK_END],
+    // g-693：生命周期段同样是机读段落（phase/turn_ended/delivery_ok 不是"成果摘要"）。
+    [LIFECYCLE_BLOCK_BEGIN, LIFECYCLE_BLOCK_END],
   ] as const) {
     let begin = out.indexOf(beginMarker);
     while (begin !== -1) {

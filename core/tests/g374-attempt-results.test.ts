@@ -307,6 +307,8 @@ test("g-374 F1：截断——默认 64 KiB、不切坏多字节字符、文件�
   const bodyAfterTitle = [
     [/<!-- dsh-graph:evidence:begin -->/, /<!-- dsh-graph:evidence:end -->/],
     [/<!-- dsh-graph:executor-report:begin -->/, /<!-- dsh-graph:executor-report:end -->/],
+    // g-693：第三类机读段落（执行生命周期段）——与上面两段同一口径，只追加不改正文。
+    [/<!-- dsh-graph:lifecycle:begin -->/, /<!-- dsh-graph:lifecycle:end -->/],
   ].reduce((acc, [b, e]) => {
     const begin = acc.search(b);
     if (begin === -1) return acc;
