@@ -159,6 +159,7 @@ import {
   formatAttachmentRef,
   recordAttemptHandoff,
   harvestReviewedAttemptHandoffs,
+  resolveEffectiveHandoff,
   formatReviewedAttemptHandoffsSection,
   readGoalDirective,
   setGoalDirective,
@@ -227,7 +228,6 @@ import {
   handoffFieldLabels,
   reworkHistoryShellLines,
   harvestedCardPaths,
-  reviewedHandoffPath,
   missingExecutionProfileCoreItems,
   subagentSpawnErrorText,
   normalizeSubagentRole,
@@ -7540,6 +7540,8 @@ function reworkReferencePaths({ goalRel, goalRelEn, handoffFields, cardFiles, la
   if (promptText(rel)) out.push(`goal.md=${rel}`);
   // handoff 原文：优先用渲染时真实拿到的路径，其次按目标目录拼出 `.dsh-graph/…/goals/<id>/handoff.md`。
   const handoffPath = promptText(handoffFields?.sourcePath);
+  // 路径取自 `resolveEffectiveHandoff` 的同一次选择；**不追加 revision 等装饰**——历史段已在
+  // 出处 meta 行给出 revision，这里再写一遍既重复又抬高冻结的 prompt 成本基线。
   if (handoffPath) out.push(`${isEn ? "handoff" : "handoff 原文"}=${handoffPath}`);
   // 卡片路径**不在这里逐条列**：紧随其后的卡片段已经逐张给了 `→ 精确路径`（同一批路径）。
   // 这里只说「卡片在下方」，避免同一串路径在产物里出现两遍。
@@ -9857,7 +9859,12 @@ export function apply(ctx, config) {
       root, goal, { reworkSummary: true }, cards, promptLanguage, workspace,
     );
 
-    const confirmedHandoffs = harvestReviewedAttemptHandoffs(root, goal);
+    // v1.4.0：**同一次选择**同时产出「生效记录」与「原文出处」。注入 prompt 的约束段、
+    // 返工分区的结构化字段与「可选参考资料」里的 handoff 路径全部取自这一个三元组 ——
+    // 旧写法让摘要走 `harvestReviewedAttemptHandoffs`、路径走 `reviewedHandoffPath`，两套口径
+    // 一旦分叉，执行者按路径读到的原文就与 prompt 里的约束不是同一份（隐性任务）。
+    const effectiveHandoff = resolveEffectiveHandoff(root, goal, workspace);
+    const confirmedHandoffs = effectiveHandoff ? [effectiveHandoff.handoff] : [];
     const injectedHandoffRefs = confirmedHandoffs.map((h) => ({
       id: h.id,
       revision: h.revision,
@@ -10095,7 +10102,8 @@ export function apply(ctx, config) {
           verification: confirmedHandoffs[0]?.verification,
           sourceAttempts: confirmedHandoffs[0]?.source_attempts,
           // 返工参考区要告诉执行者「全文在哪读」：给出 handoff 原文的**真实**工作目录相对路径。
-          sourcePath: reviewedHandoffPath(root, goal, workspace),
+          // 路径与上面的字段来自**同一次选择**（`resolveEffectiveHandoff`），不再二次挑文件。
+          sourcePath: effectiveHandoff?.sourcePath ?? null,
         } : null,
         cardsSection,
         cardFiles,

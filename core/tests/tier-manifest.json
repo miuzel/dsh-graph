@@ -219,6 +219,7 @@
         "goal-markdown.test.ts",
         "goal-type.test.ts",
         "guide-injection.test.ts",
+        "handoff-single-source-g711.test.ts",
         "inject-cards.test.ts",
         "inject-handoffs.test.ts",
         "lazy-loading.test.ts",
