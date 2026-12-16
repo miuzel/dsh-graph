@@ -1500,7 +1500,8 @@ test("G5 生产路径端到端：正常产物 exit=0；抄真实卡片正文后 
   assert.deepEqual(normal.payload.guardsV14F.failed, [], `正常产物的守卫总账必须为空：${JSON.stringify(normal.payload.guardsV14F.failed)}`);
 
   // ② 负向：把**真实卡片正文**抄进 `## 当前任务`，且判定器**不补任何参**（锚点从抄写后产物重新结构化）。
-  const planted = runMeasureWithArgs(["--plant-normal-path"], "polluted");
+  // 变体开关必须显式声明（g-715 att-002）：污染路径同样补 `--no-variant`，与判定口径无关，只决定「跑不跑变体」。
+  const planted = runMeasureWithArgs(["--plant-normal-path", "--no-variant"], "polluted");
   assert.equal(planted.status, 1, `抄正文后 measure 必须 exit=1（实测 ${planted.status}）`);
   const failed: string[] = planted.payload.guardsV14F.failed;
   const g5 = failed.filter((f) => f.endsWith("/G5"));

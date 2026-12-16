@@ -45,6 +45,7 @@ import {
   readMeasurement,
   renderReportTable,
   renderSectionBody,
+  renderTotalsTable,
   runCostChecks,
   sectionText,
   sha256OfDir,
@@ -639,7 +640,7 @@ test("g-715 判据 2：`writeBackDocument` 能把生成表**写回**文档（改
   const table = renderReportTable(readMeasurement(payload()));
   const doc = readFileSync(BASELINE_DOC, "utf8");
   // ① 用**真实的当前文档**写回：内容应无变化或变化可解释，且写回后比对必须绿。
-  const same = writeBackDocument(doc, "### 7.9.9", table);
+  const same = writeBackDocument(doc, {}, table);
   assert.equal(same.ok, true, `写回必须成功（实测 ${same.reason}）`);
   assert.equal(compareWithDocument(same.text, "### 7.9.9", table).ok, true, "写回后立即比对必须绿（写回与比对是同一份生成结果）");
   // ② 把 S1 那行改成「旧数字」，再写回 ⇒ 必须被**恢复**成生成值（这是机制本身）。
@@ -648,17 +649,36 @@ test("g-715 判据 2：`writeBackDocument` 能把生成表**写回**文档（改
   const tampered = doc.replace(s1Line, s1Line.replace(/\d+/g, (n, i) => (i === 0 ? n : String(Number(n) + 1))));
   assert.notEqual(tampered, doc, "前置：篡改必须命中表格");
   assert.equal(compareWithDocument(tampered, "### 7.9.9", table).ok, false, "前置：篡改后比对必须先红");
-  const fixed = writeBackDocument(tampered, "### 7.9.9", table);
+  const fixed = writeBackDocument(tampered, {}, table);
   assert.equal(fixed.ok, true);
   assert.equal(fixed.changed, true, "篡改过的文档写回后必须真的变化");
   assert.equal(compareWithDocument(fixed.text, "### 7.9.9", table).ok, true, "写回后必须与生成结果一致（表被真正替换）");
   // ③ 表格外的说明段必须**原样保留**（写回只动表格块，不改口径解释）。
   assert.ok(fixed.text.includes("不变式全部成立（`profileAssertions` 逐样本）"), "写回不得删掉表后说明");
   // ④ 小节 / 表格定位不到 ⇒ 必须报错（不得「找不到就追加到末尾」）。
-  assert.equal(writeBackDocument(doc, "### 不存在", table).reason, "section-missing");
-  assert.equal(writeBackDocument("### 7.9.9\n\n没有表格\n", "### 7.9.9", table).reason, "table-missing");
+  assert.equal(writeBackDocument(doc, { tierHeading: "### 不存在" }, table).reason, "section-missing");
+  assert.equal(writeBackDocument("### 7.9.9\n\n没有表格\n", {}, table).reason, "table-missing");
   // ⑤ 写回的正文渲染器与写回函数用的是同一份生成结果。
   assert.ok(renderSectionBody(table).includes(table.markdown.split("\n")[0]), "小节正文渲染必须含生成表表头");
+  // ⑥ **第二次写回（§10.6 总/固定表）**也由同一份生成结果驱动：
+  //    把 totals 表的 S1 行改坏，再写回 ⇒ 必须恢复；且两张表必须同时被写回（一次调用覆盖两处）。
+  const totals = renderTotalsTable(table);
+  assert.equal(totals.markdown.split("\n").length, 9, `总表必须是表头 2 行 + 七个样本行（实测 ${totals.markdown.split("\n").length}）`);
+  const sec106 = sectionText(doc, "### 10.6");
+  assert.ok(sec106, "文档必须含 §10.6（总/固定表）");
+  const t1 = /^\| S1 \|[^\n]*$/m.exec(sec106!)![0];
+  const badTotals = doc.replace(t1, t1.replace(/\d+/g, (n, i) => (i === 0 ? n : String(Number(n) + 3))));
+  assert.notEqual(badTotals, doc, "前置：篡改 §10.6 的 S1 行必须命中");
+  const fixedBoth = writeBackDocument(badTotals, {}, table);
+  assert.equal(fixedBoth.ok, true, `两处表格都必须能写回（实测 ${JSON.stringify(fixedBoth.reason)}）`);
+  assert.equal(fixedBoth.changed, true);
+  assert.equal(sectionText(fixedBoth.text, "### 10.6")!.includes(totals.markdown), true, "§10.6 的总表必须被写回成生成值");
+  assert.equal(sectionText(fixedBoth.text, "### 7.9.9")!.includes(table.markdown), true, "§7.9.9 的三档表同样必须被写回（一次调用覆盖两处）");
+  // ⑦ §10.6 的总表与 §7.9.9 的三档表必须**同源**：S 行的 standard 总字节必须相等。
+  for (const row of table.rows as any[]) {
+    const tot = table.totals.find((t: any) => t.key === row.key)!;
+    assert.equal(tot.totalStandardBytes, row.totalStandardBytes, `${row.key}: 两张表的 standard 总字节必须同源`);
+  }
 });
 
 /* ==========================================================================

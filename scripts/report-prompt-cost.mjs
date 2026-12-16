@@ -368,6 +368,21 @@ export function compareWithDocument(docText, heading, generated, parseRow = pars
  * 输出，故「写回之后比对必绿」是结构性的，不是巧合。
  * ========================================================================== */
 
+/**
+ * 由生成结果渲染 §10.6 的「总字节 / 执行内容 / 固定管理 / 占比」表。
+ *
+ * 与 §7.9.9 的三档表是**同一次测量**的两种视图：三档表回答「切档能省多少」，
+ * 本表回答「固定管理占多少」—— 固定管理成本与总字节**分列**（判据 4）。
+ */
+export function renderTotalsTable(generated) {
+  const head = [
+    "| 样本 | standard 总字节 | 执行内容 | 固定管理 | 固定占比 |",
+    "|---|---:|---:|---:|---:|",
+  ];
+  const body = generated.totals.map((t) => `| ${t.key} | ${t.totalStandardBytes} | ${t.executorBytes} | ${t.frameworkFixed} | ${t.frameworkRatio}% |`);
+  return { markdown: [...head, ...body].join("\n") };
+}
+
 /** 由生成结果渲染 §7.9.9 的完整小节正文（表格 + 固定说明行）。 */
 export function renderSectionBody(generated) {
   return [
@@ -387,15 +402,15 @@ export function renderSectionBody(generated) {
 }
 
 /**
- * 把生成表写回文档。
+ * 把一张生成表写回文档的某个小节。
  *
  * 只替换**表格块**（表头行 + 分隔行 + 七个样本行），保留小节标题与其后的说明段 ——
  * 说明段是给人读的口径解释，不应被生成器改写。
- * 写回前先做整节替换定位；定位不到即**抛错**（不得「找不到就追加到文件末尾」）。
+ * 定位不到即返回 `reason`（调用方据此判红，**不得**「找不到就追加到文件末尾」）。
  *
  * @returns {{ ok: boolean, changed: boolean, text: string, reason?: string }}
  */
-export function writeBackDocument(docText, heading, generated) {
+export function writeBackTable(docText, heading, tableMarkdown) {
   const text = String(docText ?? "");
   const start = text.indexOf(heading);
   if (start < 0) return { ok: false, changed: false, text, reason: "section-missing" };
@@ -404,15 +419,33 @@ export function writeBackDocument(docText, heading, generated) {
   const end = m ? start + heading.length + m.index : text.length;
   const section = text.slice(start, end);
   const tableRe = /(\| 样本 \|[^\n]*\n\|[-\s|:]+\|\n)((?:\| S\d+ \|[^\n]*\n)+)/;
-  const hit = tableRe.exec(section);
-  if (!hit) return { ok: false, changed: false, text, reason: "table-missing" };
-  // 生成表的「行」= 表头两行 + 样本行；只替换这两段，不动表后的说明。
-  const genLines = generated.markdown.split("\n");
+  if (!tableRe.exec(section)) return { ok: false, changed: false, text, reason: "table-missing" };
+  const genLines = tableMarkdown.split("\n");
   const genHead = genLines.slice(0, 2).join("\n") + "\n";
   const genBody = genLines.slice(2).map((l) => `${l}\n`).join("");
   const replaced = section.replace(tableRe, `${genHead}${genBody}`);
   const newText = text.slice(0, start) + replaced + text.slice(end);
   return { ok: true, changed: newText !== text, text: newText };
+}
+
+/**
+ * 把**所有**生成表写回文档（§7.9.9 三档表 + §10.6 总/固定表）。
+ *
+ * 这是「改一句措辞不再手改表」的完整机制：一次调用把两处都对齐到同一份生成结果。
+ * 任一表定位失败即整体返回 `ok:false`（不写半份）。
+ */
+export function writeBackDocument(docText, headings, generated) {
+  if (!generated || !Array.isArray(generated.totals)) {
+    throw new Error("writeBackDocument 需要 generated（renderReportTable 的返回值）");
+  }
+  const tierHeading = headings?.tierHeading ?? "### 7.9.9";
+  const totalsHeading = headings?.totalsHeading ?? "### 10.6";
+  const first = writeBackTable(docText, tierHeading, generated.markdown);
+  if (!first.ok) return first;
+  const totals = renderTotalsTable(generated);
+  const second = writeBackTable(first.text, totalsHeading, totals.markdown);
+  if (!second.ok) return { ...second, reason: `totals:${second.reason}` };
+  return { ok: true, changed: first.changed || second.changed, text: second.text };
 }
 
 /* ==========================================================================
@@ -522,8 +555,15 @@ export function verifySourceBindingAgainstCurrent(binding, ctx) {
   const porcelain = gitOrNull(repoRoot, ["status", "--porcelain"]) ?? "";
   const actualDirty = porcelain !== "";
   cmp("candidate.dirty", readPath(binding, "candidate.dirty"), actualDirty);
-  const actualDirtyFiles = porcelain.split("\n").map((l) => /^..\s+(.+)$/.exec(l)?.[1]?.trim()).filter(Boolean);
-  cmp("candidate.dirtyFiles", [...(readPath(binding, "candidate.dirtyFiles") ?? [])].sort(), [...actualDirtyFiles].sort());
+  // `dirtyFiles` 只校验**自洽**（dirty=false ⇒ 空清单；dirty=true ⇒ 非空），不要求与「此刻」的清单逐项相等：
+  // 测量与报告之间随时可能有文件被提交/改动，逐项相等会把正常流程判成「绑定错候选」。
+  // 「属于哪个候选」由 `commit` + 摘要决定；脏清单只证明「测量时确实是脏的、且说得出脏在哪」。
+  const boundDirtyFiles = readPath(binding, "candidate.dirtyFiles");
+  const dirtyFilesConsistent = Array.isArray(boundDirtyFiles)
+    && (readPath(binding, "candidate.dirty") === true ? boundDirtyFiles.length > 0 : boundDirtyFiles.length === 0);
+  if (!dirtyFilesConsistent) {
+    mismatches.push({ field: "candidate.dirtyFiles", bound: boundDirtyFiles, actual: actualDirty });
+  }
   // 构建产物 / 提示资产：必须等于当前 `dist/`（换了构建而沿用旧 digest ⇒ 拒绝）。
   const distDigest = dirDigest(join(repoRoot, "dist"), { readdirSync, readFileSync, join });
   cmp("build.artifactsDigest", readPath(binding, "build.artifactsDigest"), distDigest);
