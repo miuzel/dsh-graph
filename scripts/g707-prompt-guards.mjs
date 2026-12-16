@@ -195,12 +195,15 @@ export const SIGNATURE_SOURCES_BY_PROFILE = {
  *      改由第三层「条件性约束」按真实派发事实给出 ⇒ guided 只比 standard 多 1 行 = 10。
  *      **这是契约变更，不是「约束被删」**：guided 段的条目数仍是 8 条、五条不可裁剪项齐全，
  *      且第三层在隔离派发上真的给出 `git worktree list` / `cd <绝对路径>` 等真实步骤。）
- *   · 无 worktreeBlock（S1 这类 `worktree:false` 样本）：三档都是 4
- *     —— 无块时只剩纪律正文里的少量提及，基线不能沿用 9，否则 S1 会被误判为「约束被删」。
+ *   · 无 worktreeBlock（S1 这类 `worktree:false` 样本）：minimal=5 / standard=5 / guided=5
+ *     —— 无块时只剩纪律正文与第三层「共享工作区保护」里的少量提及，基线不能沿用 9，
+ *        否则 S1 会被误判为「约束被删」。v1.4.0 指令冲突修正前三档都是 4：多出的 1 行是
+ *        第三层「共享工作区保护」显式写出「工作位置由本条件决定、不由 profile 决定」，
+ *        与 guided 段「不管档位都不改变工作位置」的原则呼应（契约变更，非重复）。
  */
 const WORKTREE_LINE_COUNT = {
   withBlock: { minimal: 9, standard: 9, guided: 10 },
-  withoutBlock: { minimal: 4, standard: 4, guided: 4 },
+  withoutBlock: { minimal: 5, standard: 5, guided: 5 },
 };
 
 /** 组装某档的签名表（返回带 `max`/`min` 的完整清单）。未知档返回 `null`。 */
