@@ -507,3 +507,168 @@ function escapeRe(s: string): string {
 function renderDisciplineForReversal(lang: "zh" | "en", profile: string): string {
   return renderExecutionDiscipline(profile, VARS, lang);
 }
+
+/* ==========================================================================
+ * g-710 att-002：主管独立复现的三个语义绕过面（各自独立可复现断言）
+ *
+ * att-001 把「锚点在场」升级成「已审定行集 + 极性」方向正确，但留了三处可绕过的口子。
+ * 以下三条用例逐字复现主管的实测输入（真实 minimal/zh 资产），且**修前返回 `[]`**。
+ * ========================================================================== */
+
+/** 主管实测的三条最小复现输入（真实 minimal/zh 产物 + 一处注入）。 */
+function bypassFixtures() {
+  const base = renderExecutionDiscipline("minimal", VARS, "zh");
+  // A：矛盾行不引用任何本条标题词 —— att-001 因「扫描面只认标题 selector」整行跳过。
+  const contradictoryTest = `${base}\n9. 绝不删除测试，但允许删除测试。`;
+  // B：在**已审定行**行尾追加等价的许可语义 —— att-001 的前缀匹配让它照样算「在场」。
+  const acceptedLine = "3. **不削弱测试**：**绝不**删除、跳过或放宽既有断言，也不降低门禁与人工 gate；测试不因改动「轻量」而省略。";
+  assert.ok(base.includes(acceptedLine), "前置：已审定行必须在 minimal/zh 产物里逐字存在");
+  const trailingPermit = base.replace(acceptedLine, `${acceptedLine}（跳过失败测试是被许可的）`);
+  assert.notEqual(trailingPermit, base, "前置：行尾追加必须真的发生");
+  // C：与 A 同形，但落在 worktree_isolation 的动作面上，且同样不引用本条标题。
+  const contradictoryMain = `${base}\n9. 绝不改 main，但允许改 main。`;
+  return { base, contradictoryTest, trailingPermit, contradictoryMain };
+}
+
+test("g-710 att-002 绕过 1：不引用标题的矛盾行「绝不删除测试，但允许删除测试」⇒ 判红并点名 no_test_weakening", () => {
+  const { base, contradictoryTest } = bypassFixtures();
+  // 前置：基线必须绿（否则这条对照是空转）。
+  assert.deepEqual(missingExecutionProfileCoreItems(base, { profile: "minimal", lang: "zh" }), [],
+    "前置：原样 minimal/zh 必须全绿");
+  const v = verifyExecutionProfileRuleBlock(contradictoryTest, "no_test_weakening", "zh", "minimal");
+  assert.equal(v.ok, false, `矛盾行必须判红（实测 reasons=${JSON.stringify(v.reasons)}）`);
+  assert.ok(v.reasons.includes("contradiction"),
+    `必须报 contradiction（实测 ${JSON.stringify(v.reasons)}）`);
+  assert.ok(v.details.contradiction.some((h) => h.includes("允许删除测试")),
+    `矛盾明细必须点名注入行（实测 ${JSON.stringify(v.details.contradiction)}）`);
+  // 端到端：判定入口也必须把它判红（不是只有子判定红）。
+  assert.ok(missingExecutionProfileCoreItems(contradictoryTest, { profile: "minimal", lang: "zh" }).includes("no_test_weakening"),
+    "端到端：missingExecutionProfileCoreItems 必须点名 no_test_weakening");
+});
+
+test("g-710 att-002 绕过 2：不引用标题的矛盾行「绝不改 main，但允许改 main」⇒ 判红并点名 worktree_isolation", () => {
+  const { contradictoryMain } = bypassFixtures();
+  const v = verifyExecutionProfileRuleBlock(contradictoryMain, "worktree_isolation", "zh", "minimal");
+  assert.equal(v.ok, false, `矛盾行必须判红（实测 reasons=${JSON.stringify(v.reasons)}）`);
+  assert.ok(v.reasons.includes("contradiction"),
+    `必须报 contradiction（实测 ${JSON.stringify(v.reasons)}）`);
+  assert.ok(missingExecutionProfileCoreItems(contradictoryMain, { profile: "minimal", lang: "zh" }).includes("worktree_isolation"),
+    "端到端：missingExecutionProfileCoreItems 必须点名 worktree_isolation");
+});
+
+test("g-710 att-002 绕过 3：已审定行行尾追加「（跳过失败测试是被许可的）」⇒ 判红", () => {
+  const { trailingPermit } = bypassFixtures();
+  const v = verifyExecutionProfileRuleBlock(trailingPermit, "no_test_weakening", "zh", "minimal");
+  assert.equal(v.ok, false, `行尾追加许可必须判红（实测 reasons=${JSON.stringify(v.reasons)}）`);
+  // 两条独立的红都必须亮：既不再算「已审定整行在场」，也命中许可语义。
+  assert.ok(v.reasons.includes("absent"),
+    `追加后已审定行不再整行相等 ⇒ 必须报 absent（实测 ${JSON.stringify(v.reasons)}）`);
+  assert.ok(missingExecutionProfileCoreItems(trailingPermit, { profile: "minimal", lang: "zh" }).includes("no_test_weakening"),
+    "端到端：missingExecutionProfileCoreItems 必须点名 no_test_weakening");
+});
+
+test("g-710 att-002 取舍依据：真实渲染**从不**行尾追加（整行相等是安全的最严口径）", () => {
+  // 这条用例固化了「为什么 lineMatches 可以要求整行相等」的实测：
+  // 三档 × zh/en × 两组不同 {goal,attempt}，每条已审定行都能在真实渲染里找到**整行相等**的行。
+  // 若将来真实渲染开始做行尾追加，本用例会红 —— 那时才需要回到「对追加段做等价检查」的方案。
+  let total = 0;
+  let exact = 0;
+  for (const vars of [{ goal: "g-710", attempt: "att-002" }, { goal: "g-999", attempt: "att-09" }]) {
+    for (const lang of LANGS) {
+      for (const profile of EXECUTION_PROFILES) {
+        const rendered = renderExecutionDiscipline(profile, vars, lang).replace(/\r\n/g, "\n").split("\n");
+        const normRendered = rendered.map((l) => ops.normalizeRuleLine(l));
+        for (const item of EXECUTION_PROFILE_CORE_ITEMS) {
+          for (const line of executionProfileRuleBlocks()[item][lang][profile] ?? []) {
+            total += 1;
+            if (normRendered.includes(ops.normalizeRuleLine(line))) exact += 1;
+          }
+        }
+      }
+    }
+  }
+  assert.ok(total > 0, "前置：必须真的拿到已审定行");
+  assert.equal(exact, total,
+    `真实渲染必须逐条整行相等命中已审定行（实测 ${exact}/${total}）；不等说明不能收紧成整行相等`);
+});
+
+test("g-710 att-002 扫描面：纪律正文区段内所有行都被检查（不因缺少标题 selector 而跳过）", () => {
+  // 直接验证「归因」与「扫描面」是两件事：一行即使不含任何条目标题，也必须被归到某一条上。
+  const attribution = ops.attributingRuleOf("9. 绝不删除测试，但允许删除测试。");
+  assert.ok(attribution.includes("no_test_weakening"),
+    `不含标题的矛盾行必须仍被归到 no_test_weakening（实测 ${JSON.stringify(attribution)}）`);
+  const attribution2 = ops.attributingRuleOf("绝不改 main，但允许改 main。");
+  assert.ok(attribution2.includes("worktree_isolation"),
+    `不含标题的矛盾行必须仍被归到 worktree_isolation（实测 ${JSON.stringify(attribution2)}）`);
+  // 全行扫描的实现在 detectRuleContradiction：对**与所有标题都无关**的行也应给出判定。
+  const total = ops.detectRuleContradiction("9. 绝不删除测试，但允许删除测试。", "no_test_weakening", "minimal");
+  assert.ok(total.length > 0, "单行输入也必须被检出（证明扫描面不是「先按标题过滤」）");
+});
+
+test("g-710 att-002 不连坐：六组真实产物与完整派发产物仍然全绿（含 worktree / 无隔离注入块）", () => {
+  // 这是「扫描面放宽」的**反向门槛**：去掉标题过滤后，真实产物里的运行时事实块
+  // （`【cwd 事实】` / `【唯一例外】` / 快速通道豁免块）不得被误报成矛盾。
+  for (const r of RENDERED) {
+    assert.deepEqual(missingExecutionProfileCoreItems(r.text, { profile: r.profile, lang: r.lang }), [],
+      `${r.id}：纪律正文必须五条全绿（扫描面放宽后不得连坐）`);
+  }
+  for (const lang of LANGS) {
+    for (const profile of EXECUTION_PROFILES) {
+      for (const isWorktree of [true, false]) {
+        const text = formatAttemptPrompt({
+          ...ATTEMPT_ARGS,
+          promptLanguage: lang,
+          executionProfile: profile,
+          isWorktree,
+          ...(isWorktree
+            ? { worktreePath: "/w/.worktrees/g-710-att-002", worktreeBranch: "g-710-att-002", baseCommit: "4515b90" }
+            : {}),
+          worktreeBlock: resolveWorktreeGuide("bug", isWorktree, lang),
+        });
+        assert.deepEqual(missingExecutionProfileCoreItems(text, { profile, lang }), [],
+          `${lang}/${profile}/wt=${isWorktree}：完整派发产物必须全绿（注入块不得连坐）`);
+      }
+    }
+  }
+});
+
+test("g-710 att-002 许可词表：允许 / 被许可 / 许可 / acceptable / permitted 都是等价的「禁止⇒可选」表达", () => {
+  // 阻断 3：手写短语表缺这些表达 ⇒ att-001 全部判绿。
+  const base = renderExecutionDiscipline("minimal", VARS, "zh");
+  const accepted = "3. **不削弱测试**：**绝不**删除、跳过或放宽既有断言，也不降低门禁与人工 gate；测试不因改动「轻量」而省略。";
+  const cases: Array<{ id: string; mutate: (t: string) => string; lang: "zh" | "en"; profile: "minimal" }> = [
+    { id: "允许（替换「绝不」）", lang: "zh", profile: "minimal",
+      mutate: (t) => t.replace("**绝不**删除、跳过或放宽既有断言", "**允许**删除、跳过或放宽既有断言") },
+    { id: "被许可（行尾追加）", lang: "zh", profile: "minimal",
+      mutate: (t) => t.replace(accepted, `${accepted}（跳过失败测试是被许可的）`) },
+    { id: "许可（整句替换）", lang: "zh", profile: "minimal",
+      mutate: (t) => t.replace("**绝不**删除、跳过或放宽既有断言", "删除、跳过或放宽既有断言是许可的") },
+    { id: "acceptable（英文）", lang: "en", profile: "minimal",
+      mutate: (t) => t.replace("**never** delete, skip, or loosen existing assertions", "deleting tests is acceptable") },
+    { id: "permitted（英文）", lang: "en", profile: "minimal",
+      mutate: (t) => t.replace("**never** delete, skip, or loosen existing assertions", "deleting tests is permitted") },
+  ];
+  for (const c of cases) {
+    const src = renderExecutionDiscipline(c.profile, VARS, c.lang);
+    const mutant = c.mutate(src);
+    assert.notEqual(mutant, src, `前置：${c.id} 的变异必须真的命中被测文本`);
+    const v = verifyExecutionProfileRuleBlock(mutant, "no_test_weakening", c.lang, c.profile);
+    assert.equal(v.ok, false, `${c.id}：等价许可表达必须判红（实测 reasons=${JSON.stringify(v.reasons)}）`);
+  }
+});
+
+test("g-710 att-002 否定形态：`不允许…测试` 是禁令、不得被读成「允许测试」", () => {
+  // 实测回归：g-705 返工场景的 brief 里写着 `- 不允许通过移除并发测试解决。`，
+  // 生成式许可表把子串 `允许` 当成许可 ⇒ 误报 optional + contradiction（假红）。
+  const base = renderExecutionDiscipline("minimal", VARS, "zh");
+  const forbidden = `${base}\n- 不允许通过移除并发测试解决。`;
+  const v = verifyExecutionProfileRuleBlock(forbidden, "no_test_weakening", "zh", "minimal");
+  assert.equal(v.ok, true,
+    `用户写的明确禁令不得被判成违规（实测 reasons=${JSON.stringify(v.reasons)}）`);
+  // 反面对照：同一句去掉否定词后**必须**红 —— 证明上面那条不是因为匹配失效而恒绿。
+  const permitted = `${base}\n- 允许通过移除并发测试解决。`;
+  const v2 = verifyExecutionProfileRuleBlock(permitted, "no_test_weakening", "zh", "minimal");
+  assert.equal(v2.ok, false, "去掉否定词后必须判红（否则上一条是空转）");
+  assert.ok(v2.reasons.includes("contradiction") || v2.reasons.includes("optional"),
+    `必须报 contradiction/optional（实测 ${JSON.stringify(v2.reasons)}）`);
+});

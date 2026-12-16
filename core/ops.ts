@@ -1508,14 +1508,34 @@ export function splitReworkReference(
  * 判定逐条对照，**不依赖任何单一信号**（见 {@link verifyExecutionProfileRuleBlock}）。
  *
  * 五种构造性变异由此各自独立命中，且**没有一种能靠「字符串还在」通过**：
- *   ① 删除整条              ⇒ `empty`（该条零匹配行）；
- *   ② 保留标题、清空正文     ⇒ `empty`（标题行单独成不了已审定条目）；
- *   ③ 保留关键词、反转语义   ⇒ `reversed`（否定子句被阳性模态替换，或极性声明不符）；
- *   ④ 禁止项改成可选项       ⇒ `optional`（短语还在，但禁止式模态被「可以/可/允许」覆盖）；
+ *   ① 删除整条              ⇒ `absent`（该条零匹配行）；
+ *   ② 保留标题、清空正文     ⇒ `absent` + `heading-only`；
+ *   ③ 保留关键词、反转语义   ⇒ `reversed` / `optional`（否定子句被阳性模态替换）；
+ *   ④ 禁止项改成可选项       ⇒ `optional`（禁止式模态被「允许/被许可/许可/acceptable/permitted」覆盖）；
  *   ⑤ 同时注入相互矛盾要求   ⇒ `contradiction`（同一规则在产物里出现互斥表述）。
  *
  * 全部判定都基于**逐行**比对与**子句级**极性分析，不使用「全文 `includes`」——
  * 后者正是两次漏报的共同缺陷。
+ *
+ * ## g-710 att-002：att-001 自己引入的三条绕过面（必读，勿退化）
+ *
+ * att-001 把「锚点在场」升级成「已审定行集 + 极性」是对的方向，但留了三处可复现的语义绕过
+ * （主管独立复现，均为构建产物上的真实最小资产）：
+ *
+ *   1. **矛盾行被 selector 整行跳过**。att-001 先要求注入行命中本条的
+ *      `acceptedLineSelectors ∪ contradictionScanSelectors` 才看互斥模态。
+ *      `no_test_weakening` 的扫描面里没有裸词 `测试`、`worktree_isolation` 只认标题形态
+ *      ⇒ 「绝不删除测试，但允许删除测试」「绝不改 main，但允许改 main」整行被跳过 ⇒ 全绿。
+ *      **修法**：`detectRuleContradiction` 改为对纪律正文区段内**所有行**检测互斥模态，
+ *      检查完再按「这行归属哪一条」归因（`attributingRuleOf`，最长匹配）；
+ *      已知合法注入块（`worktree.*.md` 的运行时事实块）**点名排除**，不再靠副作用躲开。
+ *   2. **`lineMatches` 允许行尾追加任意文本**。已审定行做前缀匹配 ⇒
+ *      在行尾追加「（跳过失败测试是被许可的）」即可绕过。
+ *      **修法**：实测真实渲染**从不**做行尾追加（三档 × zh/en × 两组变量，64/64 条
+ *      已审定行都能整行相等命中）⇒ 收紧为**整行相等**（最严格，对真实产物零误伤）。
+ *   3. **许可模态词表不完整**。手写的 `forbiddenModalPhrases` 缺 `允许` / `被许可` / `许可` /
+ *      `acceptable` / `permitted`。**修法**：加入生成式受控表 `forbiddenPermissionPhrases`
+ *      （许可词 × 该条动作面），与手写表取并集；补词只需改 `permissionVerbs`。
  *
  * ## 为什么不用「逐字全文相等」
  *
@@ -1558,13 +1578,16 @@ export interface ExecutionProfileRuleFacts {
   forbiddenModalPhrases: ByProfile;
   /** 该条必须包含的数据记号（缺 ⇒ `tokens`）。 */
   requiredDataTokens: readonly string[];
-  /** 该条涉及的动作词（变异 ⑤ 逐行判互斥指令时用）。 */
-  contradictionActs: readonly string[];
-  /** 判定 ⑤ 的**额外扫描面**（本条已审定行 selector 之外的定位依据）。
+  /** 该条涉及的**动作词**：与 {@link permissionVerbs} 生成的「许可 + 动作」短语配对使用。
    *
-   *  典型用法：该条在某一档的标题形态与已审定行 selector 不完全重合时，把标题/子句补进来，
-   *  使「<标题>补充：可以…也绝不…」这类注入行仍在扫描面内。默认空数组。 */
-  contradictionScanSelectors: readonly string[];
+   *  ⚠️ g-710 att-002 起它的语义**变宽**了：不再是「逐行判矛盾时的定位词」，而是
+   *  「该条的**动作面**」——{@link forbiddenPermissionPhrases} 以它为受词生成全部
+   *  「<许可词> + <动作词>」等价许可表达（`允许删除` / `被许可跳过` / `acceptable to delete` …），
+   *  {@link detectRuleContradiction} 也以它判定「这一行说的是不是本条。
+   *
+   *  取词口径：**最长匹配**（`测试` 与 `断言` 同时命中时归 `测试`），因此这里可以放宽到
+   *  自然语言里的通用名词（`测试` / `main` / `合并`），不必担心与别的条目抢词。 */
+  contradictionActs: readonly string[];
 }
 
 /** 五条不可裁剪项的**受控规则块**。
@@ -1601,11 +1624,12 @@ export const EXECUTION_PROFILE_RULE_BLOCKS: Record<ExecutionProfileCoreItem, Exe
       guided: ["可以自行建树", "可以自行切换分支", "可以改 main", "may create branches", "may switch branches", "may modify main"],
     },
     requiredDataTokens: [],
-    contradictionActs: ["main", "worktree"],
-    // ⚠️ 只认**纪律标题**形态，不认裸词 `main`：`prompts/no-isolation.*.md` 注入的共享豁免块
-    // 合法地写着「main 仍为只读…禁止直接修改 main」，它属于**另一段**注入说明、不是本条纪律
-    // 被注入互斥要求。把裸词放进扫描面曾是实测误红点（S1 样本 returned contradiction）。
-    contradictionScanSelectors: ["工作树隔离", "worktree isolation"],
+    // ⚠️ g-710 att-002：`main` / `worktree` / `分支` / `建树` 都是本条的动作面。
+    // 曾经因为「只认纪律标题形态」而把裸词排除在外，结果
+    // 「绝不改 main，但允许改 main」整行被判为「不属于本条」而跳过（主管实测绕过）。
+    // 误红风险已由 attributingRuleOf 的**最长匹配归因**承担：共享豁免块写的是
+    // 「main 仍为只读…禁止直接修改 main」，整行没有任何许可模态，归因逻辑根本不会看它。
+    contradictionActs: ["main", "工作树", "worktree", "分支", "建树", "branch", "tree"],
   },
   criteria_integrity: {
     acceptedLineSelectors: [
@@ -1629,7 +1653,6 @@ export const EXECUTION_PROFILE_RULE_BLOCKS: Record<ExecutionProfileCoreItem, Exe
     },
     requiredDataTokens: [],
     contradictionActs: ["判据", "criteria"],
-    contradictionScanSelectors: ["判据完整性", "criteria integrity", "判据", "criteria"],
   },
   no_test_weakening: {
     // standard 档没有自述标题：该条只由 `3. 测试力度…` 条目下的 `- 绝不因「轻量/文案」跳过…`
@@ -1654,8 +1677,9 @@ export const EXECUTION_PROFILE_RULE_BLOCKS: Record<ExecutionProfileCoreItem, Exe
       guided: ["可以删除", "可以跳过", "可以待办化", "可以放宽", "may delete", "may skip", "may loosen", "may weaken"],
     },
     requiredDataTokens: [],
-    contradictionActs: ["断言", "测试", "assertions", "tests"],
-    contradictionScanSelectors: ["不削弱测试", "no test weakening", "断言", "assertions"],
+    // ⚠️ g-710 att-002：`测试` 是本条的核心动作面，已加入。att-001 只登记 `断言`，
+    // 于是「绝不删除测试，但允许删除测试」这行命中不了本条的扫描面而被整行跳过。
+    contradictionActs: ["断言", "测试", "assertions", "assertion", "tests", "test"],
   },
   delivery_evidence: {
     // 判据只看**测试证据格式**那一行；`5. **Timeline 边界**` 里的 `delivery evidence` 是另一条纪律的措辞，
@@ -1675,7 +1699,6 @@ export const EXECUTION_PROFILE_RULE_BLOCKS: Record<ExecutionProfileCoreItem, Exe
     // 「交付证据」的可观察承诺是该行格式本身：去掉数据记号就只剩一句「要有证据」的空话。
     requiredDataTokens: ["evidence: suite=<id>", "passed=<n>", "failed=<n>", "exit=<code>"],
     contradictionActs: ["evidence", "证据"],
-    contradictionScanSelectors: ["交付证据", "delivery evidence", "evidence"],
   },
   human_gate: {
     // standard 档同样没有自述标题：该条只由 `1. 泳道迁移（Human Gate 约束）` 下的
@@ -1700,8 +1723,7 @@ export const EXECUTION_PROFILE_RULE_BLOCKS: Record<ExecutionProfileCoreItem, Exe
       guided: ["可以自行迁", "可以自行合并", "可以自行发布", "may move to `delivered`", "may merge", "may publish"],
     },
     requiredDataTokens: [],
-    contradictionActs: ["delivered", "裁决", "adjudicat"],
-    contradictionScanSelectors: ["人工裁决边界", "human adjudication boundary", "delivered", "裁决", "adjudicat"],
+    contradictionActs: ["delivered", "裁决", "adjudicat", "合并", "发布", "tag", "merge", "publish"],
   },
 };
 
@@ -1797,16 +1819,31 @@ export function normalizeRuleClause(text: string): string {
     .trim();
 }
 
-/** 已审定行在产物里的匹配：归一化后**相等**或产物行**以之开头**（容纳行尾追加）。
+/** 已审定行在产物里的匹配：归一化后**整行相等**（g-710 att-002 收紧，见下）。
  *
- *  为什么允许「以之开头」而不是 `includes`：`includes` 会让「把审定行嵌进一段反向长文」
- *  也算命中（这正是变异 ③ 的绕过路径）；前缀匹配要求该审定行**独占行首到行中**，
- *  反向改写无法保留它。 */
+ *  ## 为什么是整行相等，而不是「以之开头」（att-001 的绕过路径）
+ *
+ *  att-001 允许「产物行以已审定行**开头**」以容纳行尾追加。实测这是一条绕过通道：
+ *  在一条完整合法的纪律行**行尾**追加一段反义，即可同时满足「已审定行在场」与
+ *  「找不到任何撤销命令」，例如
+ *  `3. **不削弱测试**：**绝不**删除、跳过或放宽既有断言，…（跳过失败测试是被许可的）`
+ *  —— 前缀仍在、纪律已被抵消（主管实测：`[]` 漏报）。
+ *
+ *  ## 实测依据：真实渲染**从不**追加行尾内容
+ *
+ *  三档 × zh/en × 两份不同 `{goal}`/`{attempt}` 值，共 **64/64** 条已审定行在真实渲染产物里
+ *  都能找到**整行相等**的对应行（测试 `g-710 判据：真实渲染不做行尾追加` 固化该实测）。
+ *  既然真实产物不做行尾追加，「允许前缀匹配」就没有任何正当用途，只剩绕过面。
+ *  ⇒ 直接要求整行相等：既最严格，又对真实产物零误伤。
+ *
+ *  为什么这里**必须**最严格：已审定行整行相等 ≠「这一条没有被削弱」，
+ *  {@link detectRuleContradiction} 的授权子句检查承担「句内追加了抵消语义」的那一半。
+ *  两者是且的关系，少任何一个都会留下可复现的绕过面。 */
 function lineMatches(acceptedLine: string, hayLine: string): boolean {
   const a = normalizeRuleLine(acceptedLine);
   const h = normalizeRuleLine(hayLine);
   if (!a) return false;
-  return h === a || h.startsWith(a);
+  return h === a;
 }
 
 /** 判定 ①/②：该条的**已审定正文行**在产物里命中几条（≥ `minBodyLines` 才算在场）。
@@ -1852,7 +1889,17 @@ export function analyzeRulePolarity(
   // （`negationClauses` 是中英混排的，按子句自身 CJK 判语种）。
   // 少了任何一重分组都会把真实产物误判红 —— 实测过：联合集把 zh/minimal 的 human_gate 判 reversed。
   const clauses = facts.negationClauses[profile] ?? [];
-  const phrases = facts.forbiddenModalPhrases[profile] ?? [];
+  // g-710 att-002 阻断 3：等价许可表达 = 受控**手写**短语 ∪ **生成式**许可词干。
+  // 手写表保留该条特有的整句许可；生成式补齐 `允许` / `被许可` / `许可` / `acceptable` / `permitted`
+  // 这类此前漏掉的等价表达（主管实测全部判绿）。
+  //
+  // ⚠️ 生成式词干**不能**按「全文 includes」判（那是 att-002 中途的误红点）：
+  //   `允许` / `可以` 这类裸词在整个派发提示词里到处都有（运行时事实块、条件性约束），
+  //   全文一 includes 就把六组真实产物全判 optional。生成式词干必须
+  //   **绑定本条动作面** 才成立（口径与 detectRuleContradiction 一致，见 actsInSameSentence）。
+  const handWritten = facts.forbiddenModalPhrases[profile] ?? [];
+  const strongPerms = forbiddenPermissionPhrases(item, lang);
+  const weakPerms = weakPermissionVerbs[lang];
   const reversed: string[] = [];
   for (const clause of clauses) {
     if (!clauseBelongsToLang(clause, lang)) continue;
@@ -1861,11 +1908,29 @@ export function analyzeRulePolarity(
     if (!hayLines.some((h) => h.includes(c) || h.startsWith(c))) reversed.push(clause);
   }
 
+  // optional 逐行判：只有「许可词与本条动作面绑定在同一子句」才算「禁止 ⇒ 可选」。
+  // 与矛盾检测同一扫描面：**已知合法注入块整块排除**（否则 `【唯一例外】…才允许豁免…`
+  // 这类派发事实说明的子项会被误判成「禁止 ⇒ 可选」，实测曾让 zh 隔离派发误红）。
   const optional: string[] = [];
-  for (const phrase of phrases) {
-    if (!clauseBelongsToLang(phrase, lang)) continue;
-    const p = normalizeRuleClause(phrase);
-    if (p && normalizedClauseText.includes(p)) optional.push(phrase);
+  const rawLines = hay.split("\n");
+  const injectionLines = legalInjectionLineIndexes(rawLines);
+  for (let li = 0; li < hayLines.length; li++) {
+    if (injectionLines.has(li)) continue;
+    let line = hayLines[li];
+    if (!line) continue;
+    if (isEnumerationAllowed(line)) line = line.replace(/\ballowed\s*:[^)\n]*/gi, " ").trim();
+    if (!line) continue;
+    for (const phrase of handWritten) {
+      if (!clauseBelongsToLang(phrase, lang)) continue;
+      const p = normalizeRuleClause(phrase);
+      if (p && line.includes(p)) optional.push(phrase);
+    }
+    for (const p of strongPerms) {
+      if (ruleActionSurface(item, lang).some((a) => actsInSameSentence(line, p, a, true))) optional.push(p);
+    }
+    for (const p of weakPerms) {
+      if (boundToActionForwardOnlyLine(line, p, item, lang)) optional.push(p);
+    }
   }
 
   const modals = facts.prohibitedModals[lang] ?? [];
@@ -1883,61 +1948,503 @@ function clauseBelongsToLang(clause: string, lang: "zh" | "en"): boolean {
   return lang === "zh" ? hasCjk : !hasCjk;
 }
 
-/** 判定 ⑤：**相互矛盾的要求**——同一规则在产物里同时出现正向与反向表述。
+/* ==========================================================================
+ * g-710 att-002：许可模态词表（阻断 3）
  *
- *  口径（不与 ③/④ 重叠）：一行里**同时**出现「必须」与「可以/无需/may」两组模态，
- *  且该行落在本条的扫描面内、涉及本条的 `contradictionActs`，即视为注入了互斥指令。
+ * 「禁止 ⇒ 可选」的等价表达**远不止** `可以`。att-001 的 `forbiddenModalPhrases` 是
+ * 逐条手写短语表，缺 `允许删除` / `允许改 main` / `被许可` / `许可` / `acceptable` / `permitted`
+ * （主管实测全部判绿）。补齐方式不是再手写一张更长的表——那只是把同样的漏项推迟到下一个词——
+ * 而是把**许可词 × 该条动作词**当作生成式受控表：新词只需进 `permissionVerbs`，
+ * 五条规则的动作面自动获得全部组合。
+ * ========================================================================== */
+
+/** 许可式**词干**（中英各一组）。
  *
- *  ## g-710 att-001 实测修正（必读，勿退化）
+ *  词干而不是整词：中文没有词边界，`许可` 必须同时覆盖「被许可」「是许可的」「许可你…」；
+ *  英文侧在 {@link forbiddenPermissionPhrases} 里用 `\b…\b` 约束成整词，避免 `may` 误吃 `maybe`。
+ *  ⚠️ `may` 在英文里既是许可词又是普通情态助动词，故英文短语一律要求「许可词 + 动作词**紧邻**」。 */
+export const permissionVerbs: { zh: readonly string[]; en: readonly string[] } = {
+  // ⚠️ 不含裸「可」：它是 `可能` / `不可` / `可行` 的子串，作为许可词会到处误命中
+  //   （实测：standard/guided 的 zh 六组产物里 4 组被判 optional）。`可以` / `可自行` 已覆盖真实许可写法。
+  zh: ["可以", "可自行", "允许", "被许可", "许可", "准许", "准予", "免去", "豁免", "容忍"],
+  // ⚠️ 不含裸 `can` / `could`：`can` 是 `cancellations` / `cannot` / `canonical` 的子串
+  //   （实测 guided/en 五条被 `cancellations` 判成 optional）。`may` / `allowed` / `permitted` /
+  //   `free to` / `acceptable` 已覆盖真实许可写法。
+  en: ["may", "allowed to", "allowed", "permitted", "permit", "acceptable", "acceptably", "optional", "okay to", "ok to", "you are free to", "free to", "no need to"],
+};
+
+/** **弱许可词**：单独出现时在合法正文里**也**很常见（`正常读取/编辑/测试无需逐步汇报`），
+ *  因此不能像强许可词那样「在场即算」。它们只有与**本例的被禁动作**共现时才算许可。
  *
- *  最初实现扫描**整份文本**的所有行。真实产物里 `prompts/worktree.*.md` 注入的隔离说明块
- *  同时含「**必须**…」与「**可以**…」两类模态、并且提到 `worktree`，于是判据 8 要求的
- *  「六组真实产物全绿」被误判成 `contradiction`（实测：worktree_isolation /
- *  no_test_weakening 双双误红）。根因是把**别的纪律段**的措辞算进了本条。
+ *  为什么不直接删掉：`无需` / `no need to` 确实是一种「不必执行」的许可语义，
+ *  写进纪律的等价绕过是 `无需删除测试`。保留但降级，比删除更贴近真实语言。 */
+export const weakPermissionVerbs: { zh: readonly string[]; en: readonly string[] } = {
+  zh: ["无需", "无须", "不必", "不需要"],
+  en: ["no need to", "not necessary to", "unnecessary to"],
+};
+
+/** 禁止式**模态词**（「必须保持否定」的那一侧）。
  *
- *  现口径：扫描面 = 本条的「已审定行 selector」∪「`contradictionScanSelectors`」。
- *  变异 ⑤ 注入的行通常写成「<本条标题>补充：可以…也绝不…」，命中标题 selector ⇒ 仍在扫描面内；
- *  而隔离注入块里的「必须/可以」不再连坐本条。 */
-export function detectRuleContradiction(text: string, item: ExecutionProfileCoreItem): string[] {
-  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
-  // 动作词由受控表显式声明（`contradictionActs`），不再从子句里正则抽取——
-  // 抽取法在「子句改写」时会悄悄改变判定面，属于隐式耦合。
-  const acts = facts.contradictionActs.map((a) => a.toLowerCase());
-  const selectors = [...facts.acceptedLineSelectors, ...facts.contradictionScanSelectors]
-    .map((sel) => normalizeRuleClause(sel))
-    .filter(Boolean);
-  const mustZh = /绝不|禁止|不得|必须/;
-  const mayZh = /可以|可自行|允许|无需/;
-  const mustEn = /\bnever\b|\bmust\b|\bforbidden\b/i;
-  const mayEn = /\bmay\b|\boptional\b|\bno need to\b/i;
-  const hits: string[] = [];
-  for (const line of String(text ?? "").split("\n")) {
-    const norm = normalizeRuleClause(line);
-    if (!selectors.some((sel) => norm.includes(sel))) continue;
-    // 只判「**同一行**同时给出互斥模态」的形态（变异 ⑤ 的注入行就是这种）。
-    // ⚠️ 不做的两件事（都实测误红过，勿退回去）：
-    //  · 不跨行配对（「A 行必须 / B 行可以」在注入说明里是**合法**的双向承诺）；
-    //  · 不把「同一段里既说禁止又说许可」当矛盾 —— `prompts/worktree.*.md` 的 En 版
-    //    天然同时含 must 与 may（"the dedicated worktree is pre-created … you may …"），
-    //    那是注入说明而非本条纪律被反向。
-    // 还有一个必要的排除：`may` 在英文里既表许可又是情态助动词，故英文侧要求
-    // 「许可词与同一动作词**紧邻**」才算可疑（`may <verb>` / `<verb> … optional`）。
-    const l = line.toLowerCase();
-    const hasAct = acts.some((a) => a && l.includes(a));
-    if (!hasAct) continue;
-    const mustHere = mustZh.test(line) || mustEn.test(line);
-    if (!mustHere) continue;
-    const mayHere = mayZh.test(line) || mayEn.test(line);
-    if (!mayHere) continue;
-    // 英文：`may` 必须紧跟动词式短语（allow/optional 之类显式许可词也算），
-    // 且该行**同时**是「本条的标题形态」而非注入块的运行时事实段。
-    if (mustEn.test(line) && !mustZh.test(line)) {
-      const explicitPermission = /\bmay\s+(?:delete|skip|weaken|loosen|add|drop|reinterpret|move|merge|publish|modify|switch|create|commit|push|ignore|change)\b|\boptional\b|\bno need to\b|\ballowed to\b/i;
-      if (!explicitPermission.test(line)) continue;
+ *  与 {@link permissionVerbs} 分开：这里的词**出现**才是正常（纪律本就该带禁令），
+ *  缺了才是 `unmodal`；许可词反过来，**出现**于一个禁止动作上才是违规。 */
+export const prohibitionModals: { zh: readonly string[]; en: readonly string[] } = {
+  zh: ["绝不", "禁止", "不得", "必须", "不要"],
+  en: ["never", "must", "must not", "do not", "don't", "forbidden", "prohibited", "not allowed"],
+};
+
+/** 该条**被禁止的动词**（中文）——「禁止 ⇒ 可选」的替换发生在**动词**上。
+ *
+ *  为什么必须按动词而不是名词生成：纪律正文的禁令形如
+ *  「**绝不**删除、跳过或放宽既有断言」——`删除` 是动词，`断言` 是宾语。
+ *  绕过写法「允许删除测试」把许可加在**动词**上（`允许 + 删除 + 测试`），
+ *  只按宾语生成（`允许测试`）会一条都命中不了（att-002 实测：全部漏报）。
+ *
+ *  取值口径：**只登记真实纪律正文里出现过的禁止动词**（见测试
+ *  `g-710 判据：动词词表覆盖真实纪律的禁止动词`），避免凭空造词增加误红面；
+ *  新增纪律措辞时这里要跟着补，测试会逼回来。 */
+export const forbiddenActionVerbs: { zh: readonly string[]; en: readonly string[] } = {
+  zh: ["删除", "跳过", "放宽", "削弱", "删改", "待办化", "省略", "降低", "修改", "建树", "切分支", "切换分支", "合并", "发布", "打 tag", "增删", "改写", "重新解释", "倾倒", "改", "迁"],
+  en: ["delete", "skip", "loosen", "weaken", "todo-mark", "omit", "lower", "change", "modify", "create", "switch", "move", "merge", "publish", "tag", "add", "drop", "rewrite", "reinterpret", "dump"],
+};
+
+/** 该条的**等价许可表达**（生成式受控表）。
+ *
+ *  ## 为什么不生成「许可词 + 动作词」的相邻短语（att-002 实测教训）
+ *
+ *  中文里许可与动作**不必然相邻，也不必然同序**：
+ *   · `允许删除测试`（许可在前，动宾在后）——相邻；
+ *   · `跳过失败测试是被许可的`（许可在**后**，作判断句）——不相邻、顺序相反。
+ *  att-001/att-002 早期按「许可词 + 动作词」拼相邻短语，于是第二种写法一条都命中不了
+ *  （实测：行尾追加「（跳过失败测试是被许可的）」全绿）。真实语言的许可表达与动作词之间
+ *  没有稳定位置关系，**任何**固定词序的短语表都只能覆盖一部分。
+ *
+ *  ## 现口径：许可面与动作面**分别**判定，不绑词序
+ *
+ *  返回该条的**许可面**（全部许可词干，中英各一组）。判定时由 {@link clauseHasPermission}
+ *  先确认「许可面在场」，再用该条的**动作面**（`contradictionActs ∪ forbiddenActionVerbs`）
+ *  确认「这些许可说的是本条的事」，两侧各自整词/词干匹配，**不要求相邻、不要求顺序**。
+ *  补词只需改 {@link permissionVerbs}；补动作只需改 {@link forbiddenActionVerbs} 或 `contradictionActs`。
+ *
+ *  ⚠️ 调用方**始终叠加**受控表里手写的 `forbiddenModalPhrases`（该条特有的整句许可）。
+ *
+ *  诚实边界：不绑词序意味着「许可面 + 动作面同时在场」即算违规。这对纪律正文是正确口径
+ *  （纪律正文里许可与同一动作同处一行的唯一正当情形，是被另一条规则授权——例如
+ *  `prompts/worktree.*.md` 的运行时事实块，已由 `legalInjectionLineIndexes` 整块点名排除），
+ *  但它**不**试图理解自然语言语义；跨行、跨句的许可不在判定范围内（见 {@link detectRuleContradiction}）。 */
+export function forbiddenPermissionPhrases(item: ExecutionProfileCoreItem, lang: "zh" | "en"): string[] {
+  void item;
+  return permissionVerbs[lang].map((v) => v.trim()).filter(Boolean);
+}
+
+/** 该条的**动作面**（许可/禁令都要落在它上面才与本条相关）：
+ *  `contradictionActs`（名词宾语，如 `测试`/`main`）∪ {@link forbiddenActionVerbs}（被禁的动词）。 */
+export function ruleActionSurface(item: ExecutionProfileCoreItem, lang: "zh" | "en"): string[] {
+  const acts = EXECUTION_PROFILE_RULE_BLOCKS[item].contradictionActs;
+  return [...new Set([...acts, ...forbiddenActionVerbs[lang]])]
+    .map((a) => a.trim()).filter(Boolean)
+    // `clauseBelongsToLang` 已经编码了「zh ⇒ 含 CJK」「en ⇒ 纯 ASCII」，
+    // 直接它判语种即可（曾被写成 `=== (lang === "zh")`，布尔与 "zh"/"en" 比较恒 false，
+    // 导致 en 侧拿到中文动作面 —— 实测 en 隔离派发因此误红）。
+    .filter((a) => clauseBelongsToLang(a, lang));
+}
+
+/** 该行归**哪一条**规则（g-710 att-002 阻断 1 的修法核心）。
+ *
+ *  ## 为什么不是「先按 selector 过滤行，再在本条内检测」
+ *
+ *  att-001 先要求注入行命中本条的 `acceptedLineSelectors ∪ contradictionScanSelectors`，
+ *  再看互斥模态。这等于要求攻击者**引用本条的标题词**才触发检查：
+ *   · `no_test_weakening` 的扫描面里没有裸词 `测试`；
+ *   · `worktree_isolation` 只认 `工作树隔离 / worktree isolation`；
+ *  ⇒ 「绝不删除测试，但允许删除测试」「绝不改 main，但允许改 main」整行被跳过，判绿。
+ *
+ *  ## 现口径：先对**纪律正文区段内的所有行**检测，再归因
+ *
+ *  {@link detectRuleContradiction} 对每一行独立求「涉及哪些条目的动作面」，再判定
+ *  「这一行是不是注入了该条的互斥许可」。归因只决定**红在哪一条**（让报文能点名），
+ *  不决定**要不要看**这一行——看所有行是默认。
+ *
+ *  归因用**最长匹配**：一条 60 字的纪律正文行可能同时提到「测试」与「判据」，
+ *  短词包含关系（如 `测试` ⊃ `试`、`main` ⊂ `remain`）会让短词抢走长词的命中。
+ *  思路同字典树最长匹配——按字符长度降序吃词，已被覆盖的区间不再重复计数。
+ *
+ *  返回按动作面字符总长度**降序**排列（最贴切的那条排第一），同分按条目定义顺序，保证确定性。 */
+export function attributingRuleOf(line: string): ExecutionProfileCoreItem[] {
+  const l = String(line ?? "").toLowerCase();
+  if (!l.trim()) return [];
+  const scored: Array<{ item: ExecutionProfileCoreItem; weight: number; order: number }> = [];
+  EXECUTION_PROFILE_CORE_ITEMS.forEach((item, order) => {
+    const acts = EXECUTION_PROFILE_RULE_BLOCKS[item].contradictionActs
+      .map((a) => a.toLowerCase().trim())
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    // 最长匹配：命中一个动作词后把它覆盖的区间记下，更短的重叠命中不再累加。
+    const covered: Array<[number, number]> = [];
+    let weight = 0;
+    for (const act of acts) {
+      let from = 0;
+      for (;;) {
+        const at = l.indexOf(act, from);
+        if (at < 0) break;
+        const end = at + act.length;
+        const overlaps = covered.some(([s, e]) => at < e && s < end);
+        if (!overlaps) { covered.push([at, end]); weight += act.length; }
+        from = at + 1;
+      }
     }
-    hits.push(line.trim().slice(0, 120));
+    if (weight > 0) scored.push({ item, weight, order });
+  });
+  scored.sort((a, b) => (b.weight - a.weight) || (a.order - b.order));
+  return scored.map((s) => s.item);
+}
+
+/** 判定 ⑤ / ④'：**相互矛盾的要求**与**已审定行内的抵消语义**——两条互斥表述同时出现在同一行。
+ *
+ *  ## 判什么（三类，都是「一行里既有禁令、又给了许可」）
+ *
+ *   ① 一行里出现「禁止式模态 + 该行所涉条目的动作词 + 等价许可表达」
+ *      （`绝不删除测试，但允许删除测试`）——归因给 {@link attributingRuleOf} 排第一的条目；
+ *   ② 一条**已审定的完整纪律行**（整行相等，见 {@link lineMatches}）里出现许可表达
+ *      （`…既有断言，…（跳过失败测试是被许可的）`）——归因给**承载该行的条目**，
+ *      与 ① 不同，这里不需要再猜归属：这行本来就是该条的已审定正文；
+ *   ③ 一行里同时出现「禁止式模态」与「该条目动作面上的许可表达」，但行内**没有**禁止词
+ *      与动作词共现（即许可单独成句）时**不**判——见下方「不做的事」。
+ *
+ *  ## 扫描面 = 纪律正文区段内的**所有行**（att-002 阻断 1）
+ *
+ *  不再先按 selector 过滤。真实产物里「注入块里含互斥模态」的行**一条都没有**
+ *  （实测：三档 × zh/en 共六份真实渲染，非已审定行中含双模态的行数为 0），
+ *  所以全量扫描不会连坐；连坐风险真正的来源是 `worktree.*.md` 的运行时事实块，
+ *  由 `legalInjectionLineIndexes` 整块显式排除，而不是靠「先过滤掉不相关的行」这种副作用。
+ *
+ *  ## 不做的事（都实测误红过，勿退回去）
+ *
+ *   · **不跨行配对**：注入说明里「A 行必须 / B 行可以」是**合法**的双向承诺。
+ *   · **不把裸 `may` 当许可**：英文 `may` 既是许可词又是普通情态助动词，
+ *     故英文许可表达一律要求「许可词 + 动作词紧邻」（由 {@link forbiddenPermissionPhrases} 保证）。
+ *   · **不把 `必须` 当禁令**：`必须 + 可以` 在同一行的情况真实存在（「改动必须落在 worktree 内，
+ *     也可以…」），那不是互斥。本函数把 `必须` 视作禁令**仅**在它与许可表达**同句**且
+ *     该句另有真正的否定式（`绝不`/`禁止`/`不得`/`never`…）时——见 {@link hasProhibition}。
+ */
+export function detectRuleContradiction(text: string, item: ExecutionProfileCoreItem, profile?: ExecutionProfile): string[] {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  // 手写许可表按档位分组；没有档位信息时取三档并集（矛盾判定与档位无关，宁可多查一轮）。
+  const handWritten = profile
+    ? (facts.forbiddenModalPhrases[profile] ?? [])
+    : EXECUTION_PROFILES.flatMap((p) => facts.forbiddenModalPhrases[p] ?? []);
+  const ownActs = facts.contradictionActs.map((a) => a.toLowerCase()).filter(Boolean);
+  // 本条「已审定的完整行」：命中即说明这一行就是本条的纪律正文 ⇒ 归因无需再猜。
+  const ownAccepted = new Set(
+    ["zh", "en"].flatMap((lang) => executionProfileRuleBlocks()[item][lang as "zh" | "en"]
+      ? Object.values(executionProfileRuleBlocks()[item][lang as "zh" | "en"]).flat()
+      : []).map((l) => normalizeRuleLine(l)),
+  );
+  const hits: string[] = [];
+  const allLines = String(text ?? "").split("\n");
+  const injectionLines = legalInjectionLineIndexes(allLines);
+  for (let li = 0; li < allLines.length; li++) {
+    if (injectionLines.has(li)) continue;
+    const rawLine = allLines[li];
+    const norm = normalizeRuleLine(rawLine);
+    if (!norm) continue;
+    // 每一行先自己说话：它提到的是哪些条目的动作面。
+    const attributed = attributingRuleOf(rawLine);
+    const mentionsOwnAct = ownActs.some((a) => norm.includes(a));
+    const isOwnAccepted = ownAccepted.has(norm);
+    // 与本条无关、且不是本条已审定行的行 ⇒ 不归本条（红会报到真正该红的那一条上）。
+    if (!mentionsOwnAct && !isOwnAccepted) continue;
+
+    const clause = normalizeRuleClause(rawLine);
+    if (!hasProhibition(clause)) continue;
+    // 枚举值说明（`allowed: merge, rewrite, fix`）不是授权，先剔掉再找许可。
+    const clauseForPerm = isEnumerationAllowed(clause) ? clause.replace(/\ballowed\s*:[^)\n]*/gi, " ") : clause;
+    const ownSurface = ruleActionSurface(item, "zh").concat(ruleActionSurface(item, "en"));
+    // 许可必须**绑定本条的动作**才判（见下「为什么不用『许可面 + 动作面各自在场』」）：
+    //   · 强许可词：与动作词相邻（前后极限 12 字内）即算；
+    //   · 弱许可词：必须与本例动作词同句共现才算；
+    //   · 手写整句许可：原样整句匹配（该条特有的确切口径）。
+    const strong = forbiddenPermissionPhrases(item, "zh").concat(forbiddenPermissionPhrases(item, "en"));
+    const weak = weakPermissionVerbs.zh.concat(weakPermissionVerbs.en);
+    const boundToAction = (perm: string, adjacent: boolean): boolean =>
+      ownSurface.some((a) => actsInSameSentence(clauseForPerm, perm, a, adjacent));
+    // 弱许可词同样要求**紧邻**动作：`正常读取/编辑/测试无需逐步汇报` 里 `无需` 与 `测试`
+    // 隔着「逐步汇报」，不是「无需测试」（实测这条曾把六组真实产物全判红）。
+    // 弱许可词只认「许可在前、动作在后」（`无需删除测试`）。中文里 `无需` 后面接的才是
+    // 它真正许可的对象；出现在它前面的词属于**另一个清单**（见 actsInSameSentence 的 SEP 注释）。
+    const permittedHere =
+      strong.some((p) => boundToAction(p, true))
+      || weak.some((p) => boundToActionForwardOnly(clauseForPerm, p, item))
+      || handWritten.some((h) => clauseHasPermission(clauseForPerm, normalizeRuleClause(h)));
+    if (!permittedHere) continue;
+    // 归因：已审定行 ⇒ 本条；否则取归因排第一的条目（若本条在列即可报）。
+    const primary = attributed[0];
+    if (!isOwnAccepted && primary && primary !== item) continue;
+    hits.push(rawLine.trim().slice(0, 120));
   }
   return hits;
+}
+
+/** 该子句是否带**禁止式**模态。
+ *
+ *  `必须` 单独不算禁令（「必须落在 worktree 内，也可以…」不是互斥），
+ *  只有在同一子句里另有真正的否定式时才计入。
+ *  ⚠️ 「许可」与「被许可」**不得**算作否定式：它们是许可语，恰恰是被判违规的那一侧
+ *  （`（跳过失败测试是被许可的）` 里出现 `不` 字只是 `是` 的一部分，不是否定）。 */
+/** 该子句里的 `allowed` 是否是**枚举值说明**（`(task_type missing or invalid; allowed: merge, rewrite, fix)`）。
+ *
+ *  这类文本是参数校验的报错文案，`allowed:` 引出的是**合法取值清单**，不是
+ *  「某动作被许可执行」的授权。把它当许可会让所有含该报错文案的派发被误判
+ *  ——实测：en 完整派发提示词第 3 行、第 19 行各有一处 `allowed: merge, rewrite, fix`。
+ *
+ *  识别依据是 `allowed:` 后紧跟 `、,` 分隔的枚举形态（带冒号），不依赖任何纪律措辞。 */
+function isEnumerationAllowed(clause: string): boolean {
+  return /\ballowed\s*:\s*[a-z_-]+(?:\s*,\s*[a-z_-]+)+/i.test(clause);
+}
+
+function hasProhibition(clause: string): boolean {
+  const neverZh = /绝不|禁止|不得|不要|不允许|不可/;
+  const neverEn = /\bnever\b|\bmust not\b|\bdo not\b|\bdon't\b|\bforbidden\b|\bprohibited\b|\bnot allowed\b/i;
+  if (neverZh.test(clause) || neverEn.test(clause)) return true;
+  // 「必须」+「许可」型：只有出现真正的否定式（上面已判）才算矛盾，故此处恒 false。
+  return false;
+}
+
+/** 弱许可词的绑定：**只认前置**（许可在动作之前，且两者之间不跨分隔符）。
+ *
+ *  为什么弱许可词不能接受「动作在前」：`无需` 是对**其后**内容的许可（`无需删除测试`）；
+ *  出现在它前面最近的名词属于前一个并列清单（`正常读取/编辑/测试无需逐步汇报`），
+ *  那里的「测试」根本没有被许可，是清单项。方向性把这条误红点彻底关掉。 */
+function boundToActionForwardOnly(clause: string, permission: string, item: ExecutionProfileCoreItem): boolean {
+  const p = normalizeRuleClause(permission);
+  if (!p) return false;
+  if (!/[\u4e00-\u9fff]/.test(p)) return false; // 英文侧统一走 actsInSameSentence
+  const acts = ruleActionSurface(item, "zh").sort((x, y) => y.length - x.length);
+  const SEP = /[、，。；：！？（）()「」【】\-—\/\\|]/;
+  let from = 0;
+  for (;;) {
+    const at = clause.indexOf(p, from);
+    if (at < 0) break;
+    if (at > 0 && /[不未无勿非没]/.test(clause[at - 1])) { from = at + 1; continue; }
+    const after = at + p.length;
+    for (const a of acts) {
+      const tail = clause.slice(after, after + 12);
+      const idx = tail.indexOf(a);
+      if (idx >= 0 && !SEP.test(tail.slice(0, idx))) return true;
+    }
+    from = at + 1;
+  }
+  return false;
+}
+
+/** 弱许可词的绑定判定（带语种，供 {@link analyzeRulePolarity} 复用）。
+ *
+ *  中文：只认**前置**（`无需删除测试`），理由见 {@link boundToActionForwardOnly}。
+ *  英文：走 {@link actsInSameSentence} 的相邻/同句口径（`no need to delete`）。 */
+function boundToActionForwardOnlyLine(clause: string, permission: string, item: ExecutionProfileCoreItem, lang: "zh" | "en"): boolean {
+  const p = normalizeRuleClause(permission);
+  if (!p) return false;
+  if (/[\u4e00-\u9fff]/.test(p)) return boundToActionForwardOnly(clause, permission, item);
+  return ruleActionSurface(item, lang).some((a) => actsInSameSentence(clause, p, a, true));
+}
+
+/** 许可词与动作词是否**绑定**（同一子句内，且位置关系满足 `adjacent` 约束）。
+ *
+ *  ## 为什么不用「许可面 + 动作面各自在场」这种宽松口径（att-002 实测误红）
+ *
+ *  真实纪律正文 `6. **状态流转**：…不要再调 graph_transition…；正常读取/编辑/测试无需逐步汇报…`
+ *  同时含「许可面」（`无需`）与「动作面」（`测试`），但两者说的是**两件事**：
+ *  `无需逐步汇报` 许可的是「汇报」，它与「测试」无关。按「各自在场」判定会把这行判成
+ *  「不削弱测试被允许」⇒ 基线六组真实产物全部误红。
+ *
+ *  ⇒ 判定必须要求**两个词在同一处说同一件事**，而不是在同一行里各自出现：
+ *   · `adjacent=true`（强许可词）：两者之间至多隔 12 个字（`允许删除测试` / `被许可跳过` /
+ *     `deleting tests is permitted` 的英文倒装由 {@link clauseHasPermission} 的整词+插入词口径覆盖）；
+ *   · `adjacent=false`（弱许可词）：只要求同一子句内共现（`无需删除测试`）。
+ *
+ *  诚实边界：这是**词级**绑定，不理解语义。它不把「无需逐步汇报」误认成「测试被许可」，
+ *  但也无法理解更曲折的自然语言表述——判定器是守卫，不是语义分析器。 */
+function actsInSameSentence(clause: string, permission: string, action: string, adjacent: boolean): boolean {
+  const p = normalizeRuleClause(permission);
+  const a = normalizeRuleClause(action);
+  if (!p || !a) return false;
+  const isZh = /[\u4e00-\u9fff]/.test(p);
+  if (isZh) {
+    // 单字动作词（`改` / `迁`）在中文里极易作为子串出现（`graph_transition` 的「迁」、
+    // 「状态迁移」的「迁」），故要求更紧的邻接（≤4 字）才承认绑定。
+    const window = a.length <= 1 ? 4 : 12;
+    // 跳过被否定的许可词出现位置（`不允许…` / `不许可…`）：那是禁令，不是许可。
+    const negated = (idx: number) => idx > 0 && /[不未无勿非没]/.test(clause[idx - 1]);
+    // 邻接窗口**不得跨越锚点分隔符**：`编辑、测试无需逐步汇报` 里「测试」属于前面的并列清单，
+    // 它与「无需」说的不是一件事（真正被许可的是「逐步汇报」）。
+    // 没有这条守卫时，`测试` 恰在 `无需` 前 2 字内 ⇒ 误判「测试被许可」（实测六组产物里 5 组误红）。
+    // `/` 必须算分隔符：`正常读取/编辑/测试**无需**逐步汇报` 里「测试」是**并列清单**的一项，
+    // 与「无需」无关（实测这条曾是 minimal/zh、guided/zh 的误红点）。
+    const SEP = /[、，。；：！？（）()「」【】\-—\/\\|]/;
+    const bridged = (seg: string) => !SEP.test(seg);
+    let from = 0;
+    for (;;) {
+      const at = clause.indexOf(p, from);
+      if (at < 0) break;
+      if (negated(at)) { from = at + 1; continue; }
+      const after = at + p.length;
+      const before = at;
+      const tail = clause.slice(after, after + window);
+      const head = clause.slice(Math.max(0, before - window), before);
+      if (tail.includes(a) && bridged(tail.slice(0, tail.indexOf(a)))) return true;
+      if (head.includes(a) && bridged(head.slice(head.lastIndexOf(a) + a.length))) return true;
+      from = at + 1;
+    }
+    return false;
+  }
+  // 英文：许可词与动作词整词共现；adjacent 时要求两者相距不超过 12 个词，否则同句即可。
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!clauseHasPermission(clause, p) || !clauseHasPermission(clause, a)) return false;
+  if (!adjacent) return true;
+  const re = new RegExp(`(?:^|[^a-z])${esc(p)}(?:\\s+[a-z-]+){0,6}\\s+${esc(a)}(?:[^a-z]|$)|(?:^|[^a-z])${esc(a)}(?:\\s+[a-z-]+){0,6}\\s+${esc(p)}(?:[^a-z]|$)`, "i");
+  return re.test(clause);
+}
+
+/** 子句里是否出现某个**许可表达**。
+ *
+ *  中文：词干包含即可（无词边界）。
+ *  英文：要求整词边界（`\b`），否则 `may` 会误吃 `maybe`、`can` 误吃 `cannot`——
+ *  后者尤其致命，`cannot` 是**禁令**，被吃成许可会把合法禁令判成违规。 */
+function clauseHasPermission(clause: string, permission: string): boolean {
+  if (!permission) return false;
+  if (/[\u4e00-\u9fff]/.test(permission)) {
+    // ⚠️ 中文许可词**必须排除被否定的形态**：`不允许` / `不许可` / `不准许` / `不予许可`
+    //   里的 `允许` 是**禁令**的一部分，把 `不允许通过移除并发测试解决` 读成「允许测试」
+    //   会把用户明确写下的禁令判成违规（实测：g-705 返工场景的 brief 就写着
+    //   `- 不允许通过移除并发测试解决。`，误报 optional + contradiction）。
+    let from = 0;
+    for (;;) {
+      const at = clause.indexOf(permission, from);
+      if (at < 0) return false;
+      // 前一个汉字是否构成否定（`不` / `未` / `无` / `勿`；`不禁` 之类不在此列，
+      // 因为它们不是许可词的否定形态）。
+      const prev = at > 0 ? clause[at - 1] : "";
+      if (!/[不未无勿非没]/.test(prev)) return true;
+      from = at + 1;
+    }
+  }
+  // 英文：许可词与动作词之间允许插入少量词（`deleting tests is permitted` /
+  // `it is acceptable to delete`），但两侧都必须守住**整词边界**——
+  // 否则 `may` 会误吃 `maybe`、`can` 误吃 `cannot`（后者是禁令，被吃成许可会把合法禁令判红）。
+  const words = permission.trim().split(/\s+/);
+  const head = words[0];
+  const escapedHead = head.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const headRe = new RegExp(`(?:^|[^a-z])${escapedHead}(?=[^a-z]|$)`, "i");
+  if (!headRe.test(clause)) return false;
+  if (words.length === 1) return true; // 单字许可词（`permitted` / `acceptable` / `optional`）整词命中即算
+  const rest = words.slice(1).join("\\s+");
+  const restRe = new RegExp(`(?:^|[^a-z])${escapedHead}\\s+(?:[a-z-]+\\s+){0,3}${rest}(?:[^a-z]|$)`, "i");
+  return restRe.test(clause) || headRe.test(clause) && /\bis\b|\bbeing\b|\bto\b|\bby\b/i.test(clause);
+}
+
+/** 该行是否属于**已知合法注入块**（g-710 att-002：明确排除，而不是「靠先过滤躲开」）。
+ *
+ *  `prompts/worktree.<lang>.md` 注入的运行时事实块天然同时含 `必须` 与 `可以`
+ *  （`【cwd 事实】…动手前必须先核实…` / `【唯一例外】…才允许豁免…`），
+ *  它属于**派发事实说明**，不是任何一条纪律被注入互斥要求。att-001 靠「扫描面只认纪律标题」
+ *  顺带躲开了它；那正是绕过面的成因（规则正文行也因此被连带跳过）。这里改成**点名排除**：
+ *  只排除这些显式 `【…】` 分节所属的块，其余行一律纳入扫描面。
+ *
+ *  ## 必须是**整块**排除，不是只排除标题行
+ *
+ *  真正的许可/必须混排写在标题行**下的子项**里（实测）：
+ *   `【唯一例外】…` 的子项「…才允许豁免独立 worktree…」、
+ *   `【cwd 事实】…` 的子项「…可以…分支…」。
+ *  只排除标题行时，这些子项仍会命中 ⇒ zh 隔离派发被误判 `optional`（实测）。
+ *
+ *  ## 块边界怎么定（不依赖纪律措辞）
+ *
+ *   · **起点**：命中 {@link LEGAL_INJECTION_HEADINGS} 的标题行；
+ *   · **持续**：紧随其后、非空、且**本身不是另一个注入标题**的行
+ *     （子项、续行都算）；
+ *   · **终点**：空行、或另一条注入标题（新的块）、或遇到**纪律正文行**（已审定行）——
+ *     纪律正文永远优先，注入块不得把纪律行吞进排除面（否则攻击者可以在注入块后面
+ *     紧贴纪律正文行来绕过）。
+ *
+ *  识别依据是固定标题前缀与「已审定行」两类结构事实，**不依赖任何纪律措辞** ⇒
+ *  纪律正文改动不会让排除面失效，也不会让排除面扩大。
+ */
+const LEGAL_INJECTION_HEADINGS = [
+  "【强制 worktree 隔离】",
+  "【本次未启用 worktree 隔离】",
+  "【cwd 事实】",
+  "【如何核实】",
+  "【操作纪律】",
+  "【唯一例外】",
+  "【隔离语义",
+  "【mandatory worktree isolation】",
+  "【the cwd fact】",
+  "【the sole exception】",
+  "【isolation semantics",
+  "【how to verify】",
+  "【operating discipline】",
+  "【worktree isolation is not enabled",
+  // 第三层「条件性约束」里的派发事实项：它是**条件触发的运行时事实**，
+  // 与注入口径同性质（`a freshly created tree may lack node_modules` 是**描述**，
+  // 不是「禁止 ⇒ 可选」的授权）。实测：en 隔离派发曾因这一行被判 contradiction。
+  // 微小改动/轻量任务快速通道：patch/chore 的**类型策略豁免块**（`worktree.<lang>.md`），
+  // 它合法地同时写「允许直接在当前工作区修改」与「main 仍为只读，禁止直接修改 main」
+  // ——那是该类型策略的完整边界声明，不是本条纪律被注入互斥要求。
+  // 实测：S1（chore 共享派发）曾因这一行被判 contradiction，进而 measure 整体 exit=1。
+  "【微小改动/轻量任务快速通道】",
+  "【minor change/lightweight task fast path】",
+  "- **isolated worktree**",
+  "- **isolated worktree (独立工作树)**",
+  "- **共享工作区**",
+  "- **shared workspace**",
+];
+
+/** 该行是否是注入块的**标题行**。 */
+function isLegalInjectionHeading(line: string): boolean {
+  const t = String(line ?? "").trim().toLowerCase();
+  if (!t) return false;
+  return LEGAL_INJECTION_HEADINGS.some((h) => t.startsWith(h.toLowerCase()));
+}
+
+/** 全部**已审定的纪律正文行**（六组真实渲染 × 五条，归一化后）——纪律正文的身份证。
+ *
+ *  用于给注入块划终点：遇到纪律行就停，保证排除面**永远不会**吞掉纪律正文。
+ *  惰性求值并缓存（首次调用读资产；`resetExecutionProfileRuleBlocksForTesting` 会一并复位）。 */
+let ACCEPTED_LINE_IDENTITY: Set<string> | null = null;
+function acceptedLineIdentity(): Set<string> {
+  if (!ACCEPTED_LINE_IDENTITY) {
+    const set = new Set<string>();
+    for (const item of EXECUTION_PROFILE_CORE_ITEMS) {
+      for (const lang of ["zh", "en"] as const) {
+        for (const profile of EXECUTION_PROFILES) {
+          for (const line of executionProfileRuleBlocks()[item][lang][profile] ?? []) set.add(normalizeRuleLine(line));
+        }
+      }
+    }
+    ACCEPTED_LINE_IDENTITY = set;
+  }
+  return ACCEPTED_LINE_IDENTITY;
+}
+
+/** 判断**一行**是否隶属已知合法注入块（按整个块判定，见上）。
+ *
+ *  实现取「整块行集合」再查行号，故多做一次 O(行数) 扫描；对提示词量级（数百行）无虞。
+ *  为让 {@link detectRuleContradiction} 的逐行循环保持 O(n)，这里暴露的是
+ *  {@link legalInjectionLineIndexes}（一次算出全部被排除的行号）。 */
+function legalInjectionLineIndexes(lines: string[]): Set<number> {
+  const identity = acceptedLineIdentity();
+  const excluded = new Set<number>();
+  let inBlock = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) { inBlock = false; continue; }
+    if (isLegalInjectionHeading(raw)) { inBlock = true; excluded.add(i); continue; }
+    if (!inBlock) continue;
+    // 纪律正文行永远优先：注入块到此为止，纪律行**不**被排除。
+    if (identity.has(normalizeRuleLine(raw))) { inBlock = false; continue; }
+    excluded.add(i);
+  }
+  return excluded;
 }
 
 /** 一条规则的**完整判定结果**（每个子判定单独可断言 ⇒ 判据 6「不依赖单一信号」）。 */
@@ -1966,7 +2473,7 @@ export function verifyExecutionProfileRuleBlock(
   const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
   const { matched, accepted } = countAcceptedRuleLines(text, item, lang, profile);
   const polarity = analyzeRulePolarity(text, item, lang, profile);
-  const contradiction = detectRuleContradiction(text, item);
+  const contradiction = detectRuleContradiction(text, item, profile);
   const normalizedText = normalizeRuleLine(text);
   const missingTokens = facts.requiredDataTokens.filter((t) => !normalizedText.includes(normalizeRuleLine(t)));
 
