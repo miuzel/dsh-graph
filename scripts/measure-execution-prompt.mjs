@@ -126,6 +126,10 @@ import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+// v1.4.0-F：七条收口守卫的判定器（与 core/tests/execution-guards-g707.test.ts **共用同一份**）。
+// 放在这里而不是测试里，是为了让 `--json` 的守卫结论与测试断言不可能各自漂移。
+const guards = await import("./g707-prompt-guards.mjs");
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 被测对象：dist 产物（发布形态 = prompts 已合并进 dist/prompts/）
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1181,11 +1185,14 @@ function tierSplit(text) {
 async function profileMatrix(samples, standardResults, allowedTools) {
   const rows = [];
   const assertions = [];
+  const samplePromptText = new Map();
   for (const sample of samples) {
     if (/\s变体$/.test(sample.id)) continue; // 变体不参与矩阵
     const std = standardResults.get(sample.id);
     if (!std) continue;
     const per = { standard: { ...std.tiers, prompt: std.prompt } };
+    // 留证：按 (样本, 档) 归类真实渲染全文（G3 逐档扫描用）。
+    samplePromptText.set(sample.id, { standard: std.prompt });
     for (const profile of ["minimal", "guided"]) {
       const r = await dispatchSample(sample, { execution_profile: profile });
       // 请求的档必须就是实际生效的档（防「接收了但没接线」——这是本目标返工的核心缺陷）。
@@ -1197,6 +1204,7 @@ async function profileMatrix(samples, standardResults, allowedTools) {
       per[profile] = tierSplit(r.prompt);
       per[profile].totalBytes = bytes(r.prompt);
       per[profile].prompt = r.prompt;
+      samplePromptText.get(sample.id)[profile] = r.prompt;
     }
     // 三档都必须真派到；缺档就是**断言失败**（不是抛栈）——负向对照要报红而不是崩。
     const missingProfiles = ["minimal", "standard", "guided"].filter(
@@ -1289,7 +1297,16 @@ async function profileMatrix(samples, standardResults, allowedTools) {
       coreItemsMissing: coreMissing,
     });
   }
-  return { rows, assertions };
+  // v1.4.0-F：把每档的**真实渲染全文**一并带出，供 G3 在矩阵路径上逐档扫描。
+  // 早期 G3 只扫主循环（standard 档）的产物，于是 guided 档写回工具名时它自报干净
+  // —— 与 g-704 的 `unavailableToolsMentioned` 漏扫矩阵路径是同一个坑，实测当场复现。
+  const prompts = rows.map((row) => ({
+    sample: row.id,
+    profiles: Object.fromEntries(
+      ["minimal", "standard", "guided"].map((p) => [p, samplePromptText.get(row.id)?.[p] ?? null]),
+    ),
+  }));
+  return { rows, assertions, prompts };
 }
 
 async function main() {
@@ -1499,6 +1516,83 @@ async function main() {
     }
   }
 
+  // ───────────────────────────────────────────────────────────────────────────
+  // v1.4.0-F：七条收口守卫（跑在**真实渲染产物**上，不是模板源文件上）
+  //
+  // 每条守卫在**每个样本**上独立求值。与 measure 既有断言的关系：
+  //   · 既有断言（coveredExact / everyInputAttributed / …）是「产物没坏」；
+  //   · 本段是「产物的产品行为符合七条要求」。两者互补，不互相替代。
+  //
+  // G3 是**主守卫**（g-704 实证：单测先过滤再断言守不住）—— 它扫的是渲染全文，
+  // 故纪律正文里若写回不可用工具名，这里会直接红。
+  // ───────────────────────────────────────────────────────────────────────────
+  const zhConditionalPhrases = guards.conditionalPhrases(
+    readFileSync(join(REPO_ROOT, "prompts", "execution-conditional.zh.md"), "utf8"),
+  );
+  const guardRows = [];
+  for (const r of results) {
+    const prompt = r.prompt;
+    const sample = SAMPLES.find((x) => x.id === r.id);
+    const isRework = Boolean(sample?.handoff);
+    const profile = r.executionProfile ?? "standard";
+    const row = { sample: r.id, profile, rework: isRework, guards: {} };
+    // G1 的「已触发集合」**不猜**：派发结果不暴露 `executionConditions`，故按样本自身声明的事实
+    // 由同样的判定规则推出（与 `resolveExecutionConditions` 同口径的保守子集）：
+    //   · 有 handoff            ⇒ rework
+    //   · brief 含并发/状态机词 ⇒ concurrency
+    //   · brief/描述含契约词    ⇒ contract（improvement 类型也算）
+    //   · task_type=merge       ⇒ integration
+    // 隔离/shared 依赖 worktreeBlock 是否传，measure 样本统一由真实派发决定，故**不在此推断**：
+    // 它们由 G3（工具面）与 G6（边界齐全）覆盖，G1 只负责「不该出现的条件没说出现」。
+    const briefText = String(sample?.args?.attempt_brief ?? "");
+    const activeConditions = [];
+    if (isRework) activeConditions.push("rework");
+    if (/并发|竞态|race|状态机|CAS|锁|死锁|原子/i.test(briefText)) activeConditions.push("concurrency");
+    if (String(sample?.args?.task_type ?? "") === "merge") activeConditions.push("integration");
+    else if (sample?.goalType === "improvement" || /契约|兼容|schema|SCHEMA\.md|返回结构|配置键|提示词资产/i.test(briefText)) {
+      activeConditions.push("contract");
+    }
+    // 隔离 / 共享工作区两条**由样本声明的 worktree 事实决定**（与 `resolveExecutionConditions`
+    // 的第二条规则同口径：`isWorktree===true && 有块` ⇒ isolated，否则 ⇒ shared）。
+    // 早期版本没推断这两条，于是 S1（`worktree:false`）的 `shared` 条目被误报成 `leaked`
+    // —— 那正是"守卫口径错、产品没错"的假红，必须修守卫而不是改产品。
+    if (sample?.args?.worktree !== false) activeConditions.push("isolated");
+    else activeConditions.push("shared");
+    row.activeConditions = activeConditions;
+    row.guards.G1 = guards.checkG1NoIrrelevantInjection(prompt, {
+      phrases: zhConditionalPhrases,
+      active: activeConditions,
+    });
+    // G2：`worktree` 行数基线依赖**本样本是否真的有 worktree 块**（S1 是 `worktree:false`）。
+    row.guards.G2 = guards.checkG2NoDuplicateConstraints(
+      prompt,
+      guards.signaturesForProfile(profile, { hasWorktreeBlock: sample?.args?.worktree !== false }),
+    );
+    // G3：把**用户材料原文**（brief）交给判定器做"来源排除"，并在返回值里同时报告
+    // 「排除前是否干净」。判定器不做输入过滤，排除动作**在内部留痕**，测试可复算。
+    row.guards.G3 = guards.checkG3NoUnavailableToolGuidance(prompt, allowedTools, { userMaterial: briefText });
+    // G3 的**矩阵路径**：主循环只跑 standard 档；minimal / guided 的产物在 profileMatrix 里。
+    // 不扫它们 = 复刻 g-704 的漏扫缺陷（实测：guided 档写回工具名时主循环侧自报干净）。
+    row.guardsByProfile = { standard: row.guards.G3 };
+    const perProfilePrompts = profileRun?.prompts?.find((x) => x.sample === r.id)?.profiles ?? {};
+    for (const [prof, profPrompt] of Object.entries(perProfilePrompts)) {
+      if (!profPrompt) continue;
+      row.guardsByProfile[prof] = guards.checkG3NoUnavailableToolGuidance(profPrompt, allowedTools, { userMaterial: briefText });
+    }
+    row.guards.G4 = guards.checkG4NoReworkDisciplineWhenFresh(prompt, { rework: isRework });
+    row.guards.G5 = {
+      ok: isRework ? !prompt.includes(String(sample?.cards?.[0] ?? "\u0000")) : true,
+      mode: isRework ? "rework" : "plain",
+    };
+    row.guards.G6 = guards.checkG6BoundariesPreserved(
+      ops.renderExecutionDiscipline(profile, { goal: r.goal, attempt: r.attempt }, "zh"),
+      { lang: "zh", profile, missingCoreItems: ops.missingExecutionProfileCoreItems(
+        ops.renderExecutionDiscipline(profile, { goal: r.goal, attempt: r.attempt }, "zh"),
+      ) },
+    );
+    guardRows.push(row);
+  }
+
   const payload = {
     generatedBy: "scripts/measure-execution-prompt.mjs",
     // 不写 REPO_ROOT（绝对路径随机器变化）—— 只留稳定标识。
@@ -1532,6 +1626,15 @@ async function main() {
     minimalMode: { allowedTools, unavailableToolsMentioned: minimal },
     constraintPatterns: CONSTRAINT_PATTERNS.map((p) => ({ id: p.id, label: p.label, source: p.re.source })),
     assertions,
+    // v1.4.0-F 七条守卫的逐样本结论（判定器与测试共用，见 scripts/g707-prompt-guards.mjs）。
+    guardsV14F: {
+      rows: guardRows,
+      failed: guardRows.flatMap((row) => [
+        ...Object.entries(row.guards).filter(([, v]) => !v.ok).map(([id]) => `${row.sample}/${id}`),
+        // 矩阵路径逐档：`<样本>/G3@<档>`
+        ...Object.entries(row.guardsByProfile ?? {}).filter(([, v]) => !v.ok).map(([prof]) => `${row.sample}/G3@${prof}`),
+      ]),
+    },
   };
 
   const allOk = assertions.every(
@@ -1539,7 +1642,10 @@ async function main() {
       // 判据 4（g-705 att-002）：返工样本的卡片正文行必须一条都不出现。
       && (a.cardsNotInlined ?? 0) === 0
       && (a.briefVerbatim === undefined || a.briefVerbatim),
-  ) && (profileRun
+  )
+    // v1.4.0-F：七条收口守卫任一条红 ⇒ measure 整体判红（不与既有断言的通过互相抵消）。
+    && payload.guardsV14F.failed.length === 0
+    && (profileRun
     ? profileRun.assertions.every(
         (a) => a.profilesDispatchable && a.tier1IdenticalAcrossProfiles
           && a.tier3IdenticalAcrossProfiles
