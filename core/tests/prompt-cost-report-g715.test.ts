@@ -69,6 +69,8 @@ const repoRoot = join(import.meta.dirname, "../..");
 const G1_TABLE = join(repoRoot, "scripts", "g1-expectations.json");
 const BASELINE_DOC = join(repoRoot, "docs", "execution-prompt-cost-baseline.md");
 const MEASURE_SCRIPT = join(repoRoot, "scripts", "measure-execution-prompt.mjs");
+/** 本文件专属的临时目录（不写仓库；`--timing` 探针与落盘盘查共用）。 */
+const g715Tmp = mkdtempSync(join(tmpdir(), "g715-prompt-cost-"));
 
 /** 当前 HEAD（真实值；`null` 说明 git 不可用 —— 那时本文件的绑定断言必须判红而不是放过）。 */
 function headNow(): string | null {
@@ -153,8 +155,20 @@ test("g-715 判据 1：同参数**跨进程不共享**这一事实被如实登�
   assert.equal(p.measureProcess.crossProcessCache, false, "必须如实登记「没有跨进程缓存」");
   assert.match(p.measureProcess.note, /跨进程/, "登记文案必须点明「跨进程」这件事");
   // ② 成本必须**计量**：本次实测墙钟是正数毫秒（不是占位 0）。
-  assert.equal(typeof p.measureProcess.elapsedMs, "number", "单次测量耗时必须是数字");
-  assert.ok(p.measureProcess.elapsedMs > 0, `单次测量耗时必须实测为正（实测 ${p.measureProcess.elapsedMs}）`);
+  // att-004（阻断 2，主管选项 A）：成本仍被**计量**，但计量**不混进可复现的结构化结果**。
+  //   修前 `elapsedMs` 写在本 JSON 里 ⇒ 连跑两次 `--json` 的 diff 只剩这一项，而文档承诺逐字节相等。
+  //   现在：`--json` 主体**没有** `elapsedMs`；耗时改走 `--timing`（stderr 一行机器可读 JSON）。
+  assert.equal("elapsedMs" in p.measureProcess, false,
+    "measureProcess 不得再含 elapsedMs（耗时是诊断信息，必须移出参与深比较的 --json 主体）");
+  const timed = spawnSync(process.execPath, [
+    MEASURE_SCRIPT, "--no-variant", "--json", "--out", join(g715Tmp, "timing-probe.json"), "--timing",
+  ], { cwd: repoRoot, encoding: "utf8", env: process.env, timeout: 600_000 });
+  assert.equal(timed.status, 0, `--timing 探针必须 exit=0（实测 ${timed.status}）；stderr=${(timed.stderr ?? "").slice(-300)}`);
+  const mTiming = /"elapsedMs":(\d+)/.exec(timed.stderr ?? "");
+  assert.ok(mTiming, "`--timing` 必须在 stderr 打出一行含 elapsedMs 的机器可读 JSON（成本仍被计量）");
+  assert.ok(Number(mTiming![1]) > 0, `实测耗时必须为正（实测 ${mTiming![1]}）`);
+  assert.equal((timed.stdout ?? "").includes("elapsedMs"), false, "`--json` 的 stdout 主体不得出现 elapsedMs（否则逐字节可复现性又被打破）");
+  assert.equal(readFileSync(join(g715Tmp, "timing-probe.json"), "utf8").includes("elapsedMs"), false, "`--out` 落盘的 JSON 同样不得含 elapsedMs");
   // ③ 会话确实**每次新实例都重新起进程**（这就是「不跨进程共享」的运行态证据）：
   //    两个独立会话各起一次，各自 `reused === false`。
   const calls: string[][] = [];
@@ -169,6 +183,33 @@ test("g-715 判据 1：同参数**跨进程不共享**这一事实被如实登�
   assert.equal(a2.run({ path: "normal", args: ["--no-variant"], binding: b }).reused, false,
     "另一会话（等价于另一进程）的同参数请求必须**再次**起进程 —— 没有跨进程缓存，这里不得复用");
   assert.equal(calls.length, 2, `两个独立会话各起一次（实测 ${calls.length}）`);
+});
+
+test("g-715 att-004 阻断 2：连跑两次 `--json` 逐字节相等（耗时已移出结构化结果的运行态证据）", () => {
+  // 这是 docs §4「两次运行逐字段相等」的**自动化断言**（修前只能靠人手跑 diff）。
+  // 同一 commit、同一参数连跑两次：因耗时不再进 `--json`，两次 stdout 必须逐字节相同。
+  const runOnce = () => spawnSync(process.execPath, [MEASURE_SCRIPT, "--no-variant", "--json"], {
+    cwd: repoRoot, encoding: "utf8", env: process.env, timeout: 600_000,
+  });
+  const a = runOnce();
+  const b = runOnce();
+  assert.equal(a.status, 0, `第一次必须 exit=0（实测 ${a.status}）`);
+  assert.equal(b.status, 0, `第二次必须 exit=0（实测 ${b.status}）`);
+  assert.ok((a.stdout ?? "").length > 0, "stdout 不得为空（空输出不得伪装成逐字节相等）");
+  assert.equal(a.stdout === b.stdout, true,
+    "连跑两次 --json 的 stdout 必须逐字节相等（diff 无输出）—— 不得再因 elapsedMs 之类诊断字段漂移");
+});
+
+test("g-715 注记④：OUTPUT_ONLY_FLAGS 只有**一处定义**（measure 与 measure-session 不得各写一份）", () => {
+  const measureSrc = readFileSync(MEASURE_SCRIPT, "utf8");
+  const sessionSrc = readFileSync(join(repoRoot, "scripts", "measure-session.mjs"), "utf8");
+  assert.match(measureSrc, /import\(\s*"\.\/measure-session\.mjs"\s*\)/, "measure 必须从 measure-session.mjs import 输出开关");
+  assert.equal(/new Set\(\[\s*"--json"/.test(measureSrc), false,
+    "measure 不得再自行定义 OUTPUT_ONLY_FLAGS（两份定义会漂移）");
+  assert.match(sessionSrc, /export const OUTPUT_ONLY_FLAGS = new Set\(\[/, "measure-session.mjs 是唯一定义处");
+  // 口径本身：`--timing` 属输出开关（不改变被测口径），且归一化时**不吃**后面的值。
+  assert.deepEqual(normalizeArgsForBucket(["--profiles", "--timing", "--no-variant"]), ["--profiles", "--no-variant"]);
+  assert.deepEqual(normalizeArgsForBucket(["--json", "--timing"]), []);
 });
 
 /* ==========================================================================
@@ -827,7 +868,8 @@ test("g-715 真接线：CLI 正例 exit=0；无 binding / 错候选 / digest 不
   assert.equal(rep.table.rows.length, 7, "展示表必须七行");
   // ①‴ 判据 1 的如实登记必须**透传进报告**（不是只躺在 measure 产物里）。
   assert.equal(rep.measureProcess?.crossProcessCache, false, "报告必须登记「没有跨进程测量缓存」");
-  assert.ok(rep.measureProcess?.elapsedMs > 0, "报告必须带单次测量的实测耗时");
+  // att-004（阻断 2）：耗时已移出 `--json` 主体 ⇒ 报告也不再透传 `elapsedMs`（不得在此补造）。
+  assert.equal("elapsedMs" in (rep.measureProcess ?? {}), false, "报告不得再带 elapsedMs（耗时改走 --timing）");
   // ①″ 参数对账的两条腿：调用方声明时必须真对账（判据 7 / 阻断 2）。
   const declared = run(["--measure", measurePath, "--binding", bindingPath, "--expect-args", ANSWER.join(" ")]);
   assert.equal(declared.status, 0, `调用方声明的参数与产物登记一致时必须 exit=0（实测 ${declared.status}）`);

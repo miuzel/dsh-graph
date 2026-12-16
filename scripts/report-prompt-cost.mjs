@@ -618,7 +618,9 @@ export function sha256OfDir(dir, readdir) {
  * 现在这三项都由**本次 measure 产物 + 仓库原文**独立重算：
  *   · `params.argv` ← payload 的 `sourceBinding.params.argv`（不是 binding 文件自己的那份）；
  *   · `measure.scriptDigest` ← 仓库里那四份测量脚本的原文（算法与 measure **逐字相同**）；
- *   · `measure.samplesDigest` ← payload 的 `samples[*]` 折回同样的规范化形状后重算。
+ *   · `measure.samplesDigest` ← `import` measure 模块拿到的**导出 `SAMPLES`**（派发前的输入定义），
+ *     按 measure 的同一算法重算 —— **不是** payload 的 `samples[*]`（那是派发后的实测结果，
+ *     形状完全不同；旧注释写「`samples[*]` 折回」与实际实现矛盾，att-004 注记 ② 更正）。
  * ========================================================================== */
 
 /** 与 measure 的 `scriptDigest` 完全相同的文件清单与算法（顺序即参与摘要的顺序）。 */
@@ -723,6 +725,8 @@ async function cli() {
     tokenModel: view.tokenModel,
     variantMode: view.variantMode,
     measureBinding: view.binding,
+    // 判据 1 的如实登记原样透传。⚠️ att-004：`measureProcess` 里**不再有** `elapsedMs`
+    // （耗时是诊断信息，已移出 measure 的 `--json` 主体，见 `--timing`）。这里不做补造。
     measureProcess: payload.measureProcess ?? null,
     table: { markdown: table.markdown, rows: table.rows, totals: table.totals },
     costChecks: costs,

@@ -1548,9 +1548,14 @@ CLI 端到端（`node scripts/report-prompt-cost.mjs`）：
 | `core/tests/execution-guards-g707.test.ts` | 自证 `--profiles --no-variant`（1）＋ 正常 `--no-variant`（1）＋ 污染 `--plant-normal-path`（1） |
 | `core/tests/prompt-cost-report-g715.test.ts` | 共享桶 `--profiles --no-variant --dump-dir`（1）＋ `--with-variant`（1） |
 
-**成本计量**：measure 产物自带 `measureProcess.elapsedMs`（本次实测墙钟，`--profiles` 口径本机约 **4–8 s**，
-无参约 **4 s**）；`crossProcessCache: false` 是机器可读的**如实登记**，
-`report-prompt-cost.mjs` 的 `measureProcess` 原样透传。
+**成本计量**：耗时走 **`--timing`**（打到 stderr 的一行机器可读 JSON：`{"measureProcess":{"elapsedMs":N}}`），
+`--profiles` 口径本机约 **4–8 s**，无参约 **4 s**。
+> ⚠️ **att-004 订正**：修前耗时写在 `--json` 主体的 `measureProcess.elapsedMs` 里，
+> 于是连跑两次 `--json` 的 `diff` **只剩这一项**（如 `3744` vs `3976`），而本文多处承诺「逐字节相等」。
+> 耗时是**诊断信息**，已移出参与深比较的结构化结果：`--json`/`--out` 主体里**没有** `elapsedMs`，
+> 可复现性契约因此重新成立（§4）。`measure-session.mjs` 用 `--timing` 取回实测墙钟并记进 `launches`。
+>
+> `crossProcessCache: false` 仍是机器可读的**如实登记**，`report-prompt-cost.mjs` 的 `measureProcess` 原样透传。
 
 **刻意不做的事**：不实现跨进程持久缓存。为一个「省 10–15 秒」的指标引入有状态缓存，
 反而增加维护成本与出错面 —— 而本目标正是为减少治理成本。**同参数跨进程必然各起一次，如实记账即可。**

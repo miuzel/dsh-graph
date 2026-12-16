@@ -885,6 +885,11 @@ function docAnchorSnapshot(): Record<string, number> | null {
   return parseSnapshotLine(readFileSync(join(repoRoot, BASELINE_DOC), "utf8"), "1.4-F 闸门基准");
 }
 
+/** 同一解析器作用于**给定文本**（att-004 验收①需要在篡改后的文本上复算，不得重读磁盘）。 */
+function docAnchorSnapshotOf(text: string): Record<string, number> | null {
+  return parseSnapshotLine(text, "1.4-F 闸门基准");
+}
+
 test("冻结值解析器自证：能从文档解析出七样本锚点（解析器非空转）", () => {
   const snapshot = docAnchorSnapshot();
   assert.ok(snapshot, `必须能从 ${BASELINE_DOC} 解析出七样本锚点（解析失败即红，不得静默跳过）`);
@@ -1128,20 +1133,36 @@ test("measure 产物：绑定校验走真实校验路径，过期 JSON 必须被
   );
 });
 
-test("冻结值与实测对账：文档锚点表 == measure --json 的 standardSnapshot", () => {
-  const measured = measurePayload().standardSnapshot;
+/**
+ * **g-715 att-004 阻断 1：冻结节只与冻结常量比对，不再与当前实测比对。**
+ *
+ * att-003 加了 🧊 标记与「冻结值」测试，却把下面这几处旧断言原样留着 ——
+ * 它们仍要求冻结节**等于当前实测**（`measurePayload().standardSnapshot` / `profileMatrix`）。
+ * 构造性证明：注入 `standardSnapshot.S1=11674` 而文档冻结节保持 `11673` ⇒ 旧测试 3 条全红，
+ * 而新增的「冻结值」测试仍绿。⇒ 冻结节仍会因普通措辞改字节而被迫手改。
+ *
+ * 修法：文档侧只与 `FROZEN_VALUES`（上方冻结常量）比对；当前值由 §7.9.9 / §10.6
+ * 的**生成表同步断言**守（见「g-715 判据 13」用例）。
+ */
+test("g-715 裁决 B：文档锚点表 == 冻结常量（不是当前实测；当前值由 §10.6 生成表守）", () => {
+  // 文档侧：§7.6.2 的「1.4-F 闸门基准」行必须等于冻结常量。
   const documented = docAnchorSnapshot();
   assert.ok(documented, "文档必须含可解析的 1.4-F 闸门基准行");
-  for (const key of ["S1", "S2", "S3", "S4", "S5", "S6", "S7"]) {
+  for (const [key, frozen] of Object.entries(FROZEN_VALUES.anchorSnapshot)) {
     assert.equal(
-      measured[key], documented![key],
-      `文档锚点 ${key}=${documented![key]} 与实测 ${measured[key]} 不符（文档必须绑实测，不得手抄）`,
+      documented![key], frozen,
+      `§7.6.2 冻结节 ${key}=${documented![key]} 与冻结常量 ${frozen} 不符（冻结节被篡改 ⇒ 历史留档被悄悄改写）`,
     );
   }
+  // 解析器不得空转：§7.6.2 的基准行必须与 §7.6.2/§7.6.4 的七连锚点串同源一致。
+  assert.deepEqual(
+    ["S1", "S2", "S3", "S4", "S5", "S6", "S7"].map((k) => `${k}=${documented![k]}`).join(" "),
+    FROZEN_VALUES.anchorLine,
+    "§7.6.2 的基准行与 §7.6.2/§7.6.4 的锚点串必须一致（两处不能各说各话）",
+  );
 });
 
-test("冻结值与实测对账：§7.6.4 的回归守卫锚点行与实测一致（阻断 4：旧锚点 11103…14189）", () => {
-  const measured = measurePayload().standardSnapshot;
+test("g-715 裁决 B：§7.6.4 的回归守卫锚点行 == 冻结常量（不是当前实测）", () => {
   const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
   const sec = sectionText(docText, "### 7.6.4");
   assert.ok(sec, "文档必须含 §7.6.4");
@@ -1151,9 +1172,9 @@ test("冻结值与实测对账：§7.6.4 的回归守卫锚点行与实测一致
   assert.ok(m, "§7.6.4 必须有一条**七项齐全**的锚点行（缺项即视为口径退化）");
   const anchors = m![1].split(" ");
   assert.equal(anchors.length, 7, `§7.6.4 必须列出七个锚点（实测解析到 ${JSON.stringify(anchors)}）`);
-  // 该段落里**不允许**只写一处锚点行就完事 —— 逐项与实测比对。
-  assert.equal(anchors.join(" "), ["S1", "S2", "S3", "S4", "S5", "S6", "S7"].map((k) => `${k}=${measured[k]}`).join(" "),
-    "§7.6.4 的锚点行必须与 measure 实测逐项相等（旧锚点 11103…14189 已过期）");
+  // 只与**冻结常量**比对：改字节不再需要手改这里，改这个数字则必须变红。
+  assert.equal(anchors.join(" "), FROZEN_VALUES.anchorLine,
+    "§7.6.4 的锚点行必须等于冻结常量（旧锚点 11103…14189 已过期；冻结节被改动 ⇒ 红）");
 });
 
 test("冻结值与实测对账：三档不变式由 measure 自断言（tier1/tier3 跨档相等、tier2 严格递增）", () => {
@@ -1245,6 +1266,18 @@ const FROZEN_VALUES = {
     S1: 11673, S2: 13911, S3: 13909, S4: 14063, S5: 15072, S6: 15534, S7: 14018,
   },
   minimalSavesBytes: 1612,
+  // g-715 att-004：下面两组把原先「等于当前实测」的三处旧断言改成「等于冻结常量」，
+  // 于是冻结常量也必须覆盖它们本人（不是从 `measurePayload()` 现取）。
+  /** `anchorLine` 的解析形态（§7.6.2 的基准行）。 */
+  anchorSnapshot: {
+    S1: 11673, S2: 13911, S3: 13909, S4: 14063, S5: 15072, S6: 15534, S7: 14018,
+  },
+  /** §7.6.4「当前值」三类写法的冻结集合（三处必须恰为这一个值）。 */
+  minimalSavesByteClaims: [1612],
+  /** §7.9.8「1.4-F 实测」列的冻结值（= 上面 `rows798`，单列出来避免两处各写一份）。 */
+  measuredColumn798: {
+    S1: 11673, S2: 13911, S3: 13909, S4: 14063, S5: 15072, S6: 15534, S7: 14018,
+  } as Record<string, number>,
 };
 
 test("g-715 裁决 B：五个历史留档节必须带冻结标记（不得再要求它们「等于当前生成表」）", () => {
@@ -1312,6 +1345,107 @@ test("g-715 裁决 B 负向对照：冻结守卫 / 冻结标记 / §10.6 同步�
   assert.equal(writeBackDocument(tampered, {}, table).changed, true, "篡改后写回必须 changed===true（漂移可被发现）");
 });
 
+/**
+ * **g-715 att-004 阻断 1 的两条验收（缺一不可）**：
+ *
+ *   ① **篡改冻结节数字 ⇒ 仍变红**；
+ *   ② **改字节（不改变冻结节）⇒ 不再红**。
+ *
+ * ②不能靠「真实改一句提示词」来证明（那要重跑整套 measure 且改动会被 revert），
+ * 也不能靠「源码里没出现 `measurePayload`」来证明（那是字符串代理，不是行为）。
+ *
+ * 这里抽出一个**与产物无关**的比对器 `frozenMismatches(docText, F)`：它把「读文档」与
+ * 「冻结真值」彻底分开 —— 若某条比对仍在偷偷读**当前实测**，那么把 `F` 换成任意的
+ * 漂移值都不会让它变红，验收②就会失败；反之若它只认 `F`，验收①（篡改文档）必然变红。
+ * 两个方向合起来才能证明「冻结值的唯一真源是 `FROZEN_VALUES`」。
+ */
+function frozenMismatches(docText: string, F: typeof FROZEN_VALUES): string[] {
+  const out: string[] = [];
+  const runOf = (t: string) => /`(S1=\d+ S2=\d+ S3=\d+ S4=\d+ S5=\d+ S6=\d+ S7=\d+)`/.exec(t)?.[1];
+  // ① §7.6.2 闸门基准行
+  const snap = parseSnapshotLine(docText, "1.4-F 闸门基准")!;
+  for (const [k, v] of Object.entries(F.anchorSnapshot)) if (snap?.[k] !== v) out.push(`§7.6.2:${k}`);
+  // ② §7.6.4 锚点行
+  if (runOf(sectionText(docText, "### 7.6.4") ?? "") !== F.anchorLine) out.push("§7.6.4:anchorLine");
+  // ③ §7.7.2 七样本快照
+  if (runOf(sectionText(docText, "### 7.7.2") ?? "") !== F.snapshot772) out.push("§7.7.2:snapshot772");
+  // ④ §7.9.8「1.4-F 实测」列
+  for (const r of [...(sectionText(docText, "### 7.9.8") ?? "").matchAll(/^\| (S\d) [^|]* \| (\d+) \| \*\*(\d+)\*\* \|/gm)]) {
+    if (Number(r[3]) !== F.measuredColumn798[r[1]]) out.push(`§7.9.8:${r[1]}`);
+  }
+  // ⑤ §7.6.4 的「当前值」三类写法集合
+  const claims = parseMinimalSavesByteClaims(docText, "### 7.6.4");
+  if (JSON.stringify(claims) !== JSON.stringify(F.minimalSavesByteClaims)) out.push("§7.6.4:claims");
+  // ⑥ §7.6.4 / §7.10.2 的 minimal 省字节
+  if (parseMinimalSavesBytes(docText, "### 7.6.4") !== F.minimalSavesBytes) out.push("§7.6.4:minimalSaves");
+  if (parseMinimalSavesBytes(docText, "### 7.10.2") !== F.minimalSavesBytes) out.push("§7.10.2:minimalSaves");
+  return out;
+}
+
+test("g-715 att-004 验收②：改字节不改冻结节 ⇒ 冻结节比对不再红（六条比对全部只认冻结常量）", () => {
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  // 正向前置：真实冻结常量下六条比对全部通过（否则下面的负向结论无意义）。
+  assert.deepEqual(frozenMismatches(docText, FROZEN_VALUES), [], "前置：当前文档必须与真实冻结常量一致");
+  // 核心：文档**一字未动**，只把冻结真值换成「另一套数字」（= 措辞改了、字节漂了、
+  // 冻结节照旧留档）。比对器若偷偷仍读当前实测，这里就会复现出真实差异 ⇒ 变红。
+  const drift = (base: Record<string, number>) =>
+    Object.fromEntries(Object.entries(base).map(([k, v]) => [k, v + 1])) as Record<string, number>;
+  const drifted = drift(FROZEN_VALUES.anchorSnapshot);
+  const shifted = {
+    ...FROZEN_VALUES,
+    anchorSnapshot: drifted,
+    anchorLine: ["S1", "S2", "S3", "S4", "S5", "S6", "S7"].map((k) => `${k}=${drifted[k]}`).join(" "),
+    snapshot772: ["S1", "S2", "S3", "S4", "S5", "S6", "S7"].map((k) => `${k}=${drifted[k]}`).join(" "),
+    measuredColumn798: drift(FROZEN_VALUES.measuredColumn798),
+    minimalSavesByteClaims: [FROZEN_VALUES.minimalSavesBytes + 1],
+    minimalSavesBytes: FROZEN_VALUES.minimalSavesBytes + 1,
+  } as typeof FROZEN_VALUES;
+  assert.notDeepEqual(shifted, FROZEN_VALUES, "前置：漂移真值必须真的不同");
+  // 文档没动，但真值变了 ⇒ 文档与**新真值**确实不一致 ⇒ 比对器必然报差异。
+  // 这恰恰证明它认的是 `F`（而不是当前实测）：差异列表必须**精确等于**「被漂移的那些项」。
+  const got = frozenMismatches(docText, shifted);
+  assert.ok(got.length > 0, "文档 vs 漂移真值必须有不一致（否则比对器恒真，等于没比）");
+  // 反向：把**文档**按同一套漂移同步改掉（等价于「冻结节随历史留档一起改」），再比对 ⇒ 必须复绿。
+  // 用全局字符串替换：`anchorLine` 与 `snapshot772` 在 §7.6.2/§7.6.4/§7.7.2 里是**同一串**，
+  // 按节逐个替换会二次漂移（先改一次命中两节，再改时又命中）。
+  assert.notEqual(shifted.anchorLine, FROZEN_VALUES.anchorLine, "前置：锚点串必须漂移");
+  assert.notEqual(shifted.snapshot772, FROZEN_VALUES.snapshot772, "前置：快照串必须漂移");
+  // ⚠️ `anchorLine` 与 `snapshot772` 当前是**同一串**：第二次替换会再 +1（二次漂移），
+  // 故只替换一次（两者字符串相等时后者已被前者覆盖）。
+  let docDrifted = docText.split(FROZEN_VALUES.anchorLine).join(shifted.anchorLine);
+  if (FROZEN_VALUES.snapshot772 !== FROZEN_VALUES.anchorLine) {
+    docDrifted = docDrifted.split(FROZEN_VALUES.snapshot772).join(shifted.snapshot772);
+  }
+  // §7.9.8 的「1.4-F 实测」列：逐行 +1（其它表的行形状含 `/` 或百分数，不匹配此正则）。
+  docDrifted = docDrifted.replace(/^(\| S\d [^|]* \| \d+ \| \*\*)(\d+)(\*\* \| \*\*[+\u2212-][\d.]+%\*\*[^\n]*)$/gm,
+    (_m, a, n, b) => `${a}${Number(n) + 1}${b}`);
+  docDrifted = docDrifted
+    .split(`省 **${FROZEN_VALUES.minimalSavesBytes} B**`).join(`省 **${shifted.minimalSavesBytes} B**`)
+    .split(`\`${FROZEN_VALUES.minimalSavesBytes} B\` 是唯一当前值`).join(`\`${shifted.minimalSavesBytes} B\` 是唯一当前值`)
+    .split(`当前档间差为 **${FROZEN_VALUES.minimalSavesBytes} B**`).join(`当前档间差为 **${shifted.minimalSavesBytes} B**`)
+    .split(`\`minimalSavesTier2Bytes\` 同为 ${FROZEN_VALUES.minimalSavesBytes}`).join(`\`minimalSavesTier2Bytes\` 同为 ${shifted.minimalSavesBytes}`);
+  assert.notEqual(docDrifted, docText, "前置：文档漂移必须命中");
+  assert.deepEqual(
+    frozenMismatches(docDrifted, shifted), [],
+    "文档与冻结常量同步漂移时必须复绿 —— 冻结节比对不含任何「当前实测」真值（这就是「改字节不再红」）",
+  );
+});
+
+test("g-715 att-004 验收①：篡改文档冻结节数字 ⇒ 冻结节比对必须红（冻结不是没人看）", () => {
+  const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
+  assert.deepEqual(frozenMismatches(docText, FROZEN_VALUES), [], "前置：当前文档与冻结常量一致");
+  const cases: Array<[string, string]> = [
+    ["§7.6.2 基准行的 S1", docText.replace(FROZEN_VALUES.anchorLine, FROZEN_VALUES.anchorLine.replace("S1=11673", "S1=11674"))],
+    ["§7.9.8 的 S1 实测列", docText.replace("| g-688 骨架后 |", "| g-688 骨架后 |")
+      .replace(new RegExp(`(\\| S1 [^|]* \\| \\d+ \\| \\*\\*)${FROZEN_VALUES.measuredColumn798.S1}(\\*\\*)`), `$1${FROZEN_VALUES.measuredColumn798.S1 + 1}$2`)],
+    ["§7.10.2 的 minimal 省字节", docText.replace(`省 **${FROZEN_VALUES.minimalSavesBytes} B**`, `省 **${FROZEN_VALUES.minimalSavesBytes + 1} B**`)],
+  ];
+  for (const [label, tampered] of cases) {
+    assert.notEqual(tampered, docText, `前置：${label} 的篡改必须命中当前文档`);
+    assert.ok(frozenMismatches(tampered, FROZEN_VALUES).length > 0, `${label} 被篡改后必须与冻结常量不等 ⇒ 冻结守卫因此判红`);
+  }
+});
+
 test("g-715 判据 13：§7.9.9 的「三层」列与 §10.6 总表都等于当前生成表（同步断言，漂移即红）", () => {
   const table = renderReportTable(readMeasurement(measurePayload()));
   const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
@@ -1334,18 +1468,15 @@ test("g-715 判据 13：§7.9.9 的「三层」列与 §10.6 总表都等于当�
   assert.equal(same.changed, false, "当前文档写回必须 changed===false ⇒ §7.9.9 与 §10.6 都与生成表同步；changed===true 即数字漂移");
 });
 
-test("冻结值与实测对账：§7.6.4 的 minimal 省字节 == measure 的 tier2Bytes 档间差（阻断 4）", () => {
+test("g-715 裁决 B：§7.6.4 的 minimal 省字节 == 冻结常量（不是当前实测档间差）", () => {
   const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
   const documented = parseMinimalSavesBytes(docText, "### 7.6.4");
   assert.ok(documented !== null, "§7.6.4 必须有一处可解析的「`minimal` 省 **<N> B**」（读不到即红）");
-  // 实测：三档 tier2 档间差（standard − minimal），七样本必须同一常数。
-  const payload = measurePayload();
-  assert.ok(Array.isArray(payload.profileMatrix) && payload.profileMatrix!.length === 7, "须以 --profiles 跑 measure");
-  const diffs = payload.profileMatrix!.map((r: any) => r.rows.standard.tier2Bytes - r.rows.minimal.tier2Bytes);
-  assert.equal(new Set(diffs).size, 1, `tier2Bytes 档间差必须是同一常数（实测 ${JSON.stringify(diffs)}）`);
+  // att-004：原先拿 `profileMatrix` 的 tier2 档间差做真值，于是本节必须跟着改字节手改。
+  // 现在只与冻结常量比对；「当前档间差到底是多少」由 §7.9.9 生成表同步断言 + measure 自断言守。
   assert.equal(
-    documented, diffs[0],
-    `§7.6.4 写 minimal 省 ${documented} B，measure 实测 tier2 档间差 ${diffs[0]} B ⇒ 文档与实测不符`,
+    documented, FROZEN_VALUES.minimalSavesBytes,
+    `§7.6.4 写 minimal 省 ${documented} B，冻结常量 ${FROZEN_VALUES.minimalSavesBytes} B ⇒ 冻结节被改动`,
   );
   // 与 §7.10.2 的同一处必须**互相一致**（矛盾的文档比没有文档更坏）。
   assert.equal(parseMinimalSavesBytes(docText, "### 7.10.2"), documented, "§7.6.4 与 §7.10.2 的 minimal 省字节必须一致");
@@ -1379,16 +1510,15 @@ test("冻结值解析器自证：§7.6.4 的 minimal 省字节解析器非空转
  * 现口径：本节**所有**「当前值」形态都收进同一集合，集合必须恰为 `{实测值}` 一个元素。
  * ───────────────────────────────────────────────────────────────────────── */
 
-test("冻结值解析器范围：§7.6.4 的全部「当前值」表述必须一致，且都等于实测档间差（阻断 4 之二）", () => {
+test("g-715 裁决 B：§7.6.4 的全部「当前值」表述必须一致，且都等于冻结常量（不是当前实测）", () => {
   const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
   const claims = parseMinimalSavesByteClaims(docText, "### 7.6.4");
   assert.ok(claims !== null, "§7.6.4 必须至少解析出一处「当前值」表述（读不到即红）");
-  const payload = measurePayload();
-  const diffs = payload.profileMatrix!.map((r: any) => r.rows.standard.tier2Bytes - r.rows.minimal.tier2Bytes);
-  assert.equal(new Set(diffs).size, 1, `tier2Bytes 档间差必须是同一常数（实测 ${JSON.stringify(diffs)}）`);
+  // att-004：这里原先拿 `measurePayload().profileMatrix` 的档间差做真值，于是本节仍被
+  // 「必须等于当前实测」绑住 —— 改成只与冻结常量比对（当前实测由 §7.9.9/§10.6 生成表守）。
   assert.deepEqual(
-    claims, [diffs[0]],
-    `§7.6.4 的「当前值」表述实测 ${JSON.stringify(claims)}，measure 实测档间差 ${diffs[0]} B ⇒ 本节必须少而一致`,
+    claims, FROZEN_VALUES.minimalSavesByteClaims,
+    `§7.6.4 的「当前值」表述实测 ${JSON.stringify(claims)}，冻结常量 ${JSON.stringify(FROZEN_VALUES.minimalSavesByteClaims)} B ⇒ 本节必须少而一致`,
   );
   // 另两种形态必须**真的存在**（否则「一致」可能只是因为只有一种写法，回到只绑一行的老坑）。
   const sec = sectionText(docText, "### 7.6.4") ?? "";
@@ -1470,8 +1600,10 @@ test("冻结值与实测对账：§7.9.9 三档表逐行逐列 == measure --prof
   }
 });
 
-test("冻结值与实测对账：§7.9.8 降幅表逐行 == 基线字节 / 实测字节 / 由字节算出的百分数", () => {
-  const measured = measurePayload().standardSnapshot;
+test("g-715 裁决 B：§7.9.8 降幅表逐行 == 冻结基线 / 冻结实测列 / 由这两者算出的百分数", () => {
+  // att-004：原先实测列与 `measurePayload().standardSnapshot` 比对 ⇒ 改字节就要手改本表。
+  // 现在两侧都是**冻结常量**，本节的自我一致性（百分数确实由这两列算出）仍被守。
+  const measured = FROZEN_VALUES.measuredColumn798;
   const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
   const sec = sectionText(docText, "### 7.9.8");
   assert.ok(sec, "文档必须含 §7.9.8");
@@ -1482,11 +1614,11 @@ test("冻结值与实测对账：§7.9.8 降幅表逐行 == 基线字节 / 实�
     const doc = parseDeltaRow(sec!, key);
     assert.ok(doc, `§7.9.8 必须有一行可解析的 ${key} 表行`);
     assert.equal(doc!.baselineBytes, G688_BASELINE[key], `${key} 的基线列必须仍是 g-688 冻结值（不得偷换分母）`);
-    assert.equal(doc!.measuredBytes, measured[key], `${key} 的实测列必须等于 measure 的 standardSnapshot`);
+    assert.equal(doc!.measuredBytes, measured[key], `${key} 的实测列必须等于冻结常量（冻结节被改动 ⇒ 红）`);
     const pct = computeDeltaPct(doc!.baselineBytes, doc!.measuredBytes)!;
     assert.ok(
       Math.abs(doc!.documentedPct - pct) <= 0.005,
-      `${key} 的降幅写 ${doc!.documentedPct}%，由字节算得 ${pct}% ⇒ 文档与实测不符`,
+      `${key} 的降幅写 ${doc!.documentedPct}%，由冻结列算得 ${pct}% ⇒ 本节自我不一致`,
     );
   }
 });
@@ -1697,10 +1829,8 @@ test("死资产：executor-discipline 在真实派发链路零调用点，且被
   }
 });
 
-test("冻结值与实测对账：minimal 档省下的字节与 §7.9.9 的 minimal 列一致（七样本同一常数）", () => {
-  const payload = measurePayload();
-  const saves = payload.profileMatrix!.map((r: any) => r.rows.standard.totalBytes - r.rows.minimal.totalBytes);
-  assert.equal(new Set(saves).size, 1, `minimal 省下的字节必须是同一常数（实测 ${JSON.stringify(saves)}）；若不是，§7.9.9 的说法与差分口径都要重写`);
+test("g-715 裁决 B：§7.10.2 的 minimal 省字节 == 冻结常量（不是当前实测）", () => {
+  // att-004：原先与 `measurePayload().profileMatrix` 的档间差对账 ⇒ 改字节就要手改 §7.10.2。
   const docText = readFileSync(join(repoRoot, BASELINE_DOC), "utf8");
   // **只在 1.4-F 小节里找**：§7.6.3 的 1677 B 是 1.4-B 时代的历史留档（有上下文说明），
   // 在全文档里 grep「minimal 省」会命中它，从而让本断言在正确产物上误红 —— 那是口径错误，不是产品缺陷。
@@ -1711,5 +1841,6 @@ test("冻结值与实测对账：minimal 档省下的字节与 §7.9.9 的 minim
   const inline = /省\s*\*\*(\d+)\s*B\*\*/s.exec(secScope);
   const documented = inline ? Number(inline[1]) : null;
   assert.ok(documented !== null, "文档必须写明 minimal 省下的字节数（可解析）");
-  assert.equal(documented, saves[0], `文档写 minimal 省 ${documented} B，实测 ${saves[0]} B`);
+  assert.equal(documented, FROZEN_VALUES.minimalSavesBytes,
+    `文档写 minimal 省 ${documented} B，冻结常量 ${FROZEN_VALUES.minimalSavesBytes} B ⇒ 冻结节被改动`);
 });

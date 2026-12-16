@@ -42,8 +42,17 @@ export const EVIDENCE_PATHS = ["normal", "polluted"];
  *
  * 现在的口径：分桶前先**归一化**掉输出开关，同一测量参数只有一个桶。
  * 需要 dump 的调用方第一次测量时就把 `--dump-dir` 带上（或从已生成的产物里取文本）。
+ *
+ * ⚠️ **单一来源**（g-715 att-004 非阻塞注记 ④）：本常量是 `OUTPUT_ONLY_FLAGS` 的**唯一定义**。
+ * `scripts/measure-execution-prompt.mjs` 直接 `import` 它来做 `sourceBinding.params.argv` 规格化，
+ * 不再各写一份 —— 两份定义会漂移（加一个开关只改一边 ⇒ 分桶与参数绑定口径不一致）。
+ *
+ * `--timing`（att-004 阻断 2）：只决定「耗时打到 stderr」，同样不改变被测口径 ⇒ 同属输出开关。
  */
-export const OUTPUT_ONLY_FLAGS = new Set(["--json", "--out", "--dump-dir"]);
+export const OUTPUT_ONLY_FLAGS = new Set(["--json", "--out", "--dump-dir", "--timing"]);
+
+/** 布尔输出开关（**不带值**）：其余输出开关都吃一个值，归一化时连值一起去掉。 */
+export const OUTPUT_ONLY_BOOLEAN_FLAGS = new Set(["--json", "--timing"]);
 
 /** 归一化参数：剔除输出开关（带值的连值一起去掉）。导出供测试单独立证。 */
 export function normalizeArgsForBucket(args = []) {
@@ -51,7 +60,8 @@ export function normalizeArgsForBucket(args = []) {
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
     if (OUTPUT_ONLY_FLAGS.has(a)) {
-      if (a !== "--json") i += 1; // `--json` 是布尔开关；`--out` / `--dump-dir` 带一个值
+      // `--json` / `--timing` 是布尔开关；`--out` / `--dump-dir` 各带一个值。
+      if (!OUTPUT_ONLY_BOOLEAN_FLAGS.has(a)) i += 1;
       continue;
     }
     out.push(a);
@@ -109,10 +119,14 @@ export function createMeasurementSession({ script, cwd, env = process.env, timeo
       const i = args.indexOf("--dump-dir");
       return i >= 0 ? resolve(args[i + 1]) : null;
     })();
-    const argv = [script, ...args, "--json", "--out", out];
+    // `--timing`（att-004 阻断 2）：耗时由**测量脚本**打到 stderr，不进 `--json` 主体 ——
+    // 结构化结果因此连跑两次仍逐字节相等，耗时仍然是实测的（不是本进程另掐的表）。
+    const argv = [script, ...args, "--json", "--timing", "--out", out];
     const started = Date.now();
     const res = spawn(process.execPath, argv, { cwd, encoding: "utf8", env, timeout: timeoutMs });
-    const elapsedMs = Date.now() - started;
+    // 优先用脚本自报的墙钟；它没吐（旧版脚本 / 异常退出）才退回本进程掐表。
+    const reported = /"elapsedMs":(\d+)/.exec(res.stderr ?? "");
+    const elapsedMs = reported ? Number(reported[1]) : Date.now() - started;
     const payload = existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : null;
     const entry = { status: res.status, payload, stderr: (res.stderr ?? "").slice(-1500), dumpDir };
     buckets.set(key, entry);

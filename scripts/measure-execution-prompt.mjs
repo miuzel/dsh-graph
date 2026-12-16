@@ -157,6 +157,12 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // 放在这里而不是测试里，是为了让 `--json` 的守卫结论与测试断言不可能各自漂移。
 const guards = await import("./g707-prompt-guards.mjs");
 
+// g-715 att-004（非阻塞注记 ④）：**输出开关的单一定义**。
+// 修前 `measure-session.mjs` 与 `measure-execution-prompt.mjs` 各写一份 `OUTPUT_ONLY_FLAGS`，
+// 存在漂移风险（加一个开关只改一边 ⇒ 分桶与参数绑定口径不一致）。
+// 现在唯一真源在 `scripts/measure-session.mjs`，本脚本只 import 它（被 import 时该模块不自执行）。
+const { OUTPUT_ONLY_FLAGS, OUTPUT_ONLY_BOOLEAN_FLAGS } = await import("./measure-session.mjs");
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 被测对象：dist 产物（发布形态 = prompts 已合并进 dist/prompts/）
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2261,11 +2267,12 @@ async function main() {
     .digest("hex");
 
   // 规格化参数：输出开关不改变被测口径，故不进绑定；其余逐项保留（含顺序）。
-  const OUTPUT_ONLY_FLAGS = new Set(["--json", "--out", "--dump-dir"]);
+  // `OUTPUT_ONLY_FLAGS` 的定义在 `scripts/measure-session.mjs`（**单一来源**，见文件头 import），
+  // 这里不再另写一份 —— 两份定义会漂移。
   const normalizedArgv = [];
   for (let i = 0; i < argv.length; i += 1) {
     if (OUTPUT_ONLY_FLAGS.has(argv[i])) {
-      if (argv[i] !== "--json") i += 1; // 带值开关跳过其值
+      if (!OUTPUT_ONLY_BOOLEAN_FLAGS.has(argv[i])) i += 1; // 带值开关跳过其值
       continue;
     }
     normalizedArgv.push(argv[i]);
@@ -2343,11 +2350,17 @@ async function main() {
     // ⚠️ 判据 1 的**如实登记**（g-715 att-003，负责人裁决）：**没有**跨进程测量缓存。
     // `node --test` 下每个测试文件是独立进程，进程内的内存桶（`scripts/measure-session.mjs`）
     // 无法跨文件共享 ⇒ 每个用到测量的测试文件各自起一次进程。这里把这件事写成机器可读的事实，
-    // 连同本次实测墙钟一起，而不是声称「同参数只生成一次」。
+    // 而不是声称「同参数只生成一次」。
+    //
+    // ⚠️ att-004（阻断 2，主管选项 A）：**耗时计量移出本 JSON 主体**。
+    // 修前这里带 `elapsedMs: Date.now() - measureStartedAt` ⇒ 连跑两次 `--json` 的 diff
+    // **只剩这一项**（3744 vs 3976），而文档多处承诺「逐字节相等」。那是有价值的契约
+    // （任何非预期漂移都会被 diff 抓到），不该被一条诊断信息打破。
+    // 耗时仍然**计量**、仍然可读，只是改走 stderr（`--timing` 打印一行机器可读 JSON）——
+    // 它不进 `--json`，因此不参与 `diff -q` / 深比较（见 docs §4 与本文件 `--timing`）。
     measureProcess: {
       crossProcessCache: false,
       note: "无跨进程缓存：同参数在不同测试文件（独立进程）间必然各起一次测量；文件内同参数只起一次",
-      elapsedMs: Date.now() - measureStartedAt,
     },
     // 不写 REPO_ROOT（绝对路径随机器变化）—— 只留稳定标识。
     sourceTree: "dsh-graph",
@@ -2422,6 +2435,12 @@ async function main() {
     writeFileSync(resolve(outPath), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   }
   process.stdout.write((asJson ? JSON.stringify(payload, null, 2) : renderHuman(payload)) + "\n");
+  // g-715 att-004（阻断 2，主管选项 A）：耗时是**诊断信息**，走 stderr，不进 `--json` 主体。
+  // `--timing` 时再打印一行机器可读 JSON，供 `measure-session.mjs` 等调用方读取。
+  // 它不进 stdout：stdout 仍是「逐字节可复现的结构化结果」，连跑两次 `--json` 的 `diff` 无输出。
+  if (argv.includes("--timing")) {
+    process.stderr.write(`{"measureProcess":{"elapsedMs":${Date.now() - measureStartedAt}}}\n`);
+  }
   process.exitCode = allOk ? 0 : 1;
 }
 
