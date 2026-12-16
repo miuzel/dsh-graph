@@ -603,8 +603,17 @@ const HELP_ASSET_REGISTRY = Object.freeze([
   { name: "collect-task.zh.md", ownership: "public", category: "subagents", relativePath: "prompts/collect-task.zh.md" },
   { name: "discipline.en.md", ownership: "public", category: "supervisor", relativePath: "prompts/discipline.en.md" },
   { name: "discipline.zh.md", ownership: "public", category: "supervisor", relativePath: "prompts/discipline.zh.md" },
-  { name: "executor-discipline.en.md", ownership: "public", category: "execution", relativePath: "prompts/executor-discipline.en.md" },
-  { name: "executor-discipline.zh.md", ownership: "public", category: "execution", relativePath: "prompts/executor-discipline.zh.md" },
+  // ⚠️ v1.4.0-F（g-707）：`executor-discipline.{zh,en}.md` 是**已废弃资产**（deprecated）。
+  //  自 v1.3.x 起它维护的是旧状态汇报口径（「4类有限关键节点」「长任务节流心跳…适度按心跳汇报进展」），
+  //  但真实派发链路里 **没有任何调用点** —— `executorDisciplineTemplate` / `fillExecutorDisciplineTemplate`
+  //  只有定义、零调用（全仓 `grep` 可复算）。当前的纪律正文真源是
+  //  `prompts/execution-profile-discipline.<lang>.md`（三层骨架 + profile 三档）。
+  //
+  //  为什么保留枚举而不删除：这两项同时是**打包清单**与 help 资产清单的投影来源，
+  //  直接删会让既有 help 条目 404、并让 `g496` / `g359` 这两个资产清单守卫失去可读证据。
+  //  故采用「保留可见 + 显式标注废弃」的处置：help 里仍能读到，但读者不会被误导成「改它就生效」。
+  { name: "executor-discipline.en.md", ownership: "public", category: "execution", relativePath: "prompts/executor-discipline.en.md", deprecated: true },
+  { name: "executor-discipline.zh.md", ownership: "public", category: "execution", relativePath: "prompts/executor-discipline.zh.md", deprecated: true },
   // v1.4.0-B：执行提示词三层结构的三个资产族（zh/en 对偶，各自单一源码副本）。
   { name: "execution-profile-discipline.en.md", ownership: "public", category: "execution", relativePath: "prompts/execution-profile-discipline.en.md" },
   { name: "execution-profile-discipline.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-profile-discipline.zh.md" },
@@ -6635,6 +6644,10 @@ function localizedPrompt(name, language) {
  *  看板协同块（英文重写）。代码只保留**标题 / 空行 / 前言**三类结构脚手架，使注入载荷的位点
  *  恰好落在资产**边界**上（zh 落在首行之前、en 落在末行之后），不需要任何行内哨兵标记。 */
 function executorDisciplineTemplate(language = "zh") {
+  // ⚠️ v1.4.0-F（g-707）：**本函数零调用点，资产已废弃**。保留它只为不破坏历史引用与
+  // 资产读取路径；任何"改纪律措辞"的改动必须落在 `prompts/execution-profile-discipline.<lang>.md`，
+  // 改这里的资产**不会**影响任何派发产物（回归守卫：`core/tests/execution-guards-g707.test.ts`
+  // 的「死资产」用例逐条断言调用点集合为空）。
   return requirePromptAsset("executor-discipline", language).replace(/\n+$/, "").split("\n");
 }
 

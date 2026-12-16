@@ -120,11 +120,16 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+// v1.4.0-F：七条收口守卫的判定器（与 core/tests/execution-guards-g707.test.ts **共用同一份**）。
+// 放在这里而不是测试里，是为了让 `--json` 的守卫结论与测试断言不可能各自漂移。
+const guards = await import("./g707-prompt-guards.mjs");
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 被测对象：dist 产物（发布形态 = prompts 已合并进 dist/prompts/）
@@ -399,7 +404,26 @@ function applySampleConfig(root, snap) {
  * 配置口径：进入时快照 `project.yaml` 的样本相关叶子，写入本样本声明的配置，
  * `finally` 里恢复 —— 样本之间**不粘配置**（见 `SAMPLE_CONFIG_KEYS` 注释）。
  */
-async function dispatchSample(sample, overrides = {}) {
+/**
+ * G5 负向对照专用探针卡片（G-707 att-003）。
+ *
+ * 只有 `--plant-card-body-in-current` / `--plant-normal-path` 开启、且样本自身没有卡片时
+ * 才注入。目的是让「把**真实卡片正文**抄进 `## 当前任务`」这条对照在全部七个样本上都成立，
+ * 而不是只在恰好有卡片的 S4/S6 上成立（att-002 的 7/7 因此只能拿框架行去抄）。
+ *
+ * 正文刻意写成真实产物的形状：二级标题 + 缩进正文行（与 S4 的卡片同形）。
+ * 不含 `worktree`、不含任何 `graph_*` / `timeline_*` 工具名 —— 否则会连带触发 G2/G3，
+ * 把「G5 判别力」的对照污染成别的守卫的红。
+ */
+const G5_NEGATIVE_PROBE_CARD = [
+  "## 探针卡片正文",
+  "",
+  "- 前序候选把测量脚本的输出直接写进了历史段。",
+  "- 复核要求先对齐冻结字节，再改文档口径。",
+  "",
+].join("\n");
+
+async function dispatchSample(sample, overrides = {}, opts = {}) {
   const version = versionSlug(sample);
   const root = H.root;
   H.ensureVersionBranch(version);
@@ -425,7 +449,12 @@ async function dispatchSample(sample, overrides = {}) {
     // createGoal 的 type 已在 meta 落定；这里再显式设置一次（幂等），确保样本类型不被归一默认覆盖。
     ops.setGoalType(root, goal, { type: sample.goalType, actor: "human:test" });
 
-    for (const [i, cardText] of (sample.cards ?? []).entries()) {
+    // `opts.extraCards` 只用于负向对照：给**没有卡片**的样本补一张合成卡片，
+    // 让「把卡片正文抄进 `## 当前任务`」这条对照在全部样本上都成立（默认不生效，
+    // 故七样本冻结字节不受影响）。卡片正文刻意写成真实产物的形状（二级标题 + 正文行），
+    // 且**不含**任何不可用工具名、不含 `worktree` 字样 —— 否则会连带触发 G3/G2。
+    const cardsToInject = [...(sample.cards ?? []), ...(opts.extraCards ?? [])];
+    for (const [i, cardText] of cardsToInject.entries()) {
       // goal 自有卡（scope="goal"）⇒ 保证目标自己的派生卡可复核后注入。
       const cardId = ops.addCard(root, goal, {
         title: `样本卡片 ${i + 1}`,
@@ -1172,6 +1201,27 @@ function tierSplit(text) {
   };
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 七条守卫的**结构锚点**（真源：decisions 在 core，这里只取真值、不手抄文案）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 三层标题与历史段标题一律**问产品**（`core/ops.ts` 的 `executionTierHeadings` /
+ * `executionReworkZoneHeadings`），不在这里抄字符串 —— 抄一份就等于允许它漂移。
+ */
+function executionTierHeadingsZh() {
+  return ops.executionTierHeadings("zh");
+}
+
+/** 历史段标题（G5 的「历史区」边界）。`## 历史卡片` 在两种形态下都存在（1.4-D 契约）。 */
+const GUARD_HISTORY_HEADINGS_ZH = ["## 历史卡片", "## 历史 handoff"];
+
+/** 参考区标题（返工形态的「可选参考资料」）。 */
+const GUARD_REFERENCE_HEADINGS_ZH = [ops.executionReworkZoneHeadings("zh").referenceHeading];
+
+/** 非返工形态里历史段必须带的「非任务」框架标记。 */
+const GUARD_HISTORY_MARKER_ZH = "【历史约束·仅供理解，非任务】";
+
 /**
  * 三档 profile 对照矩阵（`--profiles`）。
  *
@@ -1181,11 +1231,14 @@ function tierSplit(text) {
 async function profileMatrix(samples, standardResults, allowedTools) {
   const rows = [];
   const assertions = [];
+  const samplePromptText = new Map();
   for (const sample of samples) {
     if (/\s变体$/.test(sample.id)) continue; // 变体不参与矩阵
     const std = standardResults.get(sample.id);
     if (!std) continue;
     const per = { standard: { ...std.tiers, prompt: std.prompt } };
+    // 留证：按 (样本, 档) 归类真实渲染全文（G3 逐档扫描用）。
+    samplePromptText.set(sample.id, { standard: std.prompt });
     for (const profile of ["minimal", "guided"]) {
       const r = await dispatchSample(sample, { execution_profile: profile });
       // 请求的档必须就是实际生效的档（防「接收了但没接线」——这是本目标返工的核心缺陷）。
@@ -1197,6 +1250,7 @@ async function profileMatrix(samples, standardResults, allowedTools) {
       per[profile] = tierSplit(r.prompt);
       per[profile].totalBytes = bytes(r.prompt);
       per[profile].prompt = r.prompt;
+      samplePromptText.get(sample.id)[profile] = r.prompt;
     }
     // 三档都必须真派到；缺档就是**断言失败**（不是抛栈）——负向对照要报红而不是崩。
     const missingProfiles = ["minimal", "standard", "guided"].filter(
@@ -1289,7 +1343,16 @@ async function profileMatrix(samples, standardResults, allowedTools) {
       coreItemsMissing: coreMissing,
     });
   }
-  return { rows, assertions };
+  // v1.4.0-F：把每档的**真实渲染全文**一并带出，供 G3 在矩阵路径上逐档扫描。
+  // 早期 G3 只扫主循环（standard 档）的产物，于是 guided 档写回工具名时它自报干净
+  // —— 与 g-704 的 `unavailableToolsMentioned` 漏扫矩阵路径是同一个坑，实测当场复现。
+  const prompts = rows.map((row) => ({
+    sample: row.id,
+    profiles: Object.fromEntries(
+      ["minimal", "standard", "guided"].map((p) => [p, samplePromptText.get(row.id)?.[p] ?? null]),
+    ),
+  }));
+  return { rows, assertions, prompts };
 }
 
 async function main() {
@@ -1303,6 +1366,18 @@ async function main() {
   // 负向对照 C+（g-688 rev-att-004-01 阻断 1）：禁用 handoff 认领。
   // 期望：**exit=1**，且 S5/S6 报出被丢弃的 340 B。默认关闭（不影响冻结数字）。
   const disableHandoffClaim = argv.includes("--break-handoff-claim");
+  // 负向对照 D（g-707 att-002）：把历史卡片正文抄进 `## 当前任务`。
+  // 期望 **exit=1** 且 `guardsV14F.failed` 出现 `<样本>/G5`。默认关闭（不影响冻结数字）。
+  // 这是 G5 判别力的**运行态证明**，不是单测自证：注入发生在真实派发产物上。
+  const plantCardBodyInCurrent = argv.includes("--plant-card-body-in-current");
+  // 负向对照 D′（g-707 att-003 阻断 1 要求）：**正常路径**上的端到端负向。
+  //
+  // 上面的 `--plant-card-body-in-current` 是「专用开关 + 判定器显式补回锚点」的路径，
+  // 它证明不了生产路径守得住 —— att-002 的唯一性过滤只在专用路径下才红。
+  // 本开关把同样的抄写**不加任何补参**地塞进正常产物，并**重新**从抄写后的产物
+  // 结构化成锚点（与生产调用方完全一致），用来证明「抄正文 ⇒ 正常路径自己变红」。
+  // 默认关闭（不影响冻结数字与正常产物）。
+  const plantNormalPath = argv.includes("--plant-normal-path");
 
   const allowedTools = minimalAllowedTools();
   const results = [];
@@ -1311,7 +1386,14 @@ async function main() {
   const standardTiers = new Map();
 
   for (const sample of SAMPLES) {
-    const r = await dispatchSample(sample);
+    const r = await dispatchSample(
+      sample,
+      {},
+      // 负向对照专用：给无卡样本补一张合成卡片（关闭时为空 ⇒ 冻结字节不变）。
+      (plantCardBodyInCurrent || plantNormalPath) && !(sample.cards ?? []).length
+        ? { extraCards: [G5_NEGATIVE_PROBE_CARD] }
+        : {},
+    );
     const prompt = r.prompt;
     const total = bytes(prompt);
     const segs = segments(prompt);
@@ -1499,8 +1581,216 @@ async function main() {
     }
   }
 
+  // ───────────────────────────────────────────────────────────────────────────
+  // v1.4.0-F：七条收口守卫（跑在**真实渲染产物**上，不是模板源文件上）
+  //
+  // 每条守卫在**每个样本**上独立求值。与 measure 既有断言的关系：
+  //   · 既有断言（coveredExact / everyInputAttributed / …）是「产物没坏」；
+  //   · 本段是「产物的产品行为符合七条要求」。两者互补，不互相替代。
+  //
+  // G3 是**主守卫**（g-704 实证：单测先过滤再断言守不住）—— 它扫的是渲染全文，
+  // 故纪律正文里若写回不可用工具名，这里会直接红。
+  // ───────────────────────────────────────────────────────────────────────────
+  const zhConditionalPhrases = guards.conditionalPhrases(
+    readFileSync(join(REPO_ROOT, "prompts", "execution-conditional.zh.md"), "utf8"),
+  );
+  const guardRows = [];
+  for (const r of results) {
+    // 负向对照 D 的注入点：**只**在真实产物上做（不改 r.prompt 本身，供归属核对继续可用）。
+    // 做法是保留历史段标记与顺序、把历史卡片正文抄进第一层 `## 当前任务` 末尾。
+    let prompt = r.prompt;
+    let plantedAnchor = null;
+    if (plantCardBodyInCurrent || plantNormalPath) {
+      // ⚠️ g-707 rev-att-002-01 阻断 2：**必须注入真实卡片正文**，不能注入框架说明行。
+      //
+      // 旧写法只排除 `【历史约束` 前缀，于是每样本抄进 `## 当前任务` 的是
+      // 「本段不改变本次任务，仅解释候选为何如此设计。」—— 7/7 全红看起来很强，
+      // 但 `misplaced[0].anchor` 是框架行，测到的根本不是「卡片正文跑进当前要求」。
+      // 现在改用判定器**同一份** `G5_FRAME_LINES` + 同一套「是否正文行」口径。
+      const cardLines = guards
+        .historyBodyAnchors(prompt, ["## 历史卡片"])
+        .map((a) => a.line);
+      if (cardLines.length) {
+        plantedAnchor = cardLines[0];
+        const at = prompt.indexOf("\n## 本次 attempt");
+        if (at > 0) prompt = `${prompt.slice(0, at)}\n\n${plantedAnchor}${prompt.slice(at)}`;
+      }
+    }
+    const sample = SAMPLES.find((x) => x.id === r.id);
+    const isRework = Boolean(sample?.handoff);
+    const profile = r.executionProfile ?? "standard";
+    const row = { sample: r.id, profile, rework: isRework, guards: {} };
+    // G1 的「已触发集合」**不猜**：派发结果不暴露 `executionConditions`，故按样本自身声明的事实
+    // 由同样的判定规则推出（与 `resolveExecutionConditions` 同口径的保守子集）：
+    //   · 有 handoff            ⇒ rework
+    //   · brief 含并发/状态机词 ⇒ concurrency
+    //   · brief/描述含契约词    ⇒ contract（improvement 类型也算）
+    //   · task_type=merge       ⇒ integration
+    // 隔离/shared 依赖 worktreeBlock 是否传，measure 样本统一由真实派发决定，故**不在此推断**：
+    // 它们由 G3（工具面）与 G6（边界齐全）覆盖，G1 只负责「不该出现的条件没说出现」。
+    const briefText = String(sample?.args?.attempt_brief ?? "");
+    const activeConditions = [];
+    if (isRework) activeConditions.push("rework");
+    if (/并发|竞态|race|状态机|CAS|锁|死锁|原子/i.test(briefText)) activeConditions.push("concurrency");
+    if (String(sample?.args?.task_type ?? "") === "merge") activeConditions.push("integration");
+    else if (sample?.goalType === "improvement" || /契约|兼容|schema|SCHEMA\.md|返回结构|配置键|提示词资产/i.test(briefText)) {
+      activeConditions.push("contract");
+    }
+    // 隔离 / 共享工作区两条**由样本声明的 worktree 事实决定**（与 `resolveExecutionConditions`
+    // 的第二条规则同口径：`isWorktree===true && 有块` ⇒ isolated，否则 ⇒ shared）。
+    // 早期版本没推断这两条，于是 S1（`worktree:false`）的 `shared` 条目被误报成 `leaked`
+    // —— 那正是"守卫口径错、产品没错"的假红，必须修守卫而不是改产品。
+    if (sample?.args?.worktree !== false) activeConditions.push("isolated");
+    else activeConditions.push("shared");
+    row.activeConditions = activeConditions;
+    row.guards.G1 = guards.checkG1NoIrrelevantInjection(prompt, {
+      phrases: zhConditionalPhrases,
+      active: activeConditions,
+    });
+    // G2：`worktree` 行数基线依赖**本样本是否真的有 worktree 块**（S1 是 `worktree:false`）。
+    row.guards.G2 = guards.checkG2NoDuplicateConstraints(
+      prompt,
+      guards.signaturesForProfile(profile, { hasWorktreeBlock: sample?.args?.worktree !== false }),
+    );
+    // G3：把**用户材料原文**（brief）交给判定器做"来源排除"，并在返回值里同时报告
+    // 「排除前是否干净」。判定器不做输入过滤，排除动作**在内部留痕**，测试可复算。
+    row.guards.G3 = guards.checkG3NoUnavailableToolGuidance(prompt, allowedTools, { userMaterial: briefText });
+    // G3 的**矩阵路径**：主循环只跑 standard 档；minimal / guided 的产物在 profileMatrix 里。
+    // 不扫它们 = 复刻 g-704 的漏扫缺陷（实测：guided 档写回工具名时主循环侧自报干净）。
+    row.guardsByProfile = { standard: row.guards.G3 };
+    const perProfilePrompts = profileRun?.prompts?.find((x) => x.sample === r.id)?.profiles ?? {};
+    for (const [prof, profPrompt] of Object.entries(perProfilePrompts)) {
+      if (!profPrompt) continue;
+      row.guardsByProfile[prof] = guards.checkG3NoUnavailableToolGuidance(profPrompt, allowedTools, { userMaterial: briefText });
+    }
+    row.guards.G4 = guards.checkG4NoReworkDisciplineWhenFresh(prompt, { rework: isRework });
+
+    // ── G5（g-707 att-002 阻断 1 修复）───────────────────────────────────────
+    //
+    // att-001 的写法是：
+    //   非返工样本 → `ok: true`（**写死**）；返工样本 → 只查 `sample.cards[0]` 整段不在产物里
+    //   ⇒ 7 个样本里 5 个的 G5 结论**完全不依赖被测逻辑**，且从来没调用过共用判定器
+    //   `checkG5CurrentVsHistory`。复核实测：把历史卡片正文抄进 `## 当前任务`，
+    //   判定器返回 `{"ok":true,...}`。
+    //
+    // 现在：① 恒真分支删除；② 对**真实产物** `r.prompt` 调用同一个共用判定器；
+    // ③ 输入是**从产物里结构化出来的历史材料正文锚点**（`historyBodyAnchors`），
+    //    不是「卡片原文」也不是调用方传的布尔 —— 判定器自己在产物上做位置断言。
+    const zhTiers = executionTierHeadingsZh();
+    // `--plant-card-body-in-current`（专用路径）：锚点在**抄写前**的产物上取，
+    // 再把被抄行显式补回 —— 这正是 att-002 的做法，保留它作为「专用路径」对照。
+    // `--plant-normal-path`（正常路径）：锚点**只**从抄写后的产物结构化，不补任何参 ——
+    // 与生产调用方完全一致，用来证明「抄正文 ⇒ 正常路径自己变红」。
+    // 两种路径都从**当前 prompt**（可能已抄写）结构化；差别只在下一步「是否补回被抄行」。
+    const historyAnchors = guards.historyBodyAnchors(prompt, GUARD_HISTORY_HEADINGS_ZH);
+    // 负向对照 D：被抄进当前要求的那一行**必须**参与位置断言。
+    //
+    // ⚠️ g-707 att-003：`historyBodyAnchors` 在抄写之后会为该行生成**新**的锚点三元组
+    // （上下文已变），故不能拿对象身份去重；改为「按 line 去重后补回**抄写前**的那条三元组」，
+    // 保证抄写前的历史位置也被断言（抄写后它的上下文已不成立，正是要抓的形态）。
+    if (plantCardBodyInCurrent && !plantNormalPath && plantedAnchor && !historyAnchors.some((a) => a.line === plantedAnchor)) {
+      historyAnchors.push({ line: plantedAnchor, context: [] });
+    }
+    row.guards.G5 = guards.checkG5CurrentVsHistory(prompt, {
+      tier1Heading: zhTiers.tier1,
+      tier2Heading: zhTiers.tier2,
+      historyHeadings: GUARD_HISTORY_HEADINGS_ZH,
+      referenceMarkers: GUARD_REFERENCE_HEADINGS_ZH,
+      backgroundMarker: GUARD_HISTORY_MARKER_ZH,
+      rework: isRework,
+      historyAnchors,
+    });
+    row.guards.G5.anchorsDeclared = historyAnchors.length;
+    // 留证：本次负向对照抄进 `## 当前任务` 的那一行（`null` = 没抄）。
+    // 测试用它断言「注入的是真实卡片正文」而不是框架说明行（att-003 阻断 2）。
+    row.guards.G5.plantedAnchor = plantedAnchor;
+
+    // ── G6（g-707 att-002 阻断 2 修复）───────────────────────────────────────
+    //
+    // att-001 判的是 `ops.renderExecutionDiscipline(...)` **重新渲染**出的纪律正文，
+    // 不是本次派发捕获的 `r.prompt` ⇒ 真实派发链路若丢失/裁剪纪律正文，G6 仍然绿。
+    //
+    // 现在：① 主判定对**真实产物** `r.prompt`；
+    // ② 构造性对照（同一判定器、同一入参，只裁掉边界签名）必须红 —— 否则这条断言在
+    //    真实产物上也无判别力。两条都进 `guardsV14F.failed`。
+    // ⚠️ g-707 rev-att-002-01 阻断 3：`missingCoreItems` 必须对**本次捕获的 r.prompt** 求值。
+    //
+    // att-002 仍是从 `renderExecutionDiscipline(...)` **重渲染**的纪律正文学五条不可裁剪项，
+    // 于是「真实产物里删掉『削弱既有测试』」时 `missingCoreItems` 依然 `[]`、G6 依然绿 ——
+    // 复核实测：S2 真实产物删掉该条 ⇒ `{ok:true, missing:[]}`。这等于 G6 的核心项
+    // 只证明了「渲染器完好」，没证明「**派发出去的那份 prompt** 完好」。
+    const missingCoreItems = ops.missingExecutionProfileCoreItems(prompt);
+    const g6Spec = { lang: "zh", profile, missingCoreItems };
+    row.guards.G6 = guards.checkG6BoundariesPreserved(prompt, g6Spec);
+    // 留证：五条不可裁剪项在**真实产物**上的缺失清单（测试据此断言它真的求过值）。
+    row.guards.G6.missingCoreItems = missingCoreItems;
+    // 构造性对照：从真实产物里逐条裁掉本档的边界签名，判定器必须点名它们。
+    const carved = [];
+    for (const list of Object.values(guards.NON_TRIMMABLE_BOUNDARY_SIGNATURES.zh[profile] ?? {})) {
+      for (const sig of list) {
+        if (!prompt.includes(sig)) continue;
+        const doctored = prompt.split(sig).join("");
+        const v = guards.checkG6BoundariesPreserved(doctored, g6Spec);
+        if (v.ok) carved.push(sig);
+      }
+    }
+    row.guards.G6Negative = { ok: carved.length === 0, carved };
+    // 构造性对照（核心项）：从**真实产物**里逐条裁掉五条不可裁剪项，判定器必须判红。
+    // 与 G6Negative（边界签名）并列：两者分别覆盖「边界」与「核心项」两种裁剪。
+    const carvedCore = [];
+    for (const item of ops.EXECUTION_PROFILE_CORE_ITEMS ?? []) {
+      const anchors = ops.EXECUTION_PROFILE_CORE_ANCHORS?.[item] ?? [];
+      let doctored = prompt;
+      for (const anchor of anchors) doctored = doctored.split(anchor).join("（已删除）");
+      if (doctored === prompt) continue; // 该条在本档产物里没有可裁的锚点
+      const miss = ops.missingExecutionProfileCoreItems(doctored);
+      if (!miss.includes(item)) {
+        carvedCore.push(`${item}:missing-not-detected`);
+        continue;
+      }
+      const v = guards.checkG6BoundariesPreserved(doctored, { lang: "zh", profile, missingCoreItems: miss });
+      if (v.ok) carvedCore.push(`${item}:still-green`);
+    }
+    row.guards.G6CoreNegative = { ok: carvedCore.length === 0, carved: carvedCore };
+    guardRows.push(row);
+  }
+
+  /**
+   * ── 候选绑定（g-707 att-002 阻断 3）────────────────────────────────────────
+   *
+   * 反向坏法是「JSON 无 commit 绑定」：另一份候选上生成的 JSON 只要数字对得上就全绿。
+   * 这里写入**两个可核验的绑定值**，由测试逐项校验：
+   *   · `commit` —— 产物所在工作树的 HEAD（干净=false 时另记 `dirty`，测试据此判「不可复用」）；
+   *   · `promptsDigest` —— `dist/prompts/` 全部资产的内容摘要（提示词资产漂移即变）。
+   * 两者任一与测试侧当前值不符 ⇒ 过期 JSON，测试判红（**不是**跳过，也不是「数字对了就算了」）。
+   */
+  const gitOrNull = (args) => {
+    try {
+      return execFileSync("git", args, { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      return null;
+    }
+  };
+  const boundCommit = gitOrNull(["rev-parse", "HEAD"]);
+  const boundDirty = gitOrNull(["status", "--porcelain"]) !== "";
+  const promptsDir = join(REPO_ROOT, "dist", "prompts");
+  const promptsHash = createHash("sha256");
+  for (const name of readdirSync(promptsDir).sort()) {
+    promptsHash.update(name);
+    promptsHash.update("\0");
+    promptsHash.update(readFileSync(join(promptsDir, name)));
+    promptsHash.update("\0");
+  }
+
   const payload = {
     generatedBy: "scripts/measure-execution-prompt.mjs",
+    // 候选绑定（见 buildBinding 注释）：测试用这两个值拒绝过期 JSON。
+    binding: {
+      commit: boundCommit,
+      dirty: boundDirty,
+      promptsDigest: promptsHash.digest("hex"),
+      promptsDigestScope: "dist/prompts/*（按文件名排序后逐个 sha256 串接）",
+    },
     // 不写 REPO_ROOT（绝对路径随机器变化）—— 只留稳定标识。
     sourceTree: "dsh-graph",
     tokenModel: "cjk-char=1 token, other=4 bytes/token",
@@ -1532,6 +1822,20 @@ async function main() {
     minimalMode: { allowedTools, unavailableToolsMentioned: minimal },
     constraintPatterns: CONSTRAINT_PATTERNS.map((p) => ({ id: p.id, label: p.label, source: p.re.source })),
     assertions,
+    // v1.4.0-F 七条守卫的逐样本结论（判定器与测试共用，见 scripts/g707-prompt-guards.mjs）。
+    guardsV14F: {
+      rows: guardRows,
+      failed: guardRows.flatMap((row) => [
+        ...Object.entries(row.guards).filter(([, v]) => !v.ok).map(([id]) => `${row.sample}/${id}`),
+        // 矩阵路径逐档：`<样本>/G3@<档>`
+        ...Object.entries(row.guardsByProfile ?? {}).filter(([, v]) => !v.ok).map(([prof]) => `${row.sample}/G3@${prof}`),
+        // G6 的构造性对照：裁掉边界签名后守卫**仍绿** ⇒ 这条断言无判别力，按红处理
+        // （与「守卫报红」同一个总账，因为两者都是「守卫没在守」）。
+        ...(row.guards.G6Negative?.ok ? [] : [`${row.sample}/G6-negative:${row.guards.G6Negative.carved.join(",")}`]),
+        // G6 核心项的构造性对照：从真实产物裁掉五条不可裁剪项后**仍绿** ⇒ 同样按红处理。
+        ...(row.guards.G6CoreNegative?.ok ? [] : [`${row.sample}/G6-core-negative:${row.guards.G6CoreNegative.carved.join(",")}`]),
+      ]),
+    },
   };
 
   const allOk = assertions.every(
@@ -1539,7 +1843,10 @@ async function main() {
       // 判据 4（g-705 att-002）：返工样本的卡片正文行必须一条都不出现。
       && (a.cardsNotInlined ?? 0) === 0
       && (a.briefVerbatim === undefined || a.briefVerbatim),
-  ) && (profileRun
+  )
+    // v1.4.0-F：七条收口守卫任一条红 ⇒ measure 整体判红（不与既有断言的通过互相抵消）。
+    && payload.guardsV14F.failed.length === 0
+    && (profileRun
     ? profileRun.assertions.every(
         (a) => a.profilesDispatchable && a.tier1IdenticalAcrossProfiles
           && a.tier3IdenticalAcrossProfiles

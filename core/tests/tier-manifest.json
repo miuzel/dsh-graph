@@ -208,6 +208,7 @@
         "execution-profile-g689.test.ts",
         "execution-rework-zones-g705.test.ts",
         "execution-conditional-g704.test.ts",
+        "execution-guards-g707.test.ts",
         "plugin.test.ts",
         "postpone-goal.test.ts",
         "prompt-discipline-g239.test.ts",
@@ -515,7 +516,7 @@
           "g667-note-archive.test.ts",
           "g667-note-revoke.test.ts",
           "g671-rejected-revoke.test.ts",
-        "g674-rejected-gc-revoke.test.ts",
+          "g674-rejected-gc-revoke.test.ts",
           "g667-revoke-service-http.test.ts",
           "g667-plugin-revoke-http.test.ts"
         ]
