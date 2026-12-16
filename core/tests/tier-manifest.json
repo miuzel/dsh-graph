@@ -206,6 +206,7 @@
         "memory.test.ts",
         "model-metadata.test.ts",
         "execution-profile-g689.test.ts",
+        "execution-rework-zones-g705.test.ts",
         "execution-conditional-g704.test.ts",
         "plugin.test.ts",
         "postpone-goal.test.ts",
@@ -555,6 +556,13 @@
         "description": "g-667 追加（范围 B）作废通道负向对照：把 foldOnly 分流 / 权威路径分流 / 归档拒绝面 / 作废验签 / doing 多重确认步数逐条改坏后，g667-note-revoke.test.ts 必红（M1/M2/M4/M5/M6 关把；M3 recover 终态分支实测无黑盒差异，如实登记存活）。入口 scripts/g667-revoke-mutation-check.mjs。",
         "files": [
           "g667-revoke.mut.ts"
+        ]
+      },
+      "g705-rework-zones": {
+        "class": "validation-mutation",
+        "description": "g-705 / v1.4.0-D 返工四类分区负向对照：把返工分区从渲染产物移除 / 让首次派发也出现分区 / 参考区重复 handoff / 「已确定的事实」错用失败栏 / 丢掉该区 / 参考区去重失效，逐条改坏后 execution-rework-zones-g705.test.ts 必红。入口 scripts/g705-rework-mutation-check.mjs；依赖 dist/index.js 与 dist/core/ops.js。",
+        "files": [
+          "g705-rework-zones.mut.ts"
         ]
       }
     }

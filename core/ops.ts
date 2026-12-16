@@ -1321,6 +1321,160 @@ export function executionTierHeadings(language?: string | null): { tier1: string
   return { tier1: p.tier1, tier2: p.tier2, tier3: p.tier3 };
 }
 
+/* ============================================================================
+ * v1.4.0-D：返工场景的**四类分区**（当前要求 / 已确定事实 / 禁止重复的失败 / 可选参考资料）
+ *
+ * 背景（roadmap 1.4-D）：「返工是最容易造成子代理注意力污染的场景」，要避免的坑是
+ * 「历史讨论变成新的隐性任务」。做法不是删历史，而是把**历史材料与当前要求分开呈现**：
+ * 历史只出现在「可选参考资料」段里并显式标注「不是本轮要求」。
+ *
+ * 分区**只由「本段材料是什么」决定**，不由 profile / 任务类型决定；是否进入返工形态
+ * 只由触发条件决定（本函数不判断触发，触发由调用方按真实派发事实给出）。
+ * ========================================================================== */
+
+/** 返工专属分区的标题真源 = `prompts/execution-rework-zones.<lang>.md` 的四个片段。
+ *
+ *  `zone_reference` 本身就是一段以 `## ` 开头的完整小节标题（第三层），其余三个是 `### ` 子标题
+ *  —— 因为「已确定的事实 / 已确认失败 / 禁止重复」都属于**当前要求**这一层，而「可选参考资料」
+ *  是与之并列的另一类，必须能让读者一眼看出「上面才是任务，下面是背景」。 */
+export function executionReworkZoneHeadings(language?: string | null): {
+  source: string; retain: string; retainEmpty: string; failed: string; forbidden: string; verification: string; reference: string; referenceHeading: string;
+} {
+  const p = readPromptAssetPhrases("execution-rework-zones", language);
+  for (const key of ["zone_source", "zone_retain", "zone_retain_empty", "zone_failed", "zone_forbidden", "zone_verification", "zone_reference"] as const) {
+    if (!p[key]) throw new GraphError(`execution-rework-zones 资产缺少必需片段：${key}`);
+  }
+  return {
+    source: p.zone_source,
+    retain: p.zone_retain,
+    retainEmpty: p.zone_retain_empty,
+    failed: p.zone_failed,
+    forbidden: p.zone_forbidden,
+    verification: p.zone_verification,
+    reference: p.zone_reference,
+    // `zone_reference` 是「标题 + 两条声明」的**整段片段**（声明里含 `{{referencePaths}}` 等数据占位符），
+    // 所以它**不是**可用来定位产物的锚点。需要锚点时用 `referenceHeading`（逐字首行，无占位符）。
+    referenceHeading: String(p.zone_reference ?? "").split("\n")[0].trim(),
+  };
+}
+
+/** 四类分区切得出来的三种**材料来源**。`omit` = 该来源不出现在产物里。 */
+export type ReworkMaterialZone = "current" | "reference" | "omit";
+
+/** 一条注入材料（历史 handoff / 卡片成果 / 目标背景）的原始来源键 → 分区。 */
+export const REWORK_MATERIAL_SOURCES = ["handoff", "cards", "goal_context"] as const;
+export type ReworkMaterialSource = typeof REWORK_MATERIAL_SOURCES[number];
+
+/** 把 `REWORK_MATERIAL_SOURCES` 映射到分区。**必须显式给全**（缺键 fail-closed）：
+ *  让「某来源被悄悄漏掉」变成派发期错误，而不是静默地把它塞进「当前要求」区。 */
+export function normalizeReworkZones(
+  input: Partial<Record<ReworkMaterialSource, ReworkMaterialZone>> | null | undefined,
+): Record<ReworkMaterialSource, ReworkMaterialZone> {
+  const out = {} as Record<ReworkMaterialSource, ReworkMaterialZone>;
+  const src = input ?? {};
+  for (const key of REWORK_MATERIAL_SOURCES) {
+    const value = src[key];
+    if (value !== "current" && value !== "reference" && value !== "omit") {
+      throw new GraphError(`返工分区来源 ${key} 的归类非法：${String(value)}（只允许 current/reference/omit）`);
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/** 已经确定的事实（保留内容）的**接入点**：handoff 的「推荐基线/必须保留项」是该区的默认来源。
+ *
+ *  纯函数、不读盘：调用方把 handoff 的这一栏传进来，本函数只做「空则显式说明无」的归一，
+ *  保证「已经确定的事实」这一区在返工派发里**永远存在**（即使前序没有登记保留项），
+ *  而不是让读者把「没写」理解成「没有事实」。 */
+export function reworkRetainedItems(baselineText: string | null | undefined): string[] {
+  // 尾随空白一律去掉；**列表前缀保留原样**（不在这里补、也不在这里剥）。
+  //
+  // 「顺手修」的记录（g-705 att-002）：旧实现把 baseline 原样返回，而渲染侧无条件补 `- `，
+  // 于是 baseline 自己写成 `- 条目` 时产物出现 `- - 条目`。修法放在渲染侧（`reworkBullet`），
+  // 而不是在这里剥前缀 —— 剥掉会让「保留项」失去调用方原本的列表语义。
+  return String(baselineText ?? "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim());
+}
+
+/** handoff 注入段的四个字段标签（按语言）。真源与 `formatReviewedAttemptHandoffsSection` 一致。 */
+export function handoffFieldLabels(language: "zh" | "en" = "zh"): {
+  failures: string; constraints: string; baseline: string; verification: string;
+} {
+  return language === "en"
+    ? {
+      failures: `**Verified failures/risks:**`,
+      constraints: `**Rework constraints (prohibited items):**`,
+      baseline: `**Recommended baseline/items to preserve:**`,
+      verification: `**Verification command:**`,
+    }
+    : {
+      failures: `**已核实失败/风险：**`,
+      constraints: `**返工约束（禁止项）：**`,
+      baseline: `**推荐基线/必须保留项：**`,
+      verification: `**验收命令：**`,
+    };
+}
+
+/**
+ * 返工形态下历史段的**空壳行**判定（g-705 att-002 阻断 2）。
+ *
+ *  `formatReviewedAttemptHandoffsSection` 的四个字段标签是**无条件渲染**的；当四栏内容
+ *  全部由返工分区承载后，历史段只剩这四条空标签（`**已核实失败/风险：**` 等）——
+ *  标题成了纯框架、零信息，读者看到的是一段「看起来有内容其实什么都没有」的壳。
+ *
+ *  本函数给出**应当从返工历史段里摘掉**的行指纹：
+ *   · 四个字段标签行本身；
+ *   · 其后**紧随的字段正文行**——正文已逐字被分区承载（失败/禁止项/保留项/验收命令），
+ *     它们与标签一样属于空壳，留着会让历史段看起来仍有信息。
+ *  其余行（`## 历史 handoff` 标题、`【历史约束·仅供理解，非任务】` 声明、出处 meta 行）
+ *  **一律保留**：它们是 g-150 出处契约与 g-401 反伪装枚举的锚点。
+ *
+ *  纯函数、不读盘；语料只取「四栏正文（已按 g-240 预算截断）」，因此与会话产物同口径。 */
+export function reworkHistoryShellLines(fields: {
+  failures?: string | null; constraints?: string | null; baseline?: string | null; verification?: string | null;
+} | null | undefined, language: "zh" | "en" = "zh"): Set<string> {
+  const labels = handoffFieldLabels(language);
+  const shell = new Set<string>();
+  for (const label of Object.values(labels)) shell.add(label);
+  for (const body of [fields?.failures, fields?.constraints, fields?.baseline, fields?.verification]) {
+    for (const line of String(body ?? "").split("\n")) {
+      const t = line.trim();
+      if (t) shell.add(t);
+    }
+  }
+  return shell;
+}
+
+/** 返工参考区**只能**放「解释性历史」：handoff 的失败 / 禁止项 / 保留项已由三个强制分区承载，
+ *  再在参考区整段重复一份会把同一句话放进两个分区（读者又要自己分辨哪句才算数）。
+ *
+ *  纯函数：入参是参考区候选正文与三个强制分区正文，返回去掉重复行后的参考区正文与消失行数
+ *  （`dropped` 可观测 —— 测试据此断言去重真的发生了，而不是天然为空）。 */
+export function splitReworkReference(
+  referenceText: string,
+  mandatoryZones: readonly string[],
+): { reference: string; dropped: number } {
+  // 归一化 = 去掉列表缩进与首尾空白：卡片正文按 `  ` 缩进渲染，而 handoff 正文不缩进，
+  // 只比 `trim()` 会让「同一句话换个缩进」逃过去重（负向对照实测逃过，见 g705 变异套件）。
+  const keyOf = (line: string) => String(line ?? "").replace(/^[\s>*-]+/, "").trim();
+  const seen = new Set<string>();
+  for (const zone of mandatoryZones) {
+    for (const line of String(zone ?? "").split("\n")) {
+      const key = keyOf(line);
+      if (key) seen.add(key);
+    }
+  }
+  const kept: string[] = [];
+  let dropped = 0;
+  for (const line of String(referenceText ?? "").split("\n")) {
+    const key = keyOf(line);
+    if (key && seen.has(key)) { dropped += 1; continue; }
+    kept.push(line);
+  }
+  const reference = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { reference, dropped };
+}
+
 /**
  * v1.4.0-B：**不可裁剪项**机器校验——给一段已渲染的纪律正文，检查五条核心纪律是否逐条覆盖。
  *
@@ -7313,6 +7467,25 @@ export interface CardBudgetOptions {
   maxTotalChars?: number;    // 总卡片正文预算（默认 4000）
   maxFullCards?: number;     // 完整展开卡片数量上限（默认 8）
   diagnostics?: boolean;     // g-296：启用预算诊断（输出各段字符数与超预算来源）
+  reworkSummary?: boolean;   // g-705：返工形态——只给定位三件套（见 `formatReworkCardSummary`）
+}
+
+/** 卡片段的**精确路径清单**（工作目录相对），供返工参考区列出「全文在哪读」。
+ *  与 `formatHarvestedCardsSection` 用同一个 `toWorkspaceCardPath` 口径，确保两处路径一字不差。 */
+export function harvestedCardPaths(
+  root: string,
+  goalId: string,
+  preHarvestedCards?: HarvestedCard[],
+  workspaceRoot?: string,
+): string[] {
+  const cards = preHarvestedCards ?? harvestedCards(root, goalId, workspaceRoot);
+  return cards.map((c) => (c.path ? c.path : toWorkspaceCardPath(
+    root,
+    c.scope === "shared"
+      ? join(sharedCardsDir(root), `${c.id}.md`)
+      : join(dirname(findGoalFile(root, goalId)), "cards", `${c.id}.md`),
+    workspaceRoot,
+  )));
 }
 
 /** 生成「已收集上下文卡片成果」注入段（g-120，供执行派发 prompt）：按 context_cards 顺序
@@ -7333,6 +7506,10 @@ export function formatHarvestedCardsSection(
   language: "zh" | "en" = "zh",
   workspaceRoot?: string,
 ): string {
+  // g-705：返工形态走摘要段（同一份卡片数据，只换呈现口径）。
+  if (opts?.reworkSummary === true) {
+    return formatReworkCardSummary(root, goalId, preHarvestedCards, language, workspaceRoot);
+  }
   const cards = preHarvestedCards ?? harvestedCards(root, goalId, workspaceRoot);
   const isEn = language === "en";
   if (cards.length === 0) {
@@ -7472,6 +7649,93 @@ export function formatHarvestedCardsSection(
   }
 
   return mainOutput + diagnosticsFooter;
+}
+
+/**
+ * 返工派发专用的**卡片摘要段**（g-705 att-002 阻断 3 / 判据「不默认全量注入」）。
+ *
+ *  roadmap 原话是「完整历史继续保存在项目中，但**不默认**作为整个行动上下文反复注入」。
+ *  把卡片正文在参考区再复制一份不是省字 —— 那是「把同样的字节换个位置」。返工形态下卡片
+ *  只给**定位三件套**：`id` + `digest`（可校验原文未变）+ **精确路径**（执行者可据此读取全文）。
+ *
+ *  同一口径只在这里实现一次：条目行由 `formatHarvestedCardsSection` 自己渲染（`maxFullCards: 0`
+ *  ⇒ 全部走它的「折叠为摘要 + 精确路径」分支），本函数只做后处理：
+ *   · 摘要换成一条「正文不注入」的声明（header 保留，footer 不要 —— 折叠告警在这里是噪音）；
+ *   · 删掉空的「摘要：（无摘要）」行（没有摘要就不占一行）；
+ *   · 保留折叠分支的正文缩进（见下，缩进是层级语义，不能为了省字节丢掉）。
+ *
+ *  无卡片时原样返回完整段的「（无…）」说明（结构仍可定位，不出现空标题）。 */
+export function formatReworkCardSummary(
+  root: string,
+  goalId: string,
+  preHarvestedCards?: HarvestedCard[],
+  language: "zh" | "en" = "zh",
+  workspaceRoot?: string,
+): string {
+  const isEn = language === "en";
+  const cards = preHarvestedCards ?? harvestedCards(root, goalId, workspaceRoot);
+  if (cards.length === 0) {
+    return formatHarvestedCardsSection(root, goalId, undefined, cards, language, workspaceRoot);
+  }
+  const full = formatHarvestedCardsSection(
+    // 预算取 1：任何非空卡片都会「超出总预算」⇒ 稳定走折叠分支（摘要 + 精确路径）。
+    // ⚠️ 不能传 0 —— `maxTotalChars` / `maxFullCards` 的取值守卫是 `> 0`，传 0 会被当成
+    // 「没配」而回落到默认 4000/8，于是正文照旧全量展开（本函数首版实测踩过）。
+    root, goalId, { maxFullCards: 1, maxTotalChars: 1 }, cards, language, workspaceRoot,
+  );
+  const lines = full.split("\n");
+  const header = [
+    lines[0], // 卡片段标题（框架自己渲染，逐字保留）
+    "",
+    isEn
+      ? `> Rework dispatch: card bodies are **not** injected in full — read one on demand at its exact path below.`
+      : `> 返工派发：卡片正文**不默认全量注入**，按下方的精确路径按需读取全文。`,
+  ];
+  // 折叠分支每条是两行：`- **<标题>**（id=…，status=…，digest=…，⚠️ …折叠正文）` + `  精确路径：<path>（…，digest=…）`。
+  // 两行都在重复同一份 digest/摘要：定位只**需要** id（人读）+ 路径（机读）+ digest（校验）。
+  // 这里把它压成一行 `- **<标题>**（id=…，digest=…）→ <path>`：
+  //  · 丢掉「已超出卡片总预算折叠正文」——它在返工派发里是**恒真**的（本段就该只有定位），
+  //    读者不需要被提醒一次「这里没有正文」；
+  //  · 丢掉重复的 digest 与「按需查阅全文」套话（段首声明已经说过一次）。
+  // ⚠️ 卡片正文内容与它自己的 `## 小标题` 一行都不保留 —— 这正是「不默认全量注入」。
+  const body = lines.slice(1).filter((line) => !/^\s*>\s*⚠️/.test(line));
+  // ⚠️ 阻断 3（g-705 att-003）· **两种语言的渲染形状都要能解析**。
+  //  att-002 只写了中文形状（`（id=…，status=…）` 全角括号 + `精确路径：` 全角冒号），于是英文折叠行
+  //  `- **标题** (id=…, status=…)` 与 `Exact path: …` 一条都匹配不上 ⇒ 落到「未压缩分支」⇒
+  //  产物里同时出现 `Summary: (no summary)` 空字段、重复两遍的 digest 与折叠告警。
+  //  这里把两种形状统一到同一份解析，并让 zh/en **对齐为同一件套**：id / digest / 精确路径。
+  //  分隔符只影响「能不能认出来」，不影响最终引用的三件套。
+  const headRe = /^- \*\*(.+?)\*\*\s*[（(]\s*id=([^，,)\s]+)(?:\s*[，,]\s*status=([^，,)\s]+))?.*[）)]\s*$/;
+  const pathRe = /^\s*(?:精确路径|Exact path)\s*[：:]\s*(.+?)\s*$/;
+  const compact: string[] = [];
+  for (let i = 0; i < body.length; i += 1) {
+    const line = body[i];
+    const head = line.match(headRe);
+    if (!head) { compact.push(line); continue; }
+    // 条目块 = 头行 + 其后所有缩进行（摘要 / 精确路径）。整块读完再决定怎么压。
+    let j = i + 1;
+    while (j < body.length && /^\s+\S/.test(body[j])) j += 1;
+    const block = body.slice(i + 1, j);
+    const pathLine = block.map((l) => pathRe.exec(l)).find(Boolean);
+    if (!pathLine) { compact.push(line, ...block); i = j - 1; continue; }
+    const [, title, id, status] = head;
+    // 路径行自带「（按需查阅全文，digest=…）/(read full content on demand, digest=…)」后缀，
+    // digest 在头行里已经有了 ⇒ 先剥后缀再取纯路径，避免同一份 digest 出现两次。
+    const path = pathLine[1].replace(isEn
+      ? /\s*\(read full content on demand, digest=[^)]*\)$/
+      : /\s*（按需查阅全文，digest=[^）]*）$/, "");
+    const digest = (/digest=([0-9a-fA-F]+)/.exec(line) ?? /digest=([0-9a-fA-F]+)/.exec(block.join("\n")) ?? [])[1];
+    const meta = [`id=${id}`, status ? `status=${status}` : null, digest ? `digest=${digest}` : null]
+      .filter(Boolean).join(isEn ? ", " : "，");
+    // 行形状保持各语言自己的标点习惯，但**字段集合完全相同**（id / digest / 路径三件套）。
+    // 摘要（`summary`）不进来：它是可选材料，返工派发里正文都不注入，摘要更不该占行。
+    compact.push(isEn
+      ? `- **${title}** (${meta}) -> \`${path}\``
+      : `- **${title}**（${meta}）→ \`${path}\``);
+    i = j - 1;
+  }
+  const tail = compact.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return [...header, ...(tail ? ["", tail] : [])].join("\n");
 }
 
 // ---- Attempt Handoff（g-150，单文件简化） ----
@@ -7726,6 +7990,58 @@ export interface HandoffBudgetOptions {
   maxFailuresChars?: number; // 已核实失败预算（默认 1200）
 }
 
+/** g-240 失败栏预算的**唯一真源**（默认 1200 字）：历史段与返工分区都必须走这一份口径。
+ *
+ *  块阻断 1 的教训：`dsh-graph-host` 曾把 `confirmedHandoffs[0].failures` **原样**传给返工分区，
+ *  于是超长失败在 prompt 里出现两份 —— 历史段按预算截断并带「超出预算已截断」提示，
+ *  分区却是未截断全文；两侧文本不一致 ⇒ 按行去重的 `stripZoneCarriedLines` 也拦不住。
+ *  现在两侧共用本函数，截断口径与提示语完全一致，去重才能真正按行生效。 */
+export function handoffFailuresBudget(opts?: HandoffBudgetOptions): number {
+  return typeof opts?.maxFailuresChars === "number" && opts.maxFailuresChars > 0 ? opts.maxFailuresChars : 1200;
+}
+
+/** 按 g-240 预算截断「已核实失败/风险」正文（历史段与返工分区**共用**）。
+ *  `truncated=true` 时正文尾部会带与历史段逐字相同的截断提示，因此两侧渲染出的行完全一致。 */
+export function applyHandoffFailuresBudget(
+  failures: string | null | undefined,
+  opts?: HandoffBudgetOptions,
+  language: "zh" | "en" = "zh",
+): { text: string; truncated: boolean; maxChars: number } {
+  const maxChars = handoffFailuresBudget(opts);
+  const raw = String(failures ?? "");
+  if (raw.length <= maxChars) return { text: raw, truncated: false, maxChars };
+  return {
+    text: raw.slice(0, maxChars) +
+      (language === "en"
+        ? "\n... (⚠️ verified failures truncated after exceeding the budget; rework constraints and verification command remain complete)"
+        : "\n...（⚠️ 已核实失败超出预算已截断；返工约束与验收命令保持完整）"),
+    truncated: true,
+    maxChars,
+  };
+}
+
+/** 已确认 handoff 的**原文路径**（工作目录相对），供返工参考区告诉执行者「全文在哪读」。
+ *
+ *  解析口径与 `harvestReviewedAttemptHandoffs` 完全一致（先单文件 `handoff.md`，再 `handoffs/hf-*.md`
+ *  取最新），且只返回**真实存在**的文件；取不到时返回 null（调用方据此说「本轮无 handoff 原文」，
+ *  绝不编路径）。读盘失败一律视为取不到，不抛错 —— 它只是提示，不能阻断派发。 */
+export function reviewedHandoffPath(root: string, goalId: string, workspaceRoot?: string): string | null {
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) !== "goal.md") return null;
+    const dir = goalDirOf(goalFile);
+    const single = join(dir, "handoff.md");
+    if (existsSync(single)) return toWorkspaceCardPath(root, single, workspaceRoot);
+    const dirHandoffs = join(dir, "handoffs");
+    if (!existsSync(dirHandoffs)) return null;
+    const files = readdirSync(dirHandoffs).filter((f) => f.startsWith("hf-") && f.endsWith(".md")).sort();
+    if (files.length === 0) return null;
+    return toWorkspaceCardPath(root, join(dirHandoffs, files[files.length - 1]), workspaceRoot);
+  } catch {
+    return null;
+  }
+}
+
 /** 格式化已确认 handoff 注入段（g-150，供执行派发 prompt）。
  *  g-240：统一预算与裁剪：对超长 failures 截断，但返工约束（禁止项）、基线和验收命令始终完整保留（不丢弃隔离禁令与验收）。
  *  无有效 handoff 时返回空字符串（调用方条件拼接，不影响无历史 prompt）。 */
@@ -7741,14 +8057,8 @@ export function formatReviewedAttemptHandoffsSection(
   const isEn = language === "en";
 
   const h = handoffs[0]; // 单文件简化：最多一个
-  const maxFailures = typeof opts?.maxFailuresChars === "number" && opts.maxFailuresChars > 0 ? opts.maxFailuresChars : 1200;
-  let failures = h.failures;
-  if (failures.length > maxFailures) {
-    failures = failures.slice(0, maxFailures) +
-      (isEn
-        ? "\n... (⚠️ verified failures truncated after exceeding the budget; rework constraints and verification command remain complete)"
-        : "\n...（⚠️ 已核实失败超出预算已截断；返工约束与验收命令保持完整）");
-  }
+  // g-240 预算口径与返工分区**共用** `applyHandoffFailuresBudget`（两处各写一份就曾漂移成双份注入）。
+  const failures = applyHandoffFailuresBudget(h.failures, opts, language).text;
 
   const meta = [
     `${isEn ? "Source attempt: " : "来源 attempt："}${h.source_attempts.join(", ")}`,
