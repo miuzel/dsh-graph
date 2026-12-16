@@ -36,6 +36,7 @@ import {
   renderExecutionDiscipline,
   renderExecutionConditions,
   missingExecutionProfileCoreItems,
+  verifyExecutionProfileRuleBlock,
 } from "../ops.ts";
 
 const repoRoot = join(import.meta.dirname, "../..");
@@ -572,7 +573,7 @@ test("g-708 判据 4 之三（阻断 1）：guided × 共享的第 2 层只剩�
   }
 });
 
-test("g-708 判据 6：注入 ①/②/③ 之一时，只有对应守卫变红，另外两条仍绿", () => {
+test("g-708 判据 6：注入 ①/③ 时只有对应守卫变红；注入 ② 时 e 与 w 同时变红（归因见下方注释）", () => {
   const base = RENDERED.find((x) => x.profile === "guided" && x.lang === "zh" && x.shape === "shared")!;
   const allGreen = (t: string) => {
     const s = startTransitionGuard(t, "zh").ok;
@@ -586,12 +587,50 @@ test("g-708 判据 6：注入 ①/②/③ 之一时，只有对应守卫变红�
   const inj1 = `${base.text}\n\n6. **状态流转**：开工 \`graph_transition(to="in_progress")\`。`;
   assert.deepEqual(allGreen(inj1), { s: false, e: true, w: true }, "① 注入只应让开工迁移守卫红");
 
-  // ② 注入「只报单行」：只有 e 红。
+  // ② 注入「只报单行」：**e 与 w 同时红**（g-710 起的行为变化，见下）。
   // guided 档该条写作 `4. **交付证据（照抄格式）**：…`，故按「第 4 条 + 行内含证据/evidence」定位整行。
   const inj2 = base.text.replace(/\n4\. [^\n]*(?:交付证据|证据|evidence)[^\n]*/iu,
     "\n4. **交付证据**：结果只报单行 `evidence: suite=<id> passed=<n> failed=<n> exit=<code>`。");
   assert.notEqual(inj2, base.text, "② 注入必须真的命中证据条目");
-  assert.deepEqual(allGreen(inj2), { s: true, e: false, w: true }, "② 注入只应让证据分工守卫红");
+  //
+  // ⚠️ g-710 变更（有意为之，不是连坐退化，勿改回 `{ s:true, e:false, w:true }`）：
+  //   g-710 之前 `w` 的五条完整性检查只看「锚点字符串在不在」，注入行保留了
+  //   「交付证据」与 `evidence: suite=<id>` 两个锚点 ⇒ `w` 判绿。
+  //   g-710 把该检查升级为**受控规则块逐条比对**（`missingExecutionProfileCoreItems`）。
+  //
+  //   ⚠️ g-710 att-002 **归因订正**（att-001 曾写「本注入把四个数据记号删掉了」——**那是错的**）：
+  //   主管复核实测，`evidence: suite=<id>` / `passed=<n>` / `failed=<n>` / `exit=<code>`
+  //   四项**都仍在注入行内**（`missingTokens` 为空即是证据）。真实原因是：
+  //     · 注入行**替换掉了整条已审定的 guided 交付证据正文行**；
+  //     · 于是该条返回 `reasons=["absent","heading-only"]`（不是 `tokens`）。
+  //   ⇒ **`w` 变红是对的，但红在「已审定整行被替换」，不红在「数据记号丢失」。**
+  //   这个区别是判定器的立论核心：正向门槛是「已审定整行在场」，不是「关键词全在」。
+  //
+  //   若这里硬要求 `w:true`，就等于要求「注入必须削弱纪律、但又必须不被完整性检查发现」，
+  //   那正是 g-710 要消灭的漏报形态。故本条对照的**判据意图**改为：
+  //     · e 必须红（注入被证据分工守卫抓住）；
+  //     · s 必须绿（开工迁移与本次注入无关，不连坐）；
+  //     · w 红必须**归因于** `fixedPrinciplesPresent`（已审定交付证据行被整行替换），
+  //       而不是位置/硬编码那几项 —— 这样「连坐」既可见、又能定位到真实原因。
+  assert.deepEqual(allGreen(inj2), { s: true, e: false, w: false }, "② 注入：e 必红；w 也红（交付证据纪律被削弱，g-710 起）");
+  const w2 = workLocationGuard(inj2, "zh", "guided");
+  assert.equal(w2.fixedPrinciplesPresent, false, "② w 的红必须来自「五条完整性」这一项（交付证据被削弱）");
+  // ⚠️ g-710 att-002：把归因**机械化**，防止再有人把原因写成「数据记号被删掉」。
+  //   实测：四个数据记号**都在**注入行内，红的真实原因是整条已审定正文行被替换。
+  const inj2Line = inj2.split("\n").find((l) => l.includes("只报单行")) ?? "";
+  for (const token of ["evidence: suite=<id>", "passed=<n>", "failed=<n>", "exit=<code>"]) {
+    assert.ok(inj2Line.includes(token), `② 归因事实：数据记号 ${token} 必须仍在注入行内（真实原因不是「记号被删」）`);
+  }
+  const inj2Verdict = verifyExecutionProfileRuleBlock(inj2, "delivery_evidence", "zh", "guided");
+  assert.ok(inj2Verdict.reasons.includes("absent"),
+    `② 真实原因是「已审定整行缺席」（实测 reasons=${JSON.stringify(inj2Verdict.reasons)}）`);
+  assert.ok(!inj2Verdict.reasons.includes("tokens"),
+    `② 不得把原因归到 tokens（数据记号并未丢失，实测 reasons=${JSON.stringify(inj2Verdict.reasons)}）`);
+  // w 的位置类三组信号必须**仍然全绿**：证明本条注入没有牵连位置判定。
+  assert.equal(w2.disciplineLocated, true, "② 纪律正文仍可定位");
+  assert.deepEqual(w2.hardcodeHits, [], "② 不得把硬编码工作位置误报出来");
+  assert.deepEqual(w2.concreteStepHits, [], "② 不得把具体位置步骤误报出来");
+  assert.equal(w2.locationDeferred, true, "② 「位置由派发事实决定」仍然在场");
 
   // ③ 注入 worktree 硬编码：只有 w 红。
   // 注入点必须在**纪律正文区段内**（否则守卫按口径根本不看那段文本，对照就是空转）。

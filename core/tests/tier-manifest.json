@@ -790,6 +790,10 @@
           "g713-family": "gateIntegrity"
         },
         {
+          "file": "execution-rule-block-g710.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
           "file": "g629-tier-manifest.test.ts",
           "g713-family": "gateIntegrity"
         }
