@@ -43,6 +43,15 @@ absent" (the host simply has no such channel: reported, not a gap) and a real mi
 collection (a gap) - collapsing the two either makes every result permanently
 incomplete or silently swallows a genuine miss.
 
+`observation.ts` owns the g-697 (v1.6.0-A) runtime observation model: Activity
+(what the agent is doing), Progress (what substantive outcome exists) and Health
+(whether intervention is needed) are derived as three independent dimensions with
+fact evidence sources. It never merges them into a combined status, never treats
+tool activity/status text as progress, never treats silence as abnormal, and never
+counts an abnormal/indeterminate turn's results as progress. Reading and wiring
+live in `core/ops.ts` (`attemptObservation`) and the existing read surfaces
+(`goalDetail`, board projection, care wake/status projections).
+
 g-696 tightened two contracts after end-to-end integration found real defects:
 `ArchiveInput.turn_end` (g-693's `classifyTurnEnd`, never a second rule) gates
 `reviewable` - an aborted/error/max-tokens/refusal turn ends the turn but must not be

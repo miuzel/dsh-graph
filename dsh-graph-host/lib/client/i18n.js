@@ -49,6 +49,22 @@
       // g-461：新一轮占位（纯显示层派生；按 agent 类型固定文案，不显示工具名/目标标题）
       'status.processing.supervisor': '⏳ 主管正在处理…',
       'status.processing.executor': '⏳ 执行子代理正在处理…',
+      // g-697：Activity / Progress / Health 三概念观测（与 core/domain/observation.ts 闭集同键）
+      'observation.title': '运行观测',
+      'observation.activity': '活动',
+      'observation.progress': '进展',
+      'observation.health': '健康',
+      'observation.source': '来源',
+      'observation.activity.none': '无活动',
+      'observation.activity.active': '正在执行',
+      'observation.activity.waiting': '等待中',
+      'observation.activity.ended': '本轮已结束',
+      'observation.progress.none': '尚无实质成果',
+      'observation.progress.substantive': '已有实质成果',
+      'observation.health.normal': '正常（无需干预）',
+      'observation.health.waiting': '正常等待（无需干预）',
+      'observation.health.needs_attention': '需要干预',
+      'observation.health.unknown': '无法判断（不冒充正常）',
 
       // === 阶段列标题 ===
       'stage.describe': '描述',
@@ -1770,6 +1786,22 @@
       // g-461：新一轮占位（与 zh 严格同键；不显示工具名/目标标题）
       'status.processing.supervisor': '⏳ Supervisor is processing…',
       'status.processing.executor': '⏳ Executor agent is processing…',
+      // g-697: Activity / Progress / Health observation (same closed-set keys as core/domain/observation.ts)
+      'observation.title': 'Runtime observation',
+      'observation.activity': 'Activity',
+      'observation.progress': 'Progress',
+      'observation.health': 'Health',
+      'observation.source': 'source',
+      'observation.activity.none': 'No activity',
+      'observation.activity.active': 'Active',
+      'observation.activity.waiting': 'Waiting',
+      'observation.activity.ended': 'Turn ended',
+      'observation.progress.none': 'No substantive outcome yet',
+      'observation.progress.substantive': 'Substantive outcome present',
+      'observation.health.normal': 'Normal (no intervention needed)',
+      'observation.health.waiting': 'Normal wait (no intervention needed)',
+      'observation.health.needs_attention': 'Needs intervention',
+      'observation.health.unknown': 'Unknown (not assumed normal)',
 
       // === Stage column headers ===
       'stage.describe': 'Describe',

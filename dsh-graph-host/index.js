@@ -336,6 +336,8 @@ import {
   attemptRunTiming,
   goalResults,
   isCollected,
+  // g-697（v1.6.0-A）：Activity / Progress / Health 三概念观测的只读派生入口。
+  attemptObservation,
   // P1④：现场值必须先排除 `NOT_COLLECTED: …` 标记，才能当作「真实采到的 HEAD」。
   isNotCollectedMarker,
 } from "./core/ops.js";
@@ -5092,6 +5094,19 @@ export function createCareRuntime(options = {}) {
           load: (lang) => readCorePromptAsset(CARE_DISCIPLINE_ASSET, lang),
         });
         const wakeProvenance = { compact, full: !compact, source: compact ? "asset_ref" : discipline.source, degraded: discipline.degraded };
+        // g-697：唤醒正文逐目标展示 Activity / Progress / Health（各带事实来源），
+        // 值来自正式读取入口 attemptObservation（既有事件/元数据/results 派生，不新增状态）。
+        const observationByTarget = new Map();
+        for (const t of due) {
+          try {
+            observationByTarget.set(
+              `${t.goal}\u0000${t.attempt}`,
+              attemptObservation(entry.root, t.goal, t.attempt, { now: at }),
+            );
+          } catch {
+            observationByTarget.set(`${t.goal}\u0000${t.attempt}`, null);
+          }
+        }
         const text = formatCareWakeMessage({
           inspectionId: inspection.id,
           targets: due.map((t) => ({
@@ -5103,6 +5118,7 @@ export function createCareRuntime(options = {}) {
             stagnantRounds: t.stagnantRounds,
             maxStagnantRounds: nowCfg.projection.max_stagnant_rounds,
             humanLocked: t.humanLocked,
+            observation: observationByTarget.get(`${t.goal}\u0000${t.attempt}`) ?? null,
           })),
           maxStagnantRounds: nowCfg.projection.max_stagnant_rounds,
           lang: wakeLang,
@@ -5489,6 +5505,22 @@ export function createCareRuntime(options = {}) {
       };
     }
     const pending = [...entry.inspections.values()].filter((i) => i.status !== "failed").slice(-8);
+    // g-697：关照巡检信息附带每个任务的三概念观测（纯派生、不落盘；失败不阻塞状态投影）。
+    const observations = {};
+    const seenObservationKeys = new Set();
+    const addObservation = (t) => {
+      if (!t || !t.goal || !t.attempt) return;
+      const key = `${t.goal}\u0000${t.attempt}`;
+      if (seenObservationKeys.has(key)) return;
+      seenObservationKeys.add(key);
+      try {
+        observations[key] = attemptObservation(root, String(t.goal), String(t.attempt), { now: now() });
+      } catch {
+        observations[key] = null;
+      }
+    };
+    for (const t of entry.tasks.values()) addObservation(t);
+    for (const i of pending) for (const t of i.targets) addObservation(t);
     return careStatusProjection({
       now: now(),
       root,
@@ -5504,6 +5536,7 @@ export function createCareRuntime(options = {}) {
       lastOutcome: entry.lastOutcome,
       runs: entry.runs,
       warnings: computed.warnings,
+      observations,
     });
   };
 

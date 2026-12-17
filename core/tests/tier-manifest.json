@@ -268,6 +268,7 @@
         "g695-review-evidence-input.test.ts",
         "g695-candidate-consistency-source.test.ts",
         "g696-delivery-fault-recovery.test.ts",
+        "g697-observation.test.ts",
         "g721-evidence-source-binding.test.ts"
       ]
     },
@@ -339,7 +340,8 @@
         "requests-g661-real-host.test.ts",
         "g667-plugin-archive-http.test.ts",
         "g667-plugin-revoke-http.test.ts",
-        "g696-real-host-e2e.test.ts"
+        "g696-real-host-e2e.test.ts",
+        "g697-observation-ui.test.ts"
       ]
     },
     "full": {

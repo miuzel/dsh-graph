@@ -267,6 +267,38 @@ export type {
   DeliveryGap,
   LifecycleParseResult,
 };
+// g-697（v1.6.0-A）：Activity / Progress / Health 三概念分离的纯派生模型。
+// 本文件负责把既有事实（事件流/attempt 元数据/候选/results）读成值，域层只接受值。
+import {
+  deriveAttemptObservation,
+  OBSERVATION_ACTIVITY_KINDS,
+  OBSERVATION_PROGRESS_KINDS,
+  OBSERVATION_HEALTH_KINDS,
+  OBSERVATION_ACTIVITY_LABELS,
+  OBSERVATION_PROGRESS_LABELS,
+  OBSERVATION_HEALTH_LABELS,
+  OBSERVATION_SILENCE_THRESHOLD_MS,
+  type AttemptObservation,
+  type ObservationEvidence,
+  type ObservationFacts,
+  type ObservationResultsFacts,
+} from "./domain/observation.ts";
+export {
+  deriveAttemptObservation,
+  OBSERVATION_ACTIVITY_KINDS,
+  OBSERVATION_PROGRESS_KINDS,
+  OBSERVATION_HEALTH_KINDS,
+  OBSERVATION_ACTIVITY_LABELS,
+  OBSERVATION_PROGRESS_LABELS,
+  OBSERVATION_HEALTH_LABELS,
+  OBSERVATION_SILENCE_THRESHOLD_MS,
+};
+export type {
+  AttemptObservation,
+  ObservationEvidence,
+  ObservationFacts,
+  ObservationResultsFacts,
+};
 // g-692：执行结果报文三段的解析/对账/渲染（纯函数；与 g-690/g-691 同一条依赖方向纪律）。
 // 本文件只做**从原子真源映射**（采集结果 + 报文本体），域模块只接受值。
 import {
@@ -15216,6 +15248,12 @@ export interface AttemptActivityFacts {
   child_bound: boolean;
   /** 最近一次可观察活动（取所有相关事件 ts 的最大值）。 */
   last_activity_at: string | null;
+  /** g-697：`last_activity_at` 对应的那条事件名（无则 null；仅供证据来源展示）。 */
+  last_activity_event?: string | null;
+  /** g-697：最近一次 `attempt.status_reported` 的 ts（无则 null）。 */
+  status_reported_at?: string | null;
+  /** g-697：最近一次 `subagent/end` 结果落盘事件的 ts（无则 null）。 */
+  stop_event_at?: string | null;
   /** 结构化阻塞（`attempt.status_reported` 的 `status_state==="blocked"`，取**最后一次**）。 */
   blocked: boolean;
   /** 收到 `subagent/end` 对应的结束原因（`attempt.results_written` 的 `stop_reason`）。 */
@@ -15251,9 +15289,15 @@ export interface AttemptActivityFacts {
  *    `detach` 是**异常/管理**占位，不是「子代理结束」）；
  *  - `stop_reason` 逐字来自落盘事件；**缺失 ⇒ null**（`indeterminate`），绝不默认成 `completed`。
  */
-export function attemptActivityFacts(root: string, goalId: string, attempt: string): AttemptActivityFacts {
+export function attemptActivityFacts(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: { events?: ReturnType<typeof readEvents> } = {},
+): AttemptActivityFacts {
   const out: AttemptActivityFacts = {
     dispatched_at: null, started: false, child_bound: false, last_activity_at: null,
+    last_activity_event: null, status_reported_at: null, stop_event_at: null,
     blocked: false, stop_reason: null, turn_ended_seen: false,
     round_run_id: null, round_opened_at: null, turn_ended_run_id: null,
   };
@@ -15265,7 +15309,7 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
   let endedKeyed: string | null = null;
   let events: ReturnType<typeof readEvents>;
   try {
-    events = readEvents(root);
+    events = Array.isArray(opts.events) ? opts.events : readEvents(root);
   } catch {
     return out;
   }
@@ -15273,16 +15317,23 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
     const s = typeof v === "string" ? v.trim() : "";
     return s ? s : null;
   };
-  const bump = (ts: string | null): void => {
+  const bump = (ts: string | null, eventName: string | null): void => {
     if (!ts) return;
     // 时间戳是 ISO 8601 且**带时区偏移**（事件流实测为 `+08:00`），字符串字典序在
     // 同一偏移下成立、跨偏移不成立 ⇒ 一律按**解析后的绝对时刻**比较，取最大者。
     // 解析失败的 ts 不参与比较（宁可少推进一次，也不写一个错的"最近活动"）。
     const at = Date.parse(ts);
     if (!Number.isFinite(at)) return;
-    if (out.last_activity_at === null) { out.last_activity_at = ts; return; }
+    if (out.last_activity_at === null) {
+      out.last_activity_at = ts;
+      out.last_activity_event = eventName;
+      return;
+    }
     const cur = Date.parse(out.last_activity_at);
-    if (!Number.isFinite(cur) || at > cur) out.last_activity_at = ts;
+    if (!Number.isFinite(cur) || at > cur) {
+      out.last_activity_at = ts;
+      out.last_activity_event = eventName;
+    }
   };
   for (const ev of events) {
     if (ev.goal !== goalId) continue;
@@ -15291,12 +15342,13 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
     const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
     if (ev.event === "attempt.started") {
       if (out.dispatched_at === null) out.dispatched_at = ts;
-      bump(ts);
+      bump(ts, ev.event);
       continue;
     }
     // 任何与 attempt 相关的事件都算「可观察活动」（判据 4：随活动更新最近活动时间）。
-    if (ts) bump(ts);
+    if (ts) bump(ts, ev.event);
     if (ev.event === "attempt.status_reported") {
+      if (ts) out.status_reported_at = ts;
       // 结构化状态优先：只有 status_state 才算「主动报告的阻塞」；文本一句话不做语义猜测。
       if (normalizeAttemptStatusState(details.status_state) === "blocked") out.blocked = true;
       else if (normalizeAttemptStatusState(details.status_state) !== null) out.blocked = false;
@@ -15321,6 +15373,7 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
     if (ev.event === "attempt.results_written") {
       if (String(details.source ?? "") === "subagent/end") {
         endedSeen = true;
+        if (ts) out.stop_event_at = ts;
         const rid = runIdOf(details.run_id);
         endedKeyed = rid;
         out.turn_ended_run_id = rid;
@@ -15577,12 +15630,13 @@ function attemptExecutionObserved(
   goalId: string,
   attempt: string,
   hasText: boolean,
+  eventsInput?: ReturnType<typeof readEvents>,
 ): boolean {
   // 本次写入**确实带子代理输出**（`hasText`）⇒ 这一轮真的执行过；这是最强、最直接的一条证据，
   // 测试夹具与宿主 cold-start 路径都能给出它（不必依赖宿主是否观察到 `subagent/start`）。
   if (hasText) return true;
   try {
-    const events = readEvents(root);
+    const events = Array.isArray(eventsInput) ? eventsInput : readEvents(root);
     for (const ev of events) {
       if (ev.goal !== goalId) continue;
       const details = (ev.details ?? {}) as any;
@@ -15977,6 +16031,137 @@ export function attemptLifecycle(
     // 值来自调用方显式传入，或上面按唯一判定点算出的阻断缺项；本函数不另造一份判定。
     ...(archiveBlockingGaps.length > 0 ? { archive_blocking_gaps: archiveBlockingGaps } : {}),
   });
+}
+
+/* ============================================================================
+ * g-697（v1.6.0-A）：Activity / Progress / Health 的**读取入口**
+ * ========================================================================== */
+
+/**
+ * 读取任一 attempt 的**运行时活动观测**（Activity / Progress / Health 三项分开呈现）。
+ *
+ * 唯一真源：
+ *  - 活动事实：{@link attemptActivityFacts}（事件流）；
+ *  - attempt 元数据：`attempt.md` 的 `status_line` / `status_state` / `baseline_commit` / 候选；
+ *  - Git 候选：与 {@link attemptLifecycle} **同一解析**（`resolveAttemptCandidate` +
+ *    `selectAttemptCandidate`，不另算一套候选口径）；
+ *  - results：`readAttemptResultsFile` + `archiveResultsFacts`（机器事实，不解析正文）；
+ *  - 结束性质：既有唯一推导点 `deriveTurnEnd`（不重算结束口径）。
+ *
+ * 纯读取、不写任何落盘状态；异常时返回「未采集」的保守观测（progress=none、health=unknown），
+ * 绝不抛错打断读取方。`opts.now` / `opts.silenceThresholdMs` 只影响「等待中」展示分桶。
+ */
+export function attemptObservation(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: {
+    now?: string | number | Date;
+    silenceThresholdMs?: number;
+    activity?: AttemptActivityFacts;
+    events?: ReturnType<typeof readEvents>;
+  } = {},
+): AttemptObservation {
+  const now = opts.now ?? Date.now();
+  const thresholdOpt = typeof opts.silenceThresholdMs === "number" && Number.isFinite(opts.silenceThresholdMs)
+    ? { silence_threshold_ms: opts.silenceThresholdMs }
+    : {};
+  const fallback = (): AttemptObservation => deriveAttemptObservation({
+    attempt,
+    dispatched_at: null,
+    started: false,
+    child_bound: false,
+    last_activity_at: null,
+    blocked: false,
+    stop_reason: null,
+    turn_ended_seen: false,
+    status_line: null,
+    status_state: null,
+    baseline_commit: null,
+    candidate_commit: null,
+    results: { present: false, placeholder: false, truncated: false, source: null },
+    turn_end: "indeterminate",
+    turn_ended: false,
+    now,
+    ...thresholdOpt,
+  });
+  try {
+    let meta: Record<string, any> = {};
+    let results: ObservationResultsFacts = {
+      present: false, placeholder: false, truncated: false, source: null,
+      stop_reason: null, generated_at: null,
+    };
+    try {
+      const goalFile = findGoalFile(root, goalId);
+      if (basename(goalFile) === "goal.md") {
+        const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+        if (existsSync(attFile)) meta = loadGoal(attFile).meta as Record<string, any>;
+        const view = readAttemptResultsFile(attemptResultsFile(goalFile, attempt), attempt);
+        if (view) {
+          const facts = archiveResultsFacts(view);
+          results = {
+            present: facts.present === true,
+            placeholder: facts.placeholder === true,
+            truncated: facts.truncated === true,
+            source: facts.source ?? null,
+            stop_reason: view.stop_reason ?? null,
+            generated_at: view.generated_at ?? null,
+          };
+        }
+      }
+    } catch {
+      /* 读盘失败 ⇒ 保持「未采集」口径，不猜 */
+    }
+    const activity = opts.activity ?? attemptActivityFacts(
+      root, goalId, attempt,
+      Array.isArray(opts.events) ? { events: opts.events } : {},
+    );
+    const baseline = typeof meta?.baseline_commit === "string" && meta.baseline_commit.trim()
+      ? meta.baseline_commit.trim()
+      : null;
+    let candidateCommit: string | null = null;
+    let candidateSource: string | null = null;
+    try {
+      const frozen = resolveAttemptCandidate(meta);
+      const choice = selectAttemptCandidate({
+        root, goalId, attempt, meta, frozen,
+        liveHeadAllowed: attemptExecutionObserved(root, goalId, attempt, false, opts.events),
+      });
+      candidateCommit = choice.commit;
+      candidateSource = choice.source;
+    } catch {
+      /* 候选取不到 ⇒ 保持 null（不猜） */
+    }
+    const manualSource = results.present && results.source === "manual";
+    const turnEnd = deriveTurnEnd({ source: manualSource ? "manual" : null, activity });
+    const turnEnded = turnEnd !== "indeterminate" || activity.turn_ended_seen;
+    return deriveAttemptObservation({
+      attempt,
+      dispatched_at: activity.dispatched_at,
+      started: activity.started,
+      child_bound: activity.child_bound,
+      last_activity_at: activity.last_activity_at,
+      last_activity_event: activity.last_activity_event ?? null,
+      status_reported_at: activity.status_reported_at ?? null,
+      stop_event_at: activity.stop_event_at ?? null,
+      blocked: activity.blocked,
+      stop_reason: activity.stop_reason,
+      turn_ended_seen: activity.turn_ended_seen,
+      round_opened_at: activity.round_opened_at,
+      status_line: typeof meta?.status_line === "string" ? meta.status_line : null,
+      status_state: typeof meta?.status_state === "string" ? meta.status_state : null,
+      baseline_commit: baseline,
+      candidate_commit: candidateCommit,
+      candidate_source: candidateSource,
+      results,
+      turn_end: turnEnd,
+      turn_ended: turnEnded,
+      now,
+      ...thresholdOpt,
+    });
+  } catch {
+    return fallback();
+  }
 }
 
 /* ============================================================================
@@ -18873,6 +19058,8 @@ export interface BoardGoal {
   superseded_by?: string | null;
   /** g-379：入向 amends 的源目标 id（供卡片「已被调整」徽标）；无则 null。 */
   amended_by?: string | null;
+  /** g-697：该目标最新 attempt 的三概念观测（Activity/Progress/Health，各自带证据来源）；无 attempt 为 null */
+  observation?: AttemptObservation | null;
 }
 
 export interface BoardVersion {
@@ -18889,6 +19076,7 @@ function buildBoardGoalItem(
   root: string,
   file: string,
   index?: Map<string, GoalIndexEntry>,
+  events?: ReturnType<typeof readEvents>,
 ): BoardGoal {
   assertContainedPath(root, file);
   const doc = loadGoal(file);
@@ -18957,6 +19145,23 @@ function buildBoardGoalItem(
       }
     }
   }
+  // g-697：看板读取面直接呈现三概念观测（取最新 attempt；纯派生，不写盘）。
+  let observation: AttemptObservation | null = null;
+  if (dir) {
+    const attDir = join(dir, "attempts");
+    if (existsSync(attDir)) {
+      const atts = readdirSync(attDir).filter((d) => d.startsWith("att-")).sort();
+      for (let i = atts.length - 1; i >= 0; i--) {
+        if (!existsSync(join(attDir, atts[i], "attempt.md"))) continue;
+        try {
+          observation = attemptObservation(root, String(meta.id), atts[i], {
+            ...(Array.isArray(events) ? { events } : {}),
+          });
+        } catch { /* 读不出观测不阻塞看板 */ }
+        break;
+      }
+    }
+  }
   // 上下文卡片摘要（自有卡 + 该 goal 引用的共享卡；g-183 scope 区分）
   const cards = goalCards(root, String(meta.id));
   return {
@@ -19000,6 +19205,7 @@ function buildBoardGoalItem(
     criteria_count: countCriteria(doc.body),
     criteria_items: criteriaItems(doc.body),
     rules_snapshot: meta.rules_snapshot ?? null,
+    observation,
     updated_at: updatedAt,
     description: extractGoalDescription(doc.body),
     ...(() => {
@@ -19244,7 +19450,7 @@ export function boardProjection(root: string, opts?: { includeArchived?: boolean
   const events = opts?.events ?? readEvents(root);
   // g-379：关系视图的全局索引只构建一次（含已归档对端），避免逐目标 O(n²) 读盘。
   const relationIndex = buildGoalIndex(root);
-  const goalItem = (file: string): BoardGoal => buildBoardGoalItem(root, file, relationIndex);
+  const goalItem = (file: string): BoardGoal => buildBoardGoalItem(root, file, relationIndex, events);
   const versions: BoardVersion[] = [];
   const vdir = join(root, "versions");
   if (existsSync(vdir)) {
@@ -19616,6 +19822,9 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
             prompt_hash: m.prompt_hash ?? null,
             context_digest: m.context_digest ?? null,
             context_version: m.context_version ?? null,
+            // g-697：attempt 状态读取面直接呈现 Activity / Progress / Health（各自带事实来源）。
+            // 纯派生（读完不写盘），不要求智能体手工维护新的综合状态字段。
+            observation: attemptObservation(root, goalId, a),
           });
         } catch { /* 跳过 */ }
       }

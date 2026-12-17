@@ -389,6 +389,14 @@
                 ? h("div", { style: { opacity: 0.85, marginTop: 2 } },
                     dgT("care.tasks").replace("{n}", String((status.tasks ?? []).filter((t) => !t.human_locked).length)))
                 : null,
+              // g-697：巡检信息里逐任务呈现 Activity / Progress / Health（来自服务端观测投影）。
+              status && (status.tasks ?? []).some((t) => t.observation)
+                ? h("div", { className: "dg-care-observations", style: { marginTop: 4 } },
+                    (status.tasks ?? []).filter((t) => t.observation).map((t) =>
+                      h("div", { key: `${t.goal}:${t.attempt}`, style: { display: "flex", gap: 6, alignItems: "baseline" } },
+                        h("span", { style: { opacity: 0.7, fontSize: 11 } }, `${t.goal}/${t.attempt}`),
+                        h(ObservationLine, { observation: t.observation }))))
+                : null,
               // g-650：弹窗内**唯一**一句能力提示（明细已移到诊断区/帮助文档）。
               capHintText
                 ? h("div", { className: "dg-care-cap-hint", style: { opacity: 0.85, marginTop: 2 } }, capHintText)

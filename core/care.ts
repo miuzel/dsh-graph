@@ -2071,6 +2071,8 @@ export interface CareStatusProjection {
     run_start_source: CareRunStartSource | null;
     run_start_exact: boolean;
     run_natural_ms: number | null;
+    /** g-697：该任务 attempt 的三概念观测（宿主经 `attemptObservation()` 派生后传入；未提供则缺省）。 */
+    observation?: AttemptObservation | null;
   }>;
   /** 最近有界运行历史（仅本项目；旧快照/未观测为已知空/未知，不伪造）。 */
   runs: Array<{
@@ -2114,7 +2116,7 @@ export interface CareStatusProjection {
     message_id: string | null;
     delivered_at: number | null;
     claimed_at: number | null;
-    targets: Array<{ goal: string; attempt: string; child: string; outcome: CareOutcomeKind | null }>;
+    targets: Array<{ goal: string; attempt: string; child: string; outcome: CareOutcomeKind | null; observation?: AttemptObservation | null }>;
   }>;
   last_outcome: CareOutcomeRecord | null;
   /** 配置告警（畸形/越界；UI 必须如实显示，绝不静默归一）。 */
@@ -2136,8 +2138,16 @@ export function careStatusProjection(args: {
   lastOutcome: CareOutcomeRecord | null;
   runs?: CareRunRecord[];
   warnings?: string[];
+  /**
+   * g-697：按 `${goal}\u0000${attempt}` 索引的三概念观测（调用方经 `attemptObservation()` 派生）。
+   * 提供时投影到 tasks 与 pending_inspections.targets 的 `observation`；未提供则字段不出现
+   * （既有纯函数调用方的投影形状逐字不变）。
+   */
+  observations?: Record<string, AttemptObservation | null>;
 }): CareStatusProjection {
   const byKey = new Map(args.tasks.map((t) => [`${t.child}\u0000${t.attempt}`, t]));
+  const observations = args.observations;
+  const hasObservations = observations !== undefined;
   const tasks = args.decision.tasks.map((s) => {
     const st = byKey.get(`${s.child}\u0000${s.attempt}`);
     const budget = careEffectiveBudgetSeconds(st ?? { budgetSeconds: null }, {
@@ -2179,6 +2189,9 @@ export function careStatusProjection(args: {
       run_natural_ms: typeof runStartedAt === "number" && Number.isFinite(runStartedAt)
         ? Math.max(0, args.now - runStartedAt)
         : null,
+      ...(hasObservations
+        ? { observation: observations?.[`${s.goal}\u0000${s.attempt}`] ?? null }
+        : {}),
     };
   });
   return {
@@ -2243,7 +2256,15 @@ export function careStatusProjection(args: {
       message_id: i.messageId,
       delivered_at: i.deliveredAt,
       claimed_at: i.claimedAt,
-      targets: i.targets.map((t) => ({ goal: t.goal, attempt: t.attempt, child: t.child, outcome: t.outcome })),
+      targets: i.targets.map((t) => ({
+        goal: t.goal,
+        attempt: t.attempt,
+        child: t.child,
+        outcome: t.outcome,
+        ...(hasObservations
+          ? { observation: observations?.[`${t.goal}\u0000${t.attempt}`] ?? null }
+          : {}),
+      })),
     })),
     last_outcome: args.lastOutcome,
     warnings: Array.isArray(args.warnings) ? args.warnings : [],
@@ -2394,6 +2415,8 @@ function careDisciplineAnchors(lang: "zh" | "en"): string[] {
  * （inspection id、每个 target 的 goal/attempt/child、`outcome=…`、回传要求）**永远 inline**；
  * 三值定义 `CARE_OUTCOME_CONTRACT_*` 两态都逐条保留（它是 `graph_care_outcome` 的单一真源）。
  */
+import type { AttemptObservation } from "./domain/observation.ts";
+
 export function formatCareWakeMessage(input: {
   inspectionId: string;
   targets: Array<{
@@ -2405,6 +2428,12 @@ export function formatCareWakeMessage(input: {
     stagnantRounds: number;
     maxStagnantRounds: number;
     humanLocked: boolean;
+    /**
+     * g-697：该 attempt 的三概念观测（由 `ops.attemptObservation()` 从既有事实派生）。
+     * 缺省不渲染（保持既有调用方/测试的正文不变）；提供时在目标行下附一行
+     * Activity / Progress / Health 各自取值与事实来源。
+     */
+    observation?: AttemptObservation | null;
   }>;
   maxStagnantRounds: number;
   lang?: "zh" | "en";
@@ -2435,6 +2464,13 @@ export function formatCareWakeMessage(input: {
       lines.push(
         `  · goal=${t.goal} attempt=${t.attempt} child=${t.child} 已持续约 ${elapsed} 分钟；距上次关照 ${since}；连续无进展 ${t.stagnantRounds}/${t.maxStagnantRounds}${t.humanLocked ? "（已待人）" : ""}`,
       );
+      if (t.observation) {
+        const o = t.observation;
+        lines.push(
+          `    观测：活动=${o.activity.label}｜进展=${o.progress.label}｜健康=${o.health.label}`
+          + `；来源：活动 ${careObservationSource(o.activity.evidence)}；进展 ${careObservationSource(o.progress.evidence)}；健康 ${careObservationSource(o.health.evidence)}`,
+        );
+      }
     }
     if (compact) {
       lines.push(`纪律（完整检查清单 + 纪律正文已在本主管会话首次关照中给出，勿重复展开；需要时按需查阅资产：prompts/${ref}）：`);
@@ -2458,6 +2494,13 @@ export function formatCareWakeMessage(input: {
       lines.push(
         `  · goal=${t.goal} attempt=${t.attempt} child=${t.child} running for about ${elapsed} min; last care ${since}; no-progress ${t.stagnantRounds}/${t.maxStagnantRounds}${t.humanLocked ? " (awaiting human)" : ""}`,
       );
+      if (t.observation) {
+        const o = t.observation;
+        lines.push(
+          `    observation: activity=${o.activity.kind} | progress=${o.progress.kind} | health=${o.health.kind}`
+          + `; sources: activity ${careObservationSource(o.activity.evidence)}; progress ${careObservationSource(o.progress.evidence)}; health ${careObservationSource(o.health.evidence)}`,
+        );
+      }
     }
     if (compact) {
       lines.push(`Discipline (the full checklist and discipline text were sent in this supervisor session's first care round; do not re-expand; consult the asset on demand: prompts/${ref}):`);
@@ -2473,6 +2516,21 @@ export function formatCareWakeMessage(input: {
     );
   }
   return lines.join("\n");
+}
+
+/**
+ * g-697：把一条观测维度的事实来源压成有界单行（`source@at`，只取首条证据）。
+ * 无证据时退回 `attempt.facts`（真源：证据数组由域层保证非空）。
+ */
+function careObservationSource(
+  evidence: ReadonlyArray<{ source?: unknown; at?: unknown }> | null | undefined,
+): string {
+  const first = Array.isArray(evidence) ? evidence.find((e) => e && typeof e.source === "string" && e.source.trim()) : null;
+  if (!first) return "attempt.facts";
+  const source = String(first.source).trim();
+  const at = typeof first.at === "string" && first.at.trim() ? `@${first.at.trim()}` : "";
+  const text = `${source}${at}`;
+  return text.length > 90 ? `${text.slice(0, 89)}…` : text;
 }
 
 // ===== 七、陈旧事件失效（判据 2） =====

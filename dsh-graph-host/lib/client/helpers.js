@@ -1052,6 +1052,66 @@
 
     // ===== g-107 会话内嵌实时：复用 DSH 客户端会话机制，不自建数据通道 =====    // Contract marker: 看板数据自动刷新
 
+    // ===== g-697：Activity / Progress / Health 三概念观测的只读渲染 =====
+    // 数据真源是 core/ops.attemptObservation()（随看板 / goalDetail / 关照状态下发）；
+    // 客户端不重新推导，只把三个维度分别显示（不合成综合结论）。
+    function observationKindLabel(dimension, kind) {
+      const key = `observation.${dimension}.${kind}`;
+      const label = dgT(key);
+      return label === key ? String(kind ?? "") : label;
+    }
+
+    function observationInlineText(o) {
+      if (!o || typeof o !== "object") return "";
+      return [
+        `${dgT("observation.activity")}：${observationKindLabel("activity", o.activity?.kind)}`,
+        `${dgT("observation.progress")}：${observationKindLabel("progress", o.progress?.kind)}`,
+        `${dgT("observation.health")}：${observationKindLabel("health", o.health?.kind)}`,
+      ].join(" ｜ ");
+    }
+
+    function observationEvidenceText(evidence) {
+      if (!Array.isArray(evidence)) return "";
+      return evidence
+        .filter((e) => e && typeof e.source === "string")
+        .slice(0, 2)
+        .map((e) => `${e.source}${e.at ? "@" + e.at : ""}`)
+        .join("；");
+    }
+
+    function ObservationLine(props) {
+      const text = observationInlineText(props?.observation);
+      if (!text) return null;
+      return h("div", {
+        className: "dg-observation-line",
+        style: { ...S.meta, fontSize: 11, marginTop: 2 },
+      }, text);
+    }
+
+    function ObservationPanel(props) {
+      const o = props?.observation;
+      if (!o || typeof o !== "object") return null;
+      const row = (dimension, titleKey) => {
+        const d = o[dimension] ?? {};
+        const label = observationKindLabel(dimension, d.kind);
+        const evidence = observationEvidenceText(d.evidence);
+        return h("div", { key: dimension, style: { ...S.meta, fontSize: 12, marginTop: 2 } },
+          h("span", { style: { fontWeight: 600 } }, `${dgT(titleKey)}：`),
+          h("span", null, `${label}${d.summary ? " — " + d.summary : ""}`),
+          evidence
+            ? h("span", { style: { opacity: 0.7 } }, `（${dgT("observation.source")}：${evidence}）`)
+            : null);
+      };
+      return h("div", {
+        className: "dg-observation-panel",
+        style: { marginTop: 6, padding: "4px 8px", border: "1px solid rgba(128,128,128,.3)", borderRadius: 5 },
+      },
+        h("div", { style: { fontSize: 12, fontWeight: 700 } }, dgT("observation.title")),
+        row("activity", "observation.activity"),
+        row("progress", "observation.progress"),
+        row("health", "observation.health"));
+    }
+
     // ===== g-650：关照弹窗的**唯一**一句能力提示（客户端镜像）=====
     // 判据 8（负责人裁定）：能力自检明细不进产品弹窗，改由设置页诊断区 + 帮助文档承载。
     // 弹窗内只保留「真正影响本次判断」的一条：进展证据不可读 ⇒ 本次巡检结论必然是 unknown，
