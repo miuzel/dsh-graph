@@ -6830,6 +6830,7 @@ const MODULE_TOPIC_ALIASES = {
   shared_cards: ["共享卡", "共享卡片", "shared_cards", "shared-cards", "共享池"],
   automation_prompts: ["自动化提示词", "自动化", "automation", "automation_prompts", "automation-prompts"],
   attachments: ["附件", "attachment", "att"],
+  request_notes: ["纸条", "便签", "request_note", "request-notes", "request_notes", "notes"],
 };
 
 /** g-495：把 topic 归一成 `HARNESS_MODULE_IDS` 成员；非模块名返回 null。 */
@@ -7047,6 +7048,9 @@ const MODULE_PROMPT_FACE = {
   // 附件：可达提及只在 collector 角色的 persona/收集提示词与 requiredTools/allowedTools（`graph_store_attachment`）。
   // 关闭附件 ⇒ collector 档案与派发提示词随模块自适应（不再提及该工具）⇒ 仍可派发、且不会调用不存在的工具。
   attachments: "role-prompt:collector",
+  // 纸条：提示词注入来自宿主轮询器的 digest（`graph_claim_request`/`graph_ack_request` 也在其中）；
+  // 关闭后轮询/投递/注入停下，动态记忆里提及这两个工具名的行也按既有 stripModuleToolMentions 剔除。
+  request_notes: "runtime:request-poller-digest",
 };
 
 // g-118：dsh-graph help 内容按 locale 整体加载 prompts/help.*.md
@@ -8611,6 +8615,9 @@ export function apply(ctx, config) {
   const readModuleSwitchesForRoot = (rootForRead) => {
     try { return resolveModuleSwitches(readProjectConfig(rootForRead)); } catch { return resolveModuleSwitches(null); }
   };
+  // g-723：纸条模块开关（按 board root 现读；读失败/畸形按开启，与 resolveModuleSwitches 同口径）。
+  const requestNotesEnabledForRoot = (rootForRead) =>
+    readModuleSwitchesForRoot(rootForRead)?.switches?.request_notes?.on !== false;
   // g-133 起 profile 级全局默认由宿主 settings 服务承载；g-351 起改为**能力探测分流**
   // （零版本号字面量比较），因为该服务的形态在宿主上换过代：
   //   ① 旧能力：服务暴露 namespace 注册 API `settings.register(ns, schema, { base })`，
@@ -15146,6 +15153,8 @@ export function apply(ctx, config) {
           const authorityFor = (root) => {
             // 纵深防御：即使有残留引用绕过 ensureOpen()，卸载后也绝不再懒创建权威。
             if (closed) return null;
+            // g-723：纸条模块关闭 ⇒ 不懒创建权威、不读存储（数据仍留在磁盘，重新开启即恢复）。
+            if (!requestNotesEnabledForRoot(root)) return null;
             const hit = authorities.get(root);
             if (hit) return hit.auth;
             let auth = null;
@@ -15207,6 +15216,7 @@ export function apply(ctx, config) {
           /** 本 root 的活体主管是否**此刻**真能收到实时投递（供 UI 提示口径，非写入门禁）。 */
           const supervisorBoundOf = (root) => supervisorLiveness(root).bound === true;
           requestRuntime = createRequestPoller({
+            isEnabled: (root) => requestNotesEnabledForRoot(root),
             authorityOf: (root) => {
               const auth = authorityFor(root);
               return auth ? auth : null;
@@ -15221,7 +15231,14 @@ export function apply(ctx, config) {
           // 实时回合状态：供「running 期间零扫描」与「running→idle 才排一次」判定。
           const liveStatus = new Map(); // sessionId -> "running" | "idle"
           const armRootFor = (root) => {
-            if (!requestRuntime || !root || polled.has(root)) return;
+            if (!requestRuntime || !root) return;
+            // g-723：纸条模块关闭 ⇒ 停掉该 root 的轮询并解除布防（重新开启后由事件/回合状态恢复）。
+            if (!requestNotesEnabledForRoot(root)) {
+              try { requestRuntime.disarm(root); } catch { /* 停轮询失败不影响其它功能 */ }
+              polled.delete(root);
+              return;
+            }
+            if (polled.has(root)) return;
             const sid = (() => { try { return readSupervisorSession(root); } catch { return null; } })();
             if (!sid) return; // 无已登记主管 ⇒ 不布防（等 claim 事件）
             polled.add(root);
@@ -15312,6 +15329,10 @@ export function apply(ctx, config) {
             if (!root) return { error: { ok: false, status: 400, code: "E_INPUT", reason: "missing_workspace", message: "缺少 workspace 参数或无法解析看板根" } };
             return { root };
           };
+          const notesDisabledGate = () => ({
+            ok: false, status: 503, code: "E_FORBIDDEN", reason: "request_notes_disabled",
+            message: "纸条功能已在工作区配置中关闭（modules.request_notes=false）；已有纸条数据保留",
+          });
           const nextGateway = {
             /** 只读：通道是否已卸载（测试/诊断用）。 */
             get closed() { return closed; },
@@ -15333,6 +15354,7 @@ export function apply(ctx, config) {
               if (closedGate) return closedGate;
               const r = requireRoot(workspace);
               if (r.error) return r.error;
+              if (!requestNotesEnabledForRoot(r.root)) return notesDisabledGate();
               const expectedFp = typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint.trim() : "";
               if (!expectedFp) {
                 return { ok: false, status: 400, code: "E_INPUT", reason: "expected_root_fingerprint_required",
@@ -15404,6 +15426,7 @@ export function apply(ctx, config) {
               if (closedGate) return closedGate;
               const r = requireRoot(workspace);
               if (r.error) return r.error;
+              if (!requestNotesEnabledForRoot(r.root)) return notesDisabledGate();
               const fp = typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint.trim() : "";
               if (!fp) {
                 return { ok: false, status: 400, code: "E_INPUT", reason: "missing_root_fingerprint",
@@ -15451,6 +15474,7 @@ export function apply(ctx, config) {
               if (closedGate) return closedGate;
               const r = requireRoot(workspace);
               if (r.error) return r.error;
+              if (!requestNotesEnabledForRoot(r.root)) return notesDisabledGate();
               const fp = typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint.trim() : "";
               if (!fp) {
                 return { ok: false, status: 400, code: "E_INPUT", reason: "missing_root_fingerprint",
@@ -15507,6 +15531,7 @@ export function apply(ctx, config) {
               if (closedGate) return closedGate;
               const r = requireRoot(workspace);
               if (r.error) return r.error;
+              if (!requestNotesEnabledForRoot(r.root)) return notesDisabledGate();
               const sid = typeof sessionId === "string" ? sessionId.trim() : "";
               if (!sid || sid === "unknown") {
                 return { ok: false, status: 403, code: "E_FORBIDDEN", reason: "session_unavailable",
@@ -15544,6 +15569,7 @@ export function apply(ctx, config) {
               if (closedGate) return closedGate;
               const r = requireRoot(workspace);
               if (r.error) return r.error;
+              if (!requestNotesEnabledForRoot(r.root)) return notesDisabledGate();
               const auth = authorityFor(r.root);
               if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
               // g-668：`supervisorBound` 供 UI 区分「主管在线收得到」与「已存下、需人工提醒主管提取」。

@@ -118,7 +118,7 @@ function registeredToolNames(): string[] {
 test("g-480 ①：未配置 ⇒ 五模块全 null 且全开，工具面/提示词面与改造前逐字节一致", () => {
   const { root } = makeWorkspace("executor:\n  mode: minimal\n");
   const cfg = readProjectConfig(root);
-  assert.deepEqual(cfg.modules, { tags: null, memory: null, shared_cards: null, automation_prompts: null, attachments: null }, "未配置 ⇒ 全 null");
+  assert.deepEqual(cfg.modules, { tags: null, memory: null, shared_cards: null, automation_prompts: null, attachments: null, request_notes: null }, "未配置 ⇒ 全 null");
   assert.equal(cfg.modules_legacy_keys, undefined, "无旧键时不产生迁移元数据");
   const sw = resolveModuleSwitches(cfg);
   for (const id of MODULES) {
@@ -446,7 +446,7 @@ function createAgent(h: HostMock, opts: Parameters<typeof makeAgent>[1] = {}) {
 const schemaNames = (agent: any): string[] => agent.ctx.tools.schemas().map((s: any) => s.name);
 
 const OFF_TAGS_ATTACH = "modules:\n  tags: false\n  attachments: false\n";
-const OFF_ALL = "modules:\n  tags: false\n  memory: false\n  shared_cards: false\n  automation_prompts: false\n  attachments: false\n";
+const OFF_ALL = "modules:\n  tags: false\n  memory: false\n  shared_cards: false\n  automation_prompts: false\n  attachments: false\n  request_notes: false\n";
 
 test("g-480 ②：真裁剪 —— 关闭模块的工具从模型可见清单消失（量测口 tools.schemas；含子代理链）", () => {
   // 全开基线（主管会话）：只剩身份层的维护类 deny（g-702），模块开关全开不额外裁剪
@@ -829,6 +829,12 @@ test("g-480 ①：graph_get_settings 端到端 —— modules 段 + schema_hints
       const hostMissing = diagnoseDispatchCapability(role, "standard", { available: (n: string) => n !== "read" }, idOff);
       assert.equal(hostMissing.ok, false, `${id} 关闭 + 宿主真缺 read ⇒ 仍必须拒绝派发（g-473 fail-closed 不变）`);
       assert.match(String(hostMissing.message), /未启动子代理/, "宿主真缺工具时必须明示未启动子代理（不是静默降级）");
+    } else if (face.startsWith("runtime:")) {
+      // g-723：提示词注入来自**运行时**投递面（纸条轮询器的 digest），静态 section 资产本身不提及其工具名；
+      // 关闭后轮询/投递/注入整体停下（由 g-723 专项覆盖正/负向）。
+      assert.equal(face, "runtime:request-poller-digest", "唯一已知的 runtime 提示词面是 request-poller-digest（新增须同步本用例）");
+      for (const n of pm.tools) assert.ok(!assetText.includes(n), `${id} 声明 ${face} ⇒ 静态 section 资产里不得出现其工具名`);
+      assert.ok(pm.tools.length > 0, `${id} 声明 ${face} ⇒ 必须有受管工具用于工具面裁剪`);
     } else {
       assert.ok(face.startsWith("section:"), `${id} 的 prompt_face 不在闭集内：${face}`);
       assert.ok(sectionNames.has(face.slice("section:".length)), `${id} 声明的 section 必须真实注册`);
@@ -919,7 +925,7 @@ test("g-480 ⑥：GUI 模块页签 —— 前后端键集同源、i18n zh/en 对
   }
 
   // 稀疏提交（与 agent_teams 同口径）：模块叶子只在「草稿是布尔」或「基线是布尔而草稿回 null」时进 payload
-  const allNull = { modules: { tags: null, memory: null, shared_cards: null, automation_prompts: null, attachments: null } };
+  const allNull = { modules: { tags: null, memory: null, shared_cards: null, automation_prompts: null, attachments: null, request_notes: null } };
   assert.equal(c.buildSettingsPatch(allNull, allNull).modules, undefined, "未配置 + 未动 ⇒ 不提交 modules（不把「未配置」实体化进 project.yaml）");
   const offTags = { modules: { ...allNull.modules, tags: false } };
   assert.deepEqual({ ...c.buildSettingsPatch(offTags, allNull).modules }, { tags: false }, "显式关闭 ⇒ 只提交该叶子（其余模块连键都不进 payload）");

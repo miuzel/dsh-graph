@@ -71,7 +71,7 @@
     // 改一边不改另一边必红）。
     // 位置要求：本段必须落在 `function normalizeSettingsDraft(` 之后 —— 既有 vm 渲染测试从该函数起
     // 截取源码求值（g479-settings-tabs.test.ts 的 sandbox 切片），声明放在切片之前会 ReferenceError。
-    const MODULE_SWITCH_KEYS = ["tags", "memory", "shared_cards", "automation_prompts", "attachments"];
+    const MODULE_SWITCH_KEYS = ["tags", "memory", "shared_cards", "automation_prompts", "attachments", "request_notes"];
     // 三态归一（与 core 同口径）：只有**真布尔**算显式；未配置/缺失/畸形一律归一为 null（＝开启）。
     // 归一后同态不产生假脏，也绝不会把畸形值回填成「关闭」。
     const normalizeModuleSwitchDraft = (v) => (v === true ? true : v === false ? false : null);
@@ -83,6 +83,7 @@
       shared_cards: "settings.module.sharedCards",
       automation_prompts: "settings.module.automationPrompts",
       attachments: "settings.module.attachments",
+      request_notes: "settings.module.requestNotes",
     };
     const MODULE_HINT_KEYS = {
       tags: "settings.moduleHint.tags",
@@ -90,6 +91,7 @@
       shared_cards: "settings.moduleHint.sharedCards",
       automation_prompts: "settings.moduleHint.automationPrompts",
       attachments: "settings.moduleHint.attachments",
+      request_notes: "settings.moduleHint.requestNotes",
     };
     /** g-480（att-002）：宿主**不支持真裁剪**（缺 `agent/created` 事件或 `tools.restrict`）时的
      *  唯一一行提示键。服务端 `/api/dsh-graph/settings` 的 `trim_supported === false` 才渲染 →
@@ -449,6 +451,7 @@
         "modules.shared_cards",
         "modules.automation_prompts",
         "modules.attachments",
+        "modules.request_notes",
       ],
       // g-488：四项默认值键（`defaults.review.reviewer` / `defaults.review.prompt` /
       // `defaults.pk.lanes` / `defaults.pk.sandbox`）**只从界面移除**，配置读兼容全部保留：

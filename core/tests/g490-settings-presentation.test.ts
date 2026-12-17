@@ -206,7 +206,7 @@ const SNAPSHOT = {
   },
   supervisor: { agent_teams: true, automation: {} },
   defaults: { review: { reviewer: "rev-1", prompt: "prm-1" }, pk: { lanes: 3, sandbox: "sdbx" } },
-  modules: { tags: true, memory: false, shared_cards: true, automation_prompts: true, attachments: false },
+  modules: { tags: true, memory: false, shared_cards: true, automation_prompts: true, attachments: false, request_notes: true },
   prompt_overrides: { subagent: { state: "default", value: null } },
 };
 

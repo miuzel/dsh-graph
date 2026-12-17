@@ -559,7 +559,8 @@
       // 宽档（含 conversation.view 路径）走下面原分支，逐字不变。
       const jumpTooltip = dgT('supervisor.goToChatTooltip');
       // g-667：纸条 chip 挂在**同一条 statusline 内**（随 statusline 显隐），承接「快捷交互」请求。
-      const notesChip = typeof NoteStatusChip === "function"
+      // g-723：纸条模块关闭 ⇒ chip 与面板入口整条不渲染（隐藏，不是置灰）。
+      const notesChip = moduleEnabled(props.modules, "request_notes") && typeof NoteStatusChip === "function"
         ? h(NoteStatusChip, {
             notes: props.notes ?? null, workspace: props.workspace ?? null,
             fingerprint: props.rootFingerprint ?? null,

@@ -368,6 +368,13 @@ supervisor:
     memory_promotion: ai
     skill_proposal: human
     release: human
+modules:                    # 工作区级模块开关（只收真布尔或 null；未配置/畸形 = 开启；关闭不删除数据）
+  tags: true
+  memory: true
+  shared_cards: true
+  automation_prompts: true
+  attachments: true
+  request_notes: true       # 纸条整块切片：关闭后看板 chip/面板、两个消费工具、轮询/投递/注入与纸条服务端点均停；requests/ 原样保留
 review:                     # 分级评审与快速放行策略配置（g-311/g-435）
   policy: auto              # auto | strict | none；null 为按目标类型派生
   regions:                  # 模块评估区域列表；普适默认 src/lib/app/packages/server/client/scripts/tests；显式 [] fail-closed

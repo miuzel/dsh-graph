@@ -651,7 +651,11 @@
       //
       // 纸条三态数据**不在这里取**：`boardPayload` 的 `notes` 就是 core `readBoardNotes` 的验签+事件折叠
       // 结果（唯一投影）。写入/新建后只重拉 board（服务端唯一真源，前端不做乐观插入）。
-      const notesCollectionUrl = activeWs ? graphUrlForActive("/api/dsh-graph/requests", {}, activeWs) : null;
+      // g-723：纸条模块关闭 ⇒ 不再请求/轮询纸条只读状态（整块安静；重新开启后恢复）。
+      // 等看板载荷到达后再按 `modules.request_notes` 决定（关闭态零请求；旧载荷缺字段仍 fail-safe 开启）。
+      const notesModuleOn = !!state.data && moduleEnabled(state.data.modules, "request_notes");
+      const notesCollectionUrl = activeWs && notesModuleOn
+        ? graphUrlForActive("/api/dsh-graph/requests", {}, activeWs) : null;
       // g-668（返工非阻塞#1）：根指纹与接收方可用性是**同一个** `GET /api/dsh-graph/requests` 响应的
       // 两个字段，必须由**一个** hook 一次 pin ⇒ 挂载只发一次 GET（上一版两个 hook 各 fetch 一次）。
       // 接收方可用性只决定**提示文案**，绝不禁用写入口。
@@ -2774,7 +2778,7 @@
           ? h(SupervisorBar, {
               id: b.supervisorSession, workspace: activeWs, statusLine: b.supervisorStatus ?? null, statusAt: b.supervisorStatusAt ?? null, narrow: narrowActive,
               // g-667：纸条 chip 与主管 statusline **同一行、同一条 DOM**（随 statusline 显隐）。
-              notes: b.notes ?? null, rootFingerprint: rootFp, receiverBound, board: b,
+              notes: b.notes ?? null, rootFingerprint: rootFp, receiverBound, board: b, modules: b.modules,
               onNotesChanged: reloadNotes, onNotesQuery: reloadNotes,
             })
           : null,

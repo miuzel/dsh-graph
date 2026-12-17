@@ -4180,8 +4180,8 @@ export type ReviewListRawValue =
 
 // ===== g-480：harness 模块可选开关（workspace 级单层；未配置 = 全开）=====
 // 范围（负责人钦定，本期固定）：`project.yaml` 的 `modules` 段，**不**做 profile 默认 + workspace 覆盖两层。
-// 五个模块、默认全开；**未配置时与改造前行为逐字节一致**（提示词段 diff=0、工具面 51 个不变）。
-export const HARNESS_MODULE_IDS = ["tags", "memory", "shared_cards", "automation_prompts", "attachments"] as const;
+// 六个模块、默认全开；**未配置时与改造前行为逐字节一致**（提示词段 diff=0、工具面注册数不变）。
+export const HARNESS_MODULE_IDS = ["tags", "memory", "shared_cards", "automation_prompts", "attachments", "request_notes"] as const;
 export type HarnessModuleId = (typeof HARNESS_MODULE_IDS)[number];
 
 /**
@@ -4205,6 +4205,9 @@ export const MODULE_TOOL_NAMES: Record<HarnessModuleId, readonly string[]> = {
   ],
   automation_prompts: [],
   attachments: ["graph_store_attachment", "graph_delete_attachment"],
+  // 纸条（request notes）整块功能切片：工具面 = 两个消费工具；看板 chip/面板、宿主轮询/投递/注入、
+  // 独立服务纸条端点与 MCP 纸条工具都按本开关跳过（关闭不删除 `requests/` 数据）。
+  request_notes: ["graph_claim_request", "graph_ack_request"],
 };
 
 /** 模块开关的判定原因（闭集，供机读）。未配置/畸形都**不抛错**。 */
@@ -4277,6 +4280,15 @@ export function disabledModuleTools(config: unknown): string[] {
 /** 便捷入口：单模块是否生效（默认开启）。 */
 export function isModuleEnabled(config: unknown, module: HarnessModuleId): boolean {
   return resolveModuleSwitches(config).switches[module]?.on !== false;
+}
+
+/**
+ * 读侧安全口径：按 board root 读 `project.yaml` 并解析单模块开关。
+ * 读失败 / 配置畸形一律按**开启**（与 `resolveModuleSwitches(null)` 同口径）。
+ * 宿主与独立服务的运行时门控统一走本函数（不另造判定）。
+ */
+export function isModuleEnabledForRoot(root: string, module: HarnessModuleId): boolean {
+  try { return isModuleEnabled(readProjectConfig(root), module); } catch { return true; }
 }
 
 /**
@@ -19679,7 +19691,9 @@ export function boardPayload(root: string, opts?: { includeArchived?: boolean; l
     modules: moduleSwitchPayload(root),
     // g-667：纸条三态投影（排队 / 已被领用 / 已结单 + 被拒），供看板 statusline 的纸条 chip
     // 与面板渲染。只读：验签与事件折叠都在 core（`core/board-notes.ts`），客户端不另解析。
-    notes: readBoardNotes(root),
+    // g-723：`modules.request_notes` 关闭 ⇒ 整块不下发纸条投影（不出 chip/面板；数据文件原样保留，
+    // 重新开启后同一投影立即恢复）。
+    notes: isModuleEnabledForRoot(root, "request_notes") ? readBoardNotes(root) : null,
   };
 }
 

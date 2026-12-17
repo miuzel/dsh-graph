@@ -613,11 +613,11 @@ test("A2''/A3'' 负向对照：模块占位被改坏 / 模块数写错 / 声明�
   // ② 整行删除 ⇒ 行数不等 + 缺模块，必红
   const dropped = { ...base, zh: base.zh.replace(/^\| 记忆 \|.*\{\{?memory\}?\}.*$/m, "") };
   assert.notEqual(dropped.zh, base.zh, "变异必须生效");
-  assert.match(moduleTableProblems(dropped.zh, "zh").join("\n"), /模块表行数 4 与引擎模块注册表 5 不一致/, "删模块行未判红");
+  assert.match(moduleTableProblems(dropped.zh, "zh").join("\n"), new RegExp(`模块表行数 ${HARNESS_MODULE_IDS.length - 1} 与引擎模块注册表 ${HARNESS_MODULE_IDS.length} 不一致`), "删模块行未判红");
   // ③ 模块数写错（5 → 4）⇒ 必红
-  const wrongNum = { ...base, zh: base.zh.replace("共 5 个功能模块", "共 4 个功能模块") };
+  const wrongNum = { ...base, zh: base.zh.replace(`共 ${HARNESS_MODULE_IDS.length} 个功能模块`, `共 ${HARNESS_MODULE_IDS.length - 1} 个功能模块`) };
   assert.notEqual(wrongNum.zh, base.zh, "变异必须生效");
-  assert.match(moduleCountProblems(wrongNum.zh, "zh").join("\n"), /模块计数声明为 4，应为 5/, "模块数写错未判红");
+  assert.match(moduleCountProblems(wrongNum.zh, "zh").join("\n"), new RegExp(`模块计数声明为 ${HARNESS_MODULE_IDS.length - 1}，应为 ${HARNESS_MODULE_IDS.length}`), "模块数写错未判红");
   // ④ 计数声明整条删除 ⇒ 判「未解析到」必红（守卫不得退化为恒真）
   const noDecl = { ...base, zh: base.zh.replace(/共 \d+ 个功能模块/, "功能模块：") };
   assert.notEqual(noDecl.zh, base.zh, "变异必须生效");
@@ -706,7 +706,7 @@ test("D graph_help run() 渲染模块开关后返回，且 dist 副本与源逐�
   assert.doesNotMatch(rendered, /\{[a-z_]+\}/, "graph_help 返回文本残留未渲染的 {moduleId} 占位");
   assert.equal(
     rendered,
-    help.zh.text.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments)\}/g, "开启"),
+    help.zh.text.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments|request_notes)\}/g, "开启"),
     "graph_help execute() 渲染结果与「源资产 + 全开启」不一致",
   );
   // 除占位渲染外，其余正文必须与源资产**逐字一致**（章节/表格/散文都不可能被 run() 改写）。
@@ -724,7 +724,7 @@ test("D graph_help run() 渲染模块开关后返回，且 dist 副本与源逐�
   // 占位渲染是「数据投影」而非「文本替换」的负向对照：把源资产的一个占位改坏 ⇒ 渲染结果必变。
   const mutated = help.zh.text.replace("{memory}", "{memry}");
   assert.notEqual(
-    mutated.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments)\}/g, "开启"),
+    mutated.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments|request_notes)\}/g, "开启"),
     rendered,
     "占位符改名后渲染结果未变 ⇒ 渲染判据未真正绑定占位符",
   );

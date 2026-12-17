@@ -1,4 +1,4 @@
-5 feature modules:
+6 feature modules:
 
 ## Feature modules
 
@@ -9,6 +9,7 @@
 | Shared cards | Context reused across goals: pool attach, ref counting, owned↔shared conversion | {shared_cards} |
 | Automation prompts | Six-key automation guidance; **no dedicated tools**, affects prompts only | {automation_prompts} |
 | Attachments | Files referenced from card bodies (text / binary) | {attachments} |
+| Request notes | Board request notes: chip/panel, two consumption tools, polling delivery and injection; when off the whole slice stays quiet and **no data is deleted** | {request_notes} |
 
 A module is a tool group the host trims per the `modules` section of `<board root>/project.yaml`; tools of a disabled module are **not exposed** (no data is deleted). Unconfigured or unreadable config means **all enabled**. The Status column shows the value in effect for this session.
 

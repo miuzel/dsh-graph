@@ -31,6 +31,7 @@ import {
   REQUEST_TOOL_NAMES,
   executeRequestTool,
   requestToolDescriptors,
+  requestNotesEnabledForRoot,
   type RequestChannel,
 } from "./request-tools.ts";
 
@@ -252,6 +253,7 @@ export function dispatchRpc(ctx: McpContext, msg: any): JsonRpcResponse | null {
         // g-660：纸条通道的固化指纹在 initialize 中公开，供人工核对「客户端本地算的指纹对不对」
         // （只暴露公开指纹与权威 id，绝不含 secret）。
         const requestNote = ctx.requestChannel?.shape === "shared"
+          && requestNotesEnabledForRoot(ctx.requestChannel.canonicalGraphRoot)
           ? ` 纸条通道：graphRoot=${ctx.requestChannel.canonicalGraphRoot} `
             + `root_fingerprint=${ctx.requestChannel.rootFingerprint} authority=${ctx.requestChannel.authorityId}；`
             + "所有纸条工具都需携带 X-Goal-Graph-Root-Fp（须由客户端本地独立计算）。"
@@ -285,6 +287,17 @@ export function dispatchRpc(ctx: McpContext, msg: any): JsonRpcResponse | null {
           const code = unavailable ? "E_NOT_INITIALIZED" : "E_FORBIDDEN";
           const reason = unavailable ? "E_NOT_INITIALIZED" : "request_authority_unavailable";
           const payload = { ok: false, code, reason, tool: name, message: ctx.requestChannel.message };
+          return rpcOk(id, {
+            content: [{ type: "text", text: JSON.stringify(payload) }],
+            structuredContent: payload,
+            isError: true,
+          });
+        }
+        // g-723：纸条模块关闭 ⇒ 纸条工具显式报错（工具表也已隐藏；数据保留、重新开启即恢复）。
+        if (REQUEST_TOOL_NAMES.includes(name as any) && ctx.requestChannel?.shape === "shared"
+            && !requestNotesEnabledForRoot(ctx.requestChannel.canonicalGraphRoot)) {
+          const payload = { ok: false, code: "E_FORBIDDEN", reason: "request_notes_disabled", tool: name,
+            message: "纸条功能已在工作区配置中关闭（modules.request_notes=false）；已有纸条数据保留" };
           return rpcOk(id, {
             content: [{ type: "text", text: JSON.stringify(payload) }],
             structuredContent: payload,

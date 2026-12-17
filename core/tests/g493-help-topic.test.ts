@@ -529,7 +529,7 @@ test("g-493 D1（g-495 改判）：graph_help 省略 topic 返回渲染后全文
   const full = String(runHelp({}).help ?? "");
   // g-495 A：全文不再与源资产逐字相等 —— 模块状态位由 `{moduleId}` 渲染为当前生效值。
   // 其余正文仍须逐字一致（用占位归一后比对；负向对照见 g-347 D）。
-  const norm = (t: string) => t.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments)\}/g, "{M}").replace(/(\|\s*)开启(\s*\|)/g, "$1{M}$2");
+  const norm = (t: string) => t.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments|request_notes)\}/g, "{M}").replace(/(\|\s*)开启(\s*\|)/g, "$1{M}$2");
   assert.equal(norm(full), norm(raw), "省略 topic 必须返回「源资产 + 状态位渲染」的全文");
   assert.doesNotMatch(full, /\{[a-z_]+\}/, "全文不得残留未渲染占位");
 
@@ -648,7 +648,7 @@ test("g-493 D2（g-495 返工项 B 负向对照·经**真实实现**）：把「
   assert.ok(!realUsage!.includes(MUTANT_ROW), "基线对照：未变异返回值不得含该变异条目行");
   // ③′ **空壳变异必红（经真实实现）**：这是 att-005 死链的**最小复现** —— 旧实现只返回 help 首句
   //     那样的 10 字符内容时，下面的「含工具细则」判据必须判红（而不是被自指公式放行）。
-  const SHELL = "共 5 个功能模块：";
+  const SHELL = "共 6 个功能模块：";
   assert.equal(SHELL.length, 10, "空壳复现串必须恰为 10 字符（对齐负责人实测的 help 首句）");
   assert.ok(!SHELL.includes("## 工具细则"), "空壳不含工具细则（负向前置）");
   const shellHit = _helpTopicText("", "usage", [SHELL]);
@@ -769,7 +769,7 @@ test("g-493 D7（g-495 att-005）：usage 主题的**面绑定**明确 —— �
   // att-005 修的死链根因：`usage` 分支曾取 **help 正文**「文首到首个 `## `」⇒ 返回 help 首句
   // （实得 10 字符），与「usage 该返回完整使用说明」的承诺脱节。修法把该分支**只绑定 usage 追加面**。
   // 本用例把新语义的**每个可观察侧面**钉成断言（含与 graph_engineering 的语义**独立性**）。
-  const HELP_FACE = "共 5 个功能模块：\n\n## 功能模块\n| 模块 | 作用 | 状态 |\n";
+  const HELP_FACE = "共 6 个功能模块：\n\n## 功能模块\n| 模块 | 作用 | 状态 |\n";
   const USAGE_FACE = "usage 前言\n## 工具细则（描述里已裁剪，按需查这里）\n\n**graph_start_attempt** —— 字段口径。\n";
   // (i) 只认 usage 追加面：传了 usage 面就返回 **usage 全文**（含 `## ` 之后的内容）。
   assert.equal(_helpTopicText(HELP_FACE, "usage", [USAGE_FACE]), USAGE_FACE.trimEnd(), "usage 必须逐字返回 usage 追加面全文");
