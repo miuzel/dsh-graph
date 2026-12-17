@@ -493,7 +493,13 @@ test("g-693 判据 6：宿主不可区分时退回显式提交——stopReason �
     delivery: checkDeliveryCompleteness(deliveryInput()),
   });
   assert.equal(ind.turn_end, "indeterminate", "缺失 ⇒ 不可判定");
-  assert.equal(ind.phase, "awaiting_review", "只有交付完整才可能待审（不靠 stopReason 猜）");
+  // 关键：不可判定 **不等于** 可放行。即使交付检查通过，也不得进待审（判据 6：不做乐观推断）。
+  assert.notEqual(ind.phase, "awaiting_review", "不可判定不得进待审（即使交付完整）");
+  assert.equal(ind.phase, "turn_end_unresolved", "停在「结束原因未采集」层，不前进也不判异常");
+  assert.equal(ind.canEnterReview, false, "不可判定 ⇒ 不放行（保留显式提交动作）");
+  assert.equal(ind.delivery_ok, true, "交付检查本身是通过的——仍不足以放行");
+  assert.notEqual(ind.phase, "aborted", "不可判定也不得猜成异常（不猜成任何一边）");
+  assert.match(ind.summary, /未采集|不放行/, "summary 说明「回合结束原因未采集 ⇒ 不放行」");
 
   // 没有交付检查结论（null）⇒ 等同于未通过：不乐观。
   const noCheck = projectLifecycle({
