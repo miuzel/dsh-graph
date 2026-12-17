@@ -577,6 +577,14 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
 - 口径细节与已知限制见 `docs/g699-delta-view.md`；分类口径（新完成/新阻塞/需要决策/可派发/正常执行计数）
   与游标定义、恢复/重放、已知限制都在该文档中说明。
 
+## 统一用户决策中心（graph_decision_center）
+
+需要用户授权或裁决的事项要**集中成一个决策队列一次呈现**，不要零散反复打断用户：
+- 用只读工具 `graph_decision_center` 读取队列：目标验收（review 待裁决）、未决评审异议（review.objected）、执行阻塞（blocked）、关照升级（humanLocked）；每项带类型、目标、原因/依据、可追溯事件证据、排序编号与可选项。
+- 普通活动与进展（in_progress 正常执行、状态汇报、等待中的巡检）不进入队列，也不为此打断用户；只在确需用户裁决/授权时一次性汇总呈现（例如一次 `ask_user_question` 或一次集中汇报）。
+- 队列只是投影：处理仍由人经既有正式工具执行（`graph_resolve_accept` / `graph_transition` 等）并留痕；机器证据不能替用户裁决，不得提供绕过人工 gate 的「一键裁决」。
+- 口径与已知限制见 `docs/g700-decision-center.md`；HTTP 只读入口为 `GET /api/dsh-graph/decisions`。
+
 ## 换会话
 
 1. **旧会话交接**：`graph_handoff` —— 自动生成/更新 `.dsh-graph/HANDOFF.md`（board

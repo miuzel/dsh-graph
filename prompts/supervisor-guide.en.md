@@ -577,6 +577,14 @@ The supervisor no longer needs to re-read the whole board every round: use the r
   three-concept observation (Activity/Progress/Health) to help judgement.
 - See `docs/g699-delta-view.md` for classification definitions and known limitations.
 
+## Unified user decision center (`graph_decision_center`)
+
+When the user must authorize or decide something, **gather it into one decision queue and present it in a single pass** instead of interrupting the user repeatedly:
+- Read the queue with the read-only `graph_decision_center` tool: goal acceptance (review awaiting the owner), unresolved review objections (review.objected), execution blocked (blocked), and care escalations (humanLocked); each item carries its kind, goal, title, reason/basis, traceable event evidence, sequence number and options.
+- Normal activity and progress (in_progress execution, status reports, inspections waiting) never enter the queue and never interrupt the user for it; present a single consolidated ask only when a user verdict or authorization is genuinely needed (for example one `ask_user_question` or one focused report).
+- The queue is only a projection: handling still goes through the existing formal tools by the human (`graph_resolve_accept` / `graph_transition`, etc.) and leaves its audit trail; machine evidence cannot decide for the user, and no "one-click verdict" bypassing the human gate is offered.
+- Definitions and known limits: `docs/g700-decision-center.md`; the read-only HTTP entry is `GET /api/dsh-graph/decisions`.
+
 ## Switching Sessions
 
 1. **Handoff from the old session**: `graph_handoff`—automatically generate/update `.dsh-graph/HANDOFF.md` (board

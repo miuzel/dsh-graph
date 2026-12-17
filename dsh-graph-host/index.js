@@ -368,6 +368,8 @@ import { createRequestPoller, checkRequestWriteGate } from "./core/request-polle
 import { sessionDeniedTools } from "./core/tool-surface.js";
 // g-699（v1.6.0-C）：主管增量视图（事件流 + 看板只读投影，游标恢复/重放/核对）。
 import { goalDelta } from "./core/delta.js";
+// g-700（v1.6.0-D）：统一用户决策中心（只读投影；需要用户授权/裁决的事项集中成一个队列）。
+import { decisionCenter } from "./core/decisions.js";
 import { sT, TOOL_CATEGORIES, TOOL_TAXONOMY, helpToolTaxonomyProblems } from "./lib/server-i18n.js";
 // g-133：接入 DSH profile 级用户设置（dsh-settings）。为避免在 @deepseek-ai/* 不可解析的上下文
 // （工作树 link、仅 headless、无 settings 供应商的组合）导致整个插件加载失败、拖垮 GUI，
@@ -11899,6 +11901,14 @@ export function apply(ctx, config) {
     },
     {
       def: {
+        name: "graph_decision_center",
+        description: sT("tool.graph_decision_center"),
+        parameters: params({}, []),
+      },
+      run: (a, ex) => decisionCenter(rootFor(ex)),
+    },
+    {
+      def: {
         name: "graph_claim_supervisor",
         description: "新会话接手时调用：把 project.yaml 的 supervisor.session 更新为当前会话 id（ex.agent.session 链），记 supervisor.claimed 事件（幂等：重复调用不重复记），返回 HANDOFF 交接全文并同时落盘 HANDOFF.md（写盘统一走归档逻辑：旧版先归档到 <root>/handoffs/）。",
         parameters: params({}, []),
@@ -13061,6 +13071,20 @@ export function apply(ctx, config) {
           const canonical = resolveCanonicalRoot(config, resolve(workspace));
           const session = readSupervisorSession(canonical.root);
           return json(res, 200, { supervisorSession: session });
+        } catch (e) {
+          return json(res, e instanceof GraphError ? 400 : 500, { error: String(e?.message ?? e) });
+        }
+      },
+    },
+    {
+      // g-700：统一用户决策中心（只读投影；需要用户授权/裁决的事项集中成一个队列）。
+      // 只读：不写盘、不产生事件、不执行任何裁决；处理仍走既有正式工具/端点。
+      path: "/api/dsh-graph/decisions",
+      handler: (req, res) => {
+        try {
+          if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+          const r = rootForReq(req);
+          return json(res, 200, decisionCenter(r));
         } catch (e) {
           return json(res, e instanceof GraphError ? 400 : 500, { error: String(e?.message ?? e) });
         }

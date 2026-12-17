@@ -23,6 +23,7 @@ export type SessionToolTier = "normal" | "supervisor";
 export const NORMAL_SESSION_TOOLS: readonly string[] = Object.freeze([
   "graph_help",
   "graph_get_settings",
+  "graph_decision_center",
   "graph_list_shared_cards",
   "graph_list_subagents",
   "graph_list_worktrees",

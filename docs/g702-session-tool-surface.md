@@ -65,14 +65,14 @@ claim-after: graph_visible=51 has_help=true has_claim=true has_create_goal=true 
 
 | 身份 | 可见 `graph_*` 工具 | 数量 |
 |---|---|---|
-| 普通会话（非主管、非子代理） | 帮助 / 只读查询 / 显式接管 | 8 |
-| 项目主管（`supervisor.session === session.id`） | 普通层 + 日常项目管理 / 派发 / 评审 / 验收 / 记忆 / 协同交接 / 状态 | 51 |
+| 普通会话（非主管、非子代理） | 帮助 / 只读查询 / 显式接管 | 9 |
+| 项目主管（`supervisor.session === session.id`） | 普通层 + 日常项目管理 / 派发 / 评审 / 验收 / 记忆 / 协同交接 / 状态 | 52 |
 | 低频维护类（普通与主管都隐藏） | 修复 / 特殊解绑 / 配置 / 历史管理 | 7 |
 
-- **普通层（8）**：`graph_help`、`graph_get_settings`、`graph_list_shared_cards`、
+- **普通层（9）**：`graph_help`、`graph_get_settings`、`graph_decision_center`、`graph_list_shared_cards`、
   `graph_list_subagents`、`graph_list_worktrees`、`graph_memory_recall`、`graph_validate`、
   `graph_claim_supervisor`。
-- **主管日常层（43，与普通层合计 51）**：目标与判据（create/set_criteria/scope/transition/move/
+- **主管日常层（43，与普通层合计 52）**：目标与判据（create/set_criteria/scope/transition/move/
   rename/type/tags/budget/relation/amend/description/directive/comment/archive/postpone）、
   卡片与附件（add/fill/review/delete/convert×2/attach/detach/store/delete/bind_collect）、
   派发执行评审验收（start_attempt/message_subagent/start_review/resolve_accept/
@@ -81,7 +81,7 @@ claim-after: graph_visible=51 has_help=true has_claim=true has_create_goal=true 
 - **维护类（7）**：`graph_rebuild`、`graph_clean_worktree`、`graph_unbind_goal_child`、
   `graph_abandon_attempt`、`graph_update_settings`、`graph_delete_goal`、`graph_unarchive_goal`。
 
-分类表与真实注册面**精确相等**（59 个工具三层全覆盖、不重叠、无残留），由
+分类表与真实注册面**精确相等**（60 个工具三层全覆盖、不重叠、无残留；g-700 新增只读 `graph_decision_center` 归普通层），由
 `g702-tool-surface.test.ts` 从 `dsh-graph-host/index.js` 的注册真源校验；新增工具未归类即判红。
 
 ---
@@ -100,7 +100,7 @@ claim-after: graph_visible=51 has_help=true has_claim=true has_create_goal=true 
 3. `agent/created` 监听器（在模块裁剪监听器之前注册，互不覆盖；限制层求交）为每个新会话应用一次。
 4. `graph_claim_supervisor` 成功后调用 `applySessionToolSurface(ex.agent, { root, supervisor: true })`：
    撤销旧普通层限制并追加主管层限制（同层同 root 幂等，不重复叠加）。
-5. **注册面无条件**：59 个 `graph_*` 工具照常全部注册（与 g-480 模块裁剪叠加时同理）。
+5. **注册面无条件**：60 个 `graph_*` 工具照常全部注册（与 g-480 模块裁剪叠加时同理）。
 
 ---
 

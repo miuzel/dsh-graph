@@ -271,6 +271,7 @@
         "g696-delivery-fault-recovery.test.ts",
         "g697-observation.test.ts",
         "g699-delta-view.test.ts",
+        "g700-decision-center.test.ts",
         "g721-evidence-source-binding.test.ts",
         "g723-request-notes-module.test.ts"
       ]

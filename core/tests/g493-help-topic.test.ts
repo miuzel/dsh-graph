@@ -321,7 +321,7 @@ test("g-493 B1：九子项逐项落在可见文案里；定义逐字引用并标
   // 「共 55 个」计数红线（g-495 改判）：help.*.md 不再声明**工具**数（改为功能模块清单 +
   // 当前开关状态），故原「必须保留两处 55」口径改判为「必须声明**模块**数 == 引擎模块注册表长度」。
   // 工具侧真源不变：注册数仍须恰为 55（本目标不碰注册面）。
-  assert.equal(registeredToolNames.length, 59, "注册真源应恰有 59 个工具（g-686 新增 graph_set_goal_scope）");
+  assert.equal(registeredToolNames.length, 60, "注册真源应恰有 60 个工具（g-686 新增 graph_set_goal_scope）");
   const zhPrompt = readFileSync(helpZhPromptPath, "utf8");
   const enPrompt = readFileSync(helpEnPromptPath, "utf8");
   const zhModules = [...zhPrompt.matchAll(/共\s*(\d+)\s*个功能模块/g)].map((m) => Number(m[1]));
