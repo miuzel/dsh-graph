@@ -53,6 +53,7 @@ import {
   attemptActivityFacts,
   GraphError,
 } from "../ops.ts";
+import { appendEvent } from "../events.ts";
 import { parseArchiveBlock } from "../domain/archive.ts";
 import { parseLifecycleBlock } from "../domain/lifecycle.ts";
 import { webGraphRoute } from "../service/web-routes.ts";
@@ -296,7 +297,21 @@ test("g-693 P0① 真实交付：派发锚点=基线时，收尾固化真实候�
   }
 });
 
-test("g-693 P0① 负向对照：候选与基线相同（无改动）⇒ 仍判 candidate_binding 并拒绝", () => {
+/**
+ * 断言改写理由（att-004 返工，主管 2026-12-17 裁决 #3）：
+ *
+ * 本用例原断言「候选==基线 ⇒ 判 `candidate_binding` 缺项并 `assert.throws` 拒绝」。该断言
+ * 与 g-693 缺陷三（`candidate==baseline` 的测试夹具与纯状态准备不得被误拦）直接冲突 ——
+ * 引擎在 `candidate == baseline` 时**无法区分**三种情形：
+ *   ① 这一轮真的没改动；② 改动发生在别的执行树；③ 夹具/状态准备根本没有提交。
+ * 把三者一律判成「没有可交付的改动」并拒绝，正是本轮要修的误伤（实测拦死 g-610 真实宿主）。
+ *
+ * 裁决口径：`candidate_binding` 降为**显式 note**（如实呈现「看不到与基线不同的位置」），
+ * 由「完整性检查是否真的缺」与 lifecycle 的 turn/abort/blocked 事实共同决定能否进待审。
+ *
+ * 因此本用例改为断言**机器事实如实呈现**，而不是断言 `assert.throws`。
+ */
+test("g-693 P0① 候选与基线相同 ⇒ candidate_binding 降为显式 note（不判缺项，也不静默）", () => {
   const s = setup("nochange");
   try {
     // 执行树退回基线（没有可交付改动）。
@@ -305,9 +320,27 @@ test("g-693 P0① 负向对照：候选与基线相同（无改动）⇒ 仍判 
       goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
       stopReason: "completed", actor: "system:results",
     });
+    const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+    // ① 不再作为缺项（缺陷三）：不得因为「候选==基线」就判 incomplete。
+    assert.ok(
+      !life.delivery_gaps.includes("candidate_binding"),
+      `候选==基线不得判缺项，实际缺项 ${life.delivery_gaps.join(",")}`,
+    );
+    // ② 也不许静默：必须有一条显式 note 说明「看不到与基线不同的位置」。
+    assert.ok(
+      life.delivery_notes.some((n) => n.includes("候选绑定") && n.includes("看不到与基线")),
+      `必须显式声明该项未被判通过，实际 notes=${JSON.stringify(life.delivery_notes)}`,
+    );
+    // ③ 归档读数同一口径：`candidate_binding` 不成缺项（两处不许出现两套结论）。
     const v = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
-    assert.ok(v.gaps.some((g) => g.code === "delivery_gaps"), "候选=基线必须判交付缺口");
-    assert.throws(() => toolTransition(s.root, { goal: s.goal, to: "review" }), /拒绝进入 review/);
+    assert.ok(
+      !v.gaps.some((g) => g.code === "candidate_binding"),
+      `归档不得因候选==基线判缺项，实际 ${v.gaps.map((g) => g.code).join(",")}`,
+    );
+    // ④ 真实交付的证据仍在：这一轮**确有收尾**，候选被如实固化（只是与基线相同）。
+    const meta = loadGoal(s.attFile).meta as any;
+    assert.equal(meta.candidate_commit, s.base, "候选必须如实落盘为执行树真实 HEAD");
+    assert.equal(meta.candidate_base_commit, s.base, "候选与基线同锚必须留痕");
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
   }
@@ -326,9 +359,41 @@ test("g-693 P0① 候选固化只做一次：后续 HEAD 变动不得偷换已�
     git(repoDir, ["commit", "-qm", "later"]);
     const later = git(repoDir, ["rev-parse", "HEAD"]).trim();
     assert.notEqual(later, s.cand);
+    // att-004 返工注记（主管 2026-12-17 裁决 #4）：本用例是**同一轮次内**的重复调用。
+    // 没有新的执行区间（没有 `attempt.execution_started`、也没有新的结果落盘）⇒ 轮次键取不到
+    // ⇒ 按「同一轮」处理 ⇒ 不重复采、返回首次固化值。换轮次的重新采集由下一条用例覆盖。
     const second = freezeAttemptCandidate(s.root, s.goal, s.attempt);
-    assert.equal(second.frozen_now, false, "已固化不得被覆盖");
+    assert.equal(second.frozen_now, false, "同一轮次内不得重复采（已固化不得被覆盖）");
     assert.equal(second.commit, s.cand, "候选必须保持首次采集值，不得被后续 HEAD 偷换");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0① 换轮次后重新采集：新执行区间到来才允许覆盖上一轮候选", () => {
+  const s = setup("freeze-next-round");
+  try {
+    const first = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(first.commit, s.cand);
+    assert.equal(first.frozen_now, true);
+    // 执行树继续前进 + 宿主报告了**新的执行区间**（= 新的一轮）。
+    const repoDir = join(s.ws, "repo");
+    writeFileSync(join(repoDir, "a.txt"), "l1\nl2\nl3\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-qm", "round-2"]);
+    const round2 = git(repoDir, ["rev-parse", "HEAD"]).trim();
+    assert.notEqual(round2, s.cand);
+    appendEvent(s.root, {
+      actor: "system:subagent/end", event: "attempt.execution_started", goal: s.goal,
+      details: { attempt: s.attempt, child_id: "child-round-2", started_at: "2026-12-17T03:00:00.000Z" },
+    });
+    const second = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(second.frozen_now, true, "新一轮必须重新采集（不得被上一轮的假候选永久占位）");
+    assert.equal(second.commit, round2, "新一轮候选必须是这一轮结束时的真实 HEAD");
+    // 新轮**内**再调一次：不重复采。
+    const third = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(third.frozen_now, false, "同一新轮内仍不重复采");
+    assert.equal(third.commit, round2);
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
   }
@@ -421,6 +486,57 @@ test("g-693 P0② 阻塞态：落盘 can_enter_review 必须为 false（blocked 
 /* ============================================================================
  * P0③：manual 补写不得抹掉异常，也不得销毁前文（mergeArchiveFill 首次接线）
  * ========================================================================== */
+/* ============================================================================
+ * P0③：manual 补写不得抹掉异常，也不得销毁前文
+ * ============================================================================
+ *
+ * att-004 返工（主管 2026-12-17 裁决 #2）：这里测的是**跨来源**补证，
+ * 与 g-374 F4 的**同来源**重复写入是两种场景，必须分流：
+ *
+ *   既有 manual       → 本次 manual       ⇒ **整体覆盖**（F4：同一作者两次手填，后一次是修正）
+ *   既有 subagent/end → 本次 manual       ⇒ **保留既有正文**（本节：manual 是补证不是重写）
+ *
+ * 本节与下方「manual 补写：保留异常终态与前文正文」正是后半条；前半条（manual→manual 覆盖）
+ * 由 `g374-results-tools.test.ts` 的 F4 用例守 —— 两处都绿才叫「分流正确」。
+ */
+
+test("g-693 P0③ manual→manual 整体覆盖：同来源重复手填仍是 last-wins（F4 契约不破）", () => {
+  const s = setup("manual-manual");
+  try {
+    // 两次都是 manual（同一作者的两次手填）⇒ 后一次是**修正**，必须整体覆盖。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: `${FULL_REPORT}\n\n第一版手填\n`, source: "manual", actor: "human:gui",
+    });
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: `${FULL_REPORT}\n\n第二版手填\n`, source: "manual", actor: "human:gui",
+    });
+    const raw = readFileSync(join(s.goalDir, `results-${s.attempt}.md`), "utf8");
+    assert.ok(raw.includes("第二版手填"), "后写必须落盘");
+    assert.ok(!raw.includes("第一版手填"), "manual→manual 必须整体覆盖（F4 显式契约，非静默 no-op）");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0③ subagent→manual 保留前文：跨来源补证不得销毁捕获到的证据", () => {
+  const s = setup("subagent-manual");
+  try {
+    // 子代理真实落盘（带异常），随后主管补证 —— 前文必须留下。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: `${FULL_REPORT}\n\n子代理捕获的证据A\n`,
+      source: "subagent/end", stopReason: "error", actor: "system:results",
+    });
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: `${FULL_REPORT}\n\n主管补证B\n`, source: "manual", actor: "human:gui",
+    });
+    const raw = readFileSync(join(s.goalDir, `results-${s.attempt}.md`), "utf8");
+    assert.ok(raw.includes("子代理捕获的证据A"), "subagent→manual 必须保留既有正文（补证不是重写）");
+    assert.ok(raw.includes("主管补证B"), "本次补证内容也必须真的落盘（不得写了个寂寞）");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
 
 test("g-693 P0③ manual 补写：保留异常终态与前文正文（不得洗成正常收尾）", () => {
   const s = setup("manual-preserve");

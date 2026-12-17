@@ -270,6 +270,7 @@ import {
   abandonAttempt,
   getCachedBoardPayload,
   writeAttemptResults,
+  freezeAttemptCandidate,
   refreshGoalResults,
   goalResultsSummaryFile,
   goalResultsCacheState,
@@ -9066,7 +9067,32 @@ export function apply(ctx, config) {
   // = attempt.md 的 meta.child_id ⇒ 用下面这个内存 Map 精确归因（**Map miss 绝不瞎猜归属**）。
   // 只在 executor 派发点登记；collect / spawn 派发点不登记（它们不是 attempt）。
   const childAttemptIndex = new Map();
+  // g-693：宿主 `subagent/start` / `subagent/end` 的**执行区间**（childId → 代际 + 起点）。
+  // 用于区分「发生过执行」与「child 起来但一轮都没跑」（后者 end 载荷既无正文也无区间）。
+  const childExecutionIndex = new Map();
   const CHILD_ATTEMPT_INDEX_CAP = 512;
+  const markChildExecutionStart = (childId, runId) => {
+    if (!childId) return;
+    childExecutionIndex.delete(childId);
+    childExecutionIndex.set(childId, {
+      runId: typeof runId === "string" && runId ? runId : null,
+      startedAt: new Date().toISOString(),
+    });
+    while (childExecutionIndex.size > CHILD_ATTEMPT_INDEX_CAP) {
+      const oldest = childExecutionIndex.keys().next().value;
+      if (oldest === undefined) break;
+      childExecutionIndex.delete(oldest);
+    }
+  };
+  const takeChildExecution = (childId, runId) => {
+    if (!childId) return null;
+    const rec = childExecutionIndex.get(childId);
+    if (!rec) return null;
+    // 代际不匹配 ⇒ 旧代际残留，不算本代执行区间（与 isStaleOrUnconfirmedEnd 同口径）。
+    if (runId && rec.runId && runId !== rec.runId) return null;
+    childExecutionIndex.delete(childId);
+    return rec;
+  };
   const indexChildAttempt = (childId, entry) => {
     if (!childId) return;
     // 重绑/重发指令 → 同一 childId 只保留最新归属；LRU 上界防长跑进程映射无界增长。
@@ -9325,6 +9351,38 @@ export function apply(ctx, config) {
       // g-613：复用后**旧代际**迟到的 end 不得写进当前目标（按代际观察值与投递确认状态判定）。
       if (isStaleOrUnconfirmedEnd(info, entry)) return;
       if (info?.local === false) return; // 本项目只用 continuable 子代理（local 恒 true）
+      // g-693：把 host 观察到的**执行区间**记进事件流 —— 这是「这一轮到底跑过没有」的唯一机器证据。
+      // 执行过的轮次才可能改写执行树，候选（=该轮结束时的 HEAD）也只在那种轮次里可采；
+      // child 起来但一轮都没跑（无区间）时读到的 HEAD 恒等于基线，采它就是写假事实。
+      try {
+        const span = takeChildExecution(childId, typeof info?.runId === "string" ? info.runId : null);
+        const hasFieldNow = Object.prototype.hasOwnProperty.call(info ?? {}, "lastAssistantMessage");
+        if (span) {
+          appendEvent(entry.root, {
+            actor: entry.actor ?? "system:subagent/end",
+            event: "attempt.execution_started",
+            goal: entry.goal,
+            details: {
+              attempt: entry.attempt, child_id: childId,
+              started_at: span.startedAt, ended_at: new Date().toISOString(),
+              stop_reason: typeof info?.stopReason === "string" ? info.stopReason : null,
+              has_message: hasFieldNow,
+            },
+          });
+        } else if (hasFieldNow || typeof info?.stopReason === "string") {
+          // 没有 start 区间却有结束载荷：如实记为「未观察到执行」，可审计、且不参与候选采集。
+          appendEvent(entry.root, {
+            actor: entry.actor ?? "system:subagent/end",
+            event: "attempt.execution_unobserved",
+            goal: entry.goal,
+            details: {
+              attempt: entry.attempt, child_id: childId,
+              stop_reason: typeof info?.stopReason === "string" ? info.stopReason : null,
+              has_message: hasFieldNow,
+            },
+          });
+        }
+      } catch { /* 留痕失败绝不影响收尾主流程 */ }
       // 特性探测：payload 既无 lastAssistantMessage 也无 stopReason ⇒ 宿主未提供该 event 的 g-374 载荷，
       // 静默降级（不写文件、不抛错）。有 stopReason 但缺文本 ⇒ 是「子代理无输出」占位（可区分）。
       const hasField = Object.prototype.hasOwnProperty.call(info ?? {}, "lastAssistantMessage");
@@ -9334,6 +9392,18 @@ export function apply(ctx, config) {
       const text = blocks
         ? blocks.filter((b) => b && b.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n")
         : "";
+      // g-693 返工：**先在收尾这一刻固化候选**，再写结果。
+      //
+      // 为什么必须在写结果之前：门禁/读取方读的是 `attempt.md` 的 `candidate_commit`，而写结果
+      // 是 last-wins 覆盖文件、**不改** attempt.md 的候选历史；若先写结果，同一轮里紧跟着的
+      // `transition → review` 会读到一个还没固化的候选（实测 g-610 红）。
+      // 只有**真的执行过**（本次带子代理正文，或宿主观察到了执行区间）才采，见 core 侧判据。
+      try {
+        freezeAttemptCandidate(entry.root, entry.goal, entry.attempt, {
+          actor: entry.actor ?? "system:subagent/end",
+          hasText: text.trim().length > 0,
+        });
+      } catch { /* 固化失败不中断收尾：下面的写入会按「未采集」如实落盘 */ }
       writeAttemptResults(entry.root, {
         goal: entry.goal,
         attempt: entry.attempt,
@@ -14681,6 +14751,8 @@ export function apply(ctx, config) {
       try {
         const offStart = ctx.on("subagent/start", (info) => {
           try { recordEpoch(info?.id, typeof info?.runId === "string" ? info.runId : null); } catch { /* 忽略 */ }
+          // g-693：同时记下**执行区间起点**（只是内存观察值，不写盘、不猜归属）。
+          try { markChildExecutionStart(info?.id, info?.runId); } catch { /* 忽略 */ }
         });
         if (typeof offStart === "function") disposers.push(offStart);
       } catch { /* 事件名不被宿主支持 ⇒ 静默（特性探测） */ }

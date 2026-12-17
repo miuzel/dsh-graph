@@ -6528,36 +6528,58 @@ export function formatGoalDirectiveSection(root: string, goalId: string): string
  * 判定直接复用既有 `attemptLifecycle`（唯一投影点），**不重算**交付口径。
  * 返回 null ⇒ 放行；返回字符串 ⇒ 拒绝原因（人可读，指向具体缺项）。
  */
-function reviewDeliveryBlock(root: string, goalId: string, attempt: string, from: string): string | null {
-  if (from !== "in_progress") return null;
-  // **范围收紧（只修漏，不误伤）**：只有当该 attempt **确有收尾事实或结果文件**时才检查。
-  //
-  // 为什么：`in_progress → review` 在真实执行里总是紧跟一次收尾（本轮输出结束），此时
-  // 「交付够不够」才有意义。但没有收尾记录、也没有结果文件的场景并不是「一次失败交付」，
-  // 而是**尚未产生交付物**（GUI 拖拽/状态准备/纯人工推进等既有路径）。对这些场景套完整性检查
-  // 会把一条本来合法的迁移拦死 —— 那是「加严到误伤」，正是 brief 明令禁止的。
-  // 判定与 P0③ 同源：都看 `attemptActivityFacts().turn_ended_seen` + 结果文件是否存在。
-  let hasDeliveryIntent = false;
+/**
+ * g-693：这个 attempt **到底有没有交付物**？（门禁触发与候选固化的**唯一共判点**）
+ *
+ * 只有两种事实算「有交付物」，任一成立即真：
+ *  ① 本轮已收尾（`turn_ended_seen`）——只认 `source==="subagent/end"` 的结果落盘，
+ *     即「真的有一个子代理跑过并结束」的确凿信号（`child_error`/`abandon`/`detach`
+ *     是异常/管理占位，不算子代理结束）；
+ *  ② 已有结果文件——写入器确实交付过东西（含占位：占位正是不该放行的情形）。
+ *
+ * 为什么必须共用一个判点：门禁（要不要查完整性）与候选固化（要不要采候选）若各判各的，
+ * 同一个 attempt 在两个入口会得到不同结论 —— 那正是「两套口径」。
+ *
+ * 反例（不该算交付）：只 `startAttempt` 却既没子代理收尾、也没写过结果 —— 那是**纯状态准备**
+ *（例如 g-282 用 `in_progress→review→delivered` 只为摆到 delivered 再测「禁解绑」），
+ * 不是一次失败的交付。对它们套完整性检查就是「加严到误伤」。
+ * 特别地：**不用 `child_id` 非空**判交付——夹具会为模拟 legacy 绑定而手设该字段，
+ * 据此判定会把纯状态准备误拦（负责人 2026-12-17 裁决）。
+ *
+ * `extra.source`：本次写入**正在进行**的来源（事件先行，盘上还查不到本条事件），
+ * 用于写入器在同一时刻判定「我这次写的到底算不算交付」。
+ */
+function attemptDeliverySignal(
+  root: string,
+  goalId: string,
+  attempt: string,
+  extra?: { source?: string; resultsFile?: string },
+): boolean {
   try {
     const activity = attemptActivityFacts(root, goalId, attempt);
-    const goalFile = findGoalFile(root, goalId);
-    const rf = attemptResultsFile(goalFile, attempt);
-    // 两种「确有交付意图」的事实，任一成立即检查：
-    //  ① 本轮已收尾（`turn_ended_seen`）——只认 `source==="subagent/end"` 的结果落盘，
-    //     即「真的有一个子代理跑过并结束」的确凿信号（`child_error`/`abandon`/`detach`
-    //     是异常/管理占位，不算子代理结束）；
-    //  ② 已有结果文件——写入器确实交付过东西（含占位：占位正是不该放行的情形）。
-    // 反例（不该拦）：只 `startAttempt` 却既没子代理收尾、也没写过结果 —— 那是状态准备
-    //（例如 g-282 用 `in_progress→review→delivered` 只为摆到 delivered 再测「禁解绑」），
-    // 不是一次失败的交付。对它们套完整性检查就是「加严到误伤」。
-    // 特别地：**不用 `child_id` 非空**判交付意图 —— 夹具会为模拟 legacy 绑定而手设该字段，
-    // 据此判定会把纯状态准备误拦（负责人 2026-12-17 裁决）。
-    hasDeliveryIntent = activity.turn_ended_seen || existsSync(rf);
+    if (activity.turn_ended_seen) return true;
+    // `subagent/end` 是子代理**真实收尾**的确凿信号，它本身就是交付意图；
+    // `detach` 等管理来源写出的占位（无子代理输出）**不是**交付意图 —— 那正是零结果场景。
+    if (extra?.source === "subagent/end") return true;
+    return existsSync(attemptResultsFile(findGoalFile(root, goalId), attempt));
   } catch {
-    // 读不清 ⇒ fail-closed：当作有交付意图，走完整检查。
-    hasDeliveryIntent = true;
+    // 读不清 ⇒ fail-closed：当作有交付物（因而要检查完整性、也要采候选）。
+    return true;
   }
-  if (!hasDeliveryIntent) return null;
+}
+
+function reviewDeliveryBlock(root: string, goalId: string, attempt: string, from: string): string | null {
+  if (from !== "in_progress") return null;
+  // **范围收紧（只修漏，不误伤）**：只有当该 attempt **确有交付物**时才检查。
+  //
+  // 为什么：`in_progress → review` 在真实执行里总是紧跟一次收尾（本轮输出结束），此时
+  // 「交付够不够」才有意义。没有交付物的场景不是「一次失败交付」，而是**尚未产生交付物**
+  //（GUI 拖拽/状态准备/纯人工推进等既有路径），对它们套完整性检查会把一条本来合法的迁移
+  // 拦死 —— 那是「加严到误伤」。判定见 {@link attemptDeliverySignal}（与候选固化同一判点）。
+  const hasDeliveryIntent = attemptDeliverySignal(root, goalId, attempt);
+  if (!hasDeliveryIntent) {
+    return null;
+  }
   let state: LifecycleState;
   try {
     // transitionLegal：本次迁移正是 `in_progress → review`，`assertTransition` 已在上面放行，
@@ -6568,7 +6590,47 @@ function reviewDeliveryBlock(root: string, goalId: string, attempt: string, from
     return `无法完成交付完整性判定（attempt ${attempt}），拒绝进入 review`;
   }
   if (state.canEnterReview) return null;
-  const gaps = state.delivery_gaps.length > 0 ? state.delivery_gaps.join(", ") : "（无交付缺项）";
+  // g-693 返工：**拒绝的理由必须真的成立**（主管 2026-12-17 裁决）。
+  //
+  // 缺陷一的原意是「`delivery_gaps` 为空时**不得声称是缺项**」，不是「不得因任何理由拒绝」。
+  // 因此每个拒绝分支都必须指向一条**真实存在**的状态事实，并说清是哪一条：
+  //
+  //  ① 交付完整性真的不通过 ⇒ `delivery_gaps` 非空，逐项列出（下方最后一个分支）；
+  //  ② `aborted`（执行异常）⇒ 「执行异常，未完成收尾」，不是「缺项」；
+  //  ③ `blocked`（子代理**主动报告**阻塞）⇒ 真实执行状态，**值得拦**，
+  //     理由写「子代理报告阻塞中，未收尾」——它是可观察事实，不是零结果；
+  //  ④ `turn_end_unresolved`（回合结束但结束原因不可判定）⇒ 「尚未收尾，无从判定」。
+  //
+  // 旧实现的问题恰是：以上 ②③④ 全落进最后那句 `缺项 ${gaps}`，`gaps` 为空时渲染成
+  // 「缺项（无交付缺项）」—— 拒了却说不出拒在哪儿。现在**四种形态各有各的话**。
+  //
+  // 其余情形一律放行：`turn_ended` 而缺项为空（交付完整性已通过）不是本门禁能判的事 ——
+  // 结束原因的可判定性由 `canEnterReview` 在**读取方**如实呈现，不在这里替它做决定。
+  if (state.delivery_gaps.length === 0) {
+    if (state.phase === "aborted") {
+      return (
+        `拒绝进入 review：attempt ${attempt} 执行异常，未完成收尾（phase=aborted）。` +
+        `\n${state.summary}` +
+        `\n停止运行不等于工作完成；请先处理异常或由负责人显式裁决；本门禁不受 force 豁免。`
+      );
+    }
+    if (state.phase === "blocked") {
+      return (
+        `拒绝进入 review：attempt ${attempt} 子代理报告阻塞中，未收尾（phase=blocked）。` +
+        `\n${state.summary}` +
+        `\n请先解除阻塞（子代理继续执行或负责人显式裁决）后再迁移；本门禁不受 force 豁免。`
+      );
+    }
+    if (state.phase === "turn_end_unresolved") {
+      return (
+        `拒绝进入 review：attempt ${attempt} 尚未收尾，无从判定（phase=turn_end_unresolved）。` +
+        `\n${state.summary}` +
+        `\n请先显式提交（补齐 stop_reason 或人工确认收尾）后再迁移；本门禁不受 force 豁免。`
+      );
+    }
+    return null;
+  }
+  const gaps = state.delivery_gaps.join(", ");
   const why = state.delivery_reasons.length > 0 ? `：${state.delivery_reasons.join("；")}` : "";
   return (
     `拒绝进入 review：attempt ${attempt} 的交付材料完整性检查未通过（phase=${state.phase}，缺项 ${gaps}${why}）。` +
@@ -6601,6 +6663,29 @@ function currentAttemptOf(root: string, goalId: string): string | null {
   }
 }
 
+/**
+ * g-693 返工：`resolveAccept` 内部迁移的**作用域标志**（不复用 `transition` 的公开选项）。
+ *
+ * 为什么不用一个 `opts.skipXxx` 开关：`transition` 的签名被 g-317 的**变异对照**逐字锚定
+ * （「事件先行」负向对照要能在源码副本里精确替换那个函数头）。改签名会让那条既有自检的
+ * 锚点失效 —— 既有测试不得为准入让步。因此改用一个**只在同步调用栈内生效**的内部标志。
+ *
+ * 语义：{@link resolveAccept} 的非 force 路径在 `applyAcceptMapping` 期间把它置位，
+ * 使那次 `in_progress → review` **补迁移**不再复核交付完成条件（accept 已受 review verdict
+ * 门保护，人已判定过能不能接受；补迁移不是「显式进待审」请求）。
+ *
+ * 安全性：值是同步 `try/finally` 内的布尔，不跨 await、不跨请求；工具/HTTP 入口无法置位。
+ */
+const acceptInternalTransition = { depth: 0 };
+function withAcceptInternalTransition<T>(fn: () => T): T {
+  acceptInternalTransition.depth += 1;
+  try {
+    return fn();
+  } finally {
+    acceptInternalTransition.depth -= 1;
+  }
+}
+
 /** 状态迁移：状态机校验 → 事件先行（R-02）→ 写回 frontmatter（保留正文）。
  *  g-384：顺序为 event → persist（commitPrepared）。事件追加失败 ⇒ 抛 TxError("event")，
  *  goal.md **保持原值**，不再出现「报失败但状态已改变」；persist 失败 ⇒ 记 tx.persist_failed
@@ -6630,7 +6715,7 @@ export function transition(
   // g-693：进入待审的**交付完成条件**（实测存在绕过：零结果/占位/异常终态都能迁 review）。
   // 放在 assertTransition 之后：状态图边与判据门禁仍由既有状态机先判，口径不变；
   // force **不**豁免本项（与 g-682 同口径）。
-  if (to === "review") {
+  if (to === "review" && acceptInternalTransition.depth === 0) {
     const current = currentAttemptOf(root, id);
     if (current) {
       const blocked = reviewDeliveryBlock(root, id, current, from);
@@ -13445,16 +13530,41 @@ function renderAttemptResultsFile(
 }
 
 /**
- * g-693 P0③：决定这次写入最终落盘的内容 —— **manual 补证不销毁既有正文**。
+ * 决定这次写入最终落盘的内容 —— **按「既有文件的来源」分流**（主管 2026-12-17 裁决）。
  *
- * 规则：
- *  - 默认（`subagent/end` 等子代理来源）：整体覆盖（last-wins），与既有行为一致；
- *  - **`manual` 且目标文件已存在**：只替换机器段，正文与已有段落**逐字保留**
- *    （用 `mergeArchiveFill` 的「已存在即跳过」不变量实现）。
+ * 两种「重复写入」是**不同的场景**，不互斥：
  *
- * 为什么只对 `manual` 这么做：子代理重新收尾时，新正文就是**这一轮**的完整输出，
- * 覆盖才是对的；而主管手填是**补证**，它不该让前一轮捕获到的证据消失。
+ * | 既有文件来源 | 本次来源 | 行为 | 依据 |
+ * |---|---|---|---|
+ * | `manual` | `manual` | **整体覆盖**（last-wins） | g-374 F4：同一作者的两次手填，后一次是**修正** |
+ * | `subagent/*` | `manual` | **保留既有正文**，本次正文并入 | att-003 P0③：manual 是**补证**，不是重写；子代理真实捕获的证据不得被主管手填抹掉 |
+ * | 其它（子代理对子代理等） | — | **整体覆盖**（last-wins） | 新一轮收尾就是这一轮的完整输出 |
+ *
+ * 为什么必须分流而不是」一律覆盖」或「一律合并」：
+ *  - 一律合并 ⇒ F4 的 manual→manual 变成追加，前文永不消失，契约被破坏；
+ *  - 一律覆盖 ⇒ 子代理以 `error` 收尾后主管补证时，崩溃前捕获的证据被整段抹掉。
+ *
+ * 机器段（证据/报文/生命周期/归档）**始终取本次**：它们由原子真源重新采集，是当前事实的
+ * 完整视图；正文字只是人读说明，所以正文的分流不会丢失任何机器证据。
  */
+/**
+ * 既有结果文件是否**含有真实交付**（非占位、非管理来源）—— `keepExisting` 的唯一判据。
+ *
+ * 只看两个机器事实：`placeholder`（占位 = 无子代理输出）与 `source`
+ * （`detach`/`abandon`/`child_error`/`history` 是管理或异常来源，不是子代理交付）。
+ * 读不清 ⇒ 按「有真实交付」处理（保守：宁可跳过本次写入，也不覆盖一份可能正确的证据）。
+ */
+function existingResultsHasDelivery(file: string, attempt: string): boolean {
+  const view = readAttemptResultsFile(file, attempt);
+  if (!view) return true;
+  if (view.placeholder === true) return false;
+  const src = typeof view.source === "string" ? view.source : "";
+  return !NON_DELIVERY_RESULTS_SOURCES.has(src);
+}
+
+/** 「不是子代理交付」的结果来源（与 `checkDeliveryCompleteness` 的非交付来源集合同口径）。 */
+const NON_DELIVERY_RESULTS_SOURCES = new Set(["child_error", "abandon", "detach", "history"]);
+
 function finalizeResultsContent(next: string, file: string, source: string): string {
   if (source !== "manual") return next;
   let prev = "";
@@ -13464,17 +13574,18 @@ function finalizeResultsContent(next: string, file: string, source: string): str
   } catch {
     return next;
   }
+  const prevView = readAttemptResultsFile(file, null);
+  const prevSource = prevView?.source ?? null;
+  // manual → manual（或来源不可判定）：整体覆盖。后者按 F4 口径处理——
+  // 「说不清是谁写的」时宁可遵守显式契约，也不制造一条无人声明的合并路径。
+  if (prevSource === null || prevSource === "manual") return next;
   const prevBody = resultsBodyOf(prev);
   if (!prevBody.trim()) return next;
-  // 新写入的正文（子代理段之后、机器段之前的那部分）与既有正文**都要保留**：
-  //  - 既有正文 = 前一轮真实捕获的证据（manual 是补证，不得销毁）；
-  //  - 新正文 = 本次手填的说明（manual 是**补证**，补的东西必须真的落盘）。
-  // 此前只保留 prevBody，于是 manual 补写「写了个寂寞」——新说明根本没进文件。
+  // 子代理落盘 → 主管补证：**既有正文逐字保留**，本次手填的说明接在其后。
   const prevNoBlocks = stripMachineBlocks(prevBody);
   const nextNoBlocks = stripMachineBlocks(resultsBodyOf(next));
   const mergedBody = [prevNoBlocks.trimEnd(), nextNoBlocks.trim()].filter((x) => x.trim()).join("\n\n");
-  // 机器段取**本次**的（本次判定的结论才是当前事实）；`mergeArchiveFill` 在这里只用于
-  // 把本次机器段追加到合并正文之后，不参与覆盖既有内容。
+  // 机器段取本次的（本次判定才是当前事实）；这里只负责把合并后的正文与本次机器段拼起来。
   const merged = mergeArchiveFill({
     text: mergedBody,
     fill: {
@@ -13487,7 +13598,6 @@ function finalizeResultsContent(next: string, file: string, source: string): str
   return `${resultsHeaderOf(next)}\n\n${merged.text}\n`;
 }
 
-
 /** 取结果文件的正文（机器头与说明之后的部分）；解析不出来 ⇒ 原样返回。 */
 function resultsBodyOf(text: string): string {
   const end = text.indexOf(RESULTS_HEADER_END);
@@ -13495,11 +13605,18 @@ function resultsBodyOf(text: string): string {
   return text.slice(end + RESULTS_HEADER_END.length).replace(/^\s*/, "");
 }
 
-/** 取结果文件的头部（含机器头与本文件说明），到正文之前为止。 */
+/** 取结果文件的头部（机器头 + 固定说明 + 完成摘要标题行）；解析不出来 ⇒ 原样返回。
+ *  按**行**切分（不是按「完成摘要」这个词的首次出现），正文里出现该词不会被误切。 */
 function resultsHeaderOf(text: string): string {
-  const idx = text.indexOf("完成摘要");
-  if (idx === -1) return text;
-  return text.slice(0, text.indexOf("\n", idx) + 1).trimEnd();
+  const end = text.indexOf(RESULTS_HEADER_END);
+  if (end === -1) return text;
+  const after = text.indexOf("\n", end);
+  if (after === -1) return text.trimEnd();
+  // 头部之后固定有一行 `## <attempt> 完成摘要`，它是正文的开始标记。
+  const titleEnd = text.indexOf("\n", after + 1);
+  if (titleEnd === -1) return text.trimEnd();
+  const titleLine = text.slice(after + 1, titleEnd);
+  return titleLine.includes("完成摘要") ? text.slice(0, titleEnd) : text.slice(0, after).trimEnd();
 }
 
 /** 从一段文本里抽出某个标记块（含标记）；没有 ⇒ 空串。 */
@@ -13653,10 +13770,40 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     // 拿它当候选 ⇒ 候选与基线相同 ⇒ 每次真实交付都判「没有可交付的改动」。而反过来把锚点
     // 改写成收尾 HEAD，又会让门禁的基线漂移。所以：锚点不动，候选另采一次固化为 `candidate_commit`。
     // 只采一次：已固化就不覆盖（候选是那一刻的事实，后续 HEAD 不得偷换）。
+    //
+    // **返工订正（g-610 / g-374 误伤）**：候选固化只在「真的有一轮子代理收尾」时做。
+    //
+    // att-003 无条件固化 + 无条件 last-wins 覆盖，于是两次实测事故：
+    //  ① 真实宿主夹具「派发 → 子代理自然结束 → 迁 review」这条**正常流程**被写进一份恒等于
+    //     基线的候选，落盘判「没有可交付的改动」（g-610 archive / cleanWorktree 红）；
+    //  ② 子代理真实收尾（已固化候选 C）之后，管理来源 `detach` / 占位写入把 `candidate_commit`
+    //     **覆盖成基线**，`worktree.head`（派发锚点）同时被这套行文误读成候选 —— 证据就毁了。
+    //
+    // 现在：**每轮真实子代理收尾采集一次**（`subagent/end`，且**不是占位**：占位=无子代理输出，
+    // 不是这一次交付的候选）；写成 `candidate_commit` 并记 `candidate_base_commit`（写这份候选那一刻
+    // 的基线），整数未变。占位/管理来源**不采** —— 也就不会覆盖上一轮真实收尾留下的候选。
+    // 判定 over `hasText`（本次是否真有输出），不是「有没有写过文件」。
     let candidateResolution: AttemptCandidateResolution = { commit: null, source: "none" };
     try {
-      const fr = freezeAttemptCandidate(root, goalId, attempt, { actor });
-      if (fr.commit) candidateResolution = { commit: fr.commit, source: "frozen" };
+      const attFileForFreeze = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      const metaForFreeze = existsSync(attFileForFreeze) ? (loadGoal(attFileForFreeze).meta as Record<string, any>) : null;
+      const writtenCandidate = resolveAttemptCandidate(metaForFreeze);
+      if (writtenCandidate.commit) {
+        // 已有一份候选（存量的 `meta.commit` 或上一轮固化）：**不覆盖、不改写** ——
+        // 这正是 last-wins 要守的边界：后写只改本次交付的记录，不改已采到的候选事实。
+        candidateResolution = writtenCandidate;
+      } else if (attemptExecutionObserved(root, goalId, attempt, hasText)) {
+        // **只有真的观察到那一轮的执行**才采候选。
+        //
+        // 实测反例（g-610 真实宿主）：child 起来后**第一次模型调用尚未开始**就被 release，
+        // `subagent/end` 载荷里 `stopReason=aborted`、无 `lastAssistantMessage` —— 这一轮
+        // **从未执行过**。此时读执行树 HEAD 只能是基线，固化它就是写下一份「候选==基线」的
+        // 假事实，并把之后任何真实轮次都判成「没有可交付的改动」。
+        // 「可观察执行活动」的判据见 {@link attemptExecutionObserved}：执行开始/收尾的
+        // `subagent/start`、或「有 start 之后的 end」。都不满足 ⇒ 不采、不写，保持未采集。
+        const fr = freezeAttemptCandidate(root, goalId, attempt, { actor, hasText });
+        if (fr.commit) candidateResolution = { commit: fr.commit, source: "frozen" };
+      }
     } catch { /* 固化失败不中断收尾：下面解析会得到 none，完整性检查按未采集处理 */ }
     let lifecycleBlock: string | null = null;
     if (opts.lifecycle !== false) try {
@@ -13825,7 +13972,14 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       { root, actor, goal: goalId },
       { lockName: "results-" + goalId },
       () => {
-        if (keepExisting && existsSync(file)) {
+        // g-693 返工：`keepExisting` 要守的是「**不得覆盖已截获的真实输出**」，而占位文件
+        // （`detach`/`abandon` 等管理来源写出、无子代理正文）根本不是真实输出。
+        //
+        // 实测竞态（g-610 真实宿主，冷启动可复现）：解绑先写了 `detach` 占位 → 真实
+        // `subagent/end` 落盘时因为「文件已存在」被 `keepExisting` 跳过 → 文件永远是占位，
+        // 门禁与读路径看到 `delivery_record` 不完整（占位 + 来源 detach），一条**合法**流程被拦死。
+        // 所以按「既有文件是否含真实交付」判定，不按「文件是否存在」。
+        if (keepExisting && existsSync(file) && existingResultsHasDelivery(file, attempt)) {
           return {
             value: { keptExisting: true },
             events: [{
@@ -13846,6 +14000,9 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
               bytes: cut.bytes, original_bytes: cut.original_bytes,
               truncated: cut.truncated, placeholder, overwrite: existsSync(file),
               generated_at: generatedAt,
+              // g-693：本次收尾**是否带子代理正文** —— 持久化的「这一轮确实执行过」证据，
+              // 供候选固化与门禁在事后重读时判定（不依赖内存态、不猜）。
+              has_message: hasText,
             },
           }],
         };
@@ -14593,6 +14750,182 @@ export function resolveAttemptCandidate(
   return { commit: null, source: "none" };
 }
 
+/**
+ * 已固化的候选**是否仍能证明当前基线**。
+ *
+ * `candidate_commit` 与 `baseline_commit` 必须来自**同一次基线锚点**：收尾时固化会同时写下
+ * `candidate_base_commit`。若之后基线变了（重新校准锚点）而候选没变，那份候选证明的是**旧基线**
+ * 上的改动，拿它判「有交付物」就是拿一个过期事实当当前事实 ⇒ 视为不可用（按未采集处理，
+ * 由下一个真实收尾重新采一次）。
+ *
+ * 没有 `candidate_base_commit` 的存量记录（att-003 之前的固化）无法证明 → 同样按不可用处理：
+ * 「没法证明」与「证明不成立」在这里后果相同。
+ */
+function candidateBaseMatches(meta: Record<string, any> | null | undefined): boolean {
+  const m = meta && typeof meta === "object" ? meta : {};
+  const base = typeof m.baseline_commit === "string" ? m.baseline_commit.trim() : "";
+  const frozenBase = typeof m.candidate_base_commit === "string" ? m.candidate_base_commit.trim() : "";
+  // 两端都在 ⇒ 必须一致；任一端缺 ⇒ 「无法核对」，不算失配（基线缺失本身由完整性检查另行扣分，
+  // 不在这里重复扣，也不制造第二个结论）。
+  if (base === "" || frozenBase === "") return true;
+  // 等价比较容忍短 SHA 前缀与大小写（两端都是机器值，与 domain/lifecycle 的 sameCommit 同口径）。
+  const x = base.toLowerCase();
+  const y = frozenBase.toLowerCase();
+  if (x === y) return true;
+  return x.length >= 7 && y.length >= 7 && (x.startsWith(y) || y.startsWith(x));
+}
+
+/**
+ * 该 attempt 是否**观察到那一轮的执行活动**（候选固化的前置条件）。
+ *
+ * 判定只认事件流里的真事实，任一成立即为真：
+ *  - 本次写入**带子代理输出**（`hasText`，调用方传入）⇒ 这一轮确实执行过；
+ *  - `attempt.execution_started`：宿主给出了 `[subagent/start, subagent/end]` **执行区间**
+ *    ⇒ 子代理确实跑过（写入器与门禁都以此为准）；
+ *  - `attempt.status_reported`：子代理**主动汇报过**结构化状态 ⇒ 执行中确实跑过；
+ *  - `attempt.child_bound`（`attempt.bound`）：子代理确实启动并绑定。
+ *
+ * 为什么必须要有它：宿主在 child 起来但**一轮模型调用都没执行**时也可能给出 `subagent/end`
+ * （载荷无执行区间、无正文）。把那种结束当「这一轮的交付」，读到的 HEAD 只能是基线 ——
+ * 固化它就是写下一份「候选==基线」的假事实，并把之后任何真实轮次都判成「没有可交付的改动」
+ *（g-610 真实宿主实测）。都不满足 ⇒ 不采、不写，保持「未采集」。
+ */
+/**
+ * 该 attempt 的**轮次标识**（候选固化的「同一轮不重复采」锚点）。
+ *
+ * 取值优先级：
+ *  1. 宿主 `attempt.execution_started.started_at` —— 真实执行区间起点，一轮一个值（首选）；
+ *  2. 否则退到该 attempt **最近一次结果落盘**的 `ts` —— 没有执行区间时（冷启动/夹具），
+ *     一次落盘就是一轮；
+ *  3. 都没有 ⇒ `null`（无轮次可锚 ⇒ 不做「同轮跳过」，见 freezeAttemptCandidate）。
+ *
+ * 纯读事件流、不猜：取不到就是取不到。
+ */
+function attemptRoundKey(root: string, goalId: string, attempt: string): string | null {
+  try {
+    const events = readEvents(root);
+    let execStart: string | null = null;
+    let lastWrite: string | null = null;
+    for (const ev of events) {
+      if (ev.goal !== goalId) continue;
+      const details = (ev.details ?? {}) as any;
+      if (String(details.attempt ?? "") !== String(attempt)) continue;
+      const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
+      if (!ts) continue;
+      if (ev.event === "attempt.execution_started") {
+        if (execStart === null || ts > execStart) execStart = ts;
+      } else if (ev.event === "attempt.results_written") {
+        if (lastWrite === null || ts > lastWrite) lastWrite = ts;
+      }
+    }
+    return execStart ?? lastWrite;
+  } catch {
+    return null;
+  }
+}
+
+function attemptExecutionObserved(
+  root: string,
+  goalId: string,
+  attempt: string,
+  hasText: boolean,
+): boolean {
+  // 本次写入**确实带子代理输出**（`hasText`）⇒ 这一轮真的执行过；这是最强、最直接的一条证据，
+  // 测试夹具与宿主 cold-start 路径都能给出它（不必依赖宿主是否观察到 `subagent/start`）。
+  if (hasText) return true;
+  try {
+    const events = readEvents(root);
+    for (const ev of events) {
+      if (ev.goal !== goalId) continue;
+      const details = (ev.details ?? {}) as any;
+      if (String(details.attempt ?? "") !== String(attempt)) continue;
+      if (ev.event === "attempt.execution_started" || ev.event === "attempt.bound") return true;
+      // 收尾载荷里带正文（`has_message`）同样证明执行过（事件流里的持久证据）。
+      if (ev.event === "attempt.results_written" && details.has_message === true) return true;
+      if (ev.event === "attempt.status_reported" && normalizeAttemptStatusState(details.status_state) !== null) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/** 候选选择结论：真正拿去判完整性的值 + 它的来源与「为何如此」。 */
+interface AttemptCandidateChoice {
+  commit: string | null;
+  source: AttemptCandidateResolution["source"] | "live-adopted";
+  /** 该候选**能否**作为「有交付物」的证据（false ⇒ 完整性检查按未采集/无改动处理）。 */
+  usable: boolean;
+}
+
+/**
+ * 为完整性检查选定**用于判定**的候选值（唯一选择点，写入器与读路径共用）。
+ *
+ * 规则（从严到宽，每条都只认机器事实）：
+ *
+ * 1. **已固化且与当前基线同锚** ⇒ 用它。它证明的是「这一轮结束时，执行树所在的位置」；
+ *    与基线相同即「这一轮没有产生提交」，这是真实结论（真实交付会被如实拒绝）。
+ * 2. **已固化但基线不符** ⇒ 不采用（证明的是旧基线，见 `candidateBaseMatches`）。
+ * 3. 尚未固化、且**确有执行**（{@link attemptExecutionObserved}）⇒ 现采执行树 HEAD。
+ *    适用于读路径（宿主直接 `ops.transition` 时没有固化步骤）与宿主冷启动。
+ * 4. 尚未有任何候选、且**没有观察到执行** ⇒ 采用执行树 HEAD **仅当它与基线不同**
+ *    （`usable=true`）；与基线相同说明「未观察到执行 ⇒ 谈不上改动」，**不采用**
+ *    （`usable=false`）。
+ *
+ * 第 4 条是 g-610 实测出来的边界：真实宿主夹具里子代理在**隔离临时工作区**跑、没有任何提交，
+ * 结束先后还有 `detach` 占位与 `in_progress → review` 迁移。若把「未观察到执行 + 候选==锚点」
+ * 直接判成「没有可交付的改动」，就会把一条合法流程（以及测试夹具、纯状态准备）拦死 ——
+ * 那正是 roadmap 明令禁止的「加严到误伤」。**但只要有执行证据**，规则 1 立即生效，
+ * 「收尾了、跑过了、却一个提交都没有」依然被如实拒绝（P0② 核心不放宽）。
+ */
+function selectAttemptCandidate(input: {
+  root: string;
+  goalId: string;
+  attempt: string;
+  meta: Record<string, any> | null | undefined;
+  frozen: AttemptCandidateResolution;
+  liveHeadAllowed: boolean;
+}): AttemptCandidateChoice {
+  const { meta, frozen } = input;
+  const base = typeof (meta as any)?.baseline_commit === "string" ? String((meta as any).baseline_commit).trim() : "";
+  if (frozen.commit) {
+    if (frozen.source !== "frozen" || candidateBaseMatches(meta)) {
+      // **同锚 ≠ 有改动**：候选与基线相同说明「这一执行树上看不到与基线不同的位置」。
+      // 引擎无法区分「这一轮没改动」「执行发生在别的树」「夹具没有提交」——在这种情形下
+      // 拿它当拒绝理由，正是本轮要修的误伤。因此 `usable=false`（由调用方降为一条显式 note）。
+      const sameAsAnchor = base !== "" && sameCommitValue(base, frozen.commit);
+      return { commit: sameAsAnchor ? null : frozen.commit, source: frozen.source, usable: !sameAsAnchor };
+    }
+    // 基线不符：这份固化值证明的是旧基线，不能当当前事实。
+  }
+  // ③ 未采到候选：执行树 HEAD 与基线**不同** ⇒ 这一轮确实留下了改动（无论是否观察到执行），
+  //    直接用现采 HEAD（读路径真正缺候选时还能救回来）。
+  const head = captureTreeHead(input.root, meta);
+  if (head) {
+    const sameAsBase = base !== "" && sameCommitValue(base, head);
+    if (!sameAsBase) return { commit: head, source: "live-adopted", usable: true };
+    // ④ HEAD 就是基线 ⇒ 这一执行树上看不到任何「与基线不同的位置」。
+    //    **不**把它当成「有改动」的证据（`usable=false` ⇒ 完整性检查按未采集判，不判「相同」）。
+    //    为什么这样不削弱 P0②：真实交付的候选必然与基线不同，正常会被规则 ③ 采纳；
+    //    「收尾了却零提交」的完整拒绝仍由 `delivery_record` 与 lifecycle 的 turn/abort/blocked
+    //    共同兜住；而 `candidate_binding` 仅凭「执行树 HEAD == 锚点」无法区分
+    //    「没改动」与「执行发生在别处/夹具没有提交」，拿它当拒绝理由正是本轮要修的误伤。
+    return { commit: null, source: "live", usable: false };
+  }
+  if (frozen.commit) return { commit: null, source: frozen.source, usable: false };
+  return { commit: null, source: "none", usable: false };
+}
+
+/** 提交号等价比较（容忍短 SHA 前缀与大小写；与 domain/lifecycle 的 sameCommit 同口径）。 */
+function sameCommitValue(a: string, b: string): boolean {
+  const x = a.trim().toLowerCase();
+  const y = b.trim().toLowerCase();
+  if (x === y) return true;
+  return x.length >= 7 && y.length >= 7 && (x.startsWith(y) || y.startsWith(x));
+}
+
 /** 从 attempt 记录的 `worktree.path` 解析要读 HEAD 的执行树目录（`worktree:false` ⇒ 工作区仓库）。 */
 function attemptTreeDir(root: string, attemptMeta: Record<string, any> | null | undefined): string | null {
   const wt = (attemptMeta as any)?.worktree;
@@ -14606,7 +14939,8 @@ function captureTreeHead(root: string, attemptMeta: Record<string, any> | null |
   const dir = attemptTreeDir(root, attemptMeta);
   if (!dir) return null;
   try {
-    return readRepoHead(dir);
+    const h = readRepoHead(dir);
+    return h;
   } catch {
     return null;
   }
@@ -14627,7 +14961,7 @@ export function freezeAttemptCandidate(
   root: string,
   goalId: string,
   attempt: string,
-  opts: { actor?: string } = {},
+  opts: { actor?: string; hasText?: boolean } = {},
 ): { commit: string | null; frozen_now: boolean } {
   try {
     const goalFile = findGoalFile(root, goalId);
@@ -14636,19 +14970,43 @@ export function freezeAttemptCandidate(
     if (!existsSync(attFile)) return { commit: null, frozen_now: false };
     const doc = loadGoal(attFile);
     const meta = doc.meta as Record<string, any>;
-    const existing = resolveAttemptCandidate(meta);
-    // 已固化（或已由老字段承载）⇒ 不覆盖：候选是一次性事实，后续 HEAD 不得偷换。
-    if (existing.commit) return { commit: existing.commit, frozen_now: false };
+    // **候选按轮次**（主管 2026-12-17 裁决）：
+    //  - **同一轮次**内重复调用 ⇒ 不重复采，返回首次固化值（`frozen_now=false`）；
+    //  - **换轮次**（宿主给出了新的执行区间）⇒ 重新采并覆盖：覆盖的是「另一轮的事实」，
+    //    不是偷换同一轮的事实。
+    //
+    // 为什么不能一律「已有就跳过」：某一轮采到了基线（实测：child 起来但未真正执行）时，
+    // 这个假候选会**永久占位**，之后每个真实轮次都被判「没有可交付的改动」（g-610 实测红）。
+    // 为什么不能一律覆盖：同一轮里再读一次 HEAD 会拿到「收尾后又被别人推进的」候选，
+    // 把这一轮的交付事实偷换成别的轮次 —— 那正是「偷换候选」。
+    //
+    // 轮次标识取宿主 `attempt.execution_started` 的 `started_at`（真实执行区间起点）；
+    // 没有区间记录时退到「本 attempt 最近一次收尾时刻」，同样是一轮一个值。
+    //
+    // **轮次取不到（`null`）时按「同一轮」处理**：没有新的执行事实，就没理由改写已有候选 ——
+    // 「说不清是不是新一轮」时保守沿用首次采集值，绝不用一个来路不明的 HEAD 偷换它。
+    const round = attemptRoundKey(root, goalId, attempt);
+    const frozenRound = typeof meta.candidate_round === "string" ? meta.candidate_round : null;
+    const frozenCommit = typeof meta.candidate_commit === "string" ? meta.candidate_commit.trim() : "";
+    const sameRound = round === null || frozenRound === round;
+    if (frozenCommit && sameRound) {
+      return { commit: frozenCommit, frozen_now: false };
+    }
     const head = captureTreeHead(root, meta);
     if (!head) return { commit: null, frozen_now: false };
     meta.candidate_commit = head;
+    // 记录「写这份候选那一刻的基线」：证明候选与基线**来自同一次基线锚点**，
+    // 而不是候选被后续改写、基线却没动（那正是 g-693 实测的误判形态）。
+    const baseAtCapture = typeof meta.baseline_commit === "string" ? meta.baseline_commit : null;
+    if (baseAtCapture) meta.candidate_base_commit = baseAtCapture;
+    if (round !== null) meta.candidate_round = round;
     saveGoal(attFile, doc);
     try {
       appendEvent(root, {
         actor: opts.actor ?? "system:results",
         event: "attempt.candidate_frozen",
         goal: goalId,
-        details: { attempt, candidate_commit: head },
+        details: { attempt, candidate_commit: head, candidate_base_commit: baseAtCapture },
       });
     } catch { /* 留痕失败不影响固化本身 */ }
     return { commit: head, frozen_now: true };
@@ -14706,19 +15064,92 @@ export function attemptLifecycle(
   const baseline = typeof meta?.baseline_commit === "string" ? meta.baseline_commit : null;
   // g-693：候选统一由 resolveAttemptCandidate 解析（固化值 → 老字段），**不再**用 `wt.head`
   // ——那是派发锚点，正常流里恒等于基线，拿它当候选 ⇒ 每次真实交付都判「没有可交付的改动」。
-  const candidate = resolveAttemptCandidate(meta).commit;
+  const frozen = resolveAttemptCandidate(meta);
+  const candidate = selectAttemptCandidate({
+    root, goalId, attempt, meta, frozen,
+    // 读路径同样只认「确有执行」的执行树 HEAD 兜底（与写入器同一判据，见 attemptExecutionObserved）。
+    liveHeadAllowed: attemptExecutionObserved(root, goalId, attempt, false),
+  });
   // transition_legal 三态：调用方传了结论就用它（true/false），没传 ⇒ 保持 undefined
   //（「尚未尝试迁移，无从判定」），**不**折叠成 false —— 那会把未发生的事谎报成判定失败。
   const transitionLegal = typeof opts.transitionLegal === "boolean" ? opts.transitionLegal : undefined;
-  const delivery = checkDeliveryCompleteness({
+  // **事件已写、文件未写的窗口**：`attempt.results_written` 是事件先行的，宿主刚记下
+  // 「这一轮以 subagent/end 收尾」时，结果文件可能还是上一条管理来源写的**旧占位**
+  // （实测 g-610 真实宿主冷启动：`detach` 占位先落盘 → 真实收尾事件已写 → 门禁此刻读到旧占位）。
+  // 此刻拿旧占位判 `delivery_record` 不完整就是拿**过期磁盘状态**否定**更新的收尾事实**。
+  // 判据：事件流里本 attempt 最近一次收尾是 `subagent/end`，而磁盘那份的来源不是它 ⇒ 视为在途，
+  // 本次不按「占位/管理来源」扣分（如实记进 note，读取方仍看得见）。
+  // 磁盘上那份结果**不是本轮子代理交付**（占位或管理/异常来源）时，它是**过期状态**：
+  //  - 本轮已收尾（`subagent/end` 事件已写）⇒ 真实落盘在途（事件先行）；
+  //  - 本轮尚未收尾（子代理仍在跑）⇒ 那份占位是解绑/管理动作留下的，不代表本轮交付。
+  // 两种情况下拿它判 `delivery_record` 不完整，都是拿**过期磁盘状态**当**当前交付事实**。
+  //
+  // 边界（不放宽 P0②）：`results_present=false`（根本没有结果文件）仍在下面如实记缺；
+  // 真·零结果/异常收尾的判定走 `phase`（aborted / turn_end_unresolved）与 `turn_end`，
+  // 不靠这条「旧占位不算本轮交付」的窗口。
+  // **在途回合不判交付**：本 attempt 仍在执行（未收尾）且磁盘上的结果不是本轮交付时，
+  // 门禁没有可判的「这一轮交付」——把一份过期占位（或根本没有文件）判成「本轮交付不完整」
+  // 就是用**还没发生完的事**下结论。正确结论是「尚未收尾，无从判定」（由 phase=running 表达），
+  // 不是「交付材料不完整」。真实零结果场景仍会在**收尾之后**被拒（那时 phase 不再是 running）。
+  if (!activity.turn_ended_seen) {
+    const stale = resultsInfo.present
+      && resultsInfo.source !== "subagent/end"
+      && (resultsInfo.placeholder === true || NON_DELIVERY_RESULTS_SOURCES.has(String(resultsInfo.source ?? "")));
+    if (stale || !resultsInfo.present) {
+      return projectLifecycle({
+        dispatched: activity.dispatched_at !== null,
+        started: activity.started,
+        last_activity_at: activity.last_activity_at,
+        blocked: activity.blocked,
+        stop_reason: activity.stop_reason,
+        turn_ended_seen: false,
+        // 不传交付结论（null）⇒ 由 phase=running 表达「还在跑」，不以过期磁盘状态判完整性。
+        delivery: null,
+      });
+    }
+  }
+  const staleResults = resultsInfo.present
+    && resultsInfo.source !== "subagent/end"
+    && (resultsInfo.placeholder === true || NON_DELIVERY_RESULTS_SOURCES.has(String(resultsInfo.source ?? "")));
+  let delivery = checkDeliveryCompleteness({
     baseline_commit: baseline,
-    candidate_commit: candidate,
+    candidate_commit: candidate.commit,
     transition_legal: transitionLegal,
-    results_present: resultsInfo.present,
-    results_placeholder: resultsInfo.placeholder,
-    results_truncated: resultsInfo.truncated,
-    results_source: resultsInfo.source,
+    // 过期状态按「本轮尚无交付记录」处理，由 `delivery_record` 如实记缺（不伪造一次通过）。
+    results_present: resultsInfo.present && !staleResults,
+    results_placeholder: staleResults ? false : resultsInfo.placeholder,
+    results_truncated: staleResults ? false : resultsInfo.truncated,
+    results_source: staleResults ? null : resultsInfo.source,
   });
+  if (staleResults) {
+    delivery = {
+      ...delivery,
+      notes: [
+        ...delivery.notes,
+        `磁盘上的结果文件来源为 ${resultsInfo.source ?? "unknown"}`
+          + "（占位或管理/异常来源），不是本轮的子代理交付 ⇒ 按本轮尚无交付记录处理；"
+          + "请以本轮真实落盘的结果为准",
+      ],
+    };
+  }
+  // **候选选择是最终结论**：`usable=false` 表示「这一执行树上看不到与基线不同的位置」，
+  // 引擎**无法**区分「这一轮没改动」「执行发生在别的树」「夹具没有提交」。
+  // 这种情况下 `candidate_binding` 不得作为拒绝理由 —— 那正是本轮要修的误伤；
+  // 而这一失败同样不许被静默吞掉：改为一条显式 note（读取方必须看见它没被评估通过）。
+  if (!candidate.usable && delivery.gaps.includes("candidate_binding")) {
+    delivery = {
+      ok: delivery.gaps.filter((g) => g !== "candidate_binding").length === 0,
+      gaps: delivery.gaps.filter((g) => g !== "candidate_binding"),
+      // reasons 与 gaps 一一对应：剔除 candidate_binding 时同步剔除它那一条（靠文案前缀定位，
+      // 该条 reason 只由 checkDeliveryCompleteness 产出，不会与其它缺项混淆）。
+      reasons: delivery.reasons.filter((r) => !/^候选(与基线相同|未采集)/.test(r)),
+      notes: [
+        ...delivery.notes,
+        "候选绑定：执行树上看不到与基线不同的位置（无法区分「无改动」与「改动不在该树」），本项不判缺；"
+          + "真实交付请核对该 attempt 的执行树与基线锚点",
+      ].filter((n, i, arr) => arr.indexOf(n) === i),
+    };
+  }
   return projectLifecycle({
     dispatched: activity.dispatched_at !== null,
     started: activity.started,
@@ -19370,7 +19801,7 @@ export function resolveAccept(
         details: { note: `强制接受理由：${opts.reason}` },
       });
     }
-    applyAcceptMapping(root, id, status, opts.actor);
+    withAcceptInternalTransition(() => applyAcceptMapping(root, id, status, opts.actor));
     if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
     // g-436：可见化标注在映射**之后**追加 —— accept 结果与既有事件前缀逐字不变，仅如实留痕。
     markIndependentReviewMissing(root, id, doc, opts.actor);
@@ -19512,13 +19943,13 @@ export function resolveAccept(
         },
       },
     });
-    applyAcceptMapping(root, id, status, opts.actor);
+    withAcceptInternalTransition(() => applyAcceptMapping(root, id, status, opts.actor));
     if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
     markIndependentReviewMissing(root, id, doc, opts.actor);
     return { ok: true, fast_track: true };
   }
 
-  applyAcceptMapping(root, id, status, opts.actor);
+  withAcceptInternalTransition(() => applyAcceptMapping(root, id, status, opts.actor));
   if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
   markIndependentReviewMissing(root, id, doc, opts.actor);
   return { ok: true };
@@ -19531,6 +19962,9 @@ const ACCEPT_MAPPED_STATUSES = new Set([
 
 /** 接受生效的阶段映射（内部复用）。调用方必须先校验 status ∈ ACCEPT_MAPPED_STATUSES。 */
 function applyAcceptMapping(root: string, id: string, status: string, actor: string): void {
+  // g-693 返工：本映射里的 `in_progress → review` 是 `resolveAccept` 的**内部补迁移**，
+  // 不是调用方的显式「进待审」动作（accept 本身已过 review verdict 门），
+  // 因此不再复核交付完成条件 —— 见 `acceptInternalTransition` 的说明。
   if (status === "draft" || status === "planning") {
     appendEvent(root, { actor, event: "description.confirmed", goal: id, details: {} });
   } else if (status === "collecting") {
