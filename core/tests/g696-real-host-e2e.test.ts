@@ -637,6 +637,71 @@ test("g-696 待修B 忠实记录：缺收尾（无 subagent/end）⇒ 当前 rev
   }
 });
 
+/**
+ * 从一段源码里抽取「被 import 到本文件的绑定名」。
+ *
+ * 判据 11 守卫靠它判断「禁用符号是否被绑定」。这里有一条实测教训：**解析口径必须与真实
+ * 代码形态一致**——早先只收本地名（`import { saveGoal as x }` 只记 `x`），于是
+ * `import { saveGoal as _mutSave }` 之后调用 `_mutSave(...)` 可以完美绕过守卫
+ * （绑定检查里没有原始名，调用正则里也没有原始名字样，实测假绿）。
+ *
+ * 同一族的形态共三种，必须全部收：
+ *  ① 静态具名导入（含别名）：`import { a, b as c } from "..."` → 收 `a`（原始名）、`c`（本地名）；
+ *  ② 命名空间导入：`import * as ns from "..."` → 收 `ns`，其 `ns.xxx(...)` 由调用正则命中；
+ *  ③ 动态导入解构：`const { a, b: c } = await import("...")` → 收 `a`（原始名）、`c`（本地名）。
+ */
+function collectImportBindings(source: string): { names: Set<string>; namespaces: Set<string> } {
+  const names = new Set<string>();
+  const namespaces = new Set<string>();
+  // ① 静态具名导入：别名**两侧都收**。守卫禁止的是「绑定到该符号」，本地名只是同一绑定的别名。
+  for (const m of source.matchAll(/import\s*\{([^}]*)\}\s*from/g)) {
+    for (const raw of m[1].split(",")) {
+      const part = raw.trim();
+      if (!part) continue;
+      const asMatch = /^(\S+)\s+as\s+(\S+)$/.exec(part);
+      if (asMatch) {
+        names.add(asMatch[1]);
+        names.add(asMatch[2]);
+      } else {
+        names.add(part);
+      }
+    }
+  }
+  // ② 命名空间导入：`import * as ns from "..."`。
+  for (const m of source.matchAll(/import\s*\*\s*as\s+(\S+)\s+from/g)) {
+    namespaces.add(m[1]);
+  }
+  // ③ 动态导入解构：`const { a, b: c, d = 1 } = await import("...")` / `= import("...")`。
+  //    解构里冒号左侧是**原始名**（与静态 import 的别名方向相反），两侧都收。
+  for (const m of source.matchAll(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?import\s*\(/g)) {
+    for (const raw of m[1].split(",")) {
+      const part = raw.trim();
+      if (!part) continue;
+      const colon = part.indexOf(":");
+      const orig = (colon >= 0 ? part.slice(0, colon) : part).replace(/\s*=.*$/, "").trim();
+      const alias = colon >= 0 ? part.slice(colon + 1).replace(/\s*=.*$/, "").trim() : "";
+      if (orig) names.add(orig);
+      if (alias) names.add(alias);
+    }
+  }
+  return { names, namespaces };
+}
+
+/**
+ * 判据 11 守卫的**唯一检测口径**：某个禁用符号在给定源码里是否「被绑定」或「被调用」。
+ *
+ * 守卫本身与守卫的自检用例都调用它——自检因此证明的是「守卫真实使用的解析函数」，
+ * 而不是另写一份与守卫无关的比较（那正是「守卫自己没被守卫」的形态）。
+ */
+function forbiddenSymbolHits(source: string, name: string): { imported: boolean; called: boolean } {
+  return {
+    imported: collectImportBindings(source).names.has(name),
+    // 直接调用与命名空间成员调用都落在这个正则：`\b` 在 `.` 与标识符首字符之间成立，
+    // 因此 `ops.saveGoal(` 同样命中，不需要为命名空间另写一条。
+    called: new RegExp(`\\b${name}\\s*\\(`).test(source),
+  };
+}
+
 /* ============================================================================
  * 判据 11 结构守卫：本文件不得使用任何「替代正式入口」的手段
  *
@@ -653,23 +718,13 @@ test("g-696 判据11 结构守卫：本套件不使用手改元数据 / 直接�
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/^\s*\/\/.*$/gm, "");
 
-  // 从**真实 import 语句**取其绑定名（`{ a, b as c }` 取本地名 `c`），再断言「未绑定且未调用」。
+  // 从**真实 import 语句**取其绑定名（`{ a, b as c }` 别名两侧都收），再断言「未绑定且未调用」。
   // 这样文档/注释里「提到」这些名字不会造成误报，而真 import 或真调用一定会红。
-  const importedNames = (() => {
-    const names = new Set<string>();
-    for (const m of code.matchAll(/import\s*\{([^}]*)\}\s*from/g)) {
-      for (const raw of m[1].split(",")) {
-        const part = raw.trim();
-        if (!part) continue;
-        const asMatch = /^(\S+)\s+as\s+(\S+)$/.exec(part);
-        names.add(asMatch ? asMatch[2] : part);
-      }
-    }
-    return names;
-  })();
+  // 口径统一走 `forbiddenSymbolHits`：守卫与守卫的自检共用同一个函数（自检才有意义）。
   const forbidden = (name: string, why: string) => {
-    assert.ok(!importedNames.has(name), `判据 11：本文件不得 import ${name}（${why}）`);
-    assert.ok(!new RegExp(`\\b${name}\\s*\\(`).test(code), `判据 11：本文件不得调用 ${name}（${why}）`);
+    const hits = forbiddenSymbolHits(code, name);
+    assert.ok(!hits.imported, `判据 11：本文件不得 import ${name}（${why}）`);
+    assert.ok(!hits.called, `判据 11：本文件不得调用 ${name}（${why}）`);
   };
 
   // ① 禁止手改 attempt 元数据（`saveGoal` 是写回 attempt.md 的唯一手段）。
@@ -702,6 +757,46 @@ test("g-696 判据11 结构守卫：本套件不使用手改元数据 / 直接�
   const negativeSample = `const d: any = loadGoal(attFile); ${META_PATH} = false;`;
   assert.ok(/\bmeta\s*\.\s*worktree\b\s*(?:[+\-*/%|&^]|\?\?|\|\||&&)?=(?!=)/.test(negativeSample),
     "守卫自检：扫描正则必须能命中「经中间变量写 meta.worktree」的形态（否则这条守卫会假绿）");
+
+  // ⑥ 守卫自检：**绑定/调用口径必须与真实代码形态一致**，否则守卫会退化成「永远为真」。
+  //
+  // 实测教训（att-004 的直接起因）：旧口径只收别名本地名，`import { saveGoal as _mutSave }`
+  // 之后调用 `_mutSave(...)` 两道断言都拦不住——绑定集合里没有 `saveGoal`，调用正则里也没有
+  // `saveGoal` 字样（实测假绿）。同族的另外两种形态是命名空间导入与动态 import 解构。
+  // 样本里的禁用符号用拼接构造：否则本行字面量会被自己的扫描命中（自指误报）。
+  const SAVE_GOAL = ["save", "Goal"].join("");
+
+  // ① 别名形态：`import { saveGoal as _mutSave }` —— 原始名必须记入绑定集合。
+  const aliasSample = `import { ${SAVE_GOAL} as _mutSave } from "../ops.ts";`;
+  assert.equal(
+    forbiddenSymbolHits(aliasSample, SAVE_GOAL).imported, true,
+    "守卫自检：`import { X as Y }` 必须把原始名 X 记入绑定集合（否则别名可绕过绑定检查）",
+  );
+
+  // ② 命名空间形态：`import * as ops` + `ops.saveGoal(...)` —— 成员调用必须判为「被调用」。
+  const nsSample = `import * as ops from "../ops.ts";\nops.${SAVE_GOAL}(x);`;
+  assert.equal(
+    forbiddenSymbolHits(nsSample, SAVE_GOAL).called, true,
+    "守卫自检：经命名空间成员调用禁用符号必须判为「被调用」（`.` 后 `\\b` 成立）",
+  );
+  assert.equal(
+    collectImportBindings(nsSample).namespaces.has("ops"), true,
+    "守卫自检：`import * as ns` 必须把 ns 记入命名空间集合",
+  );
+
+  // ③ 动态导入解构：`const { saveGoal } = await import(...)` —— 解构名必须是绑定。
+  const dynSample = `const { ${SAVE_GOAL} } = await import("../ops.ts");`;
+  assert.equal(
+    forbiddenSymbolHits(dynSample, SAVE_GOAL).imported, true,
+    "守卫自检：动态 import 的解构绑定必须被识别（否则 `await import` 可绕过绑定检查）",
+  );
+
+  // ④ 反向对照：仅本地定义（未 import）的同名函数不得被判为「已绑定」，
+  //    证明上面的 imported 判定不是「只要出现字样就为真」的空转。
+  assert.equal(
+    forbiddenSymbolHits(`function ${SAVE_GOAL}() {}`, SAVE_GOAL).imported, false,
+    "守卫自检：仅本地定义（未 import）不得被判为绑定",
+  );
 
   // 反向确认：真实链路的三件套确实被用到（否则上面的「不得」只是空转）。
   assert.ok(/graph_start_attempt/.test(code), "本文件必须真实派发");
