@@ -333,6 +333,8 @@ import {
   attemptRunTiming,
   goalResults,
   isCollected,
+  // P1④：现场值必须先排除 `NOT_COLLECTED: …` 标记，才能当作「真实采到的 HEAD」。
+  isNotCollectedMarker,
 } from "./core/ops.js";
 import {
   careCooldownActive,
@@ -10508,9 +10510,29 @@ export function apply(ctx, config) {
       // 执行者自述 + 证据记录的候选：都取自**本次 attempt 的结果文件**（不是作者对话/评论）。
       // 旧文件（无证据段/无报文段）⇒ 整份正文作为自述、候选缺失 ⇒ 一致性判定为 unknown。
       const view = goalResults(root, goal).attempts.find((v) => String(v.attempt ?? "") === String(attempt)) ?? null;
-      const evidenceCandidate = view?.evidence?.record
-        ? (view.evidence.record.facts.find((f) => String(f.key ?? "") === "git.candidate_commit")?.candidate ?? null)
-        : (isCollected(facts.items["git.candidate_commit"]) ? String(facts.items["git.candidate_commit"].value) : null);
+      // P1④（负责人 review）：候选一致性**只能用同一来源比对** —— 存证对存证。
+      //
+      // 上面的 `facts` 是**此刻现采**的（`git rev-parse HEAD` 读的是当前执行树），它回答的是
+      // 「现在 HEAD 是什么」，不是「写这份存证那一刻的候选是什么」。此前无证据段时直接回退
+      // 到现采值，等于拿现场冒充存证：证据段缺失 + 工作区 HEAD 已变 ⇒ 仍会判 `match`。
+      //
+      // 因此只有两档，且**永不跨档回退**：
+      //   ① 有证据段 ⇒ 取证据段落里的候选（该段落是随存证一起落盘的）；
+      //   ② 没有 ⇒ 传 `null` ⇒ 判定为 `unknown`（没存证 ≠ 一致，也 ≠ 不一致）。
+      // 现采值**不参与判定**，只在输入里作「现场值」另行标注（`renderReviewLiveCandidateLine`）。
+      const evidenceRecord = view?.evidence?.present === true ? view.evidence.record : null;
+      const recordedCandidate = evidenceRecord
+        ? (evidenceRecord.facts.find((f) => String(f.key ?? "") === "git.candidate_commit")?.candidate ?? null)
+        : null;
+      const evidenceCandidate = recordedCandidate || null;
+      const evidenceCandidateOrigin = recordedCandidate
+        ? "evidence-block"
+        : (view ? "none" : "no-results-file");
+      // 现场值：仅当确实采到时才给，仅用于「标注来源不同」，**绝不**参与一致性判定。
+      const liveCandidate = isCollected(facts.items["git.candidate_commit"])
+        && !isNotCollectedMarker(String(facts.items["git.candidate_commit"].value ?? ""))
+        ? String(facts.items["git.candidate_commit"].value).trim()
+        : null;
       const reportSections = view?.report_block?.present ? view.report_block.sections : null;
       const claimsText = reportSections
         ? ([reportSections.result, reportSections.verification, reportSections.risk]
@@ -10521,6 +10543,8 @@ export function apply(ctx, config) {
       return {
         evidence: { facts, collected_at, unavailable_reason: null },
         evidenceCandidate,
+        evidenceCandidateOrigin,
+        liveCandidate,
         executorClaims: claimsText,
         executorClaimsOrigin: view
           ? `本次 attempt 的结果文件（${reportSections ? "执行报文段" : "正文"}；${reportSections ? "三段自述" : "全文自述"}）`
@@ -10531,6 +10555,8 @@ export function apply(ctx, config) {
       return {
         evidence: { facts: null, collected_at, unavailable_reason: `机器采集失败：${why}` },
         evidenceCandidate: null,
+        evidenceCandidateOrigin: "collect-failed",
+        liveCandidate: null,
         executorClaims: null,
         executorClaimsOrigin: null,
       };
@@ -10667,6 +10693,8 @@ export function apply(ctx, config) {
       changedPaths,
       evidence: bundle.evidence,
       evidenceCandidate: bundle.evidenceCandidate,
+      evidenceCandidateOrigin: bundle.evidenceCandidateOrigin,
+      liveCandidate: bundle.liveCandidate,
       executorClaims: bundle.executorClaims,
       executorClaimsOrigin: bundle.executorClaimsOrigin,
       language: resolvePromptLanguage(readGraphSettings().promptLanguage, ctx),

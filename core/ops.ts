@@ -10743,7 +10743,12 @@ export interface ReviewCandidateConsistency {
 export function reviewCandidateConsistency(opts: {
   /** 评审指向的候选（`graph_start_review` 解析出的 commit）。 */
   reviewCandidate?: string | null;
-  /** 证据记录的候选：a) 证据段的 `candidate=<base>..<cand>`；b) 采集事实的 `git.candidate_commit`。 */
+  /**
+   * **存证**里记下的候选：只接受随存证落盘的值（证据段的 `candidate=<base>..<cand>`）。
+   *
+   * ⚠️ 不得传现采的 `git.candidate_commit`（P1④）：那是「此刻执行树 HEAD」，不是「写存证那一刻的候选」。
+   * 无存证 ⇒ 传 `null` ⇒ `verdict=unknown`。
+   */
   evidenceCandidate?: string | null;
 }): ReviewCandidateConsistency {
   const rev = String(opts.reviewCandidate ?? "").trim();
@@ -10792,6 +10797,58 @@ export function reviewCandidateConsistency(opts: {
   };
 }
 
+/** 一对 commit 是否「指向同一提交」（`abc1234` 与全长 SHA 是正常差异，不算不同源）。 */
+function sameOrPrefixCommit(a: string, b: string): boolean {
+  const x = a.trim().toLowerCase();
+  const y = b.trim().toLowerCase();
+  const shaLike = /^[0-9a-f]{7,40}$/;
+  if (!shaLike.test(x) || !shaLike.test(y)) return false;
+  return x === y || x.startsWith(y) || y.startsWith(x);
+}
+
+/** 存证候选出处的人话（缺省/未知来源 ⇒ 返回 null，不渲染）。 */
+export function renderReviewEvidenceCandidateOrigin(origin: string | null): string | null {
+  const o = String(origin ?? "").trim();
+  if (!o) return null;
+  const label = o === "evidence-block"
+    ? "证据段（随存证落盘的 `candidate=` 标签）"
+    : o === "results-header"
+      ? "结果文件机器头的 `candidate_sha`"
+      : o === "none"
+        ? "无（结果文件里没有任何候选存证）"
+        : o === "no-results-file"
+          ? "无（本次 attempt 没有结果文件）"
+          : o === "collect-failed"
+            ? "无（机器采集失败）"
+            : `未知来源（${o}）`;
+  return `- 存证候选的出处：${label}。`;
+}
+
+/**
+ * 「现场值」标注行（P1④ 的呈现层）。
+ *
+ * 现采的 `git rev-parse HEAD` 回答的是「**现在**执行树的 HEAD 是什么」，与「写那份存证那一刻的
+ * 候选」是两个不同的东西。两者混为一谈，就会出现「显示 B 的改动却判 match」。
+ * 因此这里只在**两者不同源**（或存证缺失）时把现场值单独写出，并明说它**不参与**判定。
+ */
+export function renderReviewLiveCandidateLine(
+  c: ReviewCandidateConsistency,
+  liveCandidate: string | null,
+): string {
+  const live = String(liveCandidate ?? "").trim();
+  if (!live || isNotCollectedMarker(live)) return "- 现场值：未采集（本次未能读到执行树当前的 HEAD）。";
+  const head = `- 现场值（现采当前执行树 HEAD，**不是存证**，不参与本段一致性判定）：${live}`;
+  const rec = c.evidence_candidate;
+  const recCand = rec && rec.includes("..") ? rec.split("..").pop()!.trim() : rec;
+  if (!recCand || isNotCollectedMarker(recCand) || /^unknown$/i.test(recCand)) {
+    return `${head}；存证缺失 ⇒ 二者无法比对（verdict=${c.verdict}），现场值不得当作存证使用。`;
+  }
+  if (sameOrPrefixCommit(live, recCand)) {
+    return `${head}；与存证候选指向同一提交，但仍是两个来源，以存证为准进行复核。`;
+  }
+  return `${head}；⚠️ 与存证候选（${recCand}）**不同源**：存证之后工作区 HEAD 已变化，存证与本次评审候选的一致性仍以存证那一列为准。`;
+}
+
 /** 渲染候选一致性行（评审输入「已采集证据」段的末三条）。 */
 export function renderReviewCandidateConsistency(c: ReviewCandidateConsistency): string {
   return [
@@ -10823,8 +10880,16 @@ export function renderReviewEvidenceInput(opts: {
   facts: AttemptFactsCollection;
   collected_at: string;
   reviewCandidate?: string | null;
-  /** 证据记录的候选：优先传证据段的 `candidate=` 标签；无证据段时传 `git.candidate_commit` 的采集值。 */
+  /**
+   * **存证**里记下的候选（判据 5 的比对对象）。只接受「随存证一起落盘的」值：
+   * 证据段的 `candidate=` 标签，或结果文件机器头的 `candidate_sha`。
+   * **不得**传现采的 `git rev-parse HEAD` —— 那是现场值，不是当时提交的证据（P1④）。
+   */
   evidenceCandidate?: string | null;
+  /** 存证候选的出处（`evidence-block` / `results-header` / `none` / `no-results-file`）；缺省不渲染出处行。 */
+  evidenceCandidateOrigin?: string | null;
+  /** 现采候选（现场值，**不参与判定**）；只用于显式标注「来源不同」。 */
+  liveCandidate?: string | null;
   claimsText?: string | null;
   claimsOrigin?: string | null;
   /** 采集失败/无采集结果时的显式说明（此时 facts 仍须给出「未采集」形态，绝不用空代替）。 */
@@ -10838,15 +10903,14 @@ export function renderReviewEvidenceInput(opts: {
   lines.push("### 执行者自述（不是事实）", "");
   lines.push(renderReviewExecutorClaims({ text: opts.claimsText ?? null, origin: opts.claimsOrigin ?? null }), "");
   lines.push("### 候选一致性", "");
-  lines.push(
-    renderReviewCandidateConsistency(
-      reviewCandidateConsistency({
-        reviewCandidate: opts.reviewCandidate ?? null,
-        evidenceCandidate: opts.evidenceCandidate ?? null,
-      }),
-    ),
-    "",
-  );
+  const consistency = reviewCandidateConsistency({
+    reviewCandidate: opts.reviewCandidate ?? null,
+    evidenceCandidate: opts.evidenceCandidate ?? null,
+  });
+  lines.push(renderReviewCandidateConsistency(consistency), "");
+  const originLine = renderReviewEvidenceCandidateOrigin(opts.evidenceCandidateOrigin ?? null);
+  if (originLine) lines.push(originLine);
+  lines.push(renderReviewLiveCandidateLine(consistency, opts.liveCandidate ?? null), "");
   lines.push("## 需要独立判断", "");
   for (const item of REVIEW_INDEPENDENT_JUDGMENT_ITEMS) lines.push(`- ${item}`);
   lines.push("");
@@ -10909,10 +10973,17 @@ export function formatReviewPrompt(opts: {
   /**
    * g-695：证据记录里记下的候选（判据 5 的比对对象）。
    *
-   * 优先传证据段的 `candidate=<baseline>..<candidate>` 标签；无证据段时传采集事实的
-   * `git.candidate_commit`。与 `candidateSha` 逐字比对，不一致即 `verdict=mismatch`。
+   * 只接受**随存证落盘**的值（证据段的 `candidate=<baseline>..<candidate>` 标签）；与
+   * `candidateSha` 逐字比对，不一致即 `verdict=mismatch`。
+   *
+   * ⚠️ 无证据段时**不得**用现采的 `git.candidate_commit` 顶替（P1④：拿现场冒充存证会让
+   * 「证据缺失 + HEAD 已变」仍判 `match`）。没有存证 ⇒ 传 `null` ⇒ `verdict=unknown`。
    */
   evidenceCandidate?: string | null;
+  /** 存证候选的出处（`evidence-block` / `results-header` / `none` / `no-results-file`）。 */
+  evidenceCandidateOrigin?: string | null;
+  /** 现采候选（现场值；只标注来源不同，**不参与**一致性判定）。 */
+  liveCandidate?: string | null;
   /**
    * g-695：执行者自述原文（判据 3：**只**以「执行者声称 X」形貌出现）。
    *
@@ -10978,6 +11049,8 @@ export function formatReviewPrompt(opts: {
       collected_at: opts.evidence.collected_at,
       reviewCandidate: candidate,
       evidenceCandidate: opts.evidenceCandidate?.trim() || null,
+      evidenceCandidateOrigin: opts.evidenceCandidateOrigin ?? null,
+      liveCandidate: opts.liveCandidate ?? null,
       claimsText: opts.executorClaims ?? null,
       claimsOrigin: opts.executorClaimsOrigin ?? null,
       unavailableReason: opts.evidence.unavailable_reason ?? null,
@@ -10987,6 +11060,8 @@ export function formatReviewPrompt(opts: {
       collected_at: "",
       reviewCandidate: candidate,
       evidenceCandidate: opts.evidenceCandidate?.trim() || null,
+      evidenceCandidateOrigin: opts.evidenceCandidateOrigin ?? null,
+      liveCandidate: opts.liveCandidate ?? null,
       claimsText: opts.executorClaims ?? null,
       claimsOrigin: opts.executorClaimsOrigin ?? null,
       unavailableReason: "本次派发未提供已采集证据（调用方未注入采集结果）——凡未在此列出的事项均为未知。",
