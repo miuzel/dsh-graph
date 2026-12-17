@@ -268,6 +268,60 @@ test("g-696 判据3：正常完成的对照——同一正文、stopReason=compl
   }
 });
 
+test("g-696 判据3：结束原因未采集（indeterminate）时生命周期与归档不矛盾——两边都不放行", () => {
+  // 本用例补的正是 g-693 att-002 报出的**跨模块矛盾**：同一份事实（交付完整、回合已结束、
+  // 但 `stop_reason` 缺失）下，`attemptLifecycle` 曾判 `awaiting_review/canEnterReview=true`，
+  // 而 `attemptArchive` 判 `incomplete/abnormal_turn_end`。两套结论并存 = 无唯一真源，
+  // 读取方按任何一个都能「合理」放行或拦截。判据 6 要求的是**不放行**。
+  //
+  // 真实构造：`writeAttemptResults` 不给 `stopReason`（等同于旧记录 / 载荷未提供），
+  // 正文给足（最危险的「看起来齐全」形态），再由两个真实读取入口各自判读。
+  const s = setup("g696-indeterminate");
+  try {
+    const res = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end",
+      childId: "c1", text: FULL_REPORT,
+    });
+    assert.equal(res.written, true, "正文仍要落盘（它是证据）");
+    assert.equal(res.placeholder, false, "本用例刻意给足正文（最危险形态）");
+
+    // ① 生命周期侧：不可判定 ⇒ 不放行（phase 停在未采集层，既不待审也不判异常）。
+    const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(life.turn_end, "indeterminate", "缺失 stop_reason ⇒ 不可判定");
+    assert.equal(life.delivery_ok, true, "交付检查本身是通过的——仍需结束原因可判定");
+    assert.notEqual(life.phase, "awaiting_review", "不可判定不得进待审（即使交付完整）");
+    assert.equal(life.phase, "turn_end_unresolved", "停在「结束原因未采集」层");
+    assert.equal(life.canEnterReview, false, "不可判定 ⇒ 不具备进入待审的条件");
+    assert.notEqual(life.phase, "aborted", "不可判定也不得猜成异常（不猜成任何一边）");
+
+    // ② 归档侧：同样不得判 reviewable，且缺项可枚举（不是静默通过）。
+    const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.notEqual(archive.state, "reviewable", "不可判定不得被判为 reviewable");
+    assert.ok(
+      archive.gaps.map((g) => g.code).includes("abnormal_turn_end"),
+      "归档必须枚举「结束原因未采集」，读取方才能看见阻塞原因",
+    );
+
+    // ③ **跨模块一致性（本用例的核心）**：两边对同一份事实的放行结论必须相同。
+    assert.equal(
+      life.canEnterReview,
+      archive.state === "reviewable",
+      "同一份事实下 attemptLifecycle 与 attemptArchive 的放行结论不得矛盾",
+    );
+
+    // ④ 负向对照：只凭「有交付 + 回合结束」就放行的偷懒实现必须与本判定不同。
+    assert.equal(naiveDeliveryAndEndIsDone(true, true).done, true, "偷懒实现会放行");
+    assert.notEqual(life.canEnterReview, naiveDeliveryAndEndIsDone(true, true).done, "本判定必须与偷懒实现不同");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/** 不可判定场景的负向对照实现：交付完整 + 回合结束就算完成（正是乐观推断）。 */
+function naiveDeliveryAndEndIsDone(deliveryOk: boolean, turnEnded: boolean) {
+  return { done: deliveryOk && turnEnded };
+}
+
 /* ============================================================================
  * 判据 4（指标④：旧版结果记录可继续读取）
  * ========================================================================== */

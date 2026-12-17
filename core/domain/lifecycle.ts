@@ -56,6 +56,7 @@ export const LIFECYCLE_PHASES = [
   "dispatched",
   "running",
   "blocked",
+  "turn_end_unresolved",
   "turn_ended",
   "aborted",
   "awaiting_review",
@@ -67,6 +68,7 @@ export const LIFECYCLE_PHASE_LABELS: Readonly<Record<LifecyclePhase, string>> = 
   dispatched: "已派发（尚未观察到子代理启动）",
   running: "执行中（已观察到启动/活动）",
   blocked: "阻塞（子代理主动报告）",
+  turn_end_unresolved: "回合结束原因未采集（结束 ≠ 完成，也不判为异常）",
   turn_ended: "本轮输出已结束（≠ 工作完成）",
   aborted: "执行异常（异常终止，不得呈现为完成/待审）",
   awaiting_review: "待审（交付完整性检查通过）",
@@ -249,11 +251,15 @@ export interface LifecycleState {
 /**
  * 由原子观测投影生命周期状态（**唯一判定点**）。
  *
- * 优先级（从高到低）：异常终止 > 阻塞 > 待审（本轮结束 **且** 交付完整）> 本轮结束 > 执行中 > 已派发。
+ * 优先级（从高到低）：异常终止 > 阻塞 > 结束原因不可判定 > 待审（本轮结束 **且** 结束原因
+ * 可判定为正常 **且** 交付完整）> 本轮结束 > 执行中 > 已派发。
  *
  * 为什么异常终止优先于待审：一次 `error` / `aborted` 之后即使结果文件看起来齐全，
  * 也不能声称交付完整 —— 停止运行不是工作完成（判据 2）。
  * 为什么阻塞优先于本轮结束：主动报告阻塞是子代理的**显式声明**，比「回合结束」更强。
+ * 为什么「结束原因不可判定」高于待审：`indeterminate` 意味着宿主没能说清这回合是正常收尾
+ * 还是被打断，把它当可放行就是乐观推断（判据 6）。交付完整也不足以替代这个缺失的事实，
+ * 因此停在 {@link LIFECYCLE_PHASES} 的 `turn_end_unresolved`，等显式提交或补齐 `stop_reason`。
  * 为什么「本轮结束」是待审的必要条件：仍在执行中的 attempt 可能已有「看起来齐全」的检查输入，
  * 把它提前抬到待审就是乐观推断（判据 6）。
  *
@@ -288,8 +294,15 @@ export function projectLifecycle(input: LifecycleInput): LifecycleState {
   } else if (input?.blocked === true) {
     phase = "blocked";
     summary = "子代理主动报告阻塞";
+  } else if (turnEnded && turnEnd === "indeterminate") {
+    // 回合已结束但**结束原因未采集**：宿主不可区分「正常收尾」与「中断」，本模块不猜成任何一边。
+    // 安全方向是**不放行**：把不可判定当成可放行，正是判据 6 与 roadmap 明令禁止的乐观推断
+    // （「若宿主无法可靠区分完成与中断，则继续保留显式提交动作，不做乐观推断」）。
+    // 因此即使交付检查通过也停在不可判定层，等显式提交（manual）或结束原因补齐。
+    phase = "turn_end_unresolved";
+    summary = "回合结束原因未采集（indeterminate）⇒ 不放行：请显式提交或补齐 stop_reason";
   } else if (deliveryOk && turnEnded) {
-    // 待审要求**两个条件同时**成立：本轮已结束 **且** 交付完整性通过。
+    // 待审要求**三个条件同时**成立：本轮已结束 **且** 结束原因可判定为正常 **且** 交付完整性通过。
     // 为什么不能只看 deliveryOk：仍在执行中的 attempt 也可能有「看起来齐全」的检查输入
     // （例如中途落过一版结果），把它提前抬到待审就是判据 6 禁止的乐观推断。
     phase = "awaiting_review";
@@ -312,9 +325,11 @@ export function projectLifecycle(input: LifecycleInput): LifecycleState {
     summary = "无任何可观察事实（按已派发处理，不做乐观推断）";
   }
 
-  // 进待审的两个条件与 phase 判定**同源**：本轮已结束 + 交付完整性通过，且不是异常终止。
-  // 三者缺一即 false —— 尤其「仍在执行」不许因为检查输入看着齐备就当已结束。
-  const canEnterReview = deliveryOk && turnEnded && phase !== "aborted";
+  // 进待审的条件与 phase 判定**同源**：phase 落在 `awaiting_review` 才算可以推进；
+  // 即「本轮已结束 + 结束原因可判定为正常 + 交付完整性通过」三者缺一即 false。
+  // 因此 `aborted`（异常）与 `turn_end_unresolved`（不可判定）天然为 false，
+  // 「仍在执行」也不许因为检查输入看着齐备就当已结束。
+  const canEnterReview = phase === "awaiting_review";
 
   return { ...base, phase, canEnterReview, summary };
 }
