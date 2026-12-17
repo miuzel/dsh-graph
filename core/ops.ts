@@ -13595,14 +13595,22 @@ export interface AttemptEvidenceGitFacts {
 
 /** 证据来源闭集（ASCII 键；中文展示名由客户端 i18n 渲染，不在 core 硬编码映射表）。
  *
+ *  - `machine:attempt-record` attempt 记录（basline/worktree 字段，非 Git 现采）
  *  - `machine:git`            引擎/派发期采集的 Git 真源
+ *  - `machine:runtime`        运行时事件时间戳（`run.*`）
+ *  - `machine:host-probe`     宿主能力探测结论
+ *  - `machine:host-adapter`   宿主适配器采集的测试命令/统计
  *  - `machine:results-writer` 结果文件写入器采集的落盘事实（字节数、是否占位）
  *  - `agent:assessment`       智能体自述（**只进 Assessment**）
  *  - `decision:review`        评审记录（Reviewer 结论）
  *  - `decision:accept`        accept 路线（Supervisor 核验 / Human Verdict）
+ *
+ * g-721 缺陷 A：`machine:*` 的取值**派生自** {@link REVIEW_EVIDENCE_SOURCES}（采集项口径的
+ * 唯一真源），不在这里另抄一份。此前这里只列了 `machine:git`，于是 `run.*` / `host.*` /
+ * `git.baseline_commit` 等非 Git 事实在落盘证据段被一律贴成 `machine:git`，与声明表打架。
  */
 export const EVIDENCE_SOURCE_KEYS = [
-  "machine:git",
+  ...Array.from(new Set(Object.values(REVIEW_EVIDENCE_SOURCES))).sort(),
   "machine:results-writer",
   "agent:assessment",
   "decision:review",
@@ -13676,6 +13684,44 @@ function evidenceCandidateLabel(git: AttemptEvidenceGitFacts): string {
   const b = git.baseline_commit ?? "unknown";
   const c = git.candidate_commit ?? "unknown";
   return `${b}..${c}`;
+}
+
+/** 合法的 commit 形（7–40 位十六进制）；其余一律视为「没有这个锚点」。 */
+const DECISION_CANDIDATE_RE = /^[0-9a-f]{7,40}$/i;
+
+/** 把一个机器锚点规整成头部写法；取不到或不是 commit 形 ⇒ `unknown`（不编造）。 */
+function decisionAnchor(raw: unknown): string {
+  const t = typeof raw === "string" ? raw.trim() : "";
+  return DECISION_CANDIDATE_RE.test(t) ? t : "unknown";
+}
+
+/**
+ * 历史 Decision 的候选（g-721 缺陷 B）：只用**当时落盘的原绑定**，取不到就是 `unknown`。
+ *
+ * 与 `collectAttemptEvidence` 里 Facts 用现采候选不同，Decision 是**已发生的事实**：
+ * 它当时的候选不随今天的执行树 HEAD 漂移。所以这里刻意**不接受**现采值参数 ——
+ * 函数签名里没有「当前候选」入口，回填在结构上不可能发生（与 g-695 的
+ * `recordedCandidate → null` 同构）。
+ */
+function recordedDecisionCandidate(
+  candidate: unknown,
+  baseline: unknown,
+): string {
+  return `${decisionAnchor(baseline)}..${decisionAnchor(candidate)}`;
+}
+
+/**
+ * accept 事件自带的候选锚点（g-721 缺陷 B）。
+ *
+ * 只有 `review.fast_track` 在落盘时留了引擎 Git 真源（`git_truth.head` + `baseline_commit`），
+ * 因此只有它能回溯原绑定；`review.passed` / `review.objected` 的 `details` 里没有候选
+ * ⇒ 返回 `unknown..unknown`，**绝不**用当前候选充填。
+ */
+function recordedAcceptCandidate(ev: { event?: string; details?: Record<string, any> | null }): string {
+  if (ev.event !== "review.fast_track") return recordedDecisionCandidate(null, null);
+  const gt = ev.details?.git_truth;
+  if (!gt || typeof gt !== "object") return recordedDecisionCandidate(null, null);
+  return recordedDecisionCandidate((gt as any).head, (gt as any).baseline_commit);
 }
 
 function evidenceItem(
@@ -14405,6 +14451,12 @@ function archiveDeliveryInput(
  *  - 值**只**来自 {@link AttemptFactsCollection}（机器真源），签名里根本没有「正文」参数，
  *    所以「正文声称测试通过」在结构上**不可能**变成 Fact（判据 5）；
  *  - 每条都带四要素，与 g-690 的证据模型逐字段一致（判据 6）。
+ *
+ * g-721 缺陷 A：来源**逐键取自既有声明表** {@link REVIEW_EVIDENCE_SOURCES}，不再一律写死
+ * `machine:git`。原先的写死写法让 `run.*`（运行时）、`host.*`（宿主适配器）与
+ * `git.baseline_commit` / `git.worktree`（attempt 记录）都被贴上 Git 标签 —— 同一个键在
+ * 评审输入的内存渲染段与这里落盘的证据段出现**两套互相矛盾的来源**。
+ * 声明表是该口径的**唯一真源**，这里只查表、不另写映射（口径只有一份）。
  */
 export function attemptFactsToEvidence(
   facts: AttemptFactsCollection,
@@ -14414,7 +14466,7 @@ export function attemptFactsToEvidence(
   for (const key of COLLECTION_KEYS) {
     const item = facts.items[key];
     if (!item) continue;
-    out.push(evidenceItem("facts", { ...prov, source_key: "machine:git" }, {
+    out.push(evidenceItem("facts", { ...prov, source_key: REVIEW_EVIDENCE_SOURCES[key] }, {
       key,
       value: renderCollected(item),
     }));
@@ -14487,10 +14539,18 @@ export function collectAttemptEvidence(
   const record: EvidenceRecord = { kind: "record", facts: [], assessment: [], decision: [] };
 
   // ── Facts：Git 真源（引擎/派发期采集，不是自报）──────────────────────────
-  const gitProv = { ...prov, source_key: "machine:git" as const };
-  record.facts.push(evidenceItem("facts", gitProv, { key: "git.baseline_commit", value: git.baseline_commit ?? "unknown" }));
-  record.facts.push(evidenceItem("facts", gitProv, { key: "git.candidate_commit", value: git.candidate_commit ?? "unknown" }));
-  record.facts.push(evidenceItem("facts", gitProv, { key: "git.worktree", value: git.worktree ?? "unknown" }));
+  // g-721 缺陷 A（第二处）：来源同样**逐键查声明表**。这三行的值其实来自 attempt 记录
+  // （`collectAttemptGitFacts` 里 meta.commit / 派发快照），声明表已把它们定为
+  // `machine:attempt-record`；此前统一贴 `machine:git` 会让「采到之后又被精确值覆盖」的
+  // 同一条 Facts 与声明表自相矛盾。
+  for (const key of ["git.baseline_commit", "git.candidate_commit", "git.worktree"] as const) {
+    const value = key === "git.baseline_commit" ? git.baseline_commit : key === "git.candidate_commit" ? git.candidate_commit : git.worktree;
+    record.facts.push(evidenceItem(
+      "facts",
+      { ...prov, source_key: REVIEW_EVIDENCE_SOURCES[key] },
+      { key, value: value ?? "unknown" },
+    ));
+  }
 
   // ── Facts：g-691 全量采集（1.5-B 表的逐项落地）──────────────────────────
   // 这一段**只**从原子真源采集：签名里没有正文参数，正文再怎么声称「测试已通过」
@@ -14553,7 +14613,16 @@ export function collectAttemptEvidence(
   for (const rv of reviewRecordViews(root, goalId)) {
     // 只取与本次 attempt 相关的评审（source_attempt = 本次 attempt）。
     if (String(rv.source_attempt) !== String(attempt)) continue;
-    const dProv = { ...prov, source_key: "decision:review" as const, collected_at: rv.created_at || collectedAt };
+    // g-721 缺陷 B：历史 Decision **保留它自己的原绑定候选**（`review.dispatched` 落盘的
+    // `candidate_sha`），不再沿用本次现采的 `prov.candidate`。否则一条旧 stale PASS 会被贴上
+    // 「今天的候选」，与 g-695 的「候选一致性只比存证对存证」口径冲突（假不一致）。
+    // 取不到原绑定 ⇒ `unknown..unknown`（未采集 ≠ 采到空值），**绝不回填当前候选**。
+    const dProv = {
+      ...prov,
+      source_key: "decision:review" as const,
+      candidate: recordedDecisionCandidate(rv.candidate_sha, null),
+      collected_at: rv.created_at || collectedAt,
+    };
     record.decision.push(evidenceItem("decision", dProv, {
       key: `review.${rv.review_id}`,
       value: `${rv.conclusion ?? "UNVERIFIED"}/${rv.status}`,
@@ -14569,7 +14638,16 @@ export function collectAttemptEvidence(
     const isPassed = ev.event === "review.passed";
     const isObjected = ev.event === "review.objected";
     if (!isFastTrack && !isPassed && !isObjected) continue;
-    const dProv = { ...prov, source_key: "decision:accept" as const, collected_at: String(ev.ts ?? collectedAt) };
+    // g-721 缺陷 B：同上 —— 目标级 accept 只认**事件自带**的候选锚点：
+    //   · `review.fast_track` 的 `git_truth.head` + `baseline_commit`（引擎 Git 真源，落盘可查）
+    //   · 其余 accept 事件（`review.passed` / `review.objected`）的 `details` 里**没有**候选 ⇒ `unknown`
+    // 绝不回填当前候选：否则「今天的候选」会冒充「当时裁决的候选」。
+    const dProv = {
+      ...prov,
+      source_key: "decision:accept" as const,
+      candidate: recordedAcceptCandidate(ev),
+      collected_at: String(ev.ts ?? collectedAt),
+    };
     const key = isFastTrack ? "accept.fast_track" : isPassed ? "accept.review_passed" : "accept.review_objected";
     const by = String((ev as any).actor ?? "unknown");
     record.decision.push(evidenceItem("decision", dProv, { key, value: by }));

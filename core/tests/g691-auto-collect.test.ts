@@ -59,6 +59,8 @@ import {
   parseEvidenceBlock,
   assessmentFactCollisions,
   EVIDENCE_REQUIRED_FIELDS,
+  // g-721 缺陷 A：来源口径的唯一真源（测试按它断言，不另抄一份映射）
+  REVIEW_EVIDENCE_SOURCES,
   type EvidenceRecord,
 } from "../ops.ts";
 
@@ -527,7 +529,8 @@ test("g-691 判据6：attemptFactsToEvidence 逐项生成条目，四要素由�
     const items = attemptFactsToEvidence(facts, prov);
     assert.equal(items.length, COLLECTION_KEYS.length, "闭集里每一项都必须生成条目（含未采集的）");
     for (const it of items) {
-      assert.equal(it.source_key, "machine:git");
+      // g-721 缺陷 A：来源**逐键**取声明表，不再一律 machine:git（口径只有一份）。
+      assert.equal(it.source_key, REVIEW_EVIDENCE_SOURCES[it.key as (typeof COLLECTION_KEYS)[number]]);
       assert.equal(it.attempt, "att-007");
       assert.equal(it.candidate, "bbb..ccc");
       assert.equal(it.collected_at, "2026-01-02T03:04:05Z");
