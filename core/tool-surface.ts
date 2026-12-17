@@ -76,6 +76,7 @@ export const SUPERVISOR_DAILY_TOOLS: readonly string[] = Object.freeze([
   "graph_memory_replace",
   "graph_memory_remove",
   // 协同交接
+  "graph_delta",
   "graph_handoff",
   "graph_claim_request",
   "graph_ack_request",

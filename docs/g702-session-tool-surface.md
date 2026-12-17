@@ -81,7 +81,7 @@ claim-after: graph_visible=51 has_help=true has_claim=true has_create_goal=true 
 - **维护类（7）**：`graph_rebuild`、`graph_clean_worktree`、`graph_unbind_goal_child`、
   `graph_abandon_attempt`、`graph_update_settings`、`graph_delete_goal`、`graph_unarchive_goal`。
 
-分类表与真实注册面**精确相等**（58 个工具三层全覆盖、不重叠、无残留），由
+分类表与真实注册面**精确相等**（59 个工具三层全覆盖、不重叠、无残留），由
 `g702-tool-surface.test.ts` 从 `dsh-graph-host/index.js` 的注册真源校验；新增工具未归类即判红。
 
 ---
@@ -100,7 +100,7 @@ claim-after: graph_visible=51 has_help=true has_claim=true has_create_goal=true 
 3. `agent/created` 监听器（在模块裁剪监听器之前注册，互不覆盖；限制层求交）为每个新会话应用一次。
 4. `graph_claim_supervisor` 成功后调用 `applySessionToolSurface(ex.agent, { root, supervisor: true })`：
    撤销旧普通层限制并追加主管层限制（同层同 root 幂等，不重复叠加）。
-5. **注册面无条件**：58 个 `graph_*` 工具照常全部注册（与 g-480 模块裁剪叠加时同理）。
+5. **注册面无条件**：59 个 `graph_*` 工具照常全部注册（与 g-480 模块裁剪叠加时同理）。
 
 ---
 
@@ -143,4 +143,4 @@ claim-after: graph_visible=51 has_help=true has_claim=true has_create_goal=true 
 - `core/tests/g702-tool-surface-real-host.test.ts`（integration）：真实 `0.2.2-rc.5` 宿主栈上的
   判据 2/3/4/5/7 端到端（`0.2.3-alpha.3` 同套件实测通过）。
 - 既有 `g480-modules.test.ts` / `g501-shared-card-lifecycle.test.ts`：夹具把模块裁剪测试会话登记为
-  主管，模块裁剪断言与注册计数（58）保持有效；身份分层由本专项测试覆盖。
+  主管，模块裁剪断言与注册计数（59）保持有效；身份分层由本专项测试覆盖。

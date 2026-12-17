@@ -496,8 +496,8 @@ test("g-342 判据3：core 层直调同样拒绝非法值（schema 不是唯一�
 test("g-342 判据3：graph_* 工具注册计数 55 且无重名（本判据原为「不新增 graph_* 工具、计数仍 44」；g-369 新增 3 个共享卡工具、g-436 新增 graph_start_review），且工具 hints 与控件口径一致", () => {
   const { toolNames } = setupInstance();
   const graphTools = toolNames.filter((n) => n.startsWith("graph_"));
-  assert.equal(graphTools.length, 58, "graph_* 工具注册计数为 58（g-686 新增 graph_set_goal_scope）");
-  assert.equal(new Set(graphTools).size, 58, "无重名工具");
+  assert.equal(graphTools.length, 59, "graph_* 工具注册计数为 59（g-686 新增 graph_set_goal_scope）");
+  assert.equal(new Set(graphTools).size, 59, "无重名工具");
   // graph_get_settings 的 value hints 与新控件同一口径（三值 + 未配置为 null）
   const indexSrc = readFileSync(join(repoRoot, "dsh-graph-host/index.js"), "utf8");
   const start = indexSrc.indexOf('"review.policy": {');

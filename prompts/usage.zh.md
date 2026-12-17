@@ -11,6 +11,7 @@ dsh-graph 是把工作组织成「目标看板」的插件。你有 graph_* 工�
 - graph_record_attempt_handoff(goal, source_attempts, failures, constraints, baseline, verification) 主管登记返工 handoff；
 - graph_archive_goal(goal) 归档目标（仅 draft/planning/delivered 可归档）；graph_unarchive_goal(goal) 取消归档；
 - graph_amend_goal(goal, note) 记录修订/人工反馈；graph_validate / graph_rebuild 校验与对账；
+- graph_delta([cursor][, rebase]) 主管按游标只读读取「自上次处理以来」的增量视图：新完成（证据齐全/等待评审）、新阻塞（含原因）、需要决策、可派发（前置已交付/判据已确认）、正常执行计数；未变化目标不逐条出现。首次不传 cursor 返回基线并发放游标；游标失效/事件流被重写或截断返回 cursor_invalid 与恢复路径（不传 cursor 或 rebase=true 重新基线）；摘要只是事件流投影，不写盘、不替代事件流与 goal.md；
 - graph_write_results(goal, attempt, text) 写某次 attempt 的完成摘要（默认 source=manual + 写入者标注）；graph_refresh_results(goal | goals[]) 从目标历史零 LLM 重写 results.md（旧版自动归档，可批量）——归档状态由引擎落盘（结果文件 `archive` 段给出 state 与缺项，主管自做无子代理同样落盘），按缺项补差额即可，不必重填整份；需要 LLM 质量（结合目标详情写改动/影响/注意）时派专用摘要子代理并以 `graph_refresh_results(content=…)` 落盘（source=llm）。
 ## 工具细则（描述里已裁剪，按需查这里）
 

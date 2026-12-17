@@ -24,7 +24,7 @@ import * as distBoardNotes from "../../dist/core/board-notes.js";
  * （`apply()` 里 `tools.map((t) => ctx.tools.register(t.def))` 是唯一注册路径，逐字来自该数组）。
  *
  * 为什么不从 `READ_ONLY_COMMAND_NAMES` / `WRITE_MODE_COMMAND_NAMES` 推导：那两份清单是 **MCP/Web
- * 服务面**（44 名），与宿主工具面（58 名）不是同一集合——`graph_start_attempt` / `graph_help` /
+ * 服务面**（44 名），与宿主工具面（59 名）不是同一集合——`graph_start_attempt` / `graph_help` /
  * `graph_memory_recall` 等 31 个工具只在宿主注册，而 `graph_board` / `graph_events` 等 17 个只在
  * 服务面注册。用服务的清单去断言宿主计数会**静默放行**大批真实注册面变化。
  */
@@ -271,7 +271,7 @@ test("criterion 1/8（真实接线）：注册面与宿主工具定义表一致�
     [...HOST_TOOL_DEF_NAMES].sort(),
     "真实宿主注册的工具面必须与 dsh-graph-host 工具定义表逐名一致（新增/删除工具都在这里显式对账）",
   );
-  assert.ok(registeredNames.length >= 58, `工具面只增不减：下界 58，实得 ${registeredNames.length}`);
+  assert.ok(registeredNames.length >= 59, `工具面只增不减：下界 59，实得 ${registeredNames.length}`);
   const { getRegisteredRoutes } = await import("../../dist/index.js") as any;
   const routes = getRegisteredRoutes();
   if (routes) {

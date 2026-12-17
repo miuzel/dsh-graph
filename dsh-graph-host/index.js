@@ -366,6 +366,8 @@ import { RequestAuthority, RequestError } from "./core/requests.js";
 import { createRequestPoller, checkRequestWriteGate } from "./core/request-poller.js";
 // g-702：会话身份分层工具面（唯一分类真源在 core/tool-surface.ts）。
 import { sessionDeniedTools } from "./core/tool-surface.js";
+// g-699（v1.6.0-C）：主管增量视图（事件流 + 看板只读投影，游标恢复/重放/核对）。
+import { goalDelta } from "./core/delta.js";
 import { sT, TOOL_CATEGORIES, TOOL_TAXONOMY, helpToolTaxonomyProblems } from "./lib/server-i18n.js";
 // g-133：接入 DSH profile 级用户设置（dsh-settings）。为避免在 @deepseek-ai/* 不可解析的上下文
 // （工作树 link、仅 headless、无 settings 供应商的组合）导致整个插件加载失败、拖垮 GUI，
@@ -11886,6 +11888,14 @@ export function apply(ctx, config) {
         const content = generateHandoff(r, { write: true, query: a.query, memoryLimit: a.memory_limit, actor: actorOf(ex) });
         return { ok: true, path: join(r, "HANDOFF.md"), handoff: content };
       },
+    },
+    {
+      def: {
+        name: "graph_delta",
+        description: sT("tool.graph_delta"),
+        parameters: params({ cursor: str, rebase: bool }, []),
+      },
+      run: (a, ex) => goalDelta(rootFor(ex), { cursor: a.cursor, rebase: a.rebase }),
     },
     {
       def: {

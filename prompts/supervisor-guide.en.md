@@ -556,6 +556,27 @@ Tool signatures, parameters, and behavior are governed by the **injected tool de
 
 —**when the supervisor makes a chore/patch or any other subagent-less change, or an attempt captured no output, it must write the result itself** (`graph_write_results` / `graph_refresh_results`), never leaving a result vacuum.
 
+## Supervisor incremental summary (`graph_delta`)
+
+The supervisor no longer needs to re-read the whole board every round: use the read-only `graph_delta` tool with a
+**cursor** to read changes "since the last processed position".
+
+- **First call / baseline**: call `graph_delta` without `cursor` (or with `graph_delta(rebase=true)`) to get a
+  classified baseline of all current goals plus a cursor; in each following round pass back the returned `cursor`
+  and handle only new changes.
+- **Only handle what needs judgement**: `completed` (newly completed: evidence ready / awaiting review) → verify the
+  result; `blocked` (newly blocked, with reason) → unblock or escalate; `decision` (needs decision: unresolved
+  review objection) → adjudicate; `dispatchable` (prerequisites delivered / criteria confirmed) → dispatch under the
+  existing human gates; `normal.count` is only the count of other goals needing no intervention (not listed, no need
+  to inspect one by one).
+- **Invalid/lost cursor**: when the event stream was rewritten/truncated or the cursor is malformed the tool returns
+  `cursor_invalid` (never silently drops changes); call without `cursor` or with `rebase=true` to rebaseline and get
+  a new cursor. The same cursor + same event stream can be re-read for deterministic verification.
+- **The summary is only a projection**: it writes nothing and is not a new source of truth; for details rely on
+  `events.jsonl`, `goal.md` and existing read entries (`goalDetail` / evidence `index`). Items may carry the
+  three-concept observation (Activity/Progress/Health) to help judgement.
+- See `docs/g699-delta-view.md` for classification definitions and known limitations.
+
 ## Switching Sessions
 
 1. **Handoff from the old session**: `graph_handoff`—automatically generate/update `.dsh-graph/HANDOFF.md` (board
