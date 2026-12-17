@@ -345,18 +345,136 @@ test("g-695 P1④-D 结构性守卫：采集结果里的候选是现采值，不
   }
 });
 
-test("g-695 P1④-D：collectAttemptFacts 现采的候选是当前 HEAD（与存证相互独立）", async () => {
+test("g-695 P1④-D：collectAttemptFacts 的候选取存证值，现场 HEAD 另存 live_head（两者相互独立）", async () => {
   const h = createHarness();
   try {
     const goal = await newGoal(h, "P1④ 现采独立性");
     const { attempt, attFile } = await startExecAttempt(h, goal);
     const doc = loadGoal(attFile);
     const facts = collectAttemptFacts(h.root, goal, attempt, { meta: doc.meta });
-    // 现采读到的是工作区当前 HEAD（cand2），而不是 attempt 记录里固化的 commit（cand1）：
-    // 这正是「现采 ≠ 存证」的机读证据，也说明二者不能混用。
-    assert.equal(facts.items["git.candidate_commit"].value, h.cand2);
+    // P1④②（负责人 review）：候选**不再**取现场 HEAD —— 它取 attempt 记录的存证值（cand1）。
+    // 此前这里断言候选=HEAD(cand2)，那正是「展示与判定都按现场值」的缺陷本身：派发后作者又提交
+    // 一次，评审者看到的就是 cand2 的改动而不是被测候选的。
+    assert.equal(facts.items["git.candidate_commit"].value, h.cand1, "候选必须取存证值（cand1），不得取现场 HEAD");
     assert.equal(doc.meta.commit, h.cand1);
+    // 现场值独立保存：它就是当前 HEAD（cand2），与存证候选明确分家、互不冒充。
+    assert.equal(facts.live_head, h.cand2, "现场 HEAD 单独存放，供「现场值」标注使用");
+    assert.notEqual(facts.live_head, facts.items["git.candidate_commit"].value);
+    // diff 规模跟着**候选**走（cand1：改 1 个文件），不跟着现场 HEAD（cand2：4 个文件）走。
+    assert.equal(facts.items["git.changed_paths"].value, 1, "diff 规模必须量被测候选（cand1），不是现场 HEAD");
+    assert.equal(facts.diff_basis?.candidate_source, "legacy-frozen");
+    assert.equal(facts.diff_basis?.candidate, h.cand1);
   } finally {
     rmSync(h.ws, { recursive: true, force: true });
   }
+});
+
+/* ============================================================================
+ * 场景 E（g-695 P1④② / 负责人 review）：**展示**的 diff 规模也必须显式区分来源
+ * ========================================================================== */
+
+/** 解析评审输入里的「diff 规模来源」行。 */
+function diffBasisLine(prompt: string): string {
+  const line = prompt.split("\n").find((l) => l.includes("- diff 规模来源（git.changed_paths"));
+  assert.ok(line, "评审输入必须有 diff 规模来源行");
+  return line!;
+}
+
+test("g-695 P1④②-A 真入口：存证候选 A、现场 HEAD 已到 B ⇒ diff 规模按 A 计算并标注来源", async () => {
+  const h = createHarness();
+  try {
+    const goal = await newGoal(h, "P1④② diff 规模按候选");
+    const { attempt } = await startExecAttempt(h, goal);
+    await callTool(h, "graph_write_results", {
+      goal, attempt,
+      text: ["## 结果", "", "x", "", "## 验证与未验证", "", "y", "", "## 风险与裁决", "", "z"].join("\n"),
+    });
+    // 存证候选 = cand1（夹具 meta.commit）；cand2 只在工作区里，未被存证
+    await callTool(h, "graph_start_review", { goal, attempt, candidate_commit: h.cand1, baseline_commit: h.base });
+    const prompt = String(h.capturedRequests[1].prompt[0].text);
+
+    // —— 判据①：diff 规模量的是**被测候选**，不是现场 HEAD ——
+    // cand1 只改 a.txt（1 个文件）；cand2 增加了 b.txt（2 个文件）。展示值必须是 1。
+    const changedLine = prompt.split("\n").find((l) => l.includes("key=git.changed_paths"))!;
+    assert.match(changedLine, /value=1$/, `diff 规模必须按候选 cand1 计算（1 个文件），实际：${changedLine}`);
+    const scaleLine = prompt.split("\n").find((l) => l.includes("key=git.change_scale"))!;
+    assert.doesNotMatch(scaleLine, /value=2f/, "不得显示含 cand2 改动的规模");
+
+    // —— 判据②：来源显式标注（档位 + 实际区间端点都写出来）——
+    const basis = diffBasisLine(prompt);
+    assert.match(basis, /候选来源=(frozen|legacy-frozen)/, "存证候选必须标为 frozen/legacy-frozen");
+    assert.ok(basis.includes(h.cand1), "来源行必须写出实际被测候选");
+    assert.match(basis, /请求评审的候选/);
+    assert.doesNotMatch(basis, /现场值，非被测候选/, "按候选计算时不得标成现场值");
+
+    // —— 现场 HEAD 仍是 B：现场值行必须如实指出不同源（P1④ 的标注不受影响）——
+    assert.match(prompt, /- 现场值（现采当前执行树 HEAD，\*\*不是存证\*\*，不参与本段一致性判定）：/);
+    const liveLine = prompt.split("\n").find((l) => l.startsWith("- 现场值（现采当前执行树 HEAD"));
+    assert.ok(liveLine && liveLine.includes(h.cand2), "现场值应是当前 HEAD（cand2）");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-695 P1④②-B 负向对照：只有现场 HEAD 可用时，diff 规模必须显式标注「现场值，非被测候选」", () => {
+  // 构造「记录里没有任何存证候选」⇒ 候选只能落到 live 档 ⇒ 展示值必须自报家门。
+  const liveTail = "e".repeat(40);
+  const reviewCand = "f".repeat(40);
+  // 直接以机读形态喂渲染层：live 档 + 与 review_candidate 不同源
+  const factsLive = {
+    items: {
+      "git.changed_paths": collected(4),
+      "git.change_scale": collected("4f/+4/-0"),
+    },
+    capability: { source: "runtime:not_executed", structured: false, detail: "夹具", probe_command: "", probe_exit_code: null } as any,
+    summary: { collected: [], not_collected: [], total: 0 },
+    tree: null,
+    diff_basis: { baseline: "d".repeat(40), candidate: liveTail, candidate_source: "live" as const },
+    sources: { "git.changed_paths": "machine:git-live-head", "git.change_scale": "machine:git-live-head" },
+    methods: {
+      "git.changed_paths": `git diff --numstat -z ${"d".repeat(40)}..${liveTail}（修改文件数；候选来源=live）`,
+      "git.change_scale": `git diff --numstat -z ${"d".repeat(40)}..${liveTail}（增删行数；候选来源=live）`,
+    },
+    live_head: liveTail,
+  };
+  const p = formatReviewPrompt({
+    goalId: "g-1", attemptId: "att-001", goalRel: "g.md",
+    candidateSha: reviewCand,
+    baselineSha: "d".repeat(40),
+    evidence: { facts: factsLive as any, collected_at: "2026-01-01T00:00:00.000Z" },
+    evidenceCandidate: null,
+    liveCandidate: liveTail,
+  });
+  const basis = diffBasisLine(p);
+  assert.match(basis, /候选来源=live/);
+  // 关键：现场值必须显式标注，与 liveCandidate 同款处理（负责人原话「显式区分」）
+  assert.match(basis, /\*\*现场值，非被测候选\*\*/);
+  assert.match(basis, /不是本次改动的规模/, "与评审候选不同源时必须说清这个规模不是本次的");
+  // 逐键来源也必须自报「现场」，不能顶着存证的名字
+  for (const key of ["git.changed_paths", "git.change_scale"]) {
+    const line = p.split("\n").find((l) => l.includes(`key=${key}`))!;
+    assert.match(line, /source=machine:git-live-head/, `${key} 的来源必须标为现场，不得写成 machine:git`);
+    assert.match(line, /候选来源=live/);
+  }
+});
+
+test("g-695 P1④②-C 渲染层：候选未采集 ⇒ 明说 diff 未采集（绝不显示 0、也不留白）", () => {
+  const p = formatReviewPrompt({
+    goalId: "g-1", attemptId: "att-001", goalRel: "g.md",
+    candidateSha: "a".repeat(40),
+    evidenceCandidate: null,
+    evidence: {
+      facts: {
+        items: {},
+        capability: {} as any,
+        summary: { collected: [], not_collected: [], total: 0 },
+        tree: null,
+        diff_basis: { baseline: null, candidate: null, candidate_source: "none" as const },
+      } as any,
+      collected_at: "2026-01-01T00:00:00.000Z",
+    },
+  });
+  const basis = diffBasisLine(p);
+  assert.match(basis, /候选未采集/);
+  assert.match(basis, /不是「没有改动」/, "未采集不得被读成 0 改动");
 });

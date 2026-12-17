@@ -10601,9 +10601,13 @@ export function apply(ctx, config) {
         ? "evidence-block"
         : (view ? "none" : "no-results-file");
       // 现场值：仅当确实采到时才给，仅用于「标注来源不同」，**绝不**参与一致性判定。
-      const liveCandidate = isCollected(facts.items["git.candidate_commit"])
-        && !isNotCollectedMarker(String(facts.items["git.candidate_commit"].value ?? ""))
-        ? String(facts.items["git.candidate_commit"].value).trim()
+      // g-695 P1④②：读 `facts.live_head`（采集那一刻的真实 HEAD），**不是** `git.candidate_commit` ——
+      // 后者自 P1④② 起是**候选**（优先存证值），两者的语义已分家；再从候选读「现场值」会把
+      // 存证值当成现场值展示（P1④-A/B 正是这样当场判红的）。
+      const liveCandidate = typeof facts.live_head === "string"
+        && facts.live_head.trim()
+        && !isNotCollectedMarker(facts.live_head)
+        ? facts.live_head.trim()
         : null;
       const reportSections = view?.report_block?.present ? view.report_block.sections : null;
       // g-436 判据 3：**作者结果原文不得进评审材料**。既有口径是「正文只有一行 ⇒ 那是作者结果
