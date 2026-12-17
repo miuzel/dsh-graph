@@ -11003,6 +11003,8 @@ function emptyFactsCollection(reason: string): AttemptFactsCollection {
     capability: hostCapabilityNotProbed(),
     summary: collectionSummary(items),
     tree: null,
+    // 未采集就没有区间：`diff_basis` 缺省 ⇒ diff 规模来源行渲染为「未标注」，不留白也不冒充存证。
+    diff_basis: { baseline: null, candidate: null, candidate_source: "none" },
   };
 }
 
@@ -11050,8 +11052,13 @@ export function renderReviewCollectedFacts(input: ReviewCollectedFactsInput): st
   for (const key of COLLECTION_KEYS) {
     const item = input.facts.items[key];
     const state = item && item.status === "collected" ? "collected" : "not_collected";
+    // g-695 P1④②：**本次实际**来源/方式优先（`facts.sources` / `facts.methods`），
+    // 缺项才回落声明表。声明表回答「这个键通常怎么采」，本行必须回答「这一次怎么采的」——
+    // 两者不同源时（例如 diff 量的是现场 HEAD）必须以本次为准，否则等于替现场值签存证。
+    const source = input.facts.sources?.[key] ?? REVIEW_EVIDENCE_SOURCES[key];
+    const method = input.facts.methods?.[key] ?? REVIEW_EVIDENCE_METHODS[key];
     lines.push(
-      `- [${state}] key=${key} source=${REVIEW_EVIDENCE_SOURCES[key]} method=${REVIEW_EVIDENCE_METHODS[key]} value=${renderReviewEvidenceValue(item)}`,
+      `- [${state}] key=${key} source=${source} method=${method} value=${renderReviewEvidenceValue(item)}`,
     );
   }
   const s = input.facts.summary;
@@ -11265,6 +11272,50 @@ export function renderReviewCandidateConsistency(c: ReviewCandidateConsistency):
 }
 
 /**
+ * 「diff 规模量的是谁」标注行（g-695 P1④②；负责人原话：「建议显式区分」）。
+ *
+ * 这是 P1④「判定不能混用现场值」的**展示面**同一条原则：`git.changed_paths` / `git.change_scale`
+ * 是两个裸数字，评审者看到的「这次改了 12 个文件」究竟量的是**被测候选**，还是跑评审那一刻的
+ * **工作区 HEAD**，此前无从判断。现在把区间端点与候选档次直接写出来，三档明说：
+ *
+ *  - `frozen` / `legacy-frozen`：diff 基于**请求评审的候选**（存证值）⇒ 可以据此下结论；
+ *  - `live`：diff 基于**现场 HEAD**（现场值，非被测候选）⇒ 显式标注，要求评审者以候选为准；
+ *  - `none` / 未知：diff 未采集。
+ *
+ * 与 `renderReviewLiveCandidateLine` 的分工：那条讲**判定**用的候选从哪来，这条讲**展示**的
+ * 规模量的是谁。两条都写，评审者才能同时知道「比对是存证对存证」和「我这个数字量的是谁」。
+ */
+export function renderReviewDiffBasisLine(
+  basis: DiffBasis | null | undefined,
+  reviewCandidate: string | null,
+): string {
+  const cand = String(reviewCandidate ?? "").trim() || null;
+  if (!basis) {
+    return "- diff 规模来源：未标注（本次采集没有记录 diff 区间，无法判断量的是哪个候选）——不得据此判断改动规模。";
+  }
+  const src = String(basis.candidate_source ?? "unknown");
+  const range = `${basis.baseline || "unknown"}..${basis.candidate || "unknown"}`;
+  const headline = `- diff 规模来源（git.changed_paths / git.change_scale 量的是谁）：区间 ${range}，候选来源=${src}`;
+  // 档次 ①：diff 基于存证候选。
+  if (src === "frozen" || src === "legacy-frozen") {
+    const sameAsReview = cand && basis.candidate ? sameOrPrefixCommit(cand, basis.candidate) : false;
+    const how = src === "frozen" ? "收尾时固化的 candidate_commit" : "存量记录字段（commit/candidate_sha）";
+    return sameAsReview
+      ? `${headline}；取自 ${how} ⇒ 量的是**请求评审的候选**（${basis.candidate}），与 review_candidate 同一提交，可作为本次改动的规模。`
+      : `${headline}；取自 ${how} ⇒ 量的是**存证候选**（${basis.candidate}），⚠️ 与本次 review_candidate（${cand ?? "(缺失)"}）不是同一提交：该规模描述的是另一份候选，不得当作本次改动的规模。`;
+  }
+  // 档次 ②：diff 基于现场 HEAD —— 必须显式标注「现场值，非被测候选」（与 liveCandidate 同款）。
+  if (src === "live") {
+    const rangeIsReview = cand && basis.candidate ? sameOrPrefixCommit(cand, basis.candidate) : false;
+    return rangeIsReview
+      ? `${headline}；⚠️ **现场值，非被测候选**：该区间用的是采集那一刻执行树的 \`git rev-parse HEAD\`（恰好与 review_candidate 指向同一提交，但仍不是随存证落盘的值）；复核改动的规模请以 review_candidate 与基线自行 \`git diff\` 为准。`
+      : `${headline}；⚠️ **现场值，非被测候选**：该区间用的是采集那一刻执行树的 \`git rev-parse HEAD\`（${basis.candidate ?? "unknown"}），而本次评审的是 ${cand ?? "(缺失)"}——存证之后工作区 HEAD 已变化，**这个规模不是本次改动的规模**，请以 review_candidate 与基线 \`git diff\` 自行核对。`;
+  }
+  // 档次 ③：候选没采到 ⇒ diff 未采集（不得留白也不得显示 0）。
+  return `${headline}；候选未采集 ⇒ diff 未采集，本次**没有**任何可比对的改动规模（不是「没有改动」）。`;
+}
+
+/**
  * 「需要独立判断」段的**固定四项**（roadmap 原文；唯一文案源）。
  *
  * 为什么钉死在这里而不写进资产：这四项是**产品行为**（判据 4/5 的落点），且必须逐字稳定，
@@ -11318,6 +11369,8 @@ export function renderReviewEvidenceInput(opts: {
   const originLine = renderReviewEvidenceCandidateOrigin(opts.evidenceCandidateOrigin ?? null);
   if (originLine) lines.push(originLine);
   lines.push(renderReviewLiveCandidateLine(consistency, opts.liveCandidate ?? null), "");
+  // g-695 P1④②：diff 规模的来源（展示面同一条原则：现场值必须自报家门）。
+  lines.push(renderReviewDiffBasisLine(opts.facts.diff_basis ?? null, opts.reviewCandidate ?? null), "");
   lines.push("## 需要独立判断", "");
   for (const item of REVIEW_INDEPENDENT_JUDGMENT_ITEMS) lines.push(`- ${item}`);
   lines.push("");
@@ -14654,6 +14707,55 @@ export interface AttemptFactsCollection {
   summary: { collected: string[]; not_collected: string[]; total: number };
   /** 实际采集所用的执行树（绝对路径；未解析到时为 null）。 */
   tree: string | null;
+  /**
+   * g-695 P1④②：**diff 事实（`git.changed_paths` / `git.change_scale`）用的是哪个候选**。
+   *
+   * 这两个键此前是无来源标注的裸数字：谁都不知道「4f/+4/-0」量的是存证候选，还是现场 HEAD。
+   * 这里记下它们的区间端点（`baseline` / `candidate`）与候选的取值档次，读取方据此判断
+   * 展示值是否来自被测候选。缺字段（旧调用方/旧夹具）⇒ 按未知处理，不猜。
+   */
+  diff_basis?: DiffBasis;
+  /**
+   * g-695 P1④②：逐键的来源标签。缺项 ⇒ 回落 {@link REVIEW_EVIDENCE_SOURCES} 的**声明值**
+   * （声明表是「该键通常怎么来」，这里是「这一次实际怎么来」——两者不同源时必须说后者）。
+   */
+  sources?: Partial<Record<CollectionKey, string>>;
+  /** g-695 P1④②：逐键的**本次**采集方式（同上；缺项回落声明表）。 */
+  methods?: Partial<Record<CollectionKey, string>>;
+  /**
+   * g-695 P1④②：采集那一刻实际读到的执行树 HEAD（`git rev-parse HEAD`）。
+   *
+   * **与 `items["git.candidate_commit"]` 是两个东西**，刻意分开存：
+   *  - `items["git.candidate_commit"]` = **候选**（优先取 attempt 记录的存证值）；
+   *  - `live_head` = **现场值**（只回答「此刻工作区在哪」）。
+   *
+   * P1④ 的现场值标注（`renderReviewLiveCandidateLine`）必须读这个字段。此前它读的是
+   * `items["git.candidate_commit"]` —— 那时两者恰好同值所以看不出问题；一旦候选改回存证优先，
+   * 再从候选读「现场值」就会把存证值标成现场值（本轮集成实测被抓到：P1④-A/B 当场判红）。
+   * 未采集 ⇒ null。
+   */
+  live_head?: string | null;
+}
+
+/**
+ * diff 规模的区间与候选来源（g-695 P1④②）。
+ *
+ * 为什么不复刻 `verify` 里的 `verified_range`：那套是**校验**用的区间（判断候选是否存在），
+ * 这套是**展示**用的区间（告诉评审者「你看到的规模量的是谁」）。同一原则（存证 ≠ 现场），
+ * 但消费者不同，故各自命名、不互相冒充。
+ */
+export interface DiffBasis {
+  /** diff 区间的基线端（解析后的提交；未采集 ⇒ null）。 */
+  baseline: string | null;
+  /** diff 区间的候选端（**实际参与 diff 的那个值**；未采集 ⇒ null）。 */
+  candidate: string | null;
+  /**
+   * 候选来源档次（与 {@link resolveAttemptCandidate} 同一闭集，不另造词汇）：
+   *  - `frozen` / `legacy-frozen` ⇒ 候选来自 attempt 记录（存证），diff 量的是**被测候选**；
+   *  - `live` ⇒ 候选来自现场 `git rev-parse HEAD`（**现场值，非被测候选**）；
+   *  - `none` ⇒ 拿不到候选，diff 未采集。
+   */
+  candidate_source: AttemptCandidateResolution["source"] | "unknown";
 }
 
 /** 采集选项。 */
@@ -14764,16 +14866,27 @@ export function collectAttemptFacts(
       ? collected("worktree=false（非隔离：工作区仓库）")
       : notCollected("attempt 记录缺少 worktree 字段");
 
-  // ── 候选提交：Git（执行树 HEAD），回落 attempt meta.commit ────────────────
+  // ── 候选提交：**与写路径同一个真源**（`resolveAttemptCandidate`）────────────
+  //
+  // g-695 P1④②（负责人 review）：此前这里是「先读执行树 HEAD，读不到才回落 meta.commit」——
+  // 与写路径（`resolveAttemptCandidate`：固化值 → 老字段 → 现场 HEAD）**顺序相反**。后果是
+  // 候选与 diff 规模都按**现场 HEAD** 采集：派发后作者又提交一次，评审者看到的「改了 N 个文件」
+  // 量的是当时工作区，而不是被要求评审的那个候选。展示值混用现场值，与 P1④ 判定的缺陷同源。
+  //
+  // 现在改为调同一个解析器，并**保留它给出的来源档次**（frozen / legacy-frozen / live / none）：
+  // 档位不丢，读取方才能判断「这个数字量的是存证候选还是现场 HEAD」。
+  const liveHeadTry = tree ? collectT("读取执行树 HEAD", () => String(runGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).trim()) : null;
+  const liveHead = liveHeadTry && isCollected(liveHeadTry) && liveHeadTry.value ? String(liveHeadTry.value) : null;
+  const candidateResolution = resolveAttemptCandidate(meta, { liveHead });
   let candidate: Collected<unknown>;
-  const headTry = tree ? collectT("读取执行树 HEAD", () => String(runGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).trim()) : null;
-  if (headTry && isCollected(headTry) && headTry.value) {
-    candidate = collected(headTry.value);
+  if (candidateResolution.commit) {
+    candidate = collected(candidateResolution.commit);
   } else {
-    const metaCommit = typeof meta?.commit === "string" ? meta.commit.trim() : "";
-    candidate = metaCommit
-      ? collected(metaCommit)
-      : notCollected(headTry && !isCollected(headTry) ? (headTry.reason ?? "候选提交未采集") : "执行树不可用且 attempt 记录未持久化 commit");
+    candidate = notCollected(
+      liveHeadTry && !isCollected(liveHeadTry)
+        ? (liveHeadTry.reason ?? "候选提交未采集")
+        : "attempt 记录未持久化候选（candidate_commit/commit/candidate_sha 均缺失）且执行树不可用",
+    );
   }
 
   // ── 修改文件 / 变更规模：同一次 git diff --numstat（两者必然自洽）─────────
@@ -14781,6 +14894,14 @@ export function collectAttemptFacts(
   let changeScale: Collected<unknown>;
   const baselineSha = isCollected(baseline) ? String(baseline.value) : "";
   const candidateSha = isCollected(candidate) ? String(candidate.value) : "";
+  // 这两个键的来源随候选档次走：量的是存证候选 ⇒ machine:git（存证区间）；量的是现场 HEAD ⇒
+  // 显式写现场，绝不让「现场值」顶着「存证」的名字出现在评审输入里。
+  const diffLive = candidateResolution.source === "live";
+  const diffSources: Partial<Record<CollectionKey, string>> = {
+    "git.changed_paths": diffLive ? "machine:git-live-head" : "machine:git",
+    "git.change_scale": diffLive ? "machine:git-live-head" : "machine:git",
+  };
+  const diffMethods: Partial<Record<CollectionKey, string>> = {};
   if (!baselineSha || !candidateSha) {
     const why = `基线或候选提交未采集（baseline=${baselineSha || "unknown"} candidate=${candidateSha || "unknown"}），diff 区间不可确定`;
     changedPaths = notCollected(why);
@@ -14791,6 +14912,12 @@ export function collectAttemptFacts(
       if (!base) throw new Error(`基线 ${baselineSha} 在本仓库不可解析`);
       return parseNumstatTotals(runGit(["diff", "--numstat", "-z", base, candidateSha]));
     });
+    // 采集方式写**本次实际端点**（不是声明表里的 `<baseline> <candidate>` 占位符）：评审者据此
+    // 可以自己重跑同一条命令核对，而不必回去猜那次到底 diff 的是谁。
+    diffMethods["git.changed_paths"] =
+      `git diff --numstat -z ${baselineSha}..${candidateSha}（修改文件数；候选来源=${candidateResolution.source}）`;
+    diffMethods["git.change_scale"] =
+      `git diff --numstat -z ${baselineSha}..${candidateSha}（增删行数；候选来源=${candidateResolution.source}）`;
     if (isCollected(diffTry)) {
       changedPaths = collected(diffTry.value.files);
       changeScale = collected(`${diffTry.value.files}f/+${diffTry.value.added}/-${diffTry.value.deleted}`);
@@ -14799,6 +14926,11 @@ export function collectAttemptFacts(
       changeScale = notCollected(diffTry.reason ?? "git diff 未采集");
     }
   }
+  const diffBasis: DiffBasis = {
+    baseline: baselineSha || null,
+    candidate: candidateSha || null,
+    candidate_source: candidateResolution.source,
+  };
 
   // ── 执行开始 / 结束：Runtime（事件流时间戳）────────────────────────────────
   const startedAt = typeof opts.startedAt === "string" && opts.startedAt.trim() ? opts.startedAt.trim() : "";
@@ -14856,7 +14988,23 @@ export function collectAttemptFacts(
     "host.test_stats": testStats,
   };
 
-  return { items, capability, summary: collectionSummary(items), tree };
+  // g-695 P1④②：候选键的来源/方式也按**本次实际档次**写（声明表只答「通常怎么来」）。
+  // 现场 HEAD 档必须自报家门：否则 `git.candidate_commit source=machine:git` 会让读取方
+  // 以为这是随 attempt 记录落盘的存证值。
+  const sources: Partial<Record<CollectionKey, string>> = { ...diffSources };
+  const methods: Partial<Record<CollectionKey, string>> = { ...diffMethods };
+  if (candidateResolution.source === "frozen") {
+    methods["git.candidate_commit"] = "attempt.md 的 candidate_commit（收尾时固化的冻结快照，非现场 HEAD）";
+  } else if (candidateResolution.source === "legacy-frozen") {
+    methods["git.candidate_commit"] = "attempt.md 的存量字段 commit / candidate_sha（随 attempt 记录落盘，非现场 HEAD）";
+  } else if (candidateResolution.source === "live") {
+    sources["git.candidate_commit"] = "machine:git-live-head";
+    methods["git.candidate_commit"] = "执行树 git rev-parse HEAD（现场值，**非存证**）";
+  } else {
+    methods["git.candidate_commit"] = "未采集：attempt 记录无候选且执行树 HEAD 读不到";
+  }
+
+  return { items, capability, summary: collectionSummary(items), tree, diff_basis: diffBasis, sources, methods, live_head: liveHead };
 }
 
 /** 一次 attempt 的 Runtime 时间事实（判据 2：开始与结束都要记录，且区分未采集 vs 空值）。 */

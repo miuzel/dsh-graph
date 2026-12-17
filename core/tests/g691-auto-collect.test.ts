@@ -256,19 +256,24 @@ test("g-691 判据2：「未采集」与「采集到空值」在类型与渲染�
 test("g-691 判据2：采到 0 条改动时是 collected(0) 而非未采集", () => {
   const s = setupWithRepo();
   try {
-    // 候选 = 基线（区间为空）⇒ 0 个文件、0 行改动，都是**真实观测**
+    // 候选 = 基线（区间为空）⇒ 0 个文件、0 行改动，都是**真实观测**。
+    // g-695 P1④②：候选自本轮起**优先取存证值**（attempt 记录），所以这里必须让存证候选
+    // 真的等于区间终点 —— 把候选写进 `candidate_commit` 并令基线 = 该候选，构造真正的空区间。
+    // （此前写 `meta.commit = s.base` 却把基线设成 s.cand：那时候选优先取 HEAD 才碰巧为空。）
     const doc = loadGoal(s.file);
-    doc.meta.commit = s.base;
+    doc.meta.candidate_commit = s.base;
     saveGoal(s.file, doc);
-    // 候选优先取执行树 HEAD（= cand）；这里直接调采集函数并把基线设为 HEAD 以构造空区间
     const res = collectAttemptFacts(s.root, s.goal, s.attempt, {
-      meta: { ...doc.meta, baseline_commit: s.cand, worktree: { path: s.repo } },
+      meta: { ...doc.meta, baseline_commit: s.base, worktree: { path: s.repo } },
       runner: (cwd, args) => git(cwd, args),
     });
     assert.equal(res.items["git.changed_paths"].status, "collected", "空区间是真实观测");
     assert.equal(res.items["git.changed_paths"].value, 0);
     assert.equal(res.items["git.change_scale"].value, "0f/+0/-0");
     assert.equal(isNotCollectedMarker(renderCollected(res.items["git.changed_paths"])), false);
+    // 空区间量的是存证候选（不是现场 HEAD）——来源档次必须如实落档
+    assert.equal(res.diff_basis?.candidate_source, "frozen");
+    assert.equal(res.diff_basis?.candidate, s.base);
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
   }
