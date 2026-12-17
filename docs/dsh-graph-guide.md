@@ -241,6 +241,52 @@ goal-graph claim g-42 --json     # 结构化（供脚本/Agent 读取）
 
 提示：以上各项一次 graph_set_criteria 即可全部补齐。
 ```
+
+#### 进入「待审」的交付完成条件（g-693）
+
+**唯一真源**：`core/ops.ts` 的 `reviewDeliveryBlock`（`transition` 的 `to === "review"` 分支）。
+判定复用 g-693 的 `attemptLifecycle(...).canEnterReview`，**不重算**交付口径；
+`force` **不豁免**（与 g-682 同口径 —— force 只豁免判据三项）。
+
+| 场景 | 门禁行为 |
+| --- | --- |
+| `in_progress → review`，该 attempt **已收尾**（`turn_ended_seen`）或**已有结果文件** | 查 `canEnterReview`；不通过 ⇒ 拒绝并列出缺项与 `phase` |
+| `in_progress → review`，**只派发**：无 `subagent/end`、无结果文件 | **不触发**（见下方「已知不可区分」） |
+| `delivered → review`（负责人备注后回补）、目标无 attempt | **不触发**（与执行交付无关的既有路径） |
+
+拒绝时报错形如：
+
+```
+拒绝进入 review：attempt att-001 的交付材料完整性检查未通过（phase=turn_ended，缺项 candidate_binding, delivery_record）……
+请先补齐交付材料（结果/候选绑定/迁移合法性）或等子代理正常收尾；本门禁不受 force 豁免。
+```
+
+**为什么会有这道门禁**：`assertTransition` 只管状态图边与判据门禁，不管「这次的交付材料够不够」。
+实测过绕开：`graph_transition(to="review")` 与 HTTP `POST /api/dsh-graph/transition` 两条真实入口
+此前都不查交付条件，于是零结果、占位结果、乃至 `stop_reason=error` 的崩溃 attempt 都能把目标推进
+`review`，与结果文件里落盘的 `can_enter_review=false` 自相矛盾。
+
+#### ⚠️ 已知不可区分：仅派发就迁 review 不会被拦截（g-693）
+
+`in_progress → review` 在「已派发但**既无收尾记录也无结果文件**」时**不触发**完整性门禁 ——
+因为该状态与「纯状态准备」（测试夹具、管理操作、GUI 拖拽）在**可观测事实上完全同形**：
+
+```
+g282 夹具：startAttempt → transition(review)     仅 attempt.started，无 subagent/end，无结果文件
+真实零结果：startAttempt → transition(review)     仅 attempt.started，无 subagent/end，无结果文件
+```
+
+按 roadmap「宿主无法可靠区分完成与中断时保留显式提交、不做乐观推断」，此处选择**不阻塞**：
+宁可放行一个可疑的零结果迁移，也不误伤合法的状态转移。
+
+> **代价（必须知道）**：**仅派发就迁 review 的真实场景不会被引擎拦截**，需靠人工裁决发现。
+> 这里不是「已验证正确」，而是**已知不完美** —— 下一个人不应以为这一格已经被防住。
+
+可判定的那一半**已经防住**：只要该 attempt 有过 `subagent/end`（收尾）或留下过结果文件，
+完整性检查就一定触发（见 `core/tests/g693-review-gate.test.ts` 的正向/负向用例）。
+**若将来要补上这一格**，需要的是一条新事实源（例如让调用方显式声明「本次迁移是交付宣告」），
+而不是收紧当前判据 —— 收紧会立刻误伤上面那些状态准备路径。
+
 - **已是 `in_progress` ⇒ 幂等成功**（退出 `0`，`--json` 的 `changed=false`）：**不写任何事件**、
   不改任何字节，仍输出完整任务单（可直接重复执行）。
 - **并发**：同一目标的 claim 经 core 的 `withLocalLock(.lock.claim-<id>)` 串行化；后到者在锁内

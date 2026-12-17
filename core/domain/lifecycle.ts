@@ -136,14 +136,33 @@ export interface DeliveryCheck {
   gaps: DeliveryGap[];
   /** 逐项归因（人读；与 `gaps` 一一对应，不含猜测）。 */
   reasons: string[];
+  /**
+   * 未计入缺项、但读取方**必须看见**的说明（目前只有一项：迁移尚未尝试、无从判定）。
+   *
+   * 为什么要有它：`undefined` 的 `transition_legal` 不算缺项（那是正常中间态），但
+   * 「不扣分」不等于「可以静默」——读取方必须知道这一项**没被评估过**，而不是评估通过。
+   */
+  notes: string[];
 }
 
 /** 三项检查的机器输入（全部来自原子真源，**没有**任何自由文本参数）。 */
 export interface DeliveryCheckInput {
   baseline_commit: string | null;
   candidate_commit: string | null;
-  /** 既有状态机对该次迁移的判定（调用方复用 `assertTransition` 结论；无法判定 ⇒ false）。 */
-  transition_legal: boolean;
+  /**
+   * 既有状态机对该次迁移的判定（调用方复用 `assertTransition` 结论）。
+   *
+   * **三态，不是二态**（g-693 修正：此前调用方硬编码 `true`，等于跳过该项检查）：
+   *  - `true`：已通过既有状态机判定；
+   *  - `false`：判定失败（迁移不合法）⇒ 计入缺项 `state_transition`；
+   *  - **缺失 / `undefined`**：该 attempt **尚未尝试**该迁移，无从判定 ⇒ **不计缺项**，
+   *    但结论里会显式声明「尚未迁移，无从判定」（不静默跳过）。
+   *
+   * 为什么用三态而不是「尚未尝试也填 false」：`false` 的字面语义是「**未通过**判定」，
+   * 拿它表达「还没发生的事」就是用错的字段表达不存在的事实，任何读取方都会误认为迁移失败了；
+   * 这与 `Collected<T>` 里「未采集 ≠ 空值」是同一条原则 —— 三种状态三种表示。
+   */
+  transition_legal?: boolean;
   /** 结果文件的三项机器事实（来自 results 文件解析/写入器）。 */
   results_present: boolean;
   results_placeholder: boolean;
@@ -164,6 +183,7 @@ export interface DeliveryCheckInput {
 export function checkDeliveryCompleteness(input: DeliveryCheckInput): DeliveryCheck {
   const gaps: DeliveryGap[] = [];
   const reasons: string[] = [];
+  const notes: string[] = [];
 
   // ① 候选绑定正确：两端都是机器采集值，且候选确实比基线新（无改动 ⇒ 无可交付物）。
   const base = norm(input?.baseline_commit);
@@ -184,9 +204,19 @@ export function checkDeliveryCompleteness(input: DeliveryCheckInput): DeliveryCh
   }
 
   // ② 状态迁移合法：既有状态机的结论，本模块不重新发明一套。
-  if (input?.transition_legal !== true) {
+  //
+  // 三态（见 {@link DeliveryCheckInput.transition_legal}）：
+  //  - `false` ⇒ 判定失败，**计缺项**；
+  //  - 缺失/undefined ⇒ 尚未尝试迁移，**不计缺项**，但必须显式声明（不得静默跳过）；
+  //  - `true` ⇒ 通过。
+  // 这里刻意**不**把缺失折叠成 false：那会让「写入结果文件那一刻还没迁移」这种正常中间态
+  // 被读成「迁移不合法」，进而每次写入都显得不完整 —— 那正是「用错的字段表达不存在的事实」。
+  if (input?.transition_legal === false) {
     gaps.push("state_transition");
-    reasons.push("未通过既有状态机判定（迁移不合法或无法判定）");
+    reasons.push("未通过既有状态机判定（迁移不合法）");
+  } else if (input?.transition_legal !== true) {
+    // 尚未尝试迁移：不计缺项，但**显式声明**没评估过这一项（不静默跳过）。
+    notes.push("状态迁移：尚未尝试迁移，无从判定（本项未评估，不是评估通过）");
   }
 
   // ③ 交付记录完整：四项机器事实全部要成立。
@@ -202,7 +232,7 @@ export function checkDeliveryCompleteness(input: DeliveryCheckInput): DeliveryCh
     reasons.push(deliveryMissing.join("；"));
   }
 
-  return { ok: gaps.length === 0, gaps, reasons };
+  return { ok: gaps.length === 0, gaps, reasons, notes };
 }
 
 /* ============================================================================
@@ -241,6 +271,8 @@ export interface LifecycleState {
   /** 完整性缺项（`delivery_ok=false` 时非空；判据 3 要求说明阻塞原因）。 */
   delivery_gaps: DeliveryGap[];
   delivery_reasons: string[];
+  /** 未计入缺项但读取方必须看见的说明（见 `DeliveryCheck.notes`）；无则空数组。 */
+  delivery_notes: string[];
   last_activity_at: string | null;
   /** 能否进入 `review`（**不是**授权进入：review 仍由既有门禁 + 人工裁决决定）。 */
   canEnterReview: boolean;
@@ -274,6 +306,7 @@ export function projectLifecycle(input: LifecycleInput): LifecycleState {
   const deliveryOk = delivery?.ok === true;
   const gaps = delivery?.gaps ? [...delivery.gaps] : [];
   const reasons = delivery?.reasons ? [...delivery.reasons] : [];
+  const notes = delivery?.notes ? [...delivery.notes] : [];
   const lastActivity = norm(input?.last_activity_at);
 
   const base: Omit<LifecycleState, "phase" | "canEnterReview" | "summary"> = {
@@ -282,6 +315,7 @@ export function projectLifecycle(input: LifecycleInput): LifecycleState {
     delivery_ok: deliveryOk,
     delivery_gaps: gaps,
     delivery_reasons: reasons,
+    delivery_notes: notes,
     last_activity_at: lastActivity,
   };
 
@@ -385,6 +419,7 @@ export function renderLifecycleBlock(state: LifecycleState): string {
     `- turn_end: ${state.turn_end}`,
     `- delivery_ok: ${state.delivery_ok}`,
     `- delivery_gaps: ${state.delivery_gaps.length > 0 ? state.delivery_gaps.join(",") : "-"}`,
+    `- delivery_notes: ${(state.delivery_notes ?? []).length > 0 ? state.delivery_notes.map(oneLine).join(" | ") : "-"}`,
     `- can_enter_review: ${state.canEnterReview}`,
     `- last_activity_at: ${state.last_activity_at ?? "not_collected"}`,
     `- summary: ${oneLine(state.summary)}`,
@@ -423,6 +458,9 @@ export function parseLifecycleBlock(text: string): LifecycleParseResult {
   const gapsRaw = fields.get("delivery_gaps") ?? "-";
   const gaps = gapsRaw === "-" ? [] : gapsRaw.split(",").map((s) => s.trim()).filter((s) => (DELIVERY_GAPS as readonly string[]).includes(s)) as DeliveryGap[];
   const lastRaw = fields.get("last_activity_at") ?? "not_collected";
+  // `delivery_notes` 为 g-693 追加字段：旧文件没有该行 ⇒ 空数组（零迁移，不是解析失败）。
+  const notesRaw = fields.get("delivery_notes") ?? "-";
+  const notes = notesRaw === "-" ? [] : notesRaw.split(" | ").map((s) => s.trim()).filter(Boolean);
   return {
     present: true,
     state: {
@@ -432,6 +470,7 @@ export function parseLifecycleBlock(text: string): LifecycleParseResult {
       delivery_ok: fields.get("delivery_ok") === "true",
       delivery_gaps: gaps,
       delivery_reasons: [],
+      delivery_notes: notes,
       last_activity_at: lastRaw === "not_collected" ? null : lastRaw,
       canEnterReview: fields.get("can_enter_review") === "true",
       summary: fields.get("summary") ?? "",

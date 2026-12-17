@@ -1,0 +1,564 @@
+/**
+ * g-693 追加（负责人 review 第二批 P0①②③）：**真实入口**回归 —— 状态机绕过与候选绑定。
+ *
+ * 本文件不测纯投影，只测「用户/主管真正会走的入口」：
+ *  - `graph_transition` 工具入口（`core/service/write-commands.ts` 的 `run`）
+ *  - HTTP 入口（`core/service/web-routes.ts` 的 `webGraphRoute`）
+ *  - `ops.transition` 核心入口
+ * 以及真实写入器 `writeAttemptResults` 的**落盘 → 读回一致**。
+ *
+ * ## 它守的四个真实缺陷（都是先实证复现、再修）
+ *
+ * ① **`transition_legal` 硬编码 true** —— 写入器与 `attemptArchive` 都写死 `true`，
+ *    等于把「状态迁移合法」这一项检查整个跳过。现在用三态：`false` 计缺项，
+ *    缺失 = 尚未尝试迁移（不计缺项，但显式声明）。
+ * ② **候选绑定恒失败** —— `worktree.head` 是**派发锚点**，正常流里恒等于基线，
+ *    用它当候选 ⇒ `candidate_binding` 必然判「候选与基线相同」，每次真实交付都失败。
+ *    现在收尾采集一次真实 HEAD 固化为 `candidate_commit`，写/读路径统一读它。
+ * ③ **零结果/异常终态可迁 review** —— `graph_transition(to="review")` 与 HTTP
+ *    两条真实入口都不查交付完成条件。现在门禁落在 `transition` 入口，`force` 不豁免。
+ * ④ **manual 补写抹掉异常** —— `graph_write_results`（source=manual）整体覆盖，
+ *    把 `aborted` 洗成更宽的 `turn_end_unresolved`，前文整段消失。
+ *
+ * ## 夹具取向（负责人特别要求）
+ *
+ * **不人工修正 attempt 元数据**：`worktree.head` 一律写成真实派发锚点（= 基线），
+ * 候选由收尾时的真实采集产生。旧夹具里 `head: repo.cand` 那行正是掩盖②的元凶。
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import {
+  init,
+  createGoal,
+  moveGoal,
+  setCriteria,
+  startAttempt,
+  findGoalFile,
+  loadGoal,
+  saveGoal,
+  transition,
+  writeAttemptResults,
+  attemptResultsFile,
+  attemptArchive,
+  attemptLifecycle,
+  resolveAttemptCandidate,
+  freezeAttemptCandidate,
+  reportStatus,
+  attemptActivityFacts,
+  GraphError,
+} from "../ops.ts";
+import { parseArchiveBlock } from "../domain/archive.ts";
+import { parseLifecycleBlock } from "../domain/lifecycle.ts";
+import { webGraphRoute } from "../service/web-routes.ts";
+import { WRITE_MODE_COMMANDS } from "../service/write-commands.ts";
+
+/* ============================================================================
+ * 夹具：真实看板 + 真实 git 仓库 + 真实 attempt（**不**人工改元数据）
+ * ========================================================================== */
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8" });
+}
+
+function realRepo(ws: string) {
+  const repo = join(ws, "repo");
+  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  git(repo, ["config", "user.email", "test@example.invalid"]);
+  git(repo, ["config", "user.name", "g693-gate-test"]);
+  writeFileSync(join(repo, "a.txt"), "l1\n");
+  git(repo, ["add", "."]);
+  git(repo, ["commit", "-qm", "base"]);
+  const base = git(repo, ["rev-parse", "HEAD"]).trim();
+  writeFileSync(join(repo, "a.txt"), "l1\nl2\n");
+  git(repo, ["add", "."]);
+  git(repo, ["commit", "-qm", "cand"]);
+  const cand = git(repo, ["rev-parse", "HEAD"]).trim();
+  return { repo, base, cand };
+}
+
+/**
+ * 真实派发链路：`in_progress` 迁移 → `startAttempt` → 落**真实**元数据。
+ *
+ * 关键：`worktree.head` 写 `repo.base`（= 派发锚点，真实派发时就是基线），
+ * **不写** `repo.cand` —— 候选必须由收尾采集产生，否则测的就不是生产路径。
+ */
+function setup(prefix = "g693-gate") {
+  const ws = mkdtempSync(join(tmpdir(), `dsh-graph-${prefix}-`));
+  const root = join(ws, ".dsh-graph");
+  init(root);
+  const goal = createGoal(root, { title: "g693 review 门禁", actor: "human:gui" });
+  moveGoal(root, goal, { to: "standalone", actor: "human:gui" });
+  setCriteria(root, goal, ["判据 1：真实入口不得绕过完成条件 ✅已验"], "human:gui");
+  const repo = realRepo(ws);
+  transition(root, goal, "in_progress", { actor: "human:gui" });
+  const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui" });
+  const goalDir = dirname(findGoalFile(root, goal));
+  const attFile = join(goalDir, "attempts", attempt, "attempt.md");
+  const doc = loadGoal(attFile);
+  doc.meta.baseline_commit = repo.base;
+  doc.meta.worktree = { path: repo.repo, branch: `${goal}-att-01`, head: repo.base };
+  saveGoal(attFile, doc);
+  return { ws, root, goal, goalDir, attempt, attFile, repo, base: repo.base, cand: repo.cand };
+}
+
+/** 三段式完整报文（满足归档的报文段要求）。 */
+const FULL_REPORT = [
+  "## 结果",
+  "",
+  "改完了 A 模块。",
+  "",
+  "## 验证与未验证",
+  "",
+  "跑了 focused 测试。",
+  "",
+  "## 风险与裁决",
+  "",
+  "无。",
+].join("\n");
+
+/** 走**真实工具入口** `graph_transition`（不是直接调 ops.transition）。 */
+function toolTransition(root: string, args: Record<string, unknown>): unknown {
+  const cmd = WRITE_MODE_COMMANDS.find((c) => c.name === "graph_transition");
+  assert.ok(cmd, "graph_transition 必须是已注册的写模式工具");
+  return cmd!.run({ graphRoot: root } as any, args);
+}
+
+/** 走**真实 HTTP 入口** `POST /api/dsh-graph/transition`。 */
+function httpTransition(root: string, body: Record<string, unknown>): unknown {
+  return webGraphRoute(root, "POST", new URL("http://local/api/dsh-graph/transition"), body);
+}
+
+/** 从结果文件读两段的机器读数（落盘口径）。 */
+function readBlocks(root: string, goal: string, attempt: string) {
+  const txt = readFileSync(attemptResultsFile(findGoalFile(root, goal), attempt), "utf8");
+  return { archive: parseArchiveBlock(txt), lifecycle: parseLifecycleBlock(txt), txt };
+}
+
+/* ============================================================================
+ * P0②：真实入口不得绕过交付完成条件（工具 / HTTP / ops 三条入口一致）
+ * ========================================================================== */
+
+test("g-693 P0② 工具入口：已收尾但结果缺失时 graph_transition→review 必须被拒且状态不变", () => {
+  const s = setup("zero-tool");
+  try {
+    // 真实形态：宿主报了本轮结束（`subagent/end`），但结果文件没有留下来
+    //（截获失败 / 被外部删除 / 写入失败）。这正是「停止运行 ≠ 工作完成」的可判定形态：
+    // `turn_ended_seen=true` 说明真有子代理跑过并收尾，此时交付不完整就不该宣告可评审。
+    //
+    // 注意与「只 `startAttempt` 就迁 review」的区别：后者在引擎可观测层面与**
+    // 纯状态准备**完全同形（无收尾、无结果），无法区分，按 g-693 判据 6「保留显式提交、
+    // 不做乐观推断」不拦；这里测的是**可判定**的那一半。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: "", source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    rmSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), { force: true });
+    assert.equal(attemptActivityFacts(s.root, s.goal, s.attempt).turn_ended_seen, true, "前置：收尾事实必须存在");
+    assert.throws(
+      () => toolTransition(s.root, { goal: s.goal, to: "review" }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "已收尾但无结果文件不得推进 review",
+    );
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress", "拒绝后状态必须不变");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0② HTTP 入口：已收尾但结果缺失时 POST /transition 必须被拒（与工具入口同结论）", () => {
+  const s = setup("zero-http");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: "", source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    rmSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), { force: true });
+    assert.throws(
+      () => httpTransition(s.root, { goal: s.goal, to: "review" }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "HTTP 入口不得成为第二条绕过路径",
+    );
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0② 占位结果（无子代理输出）同样不得推进 review", () => {
+  const s = setup("placeholder");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: "", source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    assert.throws(
+      () => toolTransition(s.root, { goal: s.goal, to: "review" }),
+      /拒绝进入 review/,
+      "占位结果没有可交付输出",
+    );
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0② 异常终态（stop_reason=error）即便有正文也不得推进 review", () => {
+  const s = setup("abnormal");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "error", actor: "system:results",
+    });
+    // 落盘口径必须先说「不可进待审」（否则就是两套口径）。
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(b.lifecycle.state?.phase, "aborted");
+    assert.equal(b.lifecycle.state?.canEnterReview, false);
+    assert.throws(() => toolTransition(s.root, { goal: s.goal, to: "review" }), /拒绝进入 review/);
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress", "崩溃结果不得进入待审");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0② force 不豁免 review 门禁（与 g-682 同口径）", () => {
+  const s = setup("force");
+  try {
+    // 构造一个**确定不可评审**的交付：子代理异常终止（aborted）。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "aborted", actor: "system:results",
+    });
+    assert.throws(
+      () => transition(s.root, s.goal, "review", { actor: "human:gui", force: true }),
+      /拒绝进入 review/,
+      "force 只豁免判据三项，交付完成条件永不豁免",
+    );
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * ⚠️ 已知不拦截（**不要**在这里加断言假装它被防住）
+ * ============================================================================
+ *
+ * `in_progress → review` 在「已派发但既无收尾记录也无结果文件」时**不触发**完整性门禁：
+ *
+ * ```
+ * g282 夹具：startAttempt → transition(review)   仅 attempt.started，无 subagent/end，无结果文件
+ * 真实零结果：startAttempt → transition(review)   仅 attempt.started，无 subagent/end，无结果文件
+ * ```
+ *
+ * 两者在**可观测事实上完全同形**，引擎无法区分「状态准备」与「零结果交付」。
+ * 按 roadmap「宿主无法可靠区分完成与中断时保留显式提交、不做乐观推断」，此处**选择不阻塞** ——
+ * 宁可放行一个可疑的零结果迁移，也不误伤合法的状态转移（g-282/g-690 等既有路径依赖它）。
+ *
+ * **代价**：仅派发就迁 review 的真实场景不会被引擎拦截，需靠人工裁决发现。
+ * 这不是「已验证正确」，是**已知不完美**。详见 `docs/dsh-graph-guide.md`
+ * 的「已知不可区分：仅派发就迁 review 不会被拦截」一节。
+ *
+ * 因此本套件**故意不写**「零结果迁 review 被拒」的断言 —— 那会是假证据。
+ * 可判定的那一半（有收尾 / 有结果文件）已在上方用例中覆盖。
+ */
+
+/* ============================================================================
+ * P0① + 正向对照：真实交付（真实锚点、真实提交）必须能进入 review
+ * ========================================================================== */
+
+test("g-693 P0① 真实交付：派发锚点=基线时，收尾固化真实候选 ⇒ 工具入口可进 review", () => {
+  const s = setup("happy");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    const meta = loadGoal(s.attFile).meta as any;
+    // 锚点不动、候选为真值 —— 这两条同时成立才叫「没有拿后续 HEAD 偷换锚点」。
+    assert.equal(meta.worktree.head, s.base, "派发锚点不得被改写");
+    assert.equal(meta.candidate_commit, s.cand, "候选必须是收尾时采集到的真实 HEAD");
+
+    const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(life.phase, "awaiting_review", `真实交付应可待审，实际 ${life.phase}: ${life.summary}`);
+    assert.equal(life.canEnterReview, true);
+
+    // 工具入口与 HTTP 入口都能成功（同一判定，不是两条口径）。
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0① 负向对照：候选与基线相同（无改动）⇒ 仍判 candidate_binding 并拒绝", () => {
+  const s = setup("nochange");
+  try {
+    // 执行树退回基线（没有可交付改动）。
+    git(join(s.ws, "repo"), ["reset", "--hard", s.base]);
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    const v = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.ok(v.gaps.some((g) => g.code === "delivery_gaps"), "候选=基线必须判交付缺口");
+    assert.throws(() => toolTransition(s.root, { goal: s.goal, to: "review" }), /拒绝进入 review/);
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0① 候选固化只做一次：后续 HEAD 变动不得偷换已固化的候选", () => {
+  const s = setup("freeze-once");
+  try {
+    const first = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(first.commit, s.cand);
+    assert.equal(first.frozen_now, true);
+    // 执行树继续前进（模拟收尾后又提交）。
+    const repoDir = join(s.ws, "repo");
+    writeFileSync(join(repoDir, "a.txt"), "l1\nl2\nl3\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-qm", "later"]);
+    const later = git(repoDir, ["rev-parse", "HEAD"]).trim();
+    assert.notEqual(later, s.cand);
+    const second = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(second.frozen_now, false, "已固化不得被覆盖");
+    assert.equal(second.commit, s.cand, "候选必须保持首次采集值，不得被后续 HEAD 偷换");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0① worktree=false 路径：候选仍取自真实执行树，不回退锚点", () => {
+  const s = setup("nonisolated");
+  try {
+    // `worktree:false` ⇒ 读工作区仓库（= 看板根的父目录）。
+    const doc = loadGoal(s.attFile);
+    doc.meta.worktree = false;
+    saveGoal(s.attFile, doc);
+    const resolved = resolveAttemptCandidate(doc.meta as any);
+    assert.equal(resolved.source, "none", "未固化时不得凭空造候选");
+    assert.equal(resolved.commit, null);
+    const frozen = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(frozen.commit, null, "工作区仓库不是 git 仓库时如实取不到（不猜）");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * P0② 三处矛盾：落盘 / 重读 / 状态机必须同源
+ * ========================================================================== */
+
+test("g-693 P0② 三处一致：落盘 archive ≠ reviewable 时，重读与状态机必不同调", () => {
+  const s = setup("consistency-bad");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    // 先合法进入 review。
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
+    // 此时三层必须说同一件事：本轮结束 + 交付完整 ⇒ 可待审。
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(b.lifecycle.state?.canEnterReview, true);
+    assert.equal(b.archive.state, "reviewable", `落盘应为 reviewable，实际 ${b.archive.state}`);
+    const reread = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(reread.state, "reviewable", "重读必须与落盘同结论");
+    const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(life.canEnterReview, true, "状态机与读路径同源");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0② 三处一致：异常终态下 review 根本进不去（不再出现 status=review 而 phase=aborted）", () => {
+  const s = setup("consistency-abnormal");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "aborted", actor: "system:results",
+    });
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(b.lifecycle.state?.phase, "aborted");
+    assert.equal(b.lifecycle.state?.canEnterReview, false);
+    // 门禁拦住 ⇒ 不会出现「状态 review 但生命周期 aborted」的矛盾组合。
+    assert.throws(() => toolTransition(s.root, { goal: s.goal, to: "review" }), /拒绝进入 review/);
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * P0② blocked：主动报告阻塞时写入不得谎称可待审
+ * ========================================================================== */
+
+test("g-693 P0② 阻塞态：落盘 can_enter_review 必须为 false（blocked 不得写出 reviewable）", () => {
+  const s = setup("blocked");
+  try {
+    reportStatus(s.root, s.goal, s.attempt, "子代理报告阻塞", "agent:exec", "blocked");
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(b.lifecycle.state?.phase, "blocked");
+    assert.equal(b.lifecycle.state?.canEnterReview, false, "阻塞态不得写出 can_enter_review=true");
+    assert.notEqual(b.archive.state, "reviewable", "阻塞态不得判 reviewable");
+    assert.throws(() => toolTransition(s.root, { goal: s.goal, to: "review" }), /拒绝进入 review/);
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * P0③：manual 补写不得抹掉异常，也不得销毁前文（mergeArchiveFill 首次接线）
+ * ========================================================================== */
+
+test("g-693 P0③ manual 补写：保留异常终态与前文正文（不得洗成正常收尾）", () => {
+  const s = setup("manual-preserve");
+  try {
+    const crashText = `${FULL_REPORT}\n\n崩溃前的部分输出（不可丢失）\n`;
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: crashText, source: "subagent/end",
+      stopReason: "error", actor: "system:results",
+    });
+    const before = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(before.lifecycle.state?.phase, "aborted");
+
+    // 主管用手填方式补证（真实的 graph_write_results 语义：source=manual）。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "manual", actor: "human:gui",
+    });
+    const after = readBlocks(s.root, s.goal, s.attempt);
+    // ① 异常不得被洗掉：必须仍是 aborted，而不是更宽的 turn_end_unresolved。
+    assert.equal(after.lifecycle.state?.phase, "aborted", "manual 不得把 aborted 洗成正常收尾");
+    assert.equal(after.lifecycle.state?.turn_end, "abnormal");
+    // ② 前文不得被销毁。
+    assert.ok(after.txt.includes("崩溃前的部分输出"), "manual 补写必须保留既有正文（不只补差额）");
+    // ③ 归档仍必须报缺陷（不得因为手工补写就变得可以评审）。
+    assert.notEqual(after.archive.state, "reviewable");
+    assert.throws(() => toolTransition(s.root, { goal: s.goal, to: "review" }), /拒绝进入 review/);
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0③ 主管自做（无子代理）仍可正常收尾：manual 不凭空制造异常", () => {
+  const s = setup("manual-pure");
+  try {
+    // 从未有子代理收尾记录的 attempt，由主管直接写结果。
+    const other = startAttempt(s.root, s.goal, { executor: "human:self", actor: "human:gui" });
+    const attFile = join(s.goalDir, "attempts", other, "attempt.md");
+    const doc = loadGoal(attFile);
+    doc.meta.baseline_commit = s.base;
+    doc.meta.worktree = { path: join(s.ws, "repo"), branch: `${s.goal}-att-02`, head: s.base };
+    saveGoal(attFile, doc);
+
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: other, text: FULL_REPORT, source: "manual", actor: "human:gui",
+    });
+    const b = readBlocks(s.root, s.goal, other);
+    assert.ok(
+      !b.archive.gaps.includes("abnormal_turn_end"),
+      `主管自做不得被扣 abnormal_turn_end，实际缺项 ${b.archive.gaps.join(",")}`,
+    );
+    assert.notEqual(b.lifecycle.state?.phase, "aborted", "主管自做不是异常");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * 自述对账：`reconciliation_conflicts` 不再硬编码空（g-692 判据 3）
+ * ========================================================================== */
+
+test("g-693 对账：三段里**显式键值**写错候选 ⇒ 冲突落盘且进入归档缺项", () => {
+  const s = setup("recon-explicit");
+  try {
+    // 显式声明（执行者明确写了这个事实）—— 与真实采集的候选必然不一致。
+    const text = [
+      "## 结果",
+      "",
+      "改完了。",
+      "",
+      "- candidate_commit: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+      "",
+      "## 验证与未验证",
+      "",
+      "跑了测试。",
+      "",
+      "## 风险与裁决",
+      "",
+      "无。",
+    ].join("\n");
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    // 冲突必须**落盘可见**（此前硬编码 [] 等于跳过整个对账）。
+    assert.ok(
+      b.archive.gaps.includes("reconciliation_conflict"),
+      `显式自述与采集不一致必须成为归档缺项，实际 gaps=${b.archive.gaps.join(",")}`,
+    );
+    assert.notEqual(b.archive.state, "reviewable", "有未裁决冲突时不得判 reviewable");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 对账：散文里的数字/哈希**不得**被提升成自述（判据 1 不回退）", () => {
+  const s = setup("recon-prose");
+  try {
+    // 与 g-692 判据 1 负向对照同一形态：句子里的数字与哈希不是「显式声明」。
+    const text = `${FULL_REPORT}\n改了 99 个文件，commit \`deadbeef\`。\n`;
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.ok(
+      !b.archive.gaps.includes("reconciliation_conflict"),
+      `散文不得产生对账冲突，实际 gaps=${b.archive.gaps.join(",")}`,
+    );
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * 三态 transition_legal：写入那一刻「尚未迁移」不得谎报成「已判定通过」
+ * ========================================================================== */
+
+test("g-693 三态：写入时目标尚未迁移 ⇒ 落盘必须声明「本项未评估」，而不是假装通过", () => {
+  const s = setup("tri-state");
+  try {
+    // 目标此刻仍是 in_progress（这正是写结果的真实时刻）。
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress");
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    // ① 不得因为「还没迁移」而扣 `state_transition` 缺项（那是正常中间态，不是失败）。
+    assert.ok(
+      !b.lifecycle.state?.delivery_gaps.includes("state_transition"),
+      `尚未尝试迁移不得计入缺项，实际 ${b.lifecycle.state?.delivery_gaps.join(",")}`,
+    );
+    // ② 但必须**显式声明**这一项没被评估过 —— 硬编码 true 会让这里空掉。
+    assert.ok(
+      (b.lifecycle.state?.delivery_notes ?? []).some((n) => /尚未尝试迁移/.test(n)),
+      `落盘必须声明「尚未尝试迁移，无从判定」，实际 notes=${JSON.stringify(b.lifecycle.state?.delivery_notes)}`,
+    );
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
