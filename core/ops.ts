@@ -13595,7 +13595,7 @@ export interface AttemptEvidenceGitFacts {
 
 /** 证据来源闭集（ASCII 键；中文展示名由客户端 i18n 渲染，不在 core 硬编码映射表）。
  *
- *  - `machine:attempt-record` attempt 记录（basline/worktree 字段，非 Git 现采）
+ *  - `machine:attempt-record` attempt 记录（baseline/worktree 字段，非 Git 现采）
  *  - `machine:git`            引擎/派发期采集的 Git 真源
  *  - `machine:runtime`        运行时事件时间戳（`run.*`）
  *  - `machine:host-probe`     宿主能力探测结论
