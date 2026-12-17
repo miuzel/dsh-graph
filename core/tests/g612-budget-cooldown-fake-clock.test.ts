@@ -30,6 +30,7 @@ import {
   readProjectConfig,
   readSupervisorSession,
   setGoalBudget,
+  reportStatus,
 } from "../ops.ts";
 import { createCareRuntime } from "../../dist/index.js";
 import { makeGoal, makeRealHost } from "./_g610-real-host.ts";
@@ -122,6 +123,9 @@ async function setup(budgetSeconds: number) {
     attempt = String(d.attempt ?? "att-001");
     assert.ok(childId);
     await waitFor(() => h.childLive(childId) === "running", "child running");
+    // g-698 契约升级：正常执行不再周期性唤醒；注入一条结构化 error（abnormal/reported_error，
+    // 仅在预算到期时投递），使本用例继续验证预算/冷却的真实投递边界（断言强度不变）。
+    reportStatus(h.root, goal, attempt, "fixture: structured error for care delivery", "agent:care-fixture", "error");
     care.armForRoot(h.root);
     await waitFor(() => (care.statusFor(h.root)?.tasks ?? []).some((t: any) => t.child === childId), "task sampled");
   } catch (e) {

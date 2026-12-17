@@ -11,6 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readEvents } from "../events.ts";
+import { reportStatus } from "../ops.ts";
 import { makeGoal, makeRealHost } from "./_g610-real-host.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -41,6 +42,9 @@ test("D2：旧 open inspection 的晚 unknown 不覆盖新消息预算目标/实
     const childId = String(d.child_id ?? "");
     const attempt = String(d.attempt ?? "att-001");
     assert.ok(childId);
+    // g-698 契约升级：注入结构化 error（abnormal/reported_error，预算到期时投递），继续验证
+    // 一批多 target 的真实预算/冷却/晚到结论语义（断言强度不变）。
+    reportStatus(h.root, goal, attempt, "fixture: structured error for care delivery A", "agent:care-fixture", "error");
     await waitFor(async () => (h.childLive(childId) === "running" ? true : null), "child running");
     // 一批多 target：第二个 goal/child 也处于同一关照周期（同一 inspection 覆盖两个 target）。
     const goalB = await makeGoal(h, "D2 owner old outcome B");
@@ -50,6 +54,7 @@ test("D2：旧 open inspection 的晚 unknown 不覆盖新消息预算目标/实
     const childB = String(dB.child_id ?? "");
     const attemptB = String(dB.attempt ?? "att-001");
     assert.ok(childB);
+    reportStatus(h.root, goalB, attemptB, "fixture: structured error for care delivery B", "agent:care-fixture", "error");
     await waitFor(async () => (h.childLive(childB) === "running" ? true : null), "child B running");
     // 让两个任务在同一时刻获得新的预算基准（同一批 timer 到期 ⇒ 同一 inspection 覆盖两个 target）。
     // 真实公开 subagents.sendMessage（running steer）；不手造 care 状态。

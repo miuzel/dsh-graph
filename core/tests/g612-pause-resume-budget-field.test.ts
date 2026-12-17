@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { appendEvent, readEvents } from "../events.ts";
 import { invalidateBoardCache } from "../cache.ts";
-import { closeWatchers, getCachedBoardPayload, readSupervisorSession, setGoalBudget } from "../ops.ts";
+import { closeWatchers, getCachedBoardPayload, readSupervisorSession, setGoalBudget, reportStatus } from "../ops.ts";
 import { createCareRuntime } from "../../dist/index.js";
 import { makeGoal, makeRealHost } from "./_g610-real-host.ts";
 
@@ -92,6 +92,9 @@ async function setup(budgetSeconds: number) {
   const childId = String(d.child_id ?? "");
   const attempt = String(d.attempt ?? "att-001");
   await waitFor(() => (h.childLive(childId) === "running" ? true : null), "child running");
+  // g-698 契约升级：注入结构化 error（abnormal/reported_error，预算到期时投递），继续验证
+  // 预算/冻结冷却/恢复边界的真实投递（旧契约假设正常任务到期必唤醒）。
+  reportStatus(h.root, goal, attempt, "fixture: structured error for care delivery", "agent:care-fixture", "error");
   care.armForRoot(h.root);
   await waitFor(() => (care.statusFor(h.root)?.tasks ?? []).some((t: any) => t.child === childId), "task sampled");
   const status = () => care.statusFor(h.root);

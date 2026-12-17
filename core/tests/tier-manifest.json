@@ -270,6 +270,7 @@
         "g695-candidate-consistency-source.test.ts",
         "g696-delivery-fault-recovery.test.ts",
         "g697-observation.test.ts",
+        "g698-care-signals.test.ts",
         "g699-delta-view.test.ts",
         "g721-evidence-source-binding.test.ts",
         "g723-request-notes-module.test.ts"
@@ -492,6 +493,7 @@
           "g612-pause-budget-realhost.test.ts",
           "g612-real-host-budget.test.ts",
           "g616-care-coalesce-scheduler.test.ts",
+          "g698-care-signals.test.ts",
           "g616-care-coalesce.test.ts",
           "g628-resumed-care-effects.test.ts",
           "g650-care-capabilities.test.ts"

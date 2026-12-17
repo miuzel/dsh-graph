@@ -342,6 +342,11 @@ import {
   isNotCollectedMarker,
 } from "./core/ops.js";
 import {
+  classifyCareSignal,
+  careSignalKey,
+  applyCareSignalAction,
+  CARE_SIGNAL_KINDS,
+  CARE_ANOMALY_KINDS,
   careCooldownActive,
   careCooldownDueAt,
   careEffectiveBudgetSeconds,
@@ -3284,6 +3289,14 @@ export function createCareRuntime(options = {}) {
       cooldownDueAt: raw.cooldownDueAt === null || raw.cooldownDueAt === undefined ? null : numberOr(raw.cooldownDueAt, null),
       frozenCooldownRemainingMs: raw.frozenCooldownRemainingMs === null || raw.frozenCooldownRemainingMs === undefined
         ? null : Math.max(0, numberOr(raw.frozenCooldownRemainingMs, 0)),
+      // g-698：机器信号分类与延迟/退避/队列状态（旧快照缺省 ⇒ null/0，不回填）。
+      signalKind: CARE_SIGNAL_KINDS.includes(String(raw.signalKind)) ? raw.signalKind : null,
+      signalAnomaly: CARE_ANOMALY_KINDS.includes(String(raw.signalAnomaly)) ? raw.signalAnomaly : null,
+      signalSummary: typeof raw.signalSummary === "string" && raw.signalSummary ? raw.signalSummary.slice(0, 400) : null,
+      signalCheckedAt: raw.signalCheckedAt === null || raw.signalCheckedAt === undefined ? null : numberOr(raw.signalCheckedAt, null),
+      signalDeferUntil: raw.signalDeferUntil === null || raw.signalDeferUntil === undefined ? null : numberOr(raw.signalDeferUntil, null),
+      signalUnknownStreak: Math.max(0, Math.floor(numberOr(raw.signalUnknownStreak, 0))),
+      blockedQueuedAt: raw.blockedQueuedAt === null || raw.blockedQueuedAt === undefined ? null : numberOr(raw.blockedQueuedAt, null),
     };
   };
   const normalizePersistedRun = (raw) => {
@@ -3508,6 +3521,121 @@ export function createCareRuntime(options = {}) {
     event,
     details: { ...details, care_state: state ?? careStateSnapshot(entry) },
   });
+
+  /**
+   * g-698：读取既有事件流（只读；失败返回空数组，分类器据此走 fail-safe）。
+   * 不写盘、不新增事件。
+   */
+  const readCareEventsSafe = (root) => {
+    try { return readEvents(root); } catch { return []; }
+  };
+
+  /**
+   * g-698：把一个任务的可复核机器事实喂给**唯一分类器** `classifyCareSignal`。
+   *
+   * 事实来源全部是既有读取面：
+   *  - g-697 `attemptObservation`（Activity / Progress / Health）；
+   *  - 事件流 `attempt.status_reported`（结构化 state + 文本，用于「同一错误反复」）；
+   *  - 事件流 `attempt.results_written`（`subagent/end` 异常收尾轮次，用于「反复无效修改」）。
+   * 不解析自由文本做语义猜测（文本只做精确归一化比较）。
+   */
+  const signalAssessmentOf = (entry, task, at, events) => {
+    let observation = null;
+    try {
+      observation = attemptObservation(entry.root, String(task.goal), String(task.attempt), { now: at, events });
+    } catch {
+      observation = null;
+    }
+    const statusReports = [];
+    const endedRounds = [];
+    for (const ev of Array.isArray(events) ? events : []) {
+      if (!ev || String(ev.goal ?? "") !== String(task.goal)) continue;
+      const details = (ev.details ?? {});
+      if (String(details.attempt ?? "") !== String(task.attempt)) continue;
+      const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
+      if (ev.event === "attempt.status_reported") {
+        statusReports.push({
+          state: typeof details.status_state === "string" ? details.status_state : null,
+          text: typeof details.status === "string" ? details.status : null,
+          at: ts,
+        });
+      } else if (ev.event === "attempt.results_written" && String(details.source ?? "") === "subagent/end") {
+        endedRounds.push({
+          stop_reason: typeof details.stop_reason === "string" ? details.stop_reason : null,
+          at: ts,
+        });
+      }
+    }
+    return classifyCareSignal({ observation, statusReports, endedRounds });
+  };
+
+  /** g-698：为当前任务表派生全部任务的机器信号分类（key = goal\0attempt）。 */
+  const classifyEntryTasks = (entry, at, events) => {
+    const list = Array.isArray(events) ? events : readCareEventsSafe(entry.root);
+    const signals = {};
+    for (const task of entry.tasks.values()) {
+      signals[careSignalKey(task.goal, task.attempt)] = signalAssessmentOf(entry, task, at, list);
+    }
+    return signals;
+  };
+
+  /**
+   * g-698：应用决策产出的信号动作（延迟观察/退避/阻塞待处理/异常记录）。
+   *
+   * - 只有 **defer** 动作写 `care.signal` 事件（正常等待/正常执行/证据不足退避——不投递、
+   *   不累计任何处罚，但事实与新的观察到期时刻必须可追溯）；
+   * - 异常/阻塞投递动作的状态落盘随 `care.inspection` 的 care_state 快照（不额外增加
+   *   `care.*` 事件，保持既有事件契约的计数断言）；
+   * - 事件写失败不阻断调度（内存仍更新，下一轮复核重记），绝不把失败伪装成成功事件。
+   */
+  const applyDecisionSignalActions = (entry, decision, at) => {
+    const actions = Array.isArray(decision?.signalActions) ? decision.signalActions : [];
+    if (actions.length === 0) return false;
+    const next = new Map(entry.tasks);
+    let changed = false;
+    const deferActions = [];
+    for (const action of actions) {
+      if (!action || !action.child || !action.attempt) continue;
+      const key = `${action.child}\u0000${action.attempt}`;
+      const prev = next.get(key);
+      if (!prev) continue;
+      const updated = applyCareSignalAction(prev, action, at);
+      if (updated === prev) continue;
+      next.set(key, updated);
+      changed = true;
+      if (action.action === "defer") deferActions.push({ action, prev, updated });
+    }
+    if (!changed) return false;
+    if (deferActions.length > 0) {
+      try {
+        appendCareEvent(entry, "care.signal", {
+          at,
+          trigger: "signal_deferred",
+          // 明确记录：这是观察结论，**不是** no-progress，也不计入未响应处罚。
+          no_progress_counted: false,
+          no_response_counted: false,
+          signals: deferActions.map(({ action }) => ({
+            goal: action.goal,
+            attempt: action.attempt,
+            child: action.child,
+            kind: action.kind,
+            anomaly: action.anomaly,
+            summary: String(action.summary ?? "").slice(0, 240),
+            action: action.action,
+            next_due_at: action.nextDueAt,
+            unknown_streak: action.unknownStreak,
+            evidence: (Array.isArray(action.evidence) ? action.evidence : []).slice(0, 3).map((e) => ({
+              source: String(e?.source ?? "").slice(0, 80),
+              value: String(e?.value ?? "").slice(0, 160),
+              ...(typeof e?.at === "string" ? { at: e.at } : {}),
+            })),
+          })),
+        }, careStateSnapshot(entry, { tasks: [...next.values()] }));
+      } catch { /* 事件失败不阻断调度；内存状态仍更新 */ }
+    }
+    entry.tasks = next;
+    return true;
+  };
 
   const entryOfRoot = (root, create = true) => {
     const key = boardRootKey(root);
@@ -4012,6 +4140,14 @@ export function createCareRuntime(options = {}) {
     frozenCooldownRemainingMs: typeof task.frozenCooldownRemainingMs === "number" && Number.isFinite(task.frozenCooldownRemainingMs)
       ? Math.max(0, task.frozenCooldownRemainingMs)
       : null,
+    // g-698：信号分类与阻塞队列状态随 dormant 保留；延迟观察锚点不保留（dormant 无倒计时）。
+    signalKind: task.signalKind ?? null,
+    signalAnomaly: task.signalAnomaly ?? null,
+    signalSummary: task.signalSummary ?? null,
+    signalCheckedAt: task.signalCheckedAt ?? null,
+    signalDeferUntil: null,
+    signalUnknownStreak: Math.max(0, Math.floor(Number(task.signalUnknownStreak) || 0)),
+    blockedQueuedAt: task.blockedQueuedAt ?? null,
   });
   const rememberDormant = (entry, task) => {
     if (!task) return;
@@ -4301,6 +4437,9 @@ export function createCareRuntime(options = {}) {
       budgetEffectiveSource: budget.source,
       budgetHistory: budgetRecord.history,
       budgetHistoryTruncated: budgetRecord.truncated,
+      // g-698：主管新消息是新的显式事件 ⇒ 旧的延迟观察锚点/证据不足 streak 失效。
+      signalDeferUntil: null,
+      signalUnknownStreak: 0,
       ...(entry.group.paused === true
         // 暂停中消息冻结「完整新预算」与既有冷却剩余中的较晚者：不得让暂停墙钟偷走冷却。
         ? { frozenRemainingMs: Math.max(budgetMs, cooldownRemaining), frozenCooldownRemainingMs: cooldownRemaining, scheduleDueAt: null }
@@ -4347,6 +4486,9 @@ export function createCareRuntime(options = {}) {
       budgetEffectiveSource: budget.source,
       budgetHistory: budgetRecord.history,
       budgetHistoryTruncated: budgetRecord.truncated,
+      // g-698：预算变更重算计时 ⇒ 清除旧的延迟观察锚点与证据不足 streak。
+      signalDeferUntil: null,
+      signalUnknownStreak: 0,
       ...(unknownRec
         ? {
           budgetUnknownChanges: unknownRec.changes,
@@ -4544,6 +4686,14 @@ export function createCareRuntime(options = {}) {
           lastCareAt: revived?.lastCareAt ?? null,
           frozenRemainingMs: null,
           scheduleDueAt: null,
+          // g-698：同绑定复跑保留机器信号分类/队列状态（延迟锚点不继承，新 run 重新观察）。
+          signalKind: revived?.signalKind ?? null,
+          signalAnomaly: revived?.signalAnomaly ?? null,
+          signalSummary: revived?.signalSummary ?? null,
+          signalCheckedAt: revived?.signalCheckedAt ?? null,
+          signalDeferUntil: null,
+          signalUnknownStreak: Math.max(0, Math.floor(Number(revived?.signalUnknownStreak) || 0)),
+          blockedQueuedAt: revived?.blockedQueuedAt ?? null,
           // g-612 att008：idle→dormant 带走的冷却（resume 已换回调整后绝对截止）必须被续轮继承；
           // resume 之前的暂停冻结剩余（先消息再 resume 分支）也一并继承，由暂停/恢复逻辑消费。
           cooldownDueAt: revived?.cooldownDueAt ?? null,
@@ -4801,8 +4951,11 @@ export function createCareRuntime(options = {}) {
     const caps = capabilitiesOf(agent, sampled.ok ? sampled.tasks : []);
     entry.capabilities = caps;
     const idle = agent ? (statusOf(agent) === "idle" ? true : statusOf(agent) === "running" ? false : null) : null;
+    // g-698：到期任务先做机器信号分类（单一判定源）；决定期同时应用 defer/阻塞/异常动作。
+    const atDecision = now();
+    const signals = classifyEntryTasks(entry, atDecision);
     let decision = decideCare({
-      now: now(),
+      now: atDecision,
       enabled: resolution.enabled,
       thresholdSeconds: projection.threshold_seconds,
       recheckSeconds: projection.recheck_seconds,
@@ -4811,8 +4964,10 @@ export function createCareRuntime(options = {}) {
       group: entry.group,
       tasks: [...entry.tasks.values()],
       delivering: entry.delivering === true,
-      openInspection: [...entry.inspections.values()].some((i) => careInspectionOpen(i, now())),
+      openInspection: [...entry.inspections.values()].some((i) => careInspectionOpen(i, atDecision)),
+      signals,
     }, caps.minimal && sampled.ok !== false && !entry.configError);
+    applyDecisionSignalActions(entry, decision, atDecision);
     // g-506 返工 B2：连续 3 次未回复/unknown ⇒ 事件先行置人工等待（不增加 no-progress）。
     if (Array.isArray(decision.noResponseTasks) && decision.noResponseTasks.length > 0) {
       const applied = applyNoResponseLimit(entry.group, [...entry.tasks.values()], now());
@@ -4827,8 +4982,10 @@ export function createCareRuntime(options = {}) {
           }, careStateSnapshot(entry, { group: applied.group, tasks: applied.tasks }));
           entry.group = applied.group;
           entry.tasks = new Map(applied.tasks.map((t) => [taskKey(t), t]));
+          const atSecond = now();
+          const signalsSecond = classifyEntryTasks(entry, atSecond);
           decision = decideCare({
-            now: now(),
+            now: atSecond,
             enabled: resolution.enabled,
             thresholdSeconds: projection.threshold_seconds,
             recheckSeconds: projection.recheck_seconds,
@@ -4837,8 +4994,10 @@ export function createCareRuntime(options = {}) {
             group: entry.group,
             tasks: [...entry.tasks.values()],
             delivering: entry.delivering === true,
-            openInspection: [...entry.inspections.values()].some((i) => careInspectionOpen(i, now())),
+            openInspection: [...entry.inspections.values()].some((i) => careInspectionOpen(i, atSecond)),
+            signals: signalsSecond,
           }, caps.minimal && sampled.ok !== false && !entry.configError);
+          applyDecisionSignalActions(entry, decision, atSecond);
         } catch { /* 事件失败 ⇒ 不落地；下一轮重试，仍是 awaiting_human 显示 */ }
       }
     }
@@ -4929,8 +5088,12 @@ export function createCareRuntime(options = {}) {
     );
     for (const s of decision?.tasks ?? []) {
       if (s.escalated) continue;
-      if (!inBatch.has(`${s.child}\u0000${s.attempt}`)) continue;
-      const st = entry.tasks.get(`${s.child}\u0000${s.attempt}`);
+      const key = `${s.child}\u0000${s.attempt}`;
+      // g-698：只选本次决策明确纳入的异常/阻塞/健康检查目标（正常等待/执行与延迟观察
+      // 任务即便落在宽限窗口内也不得被拖进巡检）；signalDeliver 缺省仅兼容外部直接构造的决策。
+      const selected = s.signalDeliver === true || (s.signalDeliver === undefined && inBatch.has(key));
+      if (!selected) continue;
+      const st = entry.tasks.get(key);
       if (!st) continue;
       due.push({
         goal: s.goal,
@@ -5049,8 +5212,12 @@ export function createCareRuntime(options = {}) {
         expireStaleInspections(entry, sampledNow.tasks);
         const idleNow = statusOf(agent) === "idle" ? true : statusOf(agent) === "running" ? false : null;
         const openNow = [...entry.inspections.values()].some((i) => careInspectionOpen(i, now()));
+        const atNow = now();
+        // g-698：投递前用同一分类器重新判定（现场事实可能已变化），只投递异常/阻塞/
+        // 证据不足健康检查目标；正常等待/执行的到期任务只记延迟观察，不投递、不处罚。
+        const signalsNow = classifyEntryTasks(entry, atNow);
         const decisionNow = decideCare({
-          now: now(),
+          now: atNow,
           enabled: nowCfg.resolution.enabled,
           thresholdSeconds: nowCfg.projection.threshold_seconds,
           recheckSeconds: nowCfg.projection.recheck_seconds,
@@ -5060,9 +5227,14 @@ export function createCareRuntime(options = {}) {
           tasks: [...entry.tasks.values()],
           delivering: false,
           openInspection: openNow,
+          signals: signalsNow,
         }, capsNow.minimal);
         if (Array.isArray(decisionNow.noResponseTasks) && decisionNow.noResponseTasks.length > 0) return "no_response_limit";
-        if (!decisionNow.deliver) return decisionNow.reason;
+        if (!decisionNow.deliver) {
+          applyDecisionSignalActions(entry, decisionNow, atNow);
+          return decisionNow.reason;
+        }
+        applyDecisionSignalActions(entry, decisionNow, atNow);
         const due = dueTargetsOf(entry, decisionNow);
         if (due.length === 0) return "no_due_target";
         // 投递前再核一次：每个到期目标必须仍是 live + owned + running（陈旧提醒失效）。
@@ -5101,16 +5273,29 @@ export function createCareRuntime(options = {}) {
         // g-697：唤醒正文逐目标展示 Activity / Progress / Health（各带事实来源），
         // 值来自正式读取入口 attemptObservation（既有事件/元数据/results 派生，不新增状态）。
         const observationByTarget = new Map();
+        const eventsAtDelivery = readCareEventsSafe(entry.root);
         for (const t of due) {
           try {
             observationByTarget.set(
               `${t.goal}\u0000${t.attempt}`,
-              attemptObservation(entry.root, t.goal, t.attempt, { now: at }),
+              attemptObservation(entry.root, t.goal, t.attempt, { now: at, events: eventsAtDelivery }),
             );
           } catch {
             observationByTarget.set(`${t.goal}\u0000${t.attempt}`, null);
           }
         }
+        // g-698：把本次唤醒携带的信号分类单独抽出（唤醒正文 + care.inspection 机读留痕）。
+        const dueSignals = due.map((t) => {
+          const sig = signalsNow[careSignalKey(t.goal, t.attempt)] ?? null;
+          return { target: t, signal: sig };
+        });
+        const dueSignalKinds = new Set(dueSignals.map((x) => x.signal?.kind).filter(Boolean));
+        let wakeType = "inspection";
+        if (dueSignalKinds.has("blocked") && dueSignalKinds.has("abnormal")) wakeType = "mixed";
+        else if (dueSignalKinds.has("blocked")) wakeType = "blocked_pending";
+        else if (dueSignalKinds.has("abnormal")) wakeType = "abnormal_diagnosis";
+        else if (dueSignalKinds.has("insufficient_evidence")) wakeType = "insufficient_health_check";
+        else if (dueSignalKinds.size > 0) wakeType = "normal_observation";
         const text = formatCareWakeMessage({
           inspectionId: inspection.id,
           targets: due.map((t) => ({
@@ -5123,6 +5308,7 @@ export function createCareRuntime(options = {}) {
             maxStagnantRounds: nowCfg.projection.max_stagnant_rounds,
             humanLocked: t.humanLocked,
             observation: observationByTarget.get(`${t.goal}\u0000${t.attempt}`) ?? null,
+            signal: signalsNow[careSignalKey(t.goal, t.attempt)] ?? null,
           })),
           maxStagnantRounds: nowCfg.projection.max_stagnant_rounds,
           lang: wakeLang,
@@ -5166,6 +5352,23 @@ export function createCareRuntime(options = {}) {
             wake_form: wakeProvenance.compact ? "compact" : "full",
             wake_discipline_source: wakeProvenance.source,
             wake_discipline_degraded: wakeProvenance.degraded,
+            // g-698：本次唤醒的类型与逐目标机器信号分类（异常类别/证据/是否阻塞队列）；
+            // 正常等待/执行与证据不足健康检查、已确认 no-progress 在机读层面也明确区分。
+            wake_type: wakeType,
+            signals: dueSignals.map(({ target, signal }) => ({
+              goal: target.goal,
+              attempt: target.attempt,
+              child: target.child,
+              kind: signal?.kind ?? null,
+              anomaly: signal?.anomaly ?? null,
+              reason: signal?.reason ?? null,
+              summary: signal?.summary ? String(signal.summary).slice(0, 240) : null,
+              evidence: (signal?.evidence ?? []).slice(0, 3).map((e) => ({
+                source: String(e?.source ?? "").slice(0, 80),
+                value: String(e?.value ?? "").slice(0, 160),
+                ...(typeof e?.at === "string" ? { at: e.at } : {}),
+              })),
+            })),
           }, careStateSnapshot(entry, { group: plannedGroup, tasks: planned.tasks, inspections: [...plannedInspections.values()], disciplineSeen }));
         } catch { return "append_failed"; }
         entry.group = plannedGroup;
@@ -5357,6 +5560,7 @@ export function createCareRuntime(options = {}) {
         awaiting_human: false,
         pending_inspections: [],
         last_outcome: null,
+        pending_queue: [],
         warnings: ["workspace_unresolved"],
       };
     }
@@ -5505,6 +5709,7 @@ export function createCareRuntime(options = {}) {
         awaiting_human: false,
         pending_inspections: [],
         last_outcome: entry.lastOutcome,
+        pending_queue: [],
         warnings: ["config_unavailable"],
       };
     }
