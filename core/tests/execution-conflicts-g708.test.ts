@@ -588,7 +588,8 @@ test("g-708 判据 6：注入 ①/③ 时只有对应守卫变红；注入 ② �
   assert.deepEqual(allGreen(inj1), { s: false, e: true, w: true }, "① 注入只应让开工迁移守卫红");
 
   // ② 注入「只报单行」：**e 与 w 同时红**（g-710 起的行为变化，见下）。
-  // guided 档该条写作 `4. **交付证据（照抄格式）**：…`，故按「第 4 条 + 行内含证据/evidence」定位整行。
+  // guided 档该条写作 `4. **交付证据（不手抄机器字段）**：…`（g-692 att-003 前的旧标题是
+  // `4. **交付证据（照抄格式）**：…`），故按「第 4 条 + 行内含证据/evidence」定位整行。
   const inj2 = base.text.replace(/\n4\. [^\n]*(?:交付证据|证据|evidence)[^\n]*/iu,
     "\n4. **交付证据**：结果只报单行 `evidence: suite=<id> passed=<n> failed=<n> exit=<code>`。");
   assert.notEqual(inj2, base.text, "② 注入必须真的命中证据条目");
