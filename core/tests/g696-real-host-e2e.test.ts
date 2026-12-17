@@ -1,0 +1,821 @@
+/**
+ * g-696 判据 8 / 9 / 10 / 11：**真实宿主链路**端到端验证（负责人第三次验收整改）。
+ *
+ * ## 为什么需要这个文件（这是它存在的唯一理由）
+ *
+ * `g696-delivery-fault-recovery.test.ts` 的端到端段虽然自称「走真实入口」，实际用了三类
+ * **替代正式入口的手段**，而这恰好违反了本 Goal 判据 11 的原文：
+ *
+ * > 全程不使用手改 attempt 元数据、预置 `transitionLegal=true`、直接调用纯函数等替代正式入口的手段。
+ *
+ * 违规点（逐条对照）：
+ *  - `markSharedTree()` **直接改 `attempt.md` 的 `meta.worktree = false`**（被调用 5 次，含名义「隔离场景」）；
+ *  - 直接调写入器 `writeAttemptResults`（不是宿主 `subagent/end` 收尾回调）；
+ *  - 人手传 `transitionLegal: true`；
+ *  - 用纯比较函数 `reviewCandidateConsistency` 代替真实评审派发。
+ *
+ * 「只调整外部环境事实」的辩解不成立：`graph_start_attempt({ worktree: false })` **本来就能**
+ * 直接产生真实形态，而手改路径跳过了 `startAttempt` / `prepareAttemptWorktree` 里与 worktree
+ * 相关的全部实现（建树分支、路径解析、基线锚点、`validateMainHead` 校验），因此**测不到真实行为**。
+ *
+ * ## 本文件的驱动方式（每一条都是「正式入口」）
+ *
+ * ```
+ *  ① 真实 Git 仓库 + 真实看板根 + 真实主管会话
+ *  ② graph_start_attempt({ worktree: true | false })      ← 隔离/共享由**参数**表达
+ *  ③ ctx.on('subagent/start') 已登记回调（真实宿主派发的 child）
+ *  ④ 在派发返回的执行树（worktree.path 或工作区）里**真实 git commit**
+ *  ⑤ ctx.on('subagent/end') 已登记回调            ← 真实收尾回调（不是直接调写入器）
+ *  ⑥ 读存证（证据段/归档段/生命周期段）
+ *  ⑦ graph_start_review({ candidate_commit, baseline_commit })   ← 真实评审派发
+ *  ⑧ graph_transition(review)                     ← 真实工具入口（不传 transitionLegal）
+ * ```
+ *
+ * **判据 11 的结构性保证**：本文件对 `loadGoal`/`saveGoal` 零调用（attempt 元数据一字不改），
+ * 对 `writeAttemptResults` 零调用（收尾只走宿主回调），对 `transitionLegal` 零传参，
+ * 对 `reviewCandidateConsistency` 零调用（评审只走 `graph_start_review`）。
+ * 这四条由文末「判据 11 结构守卫」用例对**本文件源码**做静态断言（改坏就会红）。
+ *
+ * ## 隔离与共享是**两条真正不同的路径**（判据 9）
+ *
+ * | | 隔离（`worktree: true`） | 共享（`worktree: false`） |
+ * |---|---|---|
+ * | attempt 记录 | `meta.worktree = { path, branch, head }` | `meta.worktree = false` |
+ * | 执行树 | `<ws>/.worktrees/<goal>-att-NN` | 工作区根（`dirname(root)`） |
+ * | 分支 | 独立分支 `<goal>-att-NN` | main |
+ * | 提交位置 | 隔离树 | 工作区 |
+ *
+ * 两条路径的差异**全部由 `graph_start_attempt` 的 `worktree` 参数产生**，本文件不写一个 meta 字段。
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import {
+  init,
+  createGoal,
+  moveGoal,
+  setCriteria,
+  findGoalFile,
+  loadGoal,
+  attemptResultsFile,
+  attemptArchive,
+  attemptLifecycle,
+  CRITERIA_VERIFIED_MARK,
+} from "../ops.ts";
+import { parseArchiveBlock } from "../domain/archive.ts";
+import { parseLifecycleBlock } from "../domain/lifecycle.ts";
+import { apply } from "../../dist/index.js";
+import { ownerConnectionStub, createRegisterStub } from "./_http-auth-harness.ts";
+
+/* ============================================================================
+ * 夹具：真实宿主装配（apply）+ 真实工具注册 + 真实事件回调
+ * ========================================================================== */
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function realHostHarness(prefix: string) {
+  const ws = mkdtempSync(join(tmpdir(), `dsh-graph-${prefix}-`));
+  execFileSync("git", ["init", "-q", "-b", "main", ws]);
+  git(ws, ["config", "user.email", "test@example.invalid"]);
+  git(ws, ["config", "user.name", "g696-realhost"]);
+  // 执行树必须把看板与会话目录排除在外，否则共享树形态下「工作区即仓库」会把看板写进候选提交。
+  writeFileSync(join(ws, ".gitignore"), ".dsh-graph/\n.sessions/\n.worktrees/\n");
+  writeFileSync(join(ws, "a.txt"), "l1\n");
+  git(ws, ["add", "."]);
+  git(ws, ["commit", "-qm", "base"]);
+  const base = git(ws, ["rev-parse", "HEAD"]).trim();
+
+  const root = join(ws, ".dsh-graph");
+  init(root);
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super-g696\n", "utf8");
+
+  // 真实宿主装配：本插件经 `apply(ctx)` 注册工具、注册 subagent/start|end 回调、起运行时。
+  const registeredTools: any[] = [];
+  const events: Record<string, Function[]> = {};
+  const childQueue: string[] = [];
+  let auto = 0;
+  const capturedRequests: any[] = [];
+  const webServer: any = createRegisterStub().webServer;
+  const ctx: any = {
+    get: (name: string) => {
+      if (name === "webServer") return webServer;
+      if (name === "connection") return ownerConnectionStub();
+      if (name === "sandboxPolicy") return { workspaceRoot: ws };
+      if (name === "agents") return { get: () => ({ id: "sess-super-g696" }) };
+      if (name === "subagents") {
+        return {
+          list: () => ["spawn"],
+          getProvider: () => ({ prepareContinuable: () => {} }),
+          startActivation: async (o: any) => {
+            capturedRequests.push(o);
+            const id = childQueue.shift() ?? `child-auto-${++auto}`;
+            return { childId: id, parentSessionId: "sess-super-g696" };
+          },
+          interruptByParent: () => {},
+        };
+      }
+      return undefined;
+    },
+    effect: (fn: () => unknown) => fn(),
+    webServer,
+    tools: { register: (def: any) => { registeredTools.push(def); return () => {}; }, get: () => ({}) },
+    on: (name: string, fn: Function) => { (events[name] = events[name] ?? []).push(fn); return () => {}; },
+  };
+  apply(ctx, { root });
+  const toolsByName = new Map<string, any>(registeredTools.map((t: any) => [t.name, t]));
+  const execContext = {
+    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec-g696" } },
+    signal: new AbortController().signal,
+  };
+
+  /** 触发**宿主已登记**的 `subagent/*` 回调（不是直接调写入器，而是宿主收尾的同一路径）。 */
+  const emit = (name: string, info: any) => {
+    const fns = events[name] ?? [];
+    assert.ok(fns.length > 0, `apply 必须登记 ${name} 回调（否则收尾链路根本没接线）`);
+    for (const fn of fns) fn(info);
+  };
+
+  return { ws, root, base, toolsByName, execContext, emit, events, childQueue, capturedRequests };
+}
+
+type H = ReturnType<typeof realHostHarness>;
+
+async function callTool(h: H, name: string, args: any) {
+  const t = h.toolsByName.get(name);
+  assert.ok(t, `工具未注册：${name}`);
+  return await t.execute(args, h.execContext);
+}
+
+/** 建一个已登记判据的目标（判据以 ✅已验 结尾，门禁才允许进 review）。 */
+function makeGoal(h: H, title: string) {
+  const goal = createGoal(h.root, { title, actor: "human:gui" });
+  moveGoal(h.root, goal, { to: "standalone", actor: "human:gui" });
+  setCriteria(h.root, goal, [`判据 1：真实宿主链路端到端可达 ${CRITERIA_VERIFIED_MARK}`], "human:gui");
+  return goal;
+}
+
+/** 在给定树里做一次**真实 Git 提交**。 */
+function commitIn(tree: string, file: string, content: string, msg: string): string {
+  writeFileSync(join(tree, file), content);
+  git(tree, ["add", "."]);
+  git(tree, ["commit", "-qm", msg]);
+  return git(tree, ["rev-parse", "HEAD"]).trim();
+}
+
+/**
+ * **判据 8/9 的主链路**：`graph_start_attempt` → 真实提交 → 宿主 `subagent/end` 收尾。
+ *
+ * 隔离与共享**只差 `opts.worktree`**（正是判据要求的「用参数表达」），其余一字不差。
+ */
+async function runRealDelivery(h: H, goal: string, opts: {
+  worktree: boolean;
+  label: string;
+  report?: string;
+  stopReason?: string | null;
+  omitReport?: boolean;
+}) {
+  const dispatched: any = await callTool(h, "graph_start_attempt", {
+    goal,
+    attempt_brief: `g696 real-host e2e ${opts.label}`,
+    worktree: opts.worktree,
+  });
+  // 派发成功 = 拿到了 attempt 与真实 child（返回体没有 `ok` 字段，凭真实产物判定）。
+  assert.ok(dispatched.attempt, "真实派发必须产出 attempt");
+  assert.ok(dispatched.child_id, "真实派发必须启动 child（否则收尾链路无从触发）");
+  const attempt = dispatched.attempt;
+  const childId = dispatched.child_id;
+  h.childQueue.push(childId);
+
+  // 隔离形态必须真的建出隔离树；共享形态必须真的不建树。这是两条路径分离的**证据**。
+  assert.equal(dispatched.isolated, opts.worktree,
+    `worktree=${opts.worktree} 时 isolated 必须为 ${opts.worktree}（实测 ${dispatched.isolated}）`);
+
+  const attFile = join(dirname(findGoalFile(h.root, goal)), "attempts", attempt, "attempt.md");
+  const meta = loadGoal(attFile).meta as any;
+  // 隔离/共享的差异**由引擎自己写入**，本文件一字不改。
+  if (opts.worktree) {
+    assert.equal(typeof meta.worktree, "object", "隔离形态：attempt 记录必须有 worktree 对象（引擎写入）");
+    assert.ok(meta.worktree?.path, "隔离形态：必须记录真实隔离树路径");
+    assert.ok(meta.worktree?.branch, "隔离形态：必须记录隔离分支");
+  } else {
+    assert.equal(meta.worktree, false, "共享形态：attempt 记录必须是 worktree=false（引擎写入）");
+  }
+
+  // 执行树：隔离 = 派发返回的 worktree.path；共享 = 工作区根（`attemptTreeDir` 的 false 分支）。
+  const tree = opts.worktree ? String(meta.worktree.path) : h.ws;
+  assert.equal(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: tree, encoding: "utf8" }).trim(),
+    tree, "执行树必须是真实的 Git 工作树根");
+
+  // ③ 宿主已登记的 `subagent/start`（记录执行区间，收尾时才有「这一轮真跑过」的机器证据）。
+  h.emit("subagent/start", { id: childId, runId: `run-${opts.label}`, local: true });
+
+  // ④ 在执行树里**真实提交**（候选 = 收尾那一刻的 HEAD）。
+  const candidate = commitIn(tree, "a.txt", `l1\n${opts.label}\n`, `g696 ${opts.label}`);
+
+  // ⑤ 宿主已登记的 `subagent/end`（**真实收尾回调**，不是直接调写入器）。
+  h.emit("subagent/end", {
+    id: childId,
+    runId: `run-${opts.label}`,
+    local: true,
+    stopReason: opts.stopReason === undefined ? "completed" : opts.stopReason,
+    ...(opts.omitReport ? {} : {
+      lastAssistantMessage: [{ type: "text", text: opts.report ?? MINIMAL_REPORT }],
+    }),
+  });
+
+  return { attempt, attFile, childId, candidate, tree };
+}
+
+/** 从结果文件读回落盘口径的三段（机器读数，不是重新判一次）。 */
+function diskVerdict(h: H, goal: string, attempt: string) {
+  const file = attemptResultsFile(findGoalFile(h.root, goal), attempt);
+  const txt = readFileSync(file, "utf8");
+  return { txt, archive: parseArchiveBlock(txt), lifecycle: parseLifecycleBlock(txt) };
+}
+
+/**
+ * 骨架里逐字给出的「最小的合法报文」——**一整句，模板明写合法**。
+ *
+ * 判据 9 要求这条路径同样端到端可达。诚实边界（brief 已声明）：单句报文 ⇒ 未写的验证/风险段
+ * 落 `NOT_PROVIDED`（判据 5 的设计要求：没写的段标缺失，不猜测填充）。因此这里**不**期望
+ * 拿到那两段，只期望「如实标未提供」，且归档**不**因缺段而判 incomplete。
+ */
+const MINIMAL_REPORT = "已修复目标标题换行问题，相关回归通过，无已知残余风险。";
+
+/* ============================================================================
+ * 判据 8 + 判据 9：隔离与共享**两条真实路径**，各自端到端可达
+ * ========================================================================== */
+
+test("g-696 判据8/9 真实宿主：隔离形态（worktree:true）派发 → 宿主收尾 → 真实评审 → 进 review", async () => {
+  const h = realHostHarness("g696-rh-isolated");
+  try {
+    const goal = makeGoal(h, "g696 真实宿主 隔离形态");
+    const d = await runRealDelivery(h, goal, { worktree: true, label: "isolated" });
+
+    // ① 候选由**宿主收尾回调**现场采集并固化（不是夹具预置）。
+    const after = loadGoal(d.attFile).meta as any;
+    assert.equal(after.candidate_commit, d.candidate, "宿主收尾必须采集隔离树里的真实 HEAD 作为候选");
+    assert.equal(after.worktree?.head, h.base, "派发锚点（worktree.head）必须保持基线，不得被候选偷换");
+
+    // ② 隔离树是**真的独立分支 + 独立路径**，与主工作区 HEAD 不同（这是隔离形态的实质）。
+    const isolatedHead = git(d.tree, ["rev-parse", "HEAD"]).trim();
+    assert.equal(isolatedHead, d.candidate);
+    assert.equal(git(h.ws, ["rev-parse", "HEAD"]).trim(), h.base,
+      "隔离形态：主工作区 HEAD 不得被隔离树里的提交推进（否则根本不是隔离）");
+    assert.ok(d.tree !== h.ws, "隔离树路径必须不同于工作区");
+
+    // ③ 落盘口径：正常完成 + 最小报文 ⇒ reviewable（三处读取同源）。
+    const disk = diskVerdict(h, goal, d.attempt);
+    assert.equal(disk.archive.state, "reviewable", `隔离形态必须可评审（实测 ${disk.archive.state}）`);
+    assert.equal(disk.lifecycle.state?.canEnterReview, true, "落盘生命周期必须放行");
+
+    // ④ **真实评审派发**（`graph_start_review`，不是纯比较函数）。
+    const review: any = await callTool(h, "graph_start_review", {
+      goal, attempt: d.attempt, candidate_commit: d.candidate, baseline_commit: h.base,
+    });
+    assert.ok(review.review_id, "真实评审必须产出 review_id");
+    assert.equal(review.candidate_sha, d.candidate, "评审必须绑定本次候选");
+    assert.ok(review.reviewer_child_id, "评审必须派发真实 reviewer child");
+    assert.equal(git(h.ws, ["rev-parse", `${review.candidate_sha}^{commit}`]).trim(), d.candidate,
+      "评审绑定的候选必须是仓库里真实可解析的提交");
+
+    // ⑤ 真实工具入口进 review（**不传 transitionLegal**）。
+    await callTool(h, "graph_transition", { goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review", "隔离形态真实交付必须能进 review");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-696 判据8/9 真实宿主：共享形态（worktree:false）+ 最小报文 ⇒ 同样可达 review", async () => {
+  const h = realHostHarness("g696-rh-shared");
+  try {
+    const goal = makeGoal(h, "g696 真实宿主 共享形态");
+    const d = await runRealDelivery(h, goal, { worktree: false, label: "shared" });
+
+    // ① 共享形态的实质：执行树就是工作区（不建树），候选取自工作区真实 HEAD。
+    assert.equal(d.tree, h.ws, "共享形态的执行树必须是工作区根");
+    const after = loadGoal(d.attFile).meta as any;
+    assert.equal(after.worktree, false, "共享形态在 attempt 记录里必须如实记为 worktree=false");
+    assert.equal(after.candidate_commit, d.candidate, "共享形态的候选必须取自工作区真实 HEAD（不回退到锚点）");
+    assert.equal(git(h.ws, ["rev-parse", "HEAD"]).trim(), d.candidate);
+
+    // ② 最小报文：未写的段如实标 NOT_PROVIDED，但归档**不**因缺段判 incomplete（判据 5 / 判据 9）。
+    const disk = diskVerdict(h, goal, d.attempt);
+    assert.ok(disk.txt.includes("NOT_PROVIDED"), "未写的验证/风险段必须如实标 NOT_PROVIDED（不猜测填充）");
+    assert.deepEqual(
+      disk.archive.gaps.map((g) => g.code).filter((c) => c === "report_sections"), [],
+      "单句最小报文不得被判「报文缺段」",
+    );
+    assert.equal(disk.archive.state, "reviewable", "共享形态 + 最小报文同样必须可达 reviewable");
+
+    // ③ 真实评审 + 真实入口。
+    const review: any = await callTool(h, "graph_start_review", {
+      goal, attempt: d.attempt, candidate_commit: d.candidate, baseline_commit: h.base,
+    });
+    assert.equal(review.candidate_sha, d.candidate);
+    await callTool(h, "graph_transition", { goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review", "共享形态同样必须能进 review");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * 判据 10-①：异常退出经真实宿主收尾 ⇒ 不冒充完成
+ * ========================================================================== */
+
+/** 宿主闭集里的异常终止取值（与 `HOST_ABNORMAL_STOP_REASONS` 同源）。 */
+const ABNORMAL_STOPS = ["aborted", "error", "max-tokens", "refusal"] as const;
+
+test("g-696 判据10① 真实宿主：异常退出（含写满正文的最危险形态）⇒ 不进 review，也不呈现为待审", async () => {
+  for (const stop of ABNORMAL_STOPS) {
+    const h = realHostHarness(`g696-rh-abn-${stop}`);
+    try {
+      const goal = makeGoal(h, `g696 异常退出 ${stop}`);
+      // 最危险的形态：异常结束却**写满三段正文**（看起来「交付齐全」）。
+      const d = await runRealDelivery(h, goal, {
+        worktree: false, label: `abn-${stop}`, stopReason: stop, report: FULL_REPORT,
+      });
+
+      // ① 落盘口径：不得是 reviewable。
+      const disk = diskVerdict(h, goal, d.attempt);
+      assert.notEqual(disk.archive.state, "reviewable", `${stop}：落盘归档不得判 reviewable`);
+      assert.equal(disk.lifecycle.state?.canEnterReview, false, `${stop}：落盘生命周期不得放行`);
+
+      // ② 真实工具入口：拒绝进 review，且零副作用。
+      await assert.rejects(
+        () => callTool(h, "graph_transition", { goal, to: "review" }),
+        /拒绝进入 review/,
+        `${stop}：graph_transition 必须拒绝`,
+      );
+      assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "in_progress", `${stop}：拒绝后状态不得改变`);
+
+      // ③ 候选照实留痕（不是「异常 ⇒ 什么都不记」），只是不拿它放行。
+      assert.equal((loadGoal(d.attFile).meta as any).candidate_commit, d.candidate, `${stop}：候选仍须如实留痕`);
+    } finally {
+      rmSync(h.ws, { recursive: true, force: true });
+    }
+  }
+});
+
+test("g-696 判据10① 真实宿主：子代理无输出（收尾载荷缺失正文）⇒ 断链可识别，不冒充完成", async () => {
+  const h = realHostHarness("g696-rh-broken");
+  try {
+    const goal = makeGoal(h, "g696 收尾无正文");
+    // 宿主收尾回调**只给 stopReason、不给 lastAssistantMessage**：结果未捕获（判据 1 的断链形态）。
+    const d = await runRealDelivery(h, goal, { worktree: false, label: "broken", omitReport: true });
+
+    const disk = diskVerdict(h, goal, d.attempt);
+    assert.notEqual(disk.archive.state, "reviewable", "输出未捕获不得被判可评审");
+    assert.equal(disk.lifecycle.state?.canEnterReview, false, "输出未捕获不得放行");
+    await assert.rejects(
+      () => callTool(h, "graph_transition", { goal, to: "review" }),
+      /拒绝进入 review/,
+      "断链状态必须被真实入口拒绝",
+    );
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * 判据 10-②：候选漂移（收尾后又提交）⇒ 评审必须对**收尾候选**，不被后续 HEAD 偷换
+ * ========================================================================== */
+
+test("g-696 判据10② 真实宿主：收尾后又提交（候选漂移）⇒ 存证绑定收尾候选，后续 HEAD 不得偷换", async () => {
+  const h = realHostHarness("g696-rh-drift");
+  try {
+    const goal = makeGoal(h, "g696 候选漂移");
+    const d = await runRealDelivery(h, goal, { worktree: false, label: "drift" });
+
+    // 收尾**之后**执行树继续前进（同一 attempt 没有新的执行区间 ⇒ 同一轮）。
+    const later = commitIn(h.ws, "a.txt", "l1\ndrift\nlater\n", "g696 after settle");
+    assert.notEqual(later, d.candidate, "前提：后续 HEAD 与收尾候选不同");
+
+    // ① 元数据与存证都停在收尾那一刻。
+    assert.equal((loadGoal(d.attFile).meta as any).candidate_commit, d.candidate, "候选不得被后续 HEAD 覆盖");
+    const disk = diskVerdict(h, goal, d.attempt);
+    assert.ok(disk.txt.includes(d.candidate), "存证必须记着收尾候选");
+    assert.equal(disk.archive.state, "reviewable", "漂移不改变归档结论（交付事实是收尾那一刻）");
+
+    // ② 真实评审指向**收尾候选** ⇒ 绑定正确（不是后续 HEAD）。
+    const review: any = await callTool(h, "graph_start_review", {
+      goal, attempt: d.attempt, candidate_commit: d.candidate, baseline_commit: h.base,
+    });
+    assert.equal(review.candidate_sha, d.candidate, "评审必须绑定收尾候选");
+    assert.notEqual(review.candidate_sha, later, "评审不得被后续 HEAD 偷换");
+
+    // ③ 已知差异点必须被如实暴露（而不是静默）：进 review 仍成立。
+    //
+    // ⚠️ **diff 规模展示值当前按现场 HEAD 采集**（收到 B 后再提交 C，评 B 时会显示 `2f`，
+    //    而 B 相对基线实际只有 `1f`）。该缺陷由 **`g-695-att-003`** 修，**不在本 Goal 范围**。
+    //    本用例**不断言 diff 规模**，避免把错误值写成标准；它由 `g-695` 的套件负责断言。
+    //
+    //    本用例**确实断言**的是「评审绑定的是哪个提交」——实测 `graph_start_review` 的
+    //    `candidate_sha === B` 且 `changed_paths` 只含 B 的改动文件，说明**评审输入本身**
+    //    取自请求候选而非现场 HEAD；出问题的只是展示用的规模汇总值。
+    await callTool(h, "graph_transition", { goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review");
+    // 进 review 之后候选仍不得被改写（读取动作不写盘）。
+    assert.equal((loadGoal(d.attFile).meta as any).candidate_commit, d.candidate);
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * 判据 10-③：无子代理自做（manual）⇒ 同一状态机，缺口可见
+ * ========================================================================== */
+
+test("g-696 判据10③ 真实宿主：无子代理自做（graph_write_results）⇒ 进同一状态机，读取方看得见缺口", async () => {
+  const h = realHostHarness("g696-rh-manual");
+  try {
+    const goal = makeGoal(h, "g696 无子代理自做");
+    const dispatched: any = await callTool(h, "graph_start_attempt", {
+      goal, attempt_brief: "g696 manual 自做", worktree: false,
+    });
+    const attempt = dispatched.attempt;
+    const attFile = join(dirname(findGoalFile(h.root, goal)), "attempts", attempt, "attempt.md");
+    // 真实提交（工作量真实发生）。
+    const candidate = commitIn(h.ws, "a.txt", "l1\nmanual\n", "g696 manual delivery");
+
+    // 真实工具入口（source 固定 manual、无子代理）。
+    await callTool(h, "graph_write_results", { goal, attempt, text: "主管自做：修了 A 模块的一处判定。" });
+
+    const disk = diskVerdict(h, goal, attempt);
+    // ② 缺口可见：manual 没有子代理收尾记录 ⇒ 结束原因不可判定，不得放行。
+    assert.equal(disk.lifecycle.state?.turn_end, "indeterminate", "无子代理 ⇒ 结束原因不可判定");
+    assert.equal(disk.lifecycle.state?.canEnterReview, false, "不可判定不得放行");
+
+    // ③ 与下一条断言成对保留：写入侧「有正文即可评审」，读取侧「结束原因不可判定」——
+    //    这是本 Goal 已记录的**待裁决双口径**，不是本文件引入的缺陷。如实断言现状。
+    assert.equal(disk.archive.state, "reviewable",
+      "现状记录：manual 自做的归档读数（读取侧与生命周期侧不一致 —— 待裁决项，变化时须同步复核）");
+
+    // ④ 候选照实采集（manual 也是执行，不是「无交付」）。
+    assert.equal((loadGoal(attFile).meta as any).candidate_commit, candidate, "manual 同样必须采集真实候选");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * 判据 10-④ + 判据 6：异常收尾后主管补写 ⇒ 只补差额，异常前文不被洗掉
+ * ========================================================================== */
+
+test("g-696 判据10④ 真实宿主：异常收尾后主管补写（manual）⇒ 只补差额，异常前文与候选不被洗掉", async () => {
+  const h = realHostHarness("g696-rh-fill");
+  try {
+    const goal = makeGoal(h, "g696 补写缺口");
+    // ① 经真实宿主收尾，子代理以 `error` 结束但写了半段正文（最容易被「补写」洗掉的形态）。
+    const d = await runRealDelivery(h, goal, {
+      worktree: false, label: "fill", stopReason: "error",
+      report: "子代理崩了前的半段结论：A 已改，B 未验。",
+    });
+    const before = diskVerdict(h, goal, d.attempt);
+    assert.notEqual(before.archive.state, "reviewable", "前提：异常收尾不可评审");
+
+    // ② 主管经**真实工具入口**补写（source=manual）。
+    await callTool(h, "graph_write_results", {
+      goal, attempt: d.attempt, text: "主管补充：B 也验完了，异常是环境问题，重新跑过。",
+    });
+
+    // ③ 只补差额：既有正文仍在（补证 ≠ 抹掉）。
+    const afterText = readFileSync(attemptResultsFile(findGoalFile(h.root, goal), d.attempt), "utf8");
+    assert.ok(afterText.includes("子代理崩了前的半段结论：A 已改，B 未验。"), "异常前的原文必须仍在");
+    assert.ok(afterText.includes("主管补充：B 也验完了"), "主管补写的内容必须落盘");
+
+    // ④ 异常不得被 manual 洗成可评审（P0② `deriveTurnEnd` 单一推导点）。
+    const after = diskVerdict(h, goal, d.attempt);
+    assert.equal(after.archive.state, "incomplete", "补写不得把异常洗成可评审（重读必须与落盘同结论）");
+    assert.equal(after.lifecycle.state?.phase, "aborted", "生命周期仍判 aborted");
+
+    // ⑤ 候选不得被补写改写（补的是文字，不是交付事实）。
+    assert.equal((loadGoal(d.attFile).meta as any).candidate_commit, d.candidate, "补写不得改写候选");
+
+    // ⑥ 真实入口仍然拦住。
+    await assert.rejects(
+      () => callTool(h, "graph_transition", { goal, to: "review" }),
+      /拒绝进入 review/,
+      "补写不得让异常交付通过门禁",
+    );
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * ⚠️ 待修项 A：**完整性双口径**（归属 g-693-att-07 的「完整性双口径」返工）
+ *
+ * 这一条**有意断言当前（有缺陷的）行为**，而不是断言「应该怎样」——与本套件开头删除的
+ * 伪端到端段相反：**记录缺陷 ≠ 假绿**。不记录它等于假装这条路径验证通过，下一个人会以为
+ * 「只写风险段也能正确拦下」。
+ *
+ * 现状（真实宿主链路实测，非推断）：只给风险段的报文 ⇒
+ *   · 归档 `attemptArchive` → `state=incomplete`，`gaps=["report_sections"]`；
+ *   · 生命周期 `attemptLifecycle` → `canEnterReview=**true**`、`phase=awaiting_review`；
+ *   · `graph_transition(review)` → **放行**。
+ *
+ * 根因：`reviewDeliveryBlock`（`core/ops.ts`）只看 `canEnterReview`，而它由
+ * `checkDeliveryCompleteness`（`core/domain/lifecycle.ts`）的三项驱动——基线/候选/结果
+ * **存在性**，**完全不看报文分段**；`report_sections` 属于 `core/domain/archive.ts` 的另一套口径。
+ * 两个模块对「完整性」各算各的，于是同一份交付一处说不可评审、一处放行。
+ *
+ * ⚠️ **修复后必须把本段翻转为拒绝断言**（与 `/accept` 那条 KNOWN-GAP 同形）：
+ *    `assert.equal(life.canEnterReview, true)` → `false`，
+ *    `doesNotThrow(transition(review))` → `assert.rejects(..., /拒绝进入 review/)`。
+ * ========================================================================== */
+
+test("g-696 待修A 忠实记录：只给风险段 ⇒ 归档判 incomplete 但生命周期放行、真实入口进 review", async () => {
+  const h = realHostHarness("g696-rh-dual");
+  try {
+    const goal = makeGoal(h, "g696 完整性双口径");
+    // 只写「风险与裁决」段：结果段（唯一必填段）缺失 ⇒ 归档必然点名 report_sections。
+    const d = await runRealDelivery(h, goal, {
+      worktree: false, label: "risk-only", report: "## 风险与裁决\n\n无阻塞。",
+    });
+
+    const disk = diskVerdict(h, goal, d.attempt);
+
+    // ① 归档侧：如实判不可评审（这一侧是对的）。
+    assert.equal(disk.archive.state, "incomplete", "归档如实判不可评审");
+    // ⚠️ 形状区分：落盘段 `parseArchiveBlock()` 给的是**字符串码数组**，
+    //    而重算入口 `attemptArchive()` 给的是 `ArchiveGapItem[]`（带 `.code`）。
+    //    两处都要断言，否则「落盘说缺 / 重算说全」会漏过去。
+    assert.ok(
+      disk.archive.gaps.includes("report_sections"),
+      `落盘归档段必须点名 report_sections（实测 ${JSON.stringify(disk.archive.gaps)}）`,
+    );
+    const archive = attemptArchive(h.root, goal, d.attempt);
+    assert.equal(archive.state, "incomplete", "重算的归档结论必须与落盘一致");
+    assert.ok(
+      archive.gaps.some((g) => g.code === "report_sections"),
+      `重算缺项必须点名「报文缺少必填段（结果）」（实测 ${JSON.stringify(archive.gaps.map((g) => g.code))}）`,
+    );
+
+    // ② ⚠️ 生命周期侧：**当前放行** —— 这就是缺陷本身，不是期望行为。
+    assert.equal(
+      disk.lifecycle.state?.canEnterReview,
+      true,
+      "⚠️ 待修A 现状：生命周期当前放行（修复后应翻转为 false）—— 这就是完整性双口径缺陷本身",
+    );
+    assert.equal(disk.lifecycle.state?.phase, "awaiting_review", "⚠️ 待修A 现状：当前被判为待审");
+
+    // ③ ⚠️ 真实入口：放行。修复后应改为 `assert.rejects(..., /拒绝进入 review/)`。
+    await callTool(h, "graph_transition", { goal, to: "review" });
+    assert.equal(
+      loadGoal(findGoalFile(h.root, goal)).meta.status,
+      "review",
+      "⚠️ 待修A 现状：真实入口当前放行进 review（修复后应改为拒绝）",
+    );
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * ⚠️ 待修项 B：**缺收尾也能 review → delivered**（归属 g-693-att-07 的「delivered 取错档」阻断①）
+ *
+ * 现状（真实宿主链路实测）：`graph_start_attempt` 之后**不产生任何收尾**（无 `subagent/end`、
+ * 无结果文件、无阻塞），`graph_transition(review)` 与 `graph_transition(delivered)` **双双放行**。
+ *
+ * 机制：`reviewDeliveryBlock` 的 `submit_intent` 档在「无交付物」时直接返回 `null`
+ *（`if (!hasDeliveryIntent && phase === "submit_intent") return null;`），而通用
+ * `transition(delivered)` 不走 `deliver` 档 ⇒ 两个动作各自都「有理由」放行，
+ * 合起来就把一次零收尾交付推成了 `delivered`。这正是本 Goal 判据 3
+ *（异常退出/未收尾不得呈现为完成）要防的形态。
+ *
+ * ⚠️ **修复后必须把本段翻转为拒绝断言**（与 `/accept` 那条 KNOWN-GAP 同形）：
+ *    `doesNotThrow(transition(review))` / `doesNotThrow(transition(delivered))`
+ *    → `assert.rejects(..., /拒绝进入 review/)`，且 `delivered` 之后的 status 断言改为 `review` 仍在。
+ * ========================================================================== */
+
+test("g-696 待修B 忠实记录：缺收尾（无 subagent/end）⇒ 当前 review 与 delivered 双双放行", async () => {
+  const h = realHostHarness("g696-rh-nosettle");
+  try {
+    const goal = makeGoal(h, "g696 缺收尾交付");
+    const dispatched: any = await callTool(h, "graph_start_attempt", {
+      goal, attempt_brief: "g696 缺收尾", worktree: false,
+    });
+    const attempt = dispatched.attempt;
+
+    // 前提：**一次收尾都没有**（不发 subagent/end、不写结果、不报阻塞）—— 这是「未收尾」的形态。
+    // 用真实读取入口证明它，而不是靠「没调用某些函数」自证。
+    const before = attemptLifecycle(h.root, goal, attempt);
+    assert.notEqual(
+      before.phase, "awaiting_review",
+      `前提：零收尾时生命周期不得已是待审（实测 phase=${before.phase}）`,
+    );
+    assert.equal(before.canEnterReview, false, "前提：零收尾时生命周期不得放行");
+
+    // ② ⚠️ 现状：显式提交意图放行（`submit_intent` 档在「无交付物」时提前返回 null）。
+    await callTool(h, "graph_transition", { goal, to: "review" });
+    assert.equal(
+      loadGoal(findGoalFile(h.root, goal)).meta.status,
+      "review",
+      "⚠️ 待修B 现状：零收尾也能进 review（修复后应改为拒绝）",
+    );
+
+    // ③ ⚠️ 现状：通用 `transition(delivered)` 不走 `deliver` 档 ⇒ 无 force 也放行。
+    //    修复后应改为 `assert.rejects(..., /拒绝进入 review/)`，且状态应停在 review。
+    await callTool(h, "graph_transition", { goal, to: "delivered" });
+    assert.equal(
+      loadGoal(findGoalFile(h.root, goal)).meta.status,
+      "delivered",
+      "⚠️ 待修B 现状：零收尾经 review → delivered 直达（修复后状态应停在 review）",
+    );
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/**
+ * 从一段源码里抽取「被 import 到本文件的绑定名」。
+ *
+ * 判据 11 守卫靠它判断「禁用符号是否被绑定」。这里有一条实测教训：**解析口径必须与真实
+ * 代码形态一致**——早先只收本地名（`import { saveGoal as x }` 只记 `x`），于是
+ * `import { saveGoal as _mutSave }` 之后调用 `_mutSave(...)` 可以完美绕过守卫
+ * （绑定检查里没有原始名，调用正则里也没有原始名字样，实测假绿）。
+ *
+ * 同一族的形态共三种，必须全部收：
+ *  ① 静态具名导入（含别名）：`import { a, b as c } from "..."` → 收 `a`（原始名）、`c`（本地名）；
+ *  ② 命名空间导入：`import * as ns from "..."` → 收 `ns`，其 `ns.xxx(...)` 由调用正则命中；
+ *  ③ 动态导入解构：`const { a, b: c } = await import("...")` → 收 `a`（原始名）、`c`（本地名）。
+ */
+function collectImportBindings(source: string): { names: Set<string>; namespaces: Set<string> } {
+  const names = new Set<string>();
+  const namespaces = new Set<string>();
+  // ① 静态具名导入：别名**两侧都收**。守卫禁止的是「绑定到该符号」，本地名只是同一绑定的别名。
+  for (const m of source.matchAll(/import\s*\{([^}]*)\}\s*from/g)) {
+    for (const raw of m[1].split(",")) {
+      const part = raw.trim();
+      if (!part) continue;
+      const asMatch = /^(\S+)\s+as\s+(\S+)$/.exec(part);
+      if (asMatch) {
+        names.add(asMatch[1]);
+        names.add(asMatch[2]);
+      } else {
+        names.add(part);
+      }
+    }
+  }
+  // ② 命名空间导入：`import * as ns from "..."`。
+  for (const m of source.matchAll(/import\s*\*\s*as\s+(\S+)\s+from/g)) {
+    namespaces.add(m[1]);
+  }
+  // ③ 动态导入解构：`const { a, b: c, d = 1 } = await import("...")` / `= import("...")`。
+  //    解构里冒号左侧是**原始名**（与静态 import 的别名方向相反），两侧都收。
+  for (const m of source.matchAll(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?import\s*\(/g)) {
+    for (const raw of m[1].split(",")) {
+      const part = raw.trim();
+      if (!part) continue;
+      const colon = part.indexOf(":");
+      const orig = (colon >= 0 ? part.slice(0, colon) : part).replace(/\s*=.*$/, "").trim();
+      const alias = colon >= 0 ? part.slice(colon + 1).replace(/\s*=.*$/, "").trim() : "";
+      if (orig) names.add(orig);
+      if (alias) names.add(alias);
+    }
+  }
+  return { names, namespaces };
+}
+
+/**
+ * 判据 11 守卫的**唯一检测口径**：某个禁用符号在给定源码里是否「被绑定」或「被调用」。
+ *
+ * 守卫本身与守卫的自检用例都调用它——自检因此证明的是「守卫真实使用的解析函数」，
+ * 而不是另写一份与守卫无关的比较（那正是「守卫自己没被守卫」的形态）。
+ */
+function forbiddenSymbolHits(source: string, name: string): { imported: boolean; called: boolean } {
+  return {
+    imported: collectImportBindings(source).names.has(name),
+    // 直接调用与命名空间成员调用都落在这个正则：`\b` 在 `.` 与标识符首字符之间成立，
+    // 因此 `ops.saveGoal(` 同样命中，不需要为命名空间另写一条。
+    called: new RegExp(`\\b${name}\\s*\\(`).test(source),
+  };
+}
+
+/* ============================================================================
+ * 判据 11 结构守卫：本文件不得使用任何「替代正式入口」的手段
+ *
+ * 这是把履职纪律**沉淀为自动化断言**——不是对产品行为的断言，而是对本验证件自身的门禁：
+ * 一旦有人把某处改回手改 meta / 直接调写入器 / 人传 transitionLegal / 纯比较函数，
+ * 本用例立即变红（「改坏就会红」的负向对照）。
+ * ========================================================================== */
+
+// 标题刻意不写出被禁标记的字面量：本用例会扫描自身源码，写在标题里会让扫描命中自己（自指误报）。
+test("g-696 判据11 结构守卫：本套件不使用手改元数据 / 直接写入器 / 预置状态合法性 / 纯比较函数", () => {
+  const src = readFileSync(new URL(import.meta.url), "utf8");
+  // 只扫**可执行代码**：去掉块注释与行注释，避免文档里「提到」这些名字就被判违规。
+  const code = src
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+
+  // 从**真实 import 语句**取其绑定名（`{ a, b as c }` 别名两侧都收），再断言「未绑定且未调用」。
+  // 这样文档/注释里「提到」这些名字不会造成误报，而真 import 或真调用一定会红。
+  // 口径统一走 `forbiddenSymbolHits`：守卫与守卫的自检共用同一个函数（自检才有意义）。
+  const forbidden = (name: string, why: string) => {
+    const hits = forbiddenSymbolHits(code, name);
+    assert.ok(!hits.imported, `判据 11：本文件不得 import ${name}（${why}）`);
+    assert.ok(!hits.called, `判据 11：本文件不得调用 ${name}（${why}）`);
+  };
+
+  // ① 禁止手改 attempt 元数据（`saveGoal` 是写回 attempt.md 的唯一手段）。
+  forbidden("saveGoal", "手改 attempt 元数据的唯一手段");
+
+  // ② 收尾只能走宿主回调：禁止直接调写入器。
+  forbidden("writeAttemptResults", "收尾只走宿主 subagent/end 回调");
+
+  // ③ 禁止预置 transitionLegal（状态合法性必须由引擎判定）。
+  //    标记用拼接构造：否则本行断言自身的字面量会被自己的扫描命中（自指误报）。
+  const LEGAL_FLAG = ["transition", "Legal"].join("");
+  assert.ok(!new RegExp(`\\b${LEGAL_FLAG}\\b`).test(code), `判据 11：本文件不得传 ${LEGAL_FLAG}（状态合法性由引擎判定）`);
+
+  // ④ 评审只能走 graph_start_review：禁止用纯比较函数代替真实评审。
+  forbidden("reviewCandidateConsistency", "评审只走 graph_start_review，不得用纯比较函数代替");
+
+  // ⑤ 隔离/共享必须由**派发参数**表达，不得靠改 meta 区分。
+  //
+  // 口径升级（实测教训）：只匹配 `.meta.worktree\s*=` 会**漏掉类型注解形态**
+  // `const d: any = loadGoal(f); d.meta.worktree = false;` —— 负向对照实测它仍判绿（假绿）。
+  // 因此这里按「任何以 `meta.worktree` 结尾的赋值目标」扫描（含 `+=` / `??=` / 解构 等），
+  // 且同时禁止把 meta 取出来再写（`assignMeta`/`Object.assign(...meta)`）这类等价绕过。
+  assert.ok(!/\bmeta\s*\.\s*worktree\b\s*(?:[+\-*/%|&^]|\?\?|\|\||&&)?=(?!=)/.test(code),
+    "判据 11：本文件不得直接写 meta.worktree（形态必须由 graph_start_attempt 参数产生）");
+  assert.ok(!/Object\.assign\([^)]*\bmeta\b/.test(code), "判据 11：本文件不得用 Object.assign 改写 meta");
+  // 反向自检：确认扫描正则**确实**能命中「带类型注解变量 + 直接赋值」这一漏检形态，
+  // 否则上面的断言可能又退化成「永远为真」的空转守卫。
+  // 样本同样拼接构造：否则本行字面量会被自己的扫描命中（自指误报，实测踩过一次）。
+  const META_PATH = ["d", "meta", "worktree"].join(".");
+  const negativeSample = `const d: any = loadGoal(attFile); ${META_PATH} = false;`;
+  assert.ok(/\bmeta\s*\.\s*worktree\b\s*(?:[+\-*/%|&^]|\?\?|\|\||&&)?=(?!=)/.test(negativeSample),
+    "守卫自检：扫描正则必须能命中「经中间变量写 meta.worktree」的形态（否则这条守卫会假绿）");
+
+  // ⑥ 守卫自检：**绑定/调用口径必须与真实代码形态一致**，否则守卫会退化成「永远为真」。
+  //
+  // 实测教训（att-004 的直接起因）：旧口径只收别名本地名，`import { saveGoal as _mutSave }`
+  // 之后调用 `_mutSave(...)` 两道断言都拦不住——绑定集合里没有 `saveGoal`，调用正则里也没有
+  // `saveGoal` 字样（实测假绿）。同族的另外两种形态是命名空间导入与动态 import 解构。
+  // 样本里的禁用符号用拼接构造：否则本行字面量会被自己的扫描命中（自指误报）。
+  const SAVE_GOAL = ["save", "Goal"].join("");
+
+  // ① 别名形态：`import { saveGoal as _mutSave }` —— 原始名必须记入绑定集合。
+  const aliasSample = `import { ${SAVE_GOAL} as _mutSave } from "../ops.ts";`;
+  assert.equal(
+    forbiddenSymbolHits(aliasSample, SAVE_GOAL).imported, true,
+    "守卫自检：`import { X as Y }` 必须把原始名 X 记入绑定集合（否则别名可绕过绑定检查）",
+  );
+
+  // ② 命名空间形态：`import * as ops` + `ops.saveGoal(...)` —— 成员调用必须判为「被调用」。
+  const nsSample = `import * as ops from "../ops.ts";\nops.${SAVE_GOAL}(x);`;
+  assert.equal(
+    forbiddenSymbolHits(nsSample, SAVE_GOAL).called, true,
+    "守卫自检：经命名空间成员调用禁用符号必须判为「被调用」（`.` 后 `\\b` 成立）",
+  );
+  assert.equal(
+    collectImportBindings(nsSample).namespaces.has("ops"), true,
+    "守卫自检：`import * as ns` 必须把 ns 记入命名空间集合",
+  );
+
+  // ③ 动态导入解构：`const { saveGoal } = await import(...)` —— 解构名必须是绑定。
+  const dynSample = `const { ${SAVE_GOAL} } = await import("../ops.ts");`;
+  assert.equal(
+    forbiddenSymbolHits(dynSample, SAVE_GOAL).imported, true,
+    "守卫自检：动态 import 的解构绑定必须被识别（否则 `await import` 可绕过绑定检查）",
+  );
+
+  // ④ 反向对照：仅本地定义（未 import）的同名函数不得被判为「已绑定」，
+  //    证明上面的 imported 判定不是「只要出现字样就为真」的空转。
+  assert.equal(
+    forbiddenSymbolHits(`function ${SAVE_GOAL}() {}`, SAVE_GOAL).imported, false,
+    "守卫自检：仅本地定义（未 import）不得被判为绑定",
+  );
+
+  // 反向确认：真实链路的三件套确实被用到（否则上面的「不得」只是空转）。
+  assert.ok(/graph_start_attempt/.test(code), "本文件必须真实派发");
+  assert.ok(/graph_start_review/.test(code), "本文件必须真实派发评审");
+  assert.ok(/subagent\/end/.test(code), "本文件必须经宿主收尾回调");
+  assert.ok(/subagent\/start/.test(code), "本文件必须经宿主开始回调（执行区间证据）");
+});
+
+/** 一份三段齐全的真实执行者报文（用于「异常退出却写满正文」的最危险形态）。 */
+const FULL_REPORT = [
+  "## 结果",
+  "",
+  "改完了 A 模块。",
+  "",
+  "## 验证与未验证",
+  "",
+  "跑了 focused 测试。",
+  "",
+  "## 风险与裁决",
+  "",
+  "无阻塞。",
+].join("\n");

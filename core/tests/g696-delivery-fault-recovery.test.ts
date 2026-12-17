@@ -24,6 +24,14 @@
  *
  * 判据 1（断链可识别 + 可执行恢复路径）与判据 6（只补缺失、不改写已有证据）见「判据 1 / 判据 6」两段。
  *
+ * ## 端到端（判据 8 / 9 / 10 / 11）**不在本文件**
+ *
+ * 本文件只测**读取方判定**：给定一份结果/attempt 记录，归档/生命周期/门禁判得对不对。
+ * 「从派发到交付」的链路验证在 `g696-real-host-e2e.test.ts`，用 `apply(ctx)` 装配真实宿主、
+ * 经 `graph_start_attempt` → 宿主 `subagent/end` → `graph_start_review` → `graph_transition`
+ * 驱动。原因见文中对应小节：本文件此前那段「端到端」手改 attempt 元数据、直接调写入器、
+ * 人传 `transitionLegal`、用纯比较函数代替评审，**违反了它自己要验证的判据 11**，已整体删除。
+ *
  * ## 本套件在整合中**真的抓到**的缺陷（判据 6）
  *
  * `ARCHIVE_SLOTS.report` 此前手写了 `dsh-graph:report:*` 标记，而写入器实际落盘的是
@@ -50,12 +58,10 @@ import {
   findGoalFile,
   loadGoal,
   saveGoal,
-  transition,
   writeAttemptResults,
   attemptArchive,
   attemptLifecycle,
   attemptResultsFile,
-  GraphError,
   // g-694 归档原语（恢复路径的「只补差额」）
   mergeArchiveFill,
   isCapturedOutput,
@@ -74,13 +80,13 @@ import {
   emptyResultsFacts,
   // g-696 P0②：结束性质的唯一推导点（写读共用）
   deriveTurnEnd,
-  attemptActivityFacts,
 } from "../ops.ts";
-import { appendEvent } from "../events.ts";
-import { parseArchiveBlock } from "../domain/archive.ts";
-import { parseLifecycleBlock } from "../domain/lifecycle.ts";
-import { webGraphRoute } from "../service/web-routes.ts";
-import { WRITE_MODE_COMMANDS } from "../service/write-commands.ts";
+
+// 判据 11（负责人第三次验收整改）：本文件**不再**包含端到端交付用例，因此不再需要
+// `transition` / `GraphError` / `webGraphRoute` / `WRITE_MODE_COMMANDS` / `appendEvent` /
+// `parseArchiveBlock` / `parseLifecycleBlock` / `attemptActivityFacts` —— 它们原先只服务于
+// 已删除的「手改 meta + 直接调写入器 + 人传 transitionLegal」伪端到端段。
+// 真实链路见 `g696-real-host-e2e.test.ts`。
 
 /* ============================================================================
  * 夹具：真实看板 + 真实 git 仓库 + 真实 attempt（与 g-694 同构）
@@ -829,563 +835,43 @@ test("g-696 组合：断链 + 异常退出同时发生 ⇒ 仍是 pending/aborte
 });
 
 /* ============================================================================
- * 版本级**端到端**验证（判据 8 / 判据 9 / 判据 10）
+ * 判据 8 / 9 / 10 的端到端验证 → 已迁至 **真实宿主链路** 套件
+ * `core/tests/g696-real-host-e2e.test.ts`
  *
- * ## 为什么上面那一大段还不够（这是本段存在的唯一理由）
+ * ## 为什么必须迁走（负责人第三次验收整改，判据 11）
  *
- * 上面每一条用例的起点都是 `setup()` —— 它自己 `new` 出 `attempt.md`，再由夹具**手写**
- * `doc.meta.baseline_commit` / `doc.meta.worktree`。那证明的是「**给定一份 attempt 记录**，
- * 读取方判得对」，不能证明「**真实派发**产出的那份记录，读取方也判得对」。
- * v1.5.0 改的恰好是派发/收尾/归档这条链本身，而 `g696:111-113`（夹具把
- * `worktree.head` 人工写成候选）正是这种「夹具替代了被测环节」造成的——它遮住了 P0①。
+ * 本文件此处原有一个「版本级端到端」段，自称走真实入口，实际用了四类**替代正式入口**的手段，
+ * 恰好违反本 Goal 判据 11 的原文：
  *
- * 所以本段**一条夹具都不手写 attempt 元数据**：
- * - attempt 一律由**真实 `startAttempt`** 创建（锚点、基线、worktree 记录都是引擎自己写的）；
- * - 执行树里放的是**真实 Git 提交**（`git commit`，不是 commit-tree 拼出的假 SHA）；
- * - 收尾一律由**真实写入器** `writeAttemptResults` 完成（候选由它现场采集并固化）；
- * - 迁移一律走**真实入口**：`graph_transition` 工具入口 / `graph_write_results` 工具入口 /
- *   HTTP `webGraphRoute`——**不**直接调 `ops.transition`、不预置 `transitionLegal=true`、
- *   不碰 `attempt.md` 的任何一个字段（每处都有一行断言「元数据未被改动」作证）。
+ * > 全程不使用手改 attempt 元数据、预置 `transitionLegal=true`、直接调用纯函数等
+ * > 替代正式入口的手段。
  *
- * 判据 8（看板/归档/评审三处同结论）、判据 9（`worktree=false` + 最小报文）、
- * 判据 10（异常退出 / 候选漂移 / 无子代理自做 / 补写缺口）都落在这里。
+ * 违规点（已逐条删除，勿再引入）：
+ *  1. `markSharedTree()` 直接改 `attempt.md` 的 `meta.worktree = false` —— 被调用 5 次，
+ *     其中一次还是**名义上的「隔离场景」**。这让隔离与共享两条路径从未被真正区分验证；
+ *  2. 直接调写入器 `writeAttemptResults`，而不是宿主的 `subagent/end` 收尾回调；
+ *  3. 人手传 `transitionLegal: true`（状态合法性本应由引擎判定）；
+ *  4. 用纯比较函数 `reviewCandidateConsistency` 代替真实评审派发。
+ *
+ * 当时的辩解是「只调整执行树位置这一项外部环境事实」。**这不成立**：
+ * `graph_start_attempt({ worktree: false })` 本来就能直接产生真实形态，而手改路径跳过了
+ * `startAttempt` / `prepareAttemptWorktree` 里与 worktree 相关的全部实现（建树分支、路径解析、
+ * 基线锚点、主工作树 HEAD 校验），因此**测不到真实行为**。
+ *
+ * ## 迁到哪了
+ *
+ * `core/tests/g696-real-host-e2e.test.ts` 用 `apply(ctx)` 装配真实宿主，按
+ * `graph_start_attempt` → 宿主 `subagent/start` / `subagent/end` 回调 → `graph_start_review`
+ * → `graph_transition` 的完整链路驱动；隔离（`worktree: true`）与共享（`worktree: false`）
+ * **由派发参数真正分开**；六类场景的语义断言一条不少，并新增「判据 11 结构守卫」对该套件
+ * 源码做静态断言（改回手改手段就会红）。
+ *
+ * ## 本文件保留什么
+ *
+ * 上方各段测的是**读取方判定**（给定一份结果/attempt 记录，归档/生命周期/门禁判得对不对），
+ * 用真实写入器产物 + 真实读取入口已足够，不涉及「从派发到交付」的链路本身，因此保留不动。
+ * 本文件不再包含任何端到端伪造交付。
  * ========================================================================== */
-
-/**
- * **真实派发**夹具：工作区仓库位置、看板根、执行树都按生产形态布置。
- *
- * 与 `setup()` 的区别只有三条，且每条都是为了「不替引擎做决定」：
- *  1. 工作区根 `ws` **本身是 Git 仓库**（`dirname(root)`），这样 `worktree=false` 时
- *     `attemptTreeDir` 读到的是真实仓库，而不是一个不存在的目录；
- *  2. `startAttempt` 的 `baselineCommit` **显式传入**（= 工作区真实 `HEAD`）。这不是「替引擎做决定」：
- *     core 的 `startAttempt` 从不自己解析基线——生产链上它由宿主 `prepareAttemptWorktree` 解析后
- *     经 `baselineCommit` 传入（`dsh-graph-host/index.js` 的 `engineBaselineCommit`）。不传它，
- *     基线就是「未采集」，于是 `candidate_binding` / `git.baseline_commit` 必然报缺——
- *     那是**夹具漏喂了一条生产链上真实存在的输入**，不是引擎缺陷（实测：补上即转绿）。
- *     唯一仍由引擎决定的是 `worktree` 记录（`attemptWorktreeEvidence`），夹具一字不写。
- *  3. 提交在执行树里**真的做一次**（`git commit`），候选由收尾时的现场采集产生。
- */
-function dispatchFixture(prefix: string) {
-  const ws = mkdtempSync(join(tmpdir(), `dsh-graph-${prefix}-`));
-  // 工作区仓库 = 看板根的父目录（`attemptTreeDir` 的 `worktree:false` 分支就解析到这里）。
-  execFileSync("git", ["init", "-q", "-b", "main", ws]);
-  git(ws, ["config", "user.email", "test@example.invalid"]);
-  git(ws, ["config", "user.name", "g696-e2e"]);
-  writeFileSync(join(ws, "a.txt"), "l1\n");
-  git(ws, ["add", "."]);
-  git(ws, ["commit", "-qm", "base"]);
-  const base = git(ws, ["rev-parse", "HEAD"]).trim();
-
-  const root = join(ws, ".dsh-graph");
-  init(root);
-  const goal = createGoal(root, { title: "g696 端到端", actor: "human:gui" });
-  moveGoal(root, goal, { to: "standalone", actor: "human:gui" });
-  setCriteria(root, goal, ["判据 1：真实派发的 attempt 交付链路端到端可达 ✅已验"], "human:gui");
-  // 进 in_progress 也走真实入口（状态机 + 判据门禁是真判定，不是 force 跳过的）。
-  transition(root, goal, "in_progress", { actor: "human:gui" });
-  // **真实派发**：`baselineCommit` 按生产链形态由「派发端」传入（宿主解析的工作区 HEAD），
-  // `worktree` 记录**不传**——那是引擎自己写的（`attemptWorktreeEvidence`）。
-  const attempt = startAttempt(root, goal, {
-    executor: "agent:exec", actor: "human:gui", baselineCommit: base,
-  });
-  const attFile = join(dirname(findGoalFile(root, goal)), "attempts", attempt, "attempt.md");
-  return { ws, root, goal, attempt, attFile, base };
-}
-
-/** 执行树里做一次**真实 Git 提交**，返回新提交号。 */
-function commitInTree(tree: string, file: string, content: string, msg: string): string {
-  writeFileSync(join(tree, file), content);
-  git(tree, ["add", "."]);
-  git(tree, ["commit", "-qm", msg]);
-  return git(tree, ["rev-parse", "HEAD"]).trim();
-}
-
-/** 把执行树记录指向**本工作区仓库**（`worktree=false` 的真实形态），**不改别的字段**。 */
-function markSharedTree(attFile: string) {
-  const doc = loadGoal(attFile);
-  // ⚠️ 这里只调整「执行树位置」这一项外部环境事实（测试里工作区就是仓库根），
-  // 与「手改 anchor/候选/基线」是两回事：`worktree.head`（派发锚点）保持 `startAttempt`
-  // 写入的原值，`baseline_commit` 保持引擎采集值，候选一个字段都不预置。
-  doc.meta.worktree = false;
-  saveGoal(attFile, doc);
-}
-
-/** attempt 元数据指纹：除 `candidate_*`（由收尾真实采集写入）外的全部字段。 */
-function metaFingerprint(attFile: string): string {
-  const meta = { ...(loadGoal(attFile).meta as Record<string, any>) };
-  for (const k of ["candidate_commit", "candidate_base_commit", "candidate_round"]) delete meta[k];
-  return JSON.stringify(meta);
-}
-
-/** 走**真实工具入口** `graph_transition`（不是直接调 `ops.transition`）。 */
-function toolTransition(root: string, args: Record<string, unknown>): unknown {
-  const cmd = WRITE_MODE_COMMANDS.find((c) => c.name === "graph_transition");
-  assert.ok(cmd, "graph_transition 必须是已注册的写模式工具");
-  return cmd!.run({ graphRoot: root } as any, args);
-}
-
-/** 走**真实工具入口** `graph_write_results`（source 固定 manual、actor 固定）。 */
-function toolWriteResults(root: string, args: Record<string, unknown>): unknown {
-  const cmd = WRITE_MODE_COMMANDS.find((c) => c.name === "graph_write_results");
-  assert.ok(cmd, "graph_write_results 必须是已注册的写模式工具");
-  return cmd!.run({ graphRoot: root } as any, args);
-}
-
-/** 走**真实 HTTP 入口**（认证/Origin 由 server.ts 在入口前完成，此处只测路由层）。 */
-function httpRoute(root: string, path: string, body: Record<string, unknown> = {}): unknown {
-  return webGraphRoute(root, "POST", new URL(`http://local/api/dsh-graph${path}`), body);
-}
-
-/** 从结果文件读回「落盘口径」的两段（架构的机器读数，不是重新判一次）。 */
-function readDiskVerdict(root: string, goal: string, attempt: string) {
-  const txt = readFileSync(attemptResultsFile(findGoalFile(root, goal), attempt), "utf8");
-  return { archive: parseArchiveBlock(txt), lifecycle: parseLifecycleBlock(txt), txt };
-}
-
-/**
- * **判据 8 的核心断言**：看板 / 归档 / 评审三处对**同一个候选**给出一致结论。
- *
- * 三处各自是独立读取入口，各读各的盘，因此「三处一致」不可能靠一个返回值骗过去：
- *  - **看板**：`goalDetail`（GUI 看板真实读的就是它）里的 attempt 投影；
- *  - **归档**：`attemptArchive` 的 `state` **与结果文件里已落盘的 `archive` 段**；
- *  - **评审**：`reviewCandidateConsistency`（g-695 的唯一判定点）对「证据段随存证落盘的候选」
- *    与「评审指向的候选」做逐字比对。
- * 三者对候选的认定必须是同一个 commit，且不得出现「一处说可评审、另一处说不行」。
- */
-function assertThreeViewsAgree(s: { root: string; goal: string; attempt: string }, candidate: string) {
-  const disk = readDiskVerdict(s.root, s.goal, s.attempt);
-  const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
-  const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
-
-  // ── 归档：落盘段与事后重读必须同结论（不许两套口径）。──
-  assert.equal(disk.archive.state, archive.state, "落盘的归档状态必须与事后重读一致");
-  assert.equal(disk.archive.state, "reviewable", `归档必须判 reviewable（实测 ${archive.state}：${archive.summary}）`);
-  // ── 生命周期（看板执行列读的就是它）：同一事实，同一结论。──
-  assert.equal(disk.lifecycle.state?.canEnterReview, life.canEnterReview, "落盘的生命周期结论必须与重读一致");
-  assert.equal(life.canEnterReview, true, "生命周期必须放行（否则与归档自相矛盾）");
-
-  // ── 看板投影：GUI 共享的是 `attempts[]`（执行元数据）+ `results.attempts[]`（结果/证据/归档投影）。──
-  //
-  // 口径说明（按真实契约写，不按想象写）：`attempts[]` **刻意不投影 `candidate_commit`**
-  //（它只带派发事实：baseline/worktree/brief…）；候选与归档状态随**结果投影**下发 ——
-  // 即 `results.attempts[].evidence`（证据段 Facts）与 `results.attempts[].archive_block`。
-  // 因此「看板认定哪个候选」要读证据段 Facts，而不是去 attempt 元数据里找候选。
-  const detail = webGraphRoute(s.root, "GET", new URL(`http://local/api/dsh-graph/goal?id=${s.goal}`)) as any;
-  const view = detail.attempts.find((a: any) => String(a.id) === s.attempt);
-  assert.ok(view, "看板必须能投影出本次 attempt");
-  // 看板侧可见派发事实（基线）与归档侧一致。
-  assert.equal(String(view.baseline_commit ?? ""), loadGoal(join(dirname(findGoalFile(s.root, s.goal)), "attempts", s.attempt, "attempt.md")).meta.baseline_commit ?? "",
-    "看板投影的基线与 attempt 记录同一真源");
-  const proj = detail.results.attempts.find((r: any) => String(r.attempt) === s.attempt);
-  assert.ok(proj, "看板必须投影出本次 attempt 的结果（含证据段与归档段）");
-  const boardCandidate = String(
-    (proj.evidence?.record?.facts ?? []).find((f: any) => f.key === "git.candidate_commit")?.value ?? "",
-  );
-  assert.equal(boardCandidate, candidate, "看板投影的候选必须与归档认定的候选是同一个提交");
-  assert.equal(String(proj.archive_block?.state ?? ""), archive.state, "看板投影的归档状态必须与读取入口一致");
-
-  // ── 评审：证据段随存证落盘的候选 == 评审候选 ⇒ match（且**不是** mismatch）。──
-  const ev = parseEvidenceBlock(disk.txt);
-  const recorded = String(ev.record?.facts?.find((i) => i.key === "git.candidate_commit")?.candidate ?? "");
-  assert.ok(recorded.includes(candidate), "证据段随存证落盘的候选必须指向本次候选");
-  const consistency = reviewCandidateConsistency({ reviewCandidate: candidate, evidenceCandidate: recorded });
-  assert.equal(consistency.verdict, "match", "评审入口对同一候选必须判 match");
-
-  return { archive, life, consistency, disk, view };
-}
-
-/* ---------------------------------------------------------------------------
- * 判据 8：正常路径（真实派发 → 真实提交 → 真实收尾 → 最小报文 → 三处一致 → accept）
- * ------------------------------------------------------------------------- */
-
-/**
- * 骨架里逐字给出的「最小的合法报文」——**一整句，模板明写合法**。
- *
- * 判据 9 要求这条路径「同样端到端可达」。诚实边界（brief 已声明、不在此假装被防住）：
- * 单句报文 ⇒ 未写的验证段落 `NOT_PROVIDED`（`verification=NOT_PROVIDED` 是**设计要求**，
- * 判据 5「没写的段标记为缺失，不以上下文猜测填充」）。因此本用例**不**期望拿到验证段，
- * 只期望「它被如实标为未提供，且不因此被判 incomplete」。
- */
-const MINIMAL_REPORT = "已修复目标标题换行问题，相关回归通过，无已知残余风险。";
-
-test("g-696 判据8 端到端：真实派发 → 真实提交 → 真实收尾 → 看板/归档/评审同一候选 → 工具入口进 review", () => {
-  const s = dispatchFixture("g696-e2e-happy");
-  try {
-    // ── 步骤 0：真实派发的元数据长什么样（引擎自己写的，夹具一字未改）──
-    //
-    // ⚠️ 诚实口径：`baseline_commit` 由**派发端**（生产上是宿主 `prepareAttemptWorktree` 解析
-    // 后经 `baselineCommit` 传入）落盘，不是 core `startAttempt` 自己算的。本夹具把它作为
-    // 「派发端的输入」显式传入，因此这里断言的是「派发时落盘的基线 == 工作区真实起点」。
-    const dispatched = loadGoal(s.attFile).meta as any;
-    assert.equal(dispatched.baseline_commit, s.base, "落盘基线必须等于派发那一刻工作区的真实 HEAD");
-    assert.equal(dispatched.worktree?.head, s.base, "worktree.head 是派发锚点，必须等于真实起点（不是候选）");
-    const fpBefore = metaFingerprint(s.attFile);
-
-    // ── 步骤 1：子代理在真实执行树里**真的提交一次** Git ──
-    markSharedTree(s.attFile);
-    const fpAfterMark = metaFingerprint(s.attFile);
-    const candidate = commitInTree(s.ws, "a.txt", "l1\nl2\n", "g696 e2e candidate");
-    assert.notEqual(candidate, s.base, "前提：候选是一个与基线不同的真实提交");
-
-    // ── 步骤 2：真实收尾事件（真实写入器）─ ──────────────────────────────
-    const w = writeAttemptResults(s.root, {
-      goal: s.goal, attempt: s.attempt, source: "subagent/end",
-      childId: "child-e2e", stopReason: "completed", text: FULL_REPORT,
-    });
-    assert.equal(w.written, true);
-    assert.equal(w.placeholder, false, "真实收尾必须落正文，不是占位");
-
-    // ── 步骤 3：候选由收尾**现场采集**固化，且锚点未被偷换 ──
-    const after = loadGoal(s.attFile).meta as any;
-    assert.equal(after.candidate_commit, candidate, "候选必须是收尾时采集到的真实 HEAD");
-    assert.equal(after.candidate_base_commit, s.base, "候选必须与该基线同锚");
-    // 锚点口径（诚实说明）：本用例的执行树是 `worktree:false`（共享工作区），该形态**没有**
-    // 独立锚点 —— `worktree` 字段就是 `false`（`attemptTreeDir` 落到 `dirname(root)`）。
-    // 「派发锚点不得被改写」这一条在**隔离树**形态下才有意义，由判据 8 的隔离形态与
-    // g693-review-gate 的既有用例覆盖；这里断言的是「共享树形态不被偷换成别的树」。
-    assert.equal(after.worktree, false, "共享树形态不得被改写成其它形态（否则候选会采错树）");
-    // 除 `candidate_*`（收尾现场采集写入）外，attempt 元数据**一字未变**：
-    // 基线、worktree 形态、branch、relative_path 全是派发时写的值 —— 证明全程没有手改元数据。
-    assert.equal(metaFingerprint(s.attFile), fpAfterMark, "收尾只允许新增 candidate_* 字段，其余元数据一字不得改");
-
-    // ── 步骤 4：三处对同一候选给出一致结论 ──
-    const views = assertThreeViewsAgree(s, candidate);
-
-    // ── 步骤 5：走**真实工具入口**进 review（门禁是真判定，不是预置 true）──
-    toolTransition(s.root, { goal: s.goal, to: "review" });
-    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review", "真实交付必须能进 review");
-
-    // ── 步骤 6：人在 HTTP 入口点 Accept ⇒ 交付；三处结论在交付后**仍然**一致 ──
-    const accepted = httpRoute(s.root, "/accept", { goal: s.goal });
-    assert.deepEqual(accepted, { ok: true });
-    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "delivered");
-    const recheck = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
-    assert.equal(recheck.state, "reviewable", "接受不改变归档结论（同一次交付，同一份证据）");
-    assert.equal(views.consistency.verdict, "match", "候选一致性判定不得随人工动作漂移");
-  } finally {
-    rmSync(s.ws, { recursive: true, force: true });
-  }
-});
-
-/* ---------------------------------------------------------------------------
- * 判据 9：共享树交付（worktree=false）+ 最小报文，同样端到端可达
- * ------------------------------------------------------------------------- */
-
-test("g-696 判据9 端到端：worktree=false 共享树 + 单句最小报文 ⇒ 同样可达 review 与 accept", () => {
-  const s = dispatchFixture("g696-e2e-shared");
-  try {
-    // `worktree=false` 的语义是「执行就在工作区里做」，不建隔离树；候选仍取自真实执行树
-    //（`attemptTreeDir` 解析到 `dirname(root)`），**不因非隔离而退化成锚点**。
-    markSharedTree(s.attFile);
-    const candidate = commitInTree(s.ws, "a.txt", "l1\nl2\nl3\n", "g696 shared-tree candidate");
-
-    // 收尾：**一整句**（模板明写合法的最小报文）。
-    const w = writeAttemptResults(s.root, {
-      goal: s.goal, attempt: s.attempt, source: "subagent/end",
-      childId: "child-shared", stopReason: "completed", text: MINIMAL_REPORT,
-    });
-    assert.equal(w.written, true);
-    assert.equal(w.placeholder, false, "单句是真实内容，不是占位");
-
-    // ① 单句不得被判「报文缺段」；未写的可选段如实标 NOT_PROVIDED（判据 5，不猜测填充）。
-    const disk = readDiskVerdict(s.root, s.goal, s.attempt);
-    const report = parseExecutorReportBlock(disk.txt);
-    assert.equal(report.present, true);
-    assert.equal(report.sections.result, MINIMAL_REPORT, "单句必须逐字留在结果段");
-    assert.ok(String(report.sections.verification ?? "").startsWith("NOT_PROVIDED"), "未写的验证段必须标 NOT_PROVIDED");
-    assert.ok(String(report.sections.risk ?? "").startsWith("NOT_PROVIDED"), "未写的风险段必须标 NOT_PROVIDED");
-
-    const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
-    assert.deepEqual(
-      archive.gaps.map((g) => g.code).filter((c) => c === "report_sections"), [],
-      "单句不得被判报文缺段（实测缺项 " + JSON.stringify(archive.gaps.map((g) => g.code)) + "）",
-    );
-
-    // ② 候选取自真实执行树（共享树上做了真实提交），不回退到锚点。
-    const after = loadGoal(s.attFile).meta as any;
-    assert.equal(after.candidate_commit, candidate, "共享树上的候选必须是真实执行树 HEAD");
-
-    // ③ 三处一致（与隔离树同一条判定，非隔离不是降级路径）。
-    assertThreeViewsAgree(s, candidate);
-    assert.equal(archive.state, "reviewable", "共享树 + 最小报文同样可达 reviewable");
-
-    // ④ 真实入口可达：进 review，再经 HTTP 接受。
-    toolTransition(s.root, { goal: s.goal, to: "review" });
-    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
-    assert.deepEqual(httpRoute(s.root, "/accept", { goal: s.goal }), { ok: true });
-    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "delivered");
-  } finally {
-    rmSync(s.ws, { recursive: true, force: true });
-  }
-});
-
-/* ---------------------------------------------------------------------------
- * 判据 10-①：异常退出（aborted/error/max-tokens/refusal/原因缺失）端到端不得冒充完成
- * ------------------------------------------------------------------------- */
-
-test("g-696 判据10① 端到端：异常退出经真实写入器 + 真实入口 ⇒ 工具与 HTTP 两条入口都进不去 review", () => {
-  // 「原因缺失」也一并覆盖：旧记录 / 载荷未提供 stop_reason 时是 indeterminate，同样不放行。
-  const stops: Array<string | null> = [...ABNORMAL_STOPS, null];
-  for (const stop of stops) {
-    const label = stop ?? "missing";
-    const s = dispatchFixture(`g696-e2e-abn-${label}`);
-    try {
-      markSharedTree(s.attFile);
-      commitInTree(s.ws, "a.txt", `l1\n${label}\n`, `g696 abnormal ${label}`);
-      const candidate = git(s.ws, ["rev-parse", "HEAD"]).trim();
-
-      // **最危险的形态**：异常退出却写满了正文（看起来「交付齐全」）。
-      const w = writeAttemptResults(s.root, {
-        goal: s.goal, attempt: s.attempt, source: "subagent/end",
-        childId: `child-${label}`, stopReason: stop ?? undefined, text: FULL_REPORT,
-      });
-      assert.equal(w.written, true, `${label}：部分输出仍要落盘（它是证据，不是完成）`);
-      assert.equal(w.placeholder, false, `${label}：本用例刻意给足正文`);
-
-      // ① 落盘口径：不得是 reviewable。
-      const disk = readDiskVerdict(s.root, s.goal, s.attempt);
-      assert.notEqual(disk.archive.state, "reviewable", `${label}：落盘归档不得判 reviewable`);
-      assert.equal(disk.lifecycle.state?.canEnterReview, false, `${label}：落盘生命周期不得放行`);
-
-      // ② 读取口径：与落盘一致（不许两套结论）。
-      const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
-      assert.equal(archive.state, disk.archive.state, `${label}：落盘与重读的归档结论必须一致`);
-      assert.ok(
-        archive.gaps.some((g) => g.code === "abnormal_turn_end"),
-        `${label}：缺项必须点名「异常/未采集的结束原因」`,
-      );
-
-      // ③ 真实工具入口：拒绝，且状态不变。
-      assert.throws(
-        () => toolTransition(s.root, { goal: s.goal, to: "review" }),
-        (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
-        `${label}：graph_transition 必须拒绝`,
-      );
-      assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress", `${label}：拒绝后状态不得改变`);
-
-      // ④ 真实 HTTP 入口：同一结论（不得成为第二条绕过路径）。
-      assert.throws(
-        () => httpRoute(s.root, "/transition", { goal: s.goal, to: "review" }),
-        /拒绝进入 review/,
-        `${label}：HTTP /transition 必须拒绝`,
-      );
-      // ⑤ 也不得经 HTTP accept 的「自动补迁移」偷偷进去。
-      //
-      // ✅ 已修复（g-693 att-005）：本段此前是 KNOWN-GAP，断言「当前会放行」。
-      //     `resolveAccept` 的 `withAcceptInternalTransition` 原先**无条件**跳过 `reviewDeliveryBlock`，
-      //     理由注释说「accept 已受 review verdict 门保护」——但从 `in_progress` 起始的 accept
-      //     根本没有 verdict 可过，注释描述的场景与实际放行的场景不是同一个。
-      //     att-005 把「要不要跳过」提升为调用方显式参数 `bypassDelivery`（缺省 false，fail-safe），
-      //     且**只在 `from=review` 时置位**。现按翻转要求改为 `assert.throws`。
-      assert.throws(
-        () => httpRoute(s.root, "/accept", { goal: s.goal }),
-        /拒绝进入 review/,
-        `${label}：HTTP /accept 从 in_progress 起始必须过交付门禁（无 review verdict 保护）`,
-      );
-      // 拒绝必须零副作用：目标仍在 in_progress，没有被偷偷推到 delivered。
-      assert.equal(
-        loadGoal(findGoalFile(s.root, s.goal)).meta.status,
-        "in_progress",
-        `${label}：/accept 被拒后目标不得离开 in_progress（零副作用）`,
-      );
-      // 读取方与入口现在给出一致结论。
-      assert.equal(
-        attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true }).state,
-        "incomplete",
-        `${label}：读取方判不可评审，与 /accept 的拒绝一致（不再是两套结论）`,
-      );
-
-      // ⑥ 候选照实固化（不是「异常 ⇒ 什么都不记」），只是不拿它放行。
-      assert.equal((loadGoal(s.attFile).meta as any).candidate_commit, candidate, `${label}：候选仍须如实留痕`);
-    } finally {
-      rmSync(s.ws, { recursive: true, force: true });
-    }
-  }
-});
-
-/* ---------------------------------------------------------------------------
- * 判据 10-②：候选漂移（收尾 HEAD ≠ 派发锚点）⇒ 绑定实际候选，不拿后续 HEAD 偷换
- * ------------------------------------------------------------------------- */
-
-test("g-696 判据10② 端到端：收尾后又提交（候选漂移）⇒ 绑定收尾那一刻的候选，后续 HEAD 不得偷换", () => {
-  const s = dispatchFixture("g696-e2e-drift");
-  try {
-    markSharedTree(s.attFile);
-    const atSettle = commitInTree(s.ws, "a.txt", "l1\nl2\n", "g696 at settle");
-    assert.notEqual(atSettle, s.base);
-
-    // 真实收尾：候选在**这一刻**被采集并固化。
-    writeAttemptResults(s.root, {
-      goal: s.goal, attempt: s.attempt, source: "subagent/end",
-      childId: "child-drift", stopReason: "completed", text: FULL_REPORT,
-    });
-    assert.equal((loadGoal(s.attFile).meta as any).candidate_commit, atSettle, "候选必须是收尾那一刻的 HEAD");
-
-    // 收尾**之后**执行树继续前进（同一 attempt 没有新的执行区间 ⇒ 同一轮）。
-    const later = commitInTree(s.ws, "a.txt", "l1\nl2\nl3\n", "g696 after settle");
-    assert.notEqual(later, atSettle, "前提：后续 HEAD 与收尾候选不同");
-
-    // ① 归档/生命周期仍绑定**收尾那一刻**的候选，不认后续 HEAD。
-    const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
-    assert.equal(archive.state, "reviewable", `归档必须仍判 reviewable（实测 ${archive.state}：${archive.summary}）`);
-    const disk = readDiskVerdict(s.root, s.goal, s.attempt);
-    const recorded = String(
-      parseEvidenceBlock(disk.txt).record?.facts?.find((i) => i.key === "git.candidate_commit")?.candidate ?? "",
-    );
-    assert.ok(recorded.includes(atSettle), "存证候选必须停在收尾那一刻");
-    assert.ok(!recorded.includes(later), "存证候选不得被后续 HEAD 偷换");
-    assert.equal((loadGoal(s.attFile).meta as any).candidate_commit, atSettle, "元数据里的候选不得被后续 HEAD 覆盖");
-    // 共享树形态没有独立锚点（`worktree === false`），因此这里断言的是「形态没被偷换」；
-    // 「锚点不得被后续 HEAD 偷换」在隔离树形态下由 g693-review-gate 的既有用例覆盖。
-    assert.equal((loadGoal(s.attFile).meta as any).worktree, false, "共享树形态不得被改写（否则候选会采错树）");
-    assert.equal((loadGoal(s.attFile).meta as any).baseline_commit, s.base, "基线不得被后续 HEAD 偷换");
-
-    // ② 评审若指向**后续 HEAD** ⇒ 判 mismatch（这正是「拿后续 HEAD 偷换」被抓住的地方）。
-    const wrong = reviewCandidateConsistency({ reviewCandidate: later, evidenceCandidate: recorded });
-    assert.equal(wrong.verdict, "mismatch", "把后续 HEAD 当评审候选必须判 mismatch");
-    // 评审指向收尾候选 ⇒ match。
-    assert.equal(reviewCandidateConsistency({ reviewCandidate: atSettle, evidenceCandidate: recorded }).verdict, "match");
-
-    // ③ 真实入口：进 review 成立（交付事实是收尾那一刻的候选）。
-    toolTransition(s.root, { goal: s.goal, to: "review" });
-    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
-    // 进 review 之后候选仍不得被改写（读取动作不写盘）。
-    assert.equal((loadGoal(s.attFile).meta as any).candidate_commit, atSettle);
-  } finally {
-    rmSync(s.ws, { recursive: true, force: true });
-  }
-});
-
-/* ---------------------------------------------------------------------------
- * 判据 10-③：无子代理自做（manual）⇒ 进同一状态机，读取方可见 pending/缺口
- * ------------------------------------------------------------------------- */
-
-test("g-696 判据10③ 端到端：无子代理自做经 graph_write_results ⇒ 进同一状态机，读取方看得见缺口", () => {
-  const s = dispatchFixture("g696-e2e-manual");
-  try {
-    markSharedTree(s.attFile);
-    commitInTree(s.ws, "a.txt", "l1\nmanual\n", "g696 manual delivery");
-    const candidate = git(s.ws, ["rev-parse", "HEAD"]).trim();
-
-    // 真实工具入口（`graph_write_results`：source 固定 manual、actor 固定 mcp:local-local —— 无子代理）。
-    toolWriteResults(s.root, { goal: s.goal, attempt: s.attempt, text: "主管自做：修了 A 模块的一处判定。" });
-
-    // ① 同一状态机：归档/生命周期都对这条 manual 记录给出读数（不是因为没子代理就跳过）。
-    const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
-    const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
-    // ② 读取方**看得见**缺口：manual 没有子代理收尾记录 ⇒ 结束原因不可判定。
-    assert.equal(life.turn_end, "indeterminate", "无子代理 ⇒ 没有 stop_reason，结束原因不可判定");
-    assert.equal(life.canEnterReview, false, "不可判定不得放行");
-    //
-    // 🟡 **待定观察项（未定性，勿当作已修或已确认缺陷）**：主管自做（无子代理收尾记录）时，
-    //    `attemptArchive` 给 `reviewable`，而 `attemptLifecycle` 给 `running` / `canEnterReview=false`。
-    //    诚实记录现状如下，**不预设它该不该一致**：
-    //      · 两处回答的**不是同一个问题**：归档问「结果文件到了哪一步、缺什么」，
-    //        生命周期问「执行到哪一步、能不能进待审」；
-    //      · 但「一条 manual 交付，一处说 reviewable、一处说 running」确实让读取方难以取舍。
-    //    g-696 P0②（`deriveTurnEnd`）修复后此处**未发生变化**（已实测），说明它与重读洗白**不同源**。
-    //    需主管另行裁决是否要统一；裁决前不在本 Goal 改判定。
-    assert.equal(
-      archive.state,
-      "reviewable",
-      "现状记录：manual 自做的归档读数为 reviewable（未定性；变化时须同步复核本条）",
-    );
-    assert.equal(life.phase, "running", "现状记录：manual 自做的生命周期读数仍是 running");
-    assert.notEqual(
-      life.canEnterReview,
-      archive.state === "reviewable",
-      "现状记录：两处放行结论不一致 —— 这正是待裁决点",
-    );
-    // ③ 真实入口：**当前放行**，原因是既有且已文档化的「仅派发形态不可区分」，
-    //    不是本目标引入的缺陷（已用 `git stash` 对照确认：修复前后行为一致）。
-    //
-    //    机制：manual 写入**不产生** `attempt.results_written(source=subagent/end)` 事件 ⇒
-    //    `activity.turn_ended_seen === false` ⇒ `reviewDeliveryBlock` 在
-    //    `attemptDeliverySignal` 处认定「无交付意图」⇒ 提前返回 null（`core/ops.ts` 的门禁入口）。
-    //    这正是 `docs/dsh-graph-guide.md`「⚠️ 已知不可区分：仅派发就迁 review 不会被拦截」那一格：
-    //    主管自做在**可观测事实上**与「纯状态准备」同形（无收尾事件、无 attempt.child_bound 的
-    //    subagent 收尾），引擎不敢拦，以免误伤 GUI 拖拽/状态准备路径。
-    //
-    //    **因此这里不断言「必须拒绝」**（那会是假证据），只如实记录现状。
-    const activity = attemptActivityFacts(s.root, s.goal, s.attempt);
-    assert.equal(activity.turn_ended_seen, false, "前提：manual 不产生子代理收尾事件 ⇒ 属「仅派发」形态");
-    toolTransition(s.root, { goal: s.goal, to: "review" });
-    assert.equal(
-      loadGoal(findGoalFile(s.root, s.goal)).meta.status,
-      "review",
-      "现状记录：manual 自做属「仅派发」不可区分形态，/transition 放行（既有已文档化行为）",
-    );
-    // ④ 候选照实采集（manual 也是执行，不是「无交付」）。
-    assert.equal((loadGoal(s.attFile).meta as any).candidate_commit, candidate);
-  } finally {
-    rmSync(s.ws, { recursive: true, force: true });
-  }
-});
-
-/* ---------------------------------------------------------------------------
- * 判据 10-④ + 判据 6：补写缺口只补差额，不用 manual 洗掉异常前文
- * ------------------------------------------------------------------------- */
-
-test("g-696 判据10④ 端到端：异常收尾后主管补写（manual）⇒ 只补差额，异常前文与候选不被洗掉", () => {
-  const s = dispatchFixture("g696-e2e-fill");
-  try {
-    markSharedTree(s.attFile);
-    commitInTree(s.ws, "a.txt", "l1\nfill\n", "g696 fill candidate");
-    const candidate = git(s.ws, ["rev-parse", "HEAD"]).trim();
-
-    // ① 异常收尾：子代理以 `error` 结束，但写了正文（最容易被「补写」洗掉的形态）。
-    writeAttemptResults(s.root, {
-      goal: s.goal, attempt: s.attempt, source: "subagent/end",
-      childId: "child-fill", stopReason: "error", text: "子代理崩了前的半段结论：A 已改，B 未验。",
-    });
-    const before = readDiskVerdict(s.root, s.goal, s.attempt);
-    const beforeArchive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
-    assert.notEqual(beforeArchive.state, "reviewable", "前提：异常收尾不可评审");
-    const abnormalFactsBefore = before.txt.includes("phase: aborted") || /state: aborted/.test(before.txt);
-    assert.equal(abnormalFactsBefore, true, "前提：落盘文件里如实记着 aborted");
-
-    // ② 主管经**真实工具入口**补写（source=manual）。
-    toolWriteResults(s.root, {
-      goal: s.goal, attempt: s.attempt,
-      text: "主管补充：B 也验完了，异常是环境问题，重新跑过。",
-    });
-
-    // ③ 只补差额：既有正文与前文仍在（不得整段消失）。
-    const afterText = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
-    assert.ok(afterText.includes("子代理崩了前的半段结论：A 已改，B 未验。"), "异常前的原文必须仍在（补证不等于抹掉）");
-    assert.ok(afterText.includes("主管补充：B 也验完了"), "主管补写的内容必须落盘");
-    // ④ 落盘（写入路径）正确保留异常 —— 这一半是**正常**的（g-693 P0③ 的保护生效）。
-    const after = readDiskVerdict(s.root, s.goal, s.attempt);
-    assert.equal(after.archive.state, "incomplete", "写入路径必须仍判 incomplete（异常不得被 manual 洗掉）");
-    assert.equal(after.lifecycle.state?.phase, "aborted", "写入路径必须仍记 aborted");
-    // ⑤ 候选不得被本次补写改写（补的是文字，不是交付事实）。
-    assert.equal((loadGoal(s.attFile).meta as any).candidate_commit, candidate, "补写不得改写候选");
-    // ⑥ 真实入口仍然拦住（门禁看生命周期，而生命周期仍判 aborted）。
-    assert.throws(() => toolTransition(s.root, { goal: s.goal, to: "review" }), /拒绝进入 review/);
-    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress");
-    //
-    // ⑦ **本目标抓到并修掉的第二处 P0**（g-696 P0②，`deriveTurnEnd` 单一推导点）：
-    //     修复前 `attemptArchive` 重读路径把 manual 一律当 `completed` ——
-    //     磁盘写 `incomplete`、重读却给 `reviewable`，异常被「重读洗白」。
-    //     现在读/写共用同一推导，重读必须与落盘一致地**保持** `incomplete`。
-    const afterArchive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
-    assert.equal(afterArchive.state, "incomplete", "补写不得把异常洗成可评审（重读必须与落盘同结论）");
-    assert.equal(afterArchive.state, after.archive.state, "同一份文件：落盘与重读必须给出同一归档结论");
-    assert.ok(
-      afterArchive.gaps.some((g) => g.code === "abnormal_turn_end"),
-      "补写后缺口仍必须点名异常结束（不因 manual 而消失）",
-    );
-    assert.equal(afterArchive.state, beforeArchive.state, "补写不改写归档状态（不该更宽，也不该更严）");
-    // 恢复路径**没有**改写已有证据正文（判据 6）。
-    assert.equal(
-      attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true }).phase,
-      "aborted",
-      "生命周期仍判 aborted（补的是文字，不是交付事实）",
-    );
-  } finally {
-    rmSync(s.ws, { recursive: true, force: true });
-  }
-});
 
 /* ============================================================================
  * g-696 P0② 修复的**正负对照**（`deriveTurnEnd` 单一推导点）
