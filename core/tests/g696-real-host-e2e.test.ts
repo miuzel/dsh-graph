@@ -74,6 +74,7 @@ import {
 } from "../ops.ts";
 import { parseArchiveBlock } from "../domain/archive.ts";
 import { parseLifecycleBlock } from "../domain/lifecycle.ts";
+import { readEvents } from "../events.ts";
 import { webGraphRoute } from "../service/web-routes.ts";
 import { apply } from "../../dist/index.js";
 import { ownerConnectionStub, createRegisterStub } from "./_http-auth-harness.ts";
@@ -106,6 +107,9 @@ function realHostHarness(prefix: string) {
   const registeredTools: any[] = [];
   const events: Record<string, Function[]> = {};
   const childQueue: string[] = [];
+  /** g-693 att-009：真实 `graph_message_subagent` 需要的宿主直级目录（catalog 投影）与投递回执。 */
+  const startedChildren: Array<{ id: string; label: string }> = [];
+  let messageSeq = 0;
   let auto = 0;
   const capturedRequests: any[] = [];
   const webServer: any = createRegisterStub().webServer;
@@ -115,6 +119,14 @@ function realHostHarness(prefix: string) {
       if (name === "connection") return ownerConnectionStub();
       if (name === "sandboxPolicy") return { workspaceRoot: ws };
       if (name === "agents") return { get: () => ({ id: "sess-super-g696" }) };
+      if (name === "sessionQuery") {
+        return {
+          observeSession: async () => ({
+            projections: { values: { subagentCatalog: startedChildren.map((c) => ({ ...c, mode: "continuable" })) } },
+            [Symbol.dispose]: () => {},
+          }),
+        };
+      }
       if (name === "subagents") {
         return {
           list: () => ["spawn"],
@@ -122,8 +134,11 @@ function realHostHarness(prefix: string) {
           startActivation: async (o: any) => {
             capturedRequests.push(o);
             const id = childQueue.shift() ?? `child-auto-${++auto}`;
+            startedChildren.push({ id, label: String(o?.label ?? "") });
             return { childId: id, parentSessionId: "sess-super-g696" };
           },
+          // g-693 att-009：正式投递入口（`graph_message_subagent`）只认宿主回执的 messageId。
+          sendMessage: async () => `message-auto-${++messageSeq}`,
           interruptByParent: () => {},
         };
       }
@@ -148,7 +163,7 @@ function realHostHarness(prefix: string) {
     for (const fn of fns) fn(info);
   };
 
-  return { ws, root, base, toolsByName, execContext, emit, events, childQueue, capturedRequests };
+  return { ws, root, base, toolsByName, execContext, emit, events, childQueue, capturedRequests, startedChildren };
 }
 
 type H = ReturnType<typeof realHostHarness>;
@@ -508,6 +523,45 @@ test("g-696 判据10③ 真实宿主：**无 child 真自做**（graph_write_res
   }
 });
 
+test("g-696 判据10③ 真实宿主：**无 child 真自做 + 真实基线/候选**（正例）⇒ awaiting_review/true 且归档 reviewable", async () => {
+  const h = realHostHarness("g696-rh-manual-positive");
+  try {
+    const goal = makeGoal(h, "g696 无 child 自做（正例）");
+    transition(h.root, goal, "in_progress", { actor: "human:gui" });
+    // 正例与负例的**唯一差别**就是这两个真实事实：派发锚点（基线）与真实提交（候选）。
+    // 上一用例只断了「缺材料 ⇒ 拒绝」；没有正例时，把门禁改成「永远拒绝」也会假绿。
+    const attempt = startAttempt(h.root, goal, {
+      executor: "supervisor:self", actor: "human:gui", worktree: false, baselineCommit: h.base,
+    });
+    const candidate = commitIn(h.ws, "a.txt", "l1\nmanual-positive\n", "g696 manual positive");
+    await callTool(h, "graph_write_results", { goal, attempt, text: MINIMAL_REPORT });
+
+    const act = attemptActivityFacts(h.root, goal, attempt);
+    assert.equal(act.child_bound, false, "前提：本用例的 attempt 从未绑定子代理");
+
+    // ① 落盘口径：无 child 自做 = 正常收尾；基线/候选都真实 ⇒ 可进待审。
+    const disk = diskVerdict(h, goal, attempt);
+    assert.equal(disk.lifecycle.state?.turn_end, "completed", "无 child 自做 ⇒ 正常收尾");
+    assert.equal(disk.lifecycle.state?.phase, "awaiting_review", `正例必须落 awaiting_review（实测 ${disk.lifecycle.state?.phase}）`);
+    assert.equal(disk.lifecycle.state?.canEnterReview, true, "材料齐全 ⇒ 可进待审");
+    assert.equal(disk.archive.state, "reviewable", `正例必须可评审（实测 ${disk.archive.state}）`);
+
+    // ② **默认读数**（不给 transitionLegal、不给 archiveBlockingGaps）也必须与门禁同结论——
+    //    这正是评估者点名的「默认读数不能撒谎」：读侧真实算一遍归档阻断缺项，而不是给 true。
+    const life = attemptLifecycle(h.root, goal, attempt);
+    assert.equal(life.phase, "awaiting_review", "默认读数不得低于落盘/门禁结论");
+    assert.equal(life.canEnterReview, true, "默认读数同样放行");
+
+    // ③ 真实入口可达（不是只读投影自说自话）。
+    await callTool(h, "graph_transition", { goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review", "真自做正例必须能进 review");
+    assert.equal((loadGoal(join(dirname(findGoalFile(h.root, goal)), "attempts", attempt, "attempt.md")).meta as any).candidate_commit,
+      candidate, "候选必须如实采集为真实提交");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
 test("g-696 判据3 真实宿主：有 child **尚未收尾** + manual 补文本 ⇒ 不构成完成事实，accept 不得放行", async () => {
   const h = realHostHarness("g696-rh-running-manual");
   try {
@@ -572,6 +626,170 @@ test("g-696 判据3 真实宿主：子代理**已收尾**后 manual 补证 ⇒ �
     // 真实入口可达。
     await callTool(h, "graph_transition", { goal, to: "review" });
     assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review", "补证之后真实入口照常可达");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * g-693 att-009 判据 1/6：**跨轮时序** —— 历史收尾不得冒充当前收尾
+ *
+ * 第三方评估的真复现路径（真实宿主夹具，无改元数据 / 无 statePrep）：
+ *
+ *   R1：真实 start → 提交 A → end completed + 单句
+ *   R2：**同一 child 续轮**（新 runId）→ 提交 B → graph_report_status(working) → **不发 end**
+ *   ⇒ 普通 /accept 曾**成功 delivered**（R1 的 turn_ended_seen 永久为真）
+ *   R2 再发 error ⇒ delivered / aborted / incomplete 三种结论并存
+ *
+ * 根因不是「manual」也不是「delivered 档」：`turn_ended_seen` 表达的是「历史上结束过」，
+ * 而 R2 在跑这件事在盘上完全不可见（`subagent/start` 只记内存）。宿主契约
+ *（`@deepseek-ai/dsh-subagent`：`runId` 一次 residency epoch 一个随机 UUID，start/end 配对）
+ * 足以区分轮次 ⇒ 本用例按「当前轮」验：
+ *  - 新 activation（runId 变化）= 新一轮 ⇒ 旧收尾失效；
+ *  - **同 runId 追加消息不开新轮**（正常多轮对话不得被误判成一直在跑）；
+ *  - 迟到旧 end 不得让当前轮看起来已结束。
+ *
+ * 负向对照（结构性）：R1 的 end 事件仍在盘上（`turn_ended_run_id=run-r1`）——按旧口径
+ * 「有 end ⇒ ended」此处必为 true；断言 `turn_ended_seen=false` 直接锁住该回归。
+ * ========================================================================== */
+
+test("g-693 att-009 真实宿主：同一 child 续轮（R1 已收尾、R2 在跑）⇒ 历史收尾不得冒充当前收尾", async () => {
+  const h = realHostHarness("g693-rh-cross-round");
+  try {
+    const goal = makeGoal(h, "g693 跨轮时序");
+    const d = await runRealDelivery(h, goal, { worktree: false, label: "r1" });
+
+    // 前提（正常功能不得被误伤）：R1 真实收尾 + 材料齐全 ⇒ 真实入口可进 review。
+    await callTool(h, "graph_transition", { goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review", "前提：R1 可正常进 review");
+
+    // R2：经**正式入口** `graph_message_subagent` 投递给同一 child（目录 + 真实回执）。
+    const sent: any = await callTool(h, "graph_message_subagent", {
+      child_id: d.childId, message: "继续 R2：按评审意见修一处判定。",
+    });
+    assert.ok(sent?.messageId, "正式投递必须返回 messageId（不是自报 started）");
+
+    // 宿主为 R2 起了新的 residency epoch ⇒ 新 runId 的 `subagent/start`。
+    h.emit("subagent/start", { id: d.childId, runId: "run-r2", local: true });
+    const candidateR2 = commitIn(h.ws, "a.txt", "l1\nr2\n", "g693 r2 candidate");
+    await callTool(h, "graph_report_status", {
+      goal, attempt: d.attempt, status: "R2 执行中", state: "working",
+    });
+    // 「同 runId 追加消息不开新轮」：同一轮内的投递/活动既不改变当前轮 runId，也不得把
+    // 运行中误判成已收尾（否则正常多轮对话会被打成「一直在跑」）。
+    await callTool(h, "graph_message_subagent", { child_id: d.childId, message: "同一轮内的补充消息" });
+    await callTool(h, "graph_report_status", {
+      goal, attempt: d.attempt, status: "仍在 R2", state: "working",
+    });
+    const sameRound = attemptActivityFacts(h.root, goal, d.attempt);
+    assert.equal(sameRound.round_run_id, "run-r2", "同一轮内的消息/活动不得改变当前轮 runId");
+    assert.equal(sameRound.turn_ended_seen, false, "同一轮内的消息/活动不得把运行中误判成已收尾");
+    const openEvents = readEvents(h.root).filter((e) =>
+      e.goal === goal && e.event === "attempt.execution_opened");
+    assert.equal(openEvents.length, 2, "每次 activation 一条 open（R1/R2）；消息不产生新轮");
+
+    // ① 盘上事实：当前轮 = R2 且未收尾；R1 的收尾是**历史轮**。
+    const act = attemptActivityFacts(h.root, goal, d.attempt);
+    assert.equal(act.round_run_id, "run-r2", "当前轮必须是 R2 的 runId（start 必须落盘）");
+    assert.equal(act.turn_ended_run_id, "run-r1", "历史收尾仍如实记着 R1（盘上事实，不抹掉）");
+    assert.equal(
+      act.turn_ended_seen,
+      false,
+      "当前轮未收尾 ⇒ turn_ended_seen 必须为 false（负向对照：旧实现只有历史 end 时为 true）",
+    );
+
+    // ② 三条真实交付入口全部拒绝（评估者复现的普通 /accept 是其中一条）。
+    assert.throws(
+      () => httpAccept(h.root, { goal }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review[\s\S]*仍在执行中/.test((e as Error).message),
+      "R2 在跑时普通 /accept 不得交付（历史 R1 收尾不得冒充当前完成）",
+    );
+    assert.throws(
+      () => resolveAccept(h.root, goal, { actor: "human:gui", verdict: "accept" }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "resolve-accept 同样必须拒绝",
+    );
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review", "两条入口零副作用");
+
+    // ③ 结构化状态汇报确实落盘（证明 R2 有可观察活动，不是「什么都没发生」）。
+    const active = attemptActivityFacts(h.root, goal, d.attempt);
+    assert.ok(active.last_activity_at, "R2 的活动必须可观察");
+    assert.ok(candidateR2, "R2 提交 B 必须真实存在");
+
+    // ④ R2 以 error 结束：结论必须一致（aborted + incomplete + 仍不可交付），
+    //    不得出现「delivered / aborted / incomplete」三种并存。
+    h.emit("subagent/end", {
+      id: d.childId, runId: "run-r2", local: true, stopReason: "error",
+      lastAssistantMessage: [{ type: "text", text: "R2 失败：改到一半。" }],
+    });
+    const after = attemptActivityFacts(h.root, goal, d.attempt);
+    assert.equal(after.turn_ended_seen, true, "R2 收尾后当前轮才算结束");
+    assert.equal(after.turn_ended_run_id, "run-r2", "结束轮次必须更新为当前轮");
+    const disk = diskVerdict(h, goal, d.attempt);
+    assert.equal(disk.lifecycle.state?.phase, "aborted", `R2 error ⇒ 生命周期判 aborted（实测 ${disk.lifecycle.state?.phase}）`);
+    assert.equal(disk.lifecycle.state?.canEnterReview, false, "异常收尾不得放行");
+    assert.notEqual(disk.archive.state, "reviewable", `异常收尾不得判可评审（实测 ${disk.archive.state}）`);
+    assert.throws(
+      () => httpAccept(h.root, { goal }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "R2 error 之后同样不得交付",
+    );
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review", "被拒后状态不变");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * g-693 att-009 验收项 3：**晚到的 error 不得污染已交付证据**
+ *
+ * 交付（human gate 的 delivered）之后，同一 child 若再被续轮并异常结束，那次 `subagent/end`
+ * 是**迟到事件**，不得用 last-wins 改写 `results-att-*.md` 与候选 —— 否则「已交付」的存证
+ * 会变成「aborted / incomplete」，用户看到的结论与事实不一致。
+ *
+ * 这里用真实宿主回调 + 真实 force 交付构造（force 是已授权例外，本目标不改它）：
+ * 交付发生时 R2 仍在跑（force 授权），随后 R2 的 error 到达。
+ * ========================================================================== */
+
+test("g-693 att-009 真实宿主：交付之后同一 child 的迟到 error ⇒ 不改写已交付证据", async () => {
+  const h = realHostHarness("g693-rh-late-error");
+  try {
+    const goal = makeGoal(h, "g693 迟到 error");
+    const d = await runRealDelivery(h, goal, { worktree: false, label: "late" });
+    const deliveredText = readFileSync(attemptResultsFile(findGoalFile(h.root, goal), d.attempt), "utf8");
+
+    // R2：同一 child 的新一轮（新 runId）仍在跑；负责人经 force 显式授权交付（既有例外不收紧）。
+    h.emit("subagent/start", { id: d.childId, runId: "run-late", local: true });
+    httpAccept(h.root, { goal, force: true, reason: "负责人显式授权交付（R2 仍在跑）" });
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "delivered", "前提：force 交付已发生");
+    const deliveredSnapshot = readFileSync(attemptResultsFile(findGoalFile(h.root, goal), d.attempt), "utf8");
+
+    // 迟到 error（同一 runId ⇒ 不是旧代际丢弃，而是「交付后到达的当前轮结束」）。
+    h.emit("subagent/end", {
+      id: d.childId, runId: "run-late", local: true, stopReason: "error",
+      lastAssistantMessage: [{ type: "text", text: "迟到的 R2 异常结论（不得覆盖已交付证据）" }],
+    });
+
+    // ① 已交付证据逐字不变。
+    const now = readFileSync(attemptResultsFile(findGoalFile(h.root, goal), d.attempt), "utf8");
+    assert.equal(now, deliveredSnapshot, "迟到 error 不得改写已交付的结果文件");
+    assert.equal(now, deliveredText, "已交付证据仍是 R1 那份（不是 R2 的异常输出）");
+    assert.ok(!now.includes("迟到的 R2 异常结论"), "迟到 end 的正文不得落进已交付证据");
+
+    // ② 归档/生命周期读数不回退成异常，状态仍是 delivered。
+    const disk = diskVerdict(h, goal, d.attempt);
+    assert.equal(disk.archive.state, "reviewable", `已交付证据必须仍是可评审态（实测 ${disk.archive.state}）`);
+    assert.equal(disk.lifecycle.state?.canEnterReview, true, "已交付证据不得被迟到 error 改写");
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "delivered", "状态保持 delivered");
+
+    // ③ 可审计：迟到 end 被**显式**记成跳过（不是静默吞掉）。
+    const skipped = readEvents(h.root).filter((e) =>
+      e.goal === goal && e.event === "attempt.results_skipped"
+      && e.details?.reason === "delivered-evidence-kept");
+    assert.equal(skipped.length, 1, `迟到 end 必须留一条可审计的跳过事件（实测 ${skipped.length}）`);
+
+    // ④ 已交付的候选不得被迟到轮重采（候选是交付那一刻的事实）。
+    assert.equal((loadGoal(d.attFile).meta as any).candidate_commit, d.candidate, "候选不得被迟到 error 改写");
   } finally {
     rmSync(h.ws, { recursive: true, force: true });
   }
@@ -700,15 +918,15 @@ test("g-696 判据3 真实宿主：只给风险段 ⇒ 归档判 incomplete，�
  * 现状（真实宿主链路实测）：`graph_start_attempt` 之后**不产生任何收尾**（无 `subagent/end`、
  * 无结果文件、无阻塞），`graph_transition(review)` 与 `graph_transition(delivered)` **双双放行**。
  *
- * 机制：`reviewDeliveryBlock` 的 `submit_intent` 档在「无交付物」时直接返回 `null`
- *（`if (!hasDeliveryIntent && phase === "submit_intent") return null;`），而通用
- * `transition(delivered)` 不走 `deliver` 档 ⇒ 两个动作各自都「有理由」放行，
- * 合起来就把一次零收尾交付推成了 `delivered`。这正是本 Goal 判据 3
- *（异常退出/未收尾不得呈现为完成）要防的形态。
+ * 机制与口径（已定，不需要再修）：
+ *  - `reviewDeliveryBlock` 的 `submit_intent` 档在「无交付物」时直接返回 `null` —— 这是
+ *    **设计保留**：纯状态准备与「刚派发、什么都没发生」在可观测层同形，拦它就是「加严到误伤」；
+ *  - 真正必须拦的是**交付档**：`→ delivered` 的缺省档由 `to` 决定（g-693 att-007），
+ *    零收尾一律拒绝。此前两个动作各自「有理由」放行、合起来推成交付的形态已消除。
  *
- * ⚠️ **修复后必须把本段翻转为拒绝断言**（与 `/accept` 那条 KNOWN-GAP 同形）：
- *    `doesNotThrow(transition(review))` / `doesNotThrow(transition(delivered))`
- *    → `assert.rejects(..., /拒绝进入 review/)`，且 `delivered` 之后的 status 断言改为 `review` 仍在。
+ * 本用例锁定这条口径（不是待修项）：
+ *    · `transition(review)` 仍放行（显式提交意图）；
+ *    · `transition(delivered)` 必须拒绝，且状态停在 review。
  * ========================================================================== */
 
 test("g-696 缺收尾（无 subagent/end）：意图档仍可进 review，但不得经 delivered 直达交付", async () => {

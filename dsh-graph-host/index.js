@@ -9073,10 +9073,17 @@ export function apply(ctx, config) {
   const CHILD_ATTEMPT_INDEX_CAP = 512;
   const markChildExecutionStart = (childId, runId) => {
     if (!childId) return;
+    // 同一 runId 重复观测（宿主重发 start / 测试夹具在派发返回后补发）⇒ 保留原起点与「已落盘」
+    // 标记，不把同一轮当成两轮、也不重复写 open 事件。
+    const prev = childExecutionIndex.get(childId);
+    const key = typeof runId === "string" && runId ? runId : null;
+    const sameRun = prev !== undefined && prev.runId !== null && prev.runId === key;
     childExecutionIndex.delete(childId);
     childExecutionIndex.set(childId, {
-      runId: typeof runId === "string" && runId ? runId : null,
-      startedAt: new Date().toISOString(),
+      runId: key,
+      startedAt: sameRun ? prev.startedAt : new Date().toISOString(),
+      // g-693 att-009：这一轮的「已落盘 open」幂等标记（start 回调与派发登记谁先到都只写一条）。
+      opened: sameRun ? prev.opened === true : false,
     });
     while (childExecutionIndex.size > CHILD_ATTEMPT_INDEX_CAP) {
       const oldest = childExecutionIndex.keys().next().value;
@@ -9103,6 +9110,44 @@ export function apply(ctx, config) {
       if (oldest === undefined) break;
       childAttemptIndex.delete(oldest);
     }
+  };
+  /** g-693 att-009：目标已交付（human gate 已放行）⇒ 该 attempt 的交付证据冻结，迟到 end 不得改写。 */
+  const attemptDeliveredFrozen = (entry) => {
+    if (!entry) return false;
+    try {
+      return String(loadGoal(findGoalFile(entry.root, entry.goal)).meta.status ?? "") === "delivered";
+    } catch {
+      // 读不清 ⇒ 按未冻结处理（不阻断正常收尾；真实收尾仍走 isStaleOrUnconfirmedEnd 等既有判定）。
+      return false;
+    }
+  };
+  /**
+   * g-693 att-009：把「**当前轮已开始**」落盘（`attempt.execution_opened`）。
+   *
+   * 为什么必须落盘：宿主 `subagent/start` 只在**内存**里被 `markChildExecutionStart` 记过，
+   * 于是「同一 child 的 R2 正在跑」在读盘侧完全不可见 —— R1 的 `subagent/end` 让
+   * `turn_ended_seen` 永久为真，R2 在跑也会被当成「本轮已收尾」。
+   *
+   * 一轮 = 宿主一次 residency epoch（`runId`，含冷恢复；**不是**每条消息/每个模型 turn）。
+   * 因此：每次 activation 一条 open；同 runId 追加消息不会产生 `subagent/start` ⇒ 不凭空开新轮。
+   * 只对**已登记为 attempt** 的 child 写；评审/summarizer/普通子代理不写（避免事件流噪声）。
+   */
+  const logAttemptRoundOpened = (entry, childId) => {
+    if (!entry || !childId) return;
+    const rec = childExecutionIndex.get(childId);
+    if (!rec || rec.opened) return;
+    rec.opened = true;
+    appendEvent(entry.root, {
+      actor: entry.actor ?? "system:subagent/start",
+      event: "attempt.execution_opened",
+      goal: entry.goal,
+      details: {
+        attempt: entry.attempt,
+        child_id: childId,
+        run_id: typeof rec.runId === "string" && rec.runId ? rec.runId : null,
+        started_at: rec.startedAt,
+      },
+    });
   };
   // Map miss 的留痕策略见 captureAttemptResults：**纯 stderr**，不写看板事件流
   // （F1 复核注记③：对所有非 attempt 子代理记账 ⇒ 事件流噪声无界增长且不可归因）。
@@ -9351,6 +9396,35 @@ export function apply(ctx, config) {
       // g-613：复用后**旧代际**迟到的 end 不得写进当前目标（按代际观察值与投递确认状态判定）。
       if (isStaleOrUnconfirmedEnd(info, entry)) return;
       if (info?.local === false) return; // 本项目只用 continuable 子代理（local 恒 true）
+      // g-693 att-009：**目标已交付 ⇒ 迟到 end 不得污染已交付证据**。
+      //
+      // 交付（human gate 的 `delivered`）之后，同一 child 若再被续轮并异常结束（error/aborted），
+      // 那次 end 会把 `results-att-*.md`（last-wins）与候选一起改写，让「已交付」的存证变成
+      // 「异常/不完整」。交付证据是**冻结事实**：这里不写文件、不改候选，只留一条跳过事件 +
+      // stderr（可审计，且不产生第二套交付结论）。
+      if (attemptDeliveredFrozen(entry)) {
+        try {
+          appendEvent(entry.root, {
+            actor: entry.actor ?? "system:subagent/end",
+            event: "attempt.results_skipped",
+            goal: entry.goal,
+            details: {
+              attempt: entry.attempt, child_id: childId, source: "subagent/end",
+              stop_reason: typeof info?.stopReason === "string" ? info.stopReason : null,
+              run_id: typeof info?.runId === "string" && info.runId ? info.runId : null,
+              reason: "delivered-evidence-kept",
+            },
+          });
+        } catch { /* 留痕失败不影响「不改写证据」本身 */ }
+        try {
+          const stop = typeof info?.stopReason === "string" ? info.stopReason : "?";
+          process.stderr.write(
+            `[dsh-graph] 目标已交付（${entry.goal}/${entry.attempt}），迟到 subagent/end`
+            + `（child=${childId} stop=${stop}）不改写已交付证据\n`,
+          );
+        } catch { /* 忽略 */ }
+        return;
+      }
       // g-693：把 host 观察到的**执行区间**记进事件流 —— 这是「这一轮到底跑过没有」的唯一机器证据。
       // 执行过的轮次才可能改写执行树，候选（=该轮结束时的 HEAD）也只在那种轮次里可采；
       // child 起来但一轮都没跑（无区间）时读到的 HEAD 恒等于基线，采它就是写假事实。
@@ -9366,6 +9440,7 @@ export function apply(ctx, config) {
               attempt: entry.attempt, child_id: childId,
               started_at: span.startedAt, ended_at: new Date().toISOString(),
               stop_reason: typeof info?.stopReason === "string" ? info.stopReason : null,
+              run_id: typeof info?.runId === "string" && info.runId ? info.runId : null,
               has_message: hasFieldNow,
             },
           });
@@ -9378,6 +9453,7 @@ export function apply(ctx, config) {
             details: {
               attempt: entry.attempt, child_id: childId,
               stop_reason: typeof info?.stopReason === "string" ? info.stopReason : null,
+              run_id: typeof info?.runId === "string" && info.runId ? info.runId : null,
               has_message: hasFieldNow,
             },
           });
@@ -9409,6 +9485,8 @@ export function apply(ctx, config) {
         attempt: entry.attempt,
         source: "subagent/end",
         childId,
+        // g-693 att-009：把这次 end 属于哪一轮（runId）一并落盘 —— 读侧据此判「当前轮」。
+        runId: typeof info?.runId === "string" ? info.runId : null,
         stopReason,
         text,
         actor: entry.actor ?? "system:subagent/end",
@@ -10383,6 +10461,9 @@ export function apply(ctx, config) {
 
         // g-374 F1：登记归因（childId → attempt）——只在此 executor 派发点登记。
         indexChildAttempt(started.childId, { root, goal, attempt, actor });
+        // g-693 att-009：初始派发的 `subagent/start` 早于归因登记（此刻 childId 还不存在 ⇒
+        // start 回调无法认领），因此在这里用内存里的执行区间补落「当前轮已开始」。
+        try { logAttemptRoundOpened({ root, goal, attempt, actor }, started.childId); } catch { /* 忽略 */ }
 
         return {
           ok: true,
@@ -14755,8 +14836,14 @@ export function apply(ctx, config) {
       try {
         const offStart = ctx.on("subagent/start", (info) => {
           try { recordEpoch(info?.id, typeof info?.runId === "string" ? info.runId : null); } catch { /* 忽略 */ }
-          // g-693：同时记下**执行区间起点**（只是内存观察值，不写盘、不猜归属）。
+          // g-693：同时记下**执行区间起点**。
           try { markChildExecutionStart(info?.id, info?.runId); } catch { /* 忽略 */ }
+          // g-693 att-009：**start 也要落盘**（`attempt.execution_opened`），否则「新一轮在跑」
+          // 在盘上不可见，历史收尾会冒充当前收尾。归属只认已登记的 attempt（不猜）。
+          try {
+            const entry = info?.id ? childAttemptIndex.get(String(info.id)) : null;
+            if (entry && !attemptDeliveredFrozen(entry)) logAttemptRoundOpened(entry, String(info.id));
+          } catch { /* 落盘失败不影响子代理启动 */ }
         });
         if (typeof offStart === "function") disposers.push(offStart);
       } catch { /* 事件名不被宿主支持 ⇒ 静默（特性探测） */ }

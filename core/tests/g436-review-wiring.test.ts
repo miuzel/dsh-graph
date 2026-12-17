@@ -51,6 +51,7 @@ import {
   formatReviewPrompt,
   resolveReviewPolicy,
   resolveAccept,
+  transition,
 } from "../ops.ts";
 import { appendEvent, readEvents } from "../events.ts";
 import { apply } from "../../dist/index.js";
@@ -61,6 +62,20 @@ let webServer: any = null;
 
 const VERIFIED = "✅已验";
 const REVIEWS_DIR = "reviews";
+/** 三段式完整报文（满足归档的报文段要求；用于「真实交付」正例，不是本文件断言的对象）。 */
+const FULL_REPORT = [
+  "## 结果",
+  "",
+  "g-436 夹具：真实收尾（用于身份正对照）。",
+  "",
+  "## 验证与未验证",
+  "",
+  "focused 用例覆盖。",
+  "",
+  "## 风险与裁决",
+  "",
+  "无。",
+].join("\n");
 
 // =====================================================================================
 // 夹具
@@ -182,7 +197,7 @@ async function toolError(h: H, name: string, args: any, exec?: any): Promise<str
 }
 
 /** 派发一个执行 attempt（作者），返回 goal / attempt / 作者 child 与工作区 HEAD。 */
-async function prepareDispatched(h: H, o: { type?: string; brief?: string } = {}) {
+async function prepareDispatched(h: H, o: { type?: string; brief?: string; realDelivery?: boolean } = {}) {
   const goal = createGoal(h.root, { title: "g-436 夹具目标", version: "v-test", type: o.type ?? "feature", actor: "human:gui" });
   setCriteria(h.root, goal, [`判据一：接线与可见化 ${VERIFIED}`], "human:gui");
   await callTool(h, "graph_set_description", {
@@ -226,12 +241,25 @@ async function prepareDispatched(h: H, o: { type?: string; brief?: string } = {}
   // 判它「仍在执行中」并拒绝 —— 那正是 att-008 修掉的 P0（执行中补文本 ≠ 收尾），因此这里
   // **不能**再走 `transition(review)` 那条真门禁。
   //
-  // 本文件的用例测的是 g-436 的评审**接线**（标注、事件序号、越权拒绝），不是交付语义：
-  // 它对目标的要求只有一条 —— 「一个处于 review 的目标」。因此按 `_state-prep.ts` 的既有
-  // 做法，**显式**声明这是纯状态准备（直接摆状态），不让它被误当成一次真实交付。
-  // 门禁本身一点没放宽：生产入口不存在这条路径。
-  const raw = readFileSync(goalFile, "utf8");
-  writeFileSync(goalFile, raw.replace(/"status": "in_progress"/, '"status": "review"'));
+  // 两条路径（`realDelivery`）：
+  //  - **默认（false）**：本文件多数用例只测 g-436 的评审**接线**（标注、事件序号、越权拒绝），
+  //    对目标唯一要求是「一个处于 review 的目标」。因此按 `_state-prep.ts` 的既有做法把状态
+  //    直接摆到 review（纯状态准备，生产入口不存在这条路径）；门禁本身一点没放宽。
+  //  - **true**：需要「真实主管交付路径」的正对照用例用。先 `subagent/end` 收尾（真实交付事实），
+  //    再走真实 `transition(review)` —— 不靠 `statePrep` 跳过被测条件。
+  if (o.realDelivery) {
+    // 真实验收口径：让这个 attempt 拥有**真实交付事实**（`subagent/end` 收尾 + 完整材料），
+    // 然后走真实入口 `transition(review)`。这样「主管身份正对照」不再靠 `statePrep` 跳过门禁 ——
+    // 否则被测条件（真实主管交付路径）本身就被绕过了。
+    h.emit("subagent/end", {
+      id: authorChild, local: true, stopReason: "completed",
+      lastAssistantMessage: [{ type: "text", text: FULL_REPORT }],
+    });
+    transition(h.root, goal, "review", { actor: "human:gui" });
+  } else {
+    const raw = readFileSync(goalFile, "utf8");
+    writeFileSync(goalFile, raw.replace(/"status": "in_progress"/, '"status": "review"'));
+  }
   const resultsFile = join(goalDir, `results-${res.attempt}.md`);
   return {
     goal, goalDir, goalFile, attempt: res.attempt, attFile, resultsFile, authorChild,
@@ -412,7 +440,9 @@ test("g-436 判据2：工具参数面无自报身份字段；reviewer child 只�
 
 test("g-436 判据2：reviewer 身份不得裁决接受（含 force/fast_track）或直接推进 delivered；主管正常路径不受影响", async () => {
   const h = createHarness({ policy: "strict" });
-  const fx = await prepareDispatched(h);
+  // 正对照必须走**真实交付路径**：若夹具没有交付事实，就得靠 `statePrep` 跳过门禁 ——
+  // 那样被测条件（主管正常裁决）本身被绕过了，断言也就没验到东西。
+  const fx = await prepareDispatched(h, { realDelivery: true });
   const res = await callTool(h, "graph_start_review", { goal: fx.goal, attempt: fx.attempt, candidate_commit: h.head });
 
   // reviewer 的真实身份 = execute 上下文中的耗子身份（childId === 会话 id）
@@ -430,13 +460,11 @@ test("g-436 判据2：reviewer 身份不得裁决接受（含 force/fast_track�
 
   // 正向对照：主管身份正常裁决不受影响。
   //
-  // g-693 att-008：所用夹具的 child 从未 `subagent/end`（作者结果只是 manual 文本），
-  // 因此按**真实交付**口径它仍是「执行中」，普通 accept 会被正确拒绝——那是本文件的
-  // 门禁行为，不是本用例要测的东西。本用例测的是**身份**（reviewer 越权被拒 / 主管被放行），
-  // 故正向对照显式声明 `statePrep`（同 `_state-prep.ts`），门禁本身一点没放宽。
+  // g-693 att-009：夹具经 `realDelivery:true` 拥有**真实收尾 + 完整材料**，因此这里走的是
+  // 生产同一条 `resolveAccept` 路径（不传 `statePrep`、不跳过任何门禁）。
   assert.equal(String(loadGoal(fx.goalFile).meta.status), "review", "越权被拒后仍停在 review");
-  resolveAccept(h.root, fx.goal, { actor: "human:gui", verdict: "accept", statePrep: true });
-  assert.equal(String(loadGoal(fx.goalFile).meta.status), "delivered", "主管裁决后照常交付");
+  resolveAccept(h.root, fx.goal, { actor: "human:gui", verdict: "accept" });
+  assert.equal(String(loadGoal(fx.goalFile).meta.status), "delivered", "主管真实裁决路径照常交付（不靠 statePrep）");
 });
 
 test("g-436 判据2：作者不得把自己的输出登记为独立评审（self_requested 记录但不构成独立 PASS）", async () => {

@@ -13707,6 +13707,14 @@ export interface WriteAttemptResultsOptions {
   source: AttemptResultsSource;
   /** 子代理 childId（= attempt.md 的 meta.child_id）；无子代理（child_error）时为 null。 */
   childId?: string | null;
+  /**
+   * g-693 att-009：本次 `subagent/end` 所属的宿主 residency epoch（`runId`）。
+   *
+   * 宿主契约：`runId` 一次 activation 一个随机值（含冷恢复），`subagent/start` / `subagent/end`
+   * 配对共享它。落盘它之后，读取方才能判断「这次结束属于**当前轮**还是历史轮」——
+   * 仅凭「历史上结束过」不足以声称当前轮已完成。
+   */
+  runId?: string | null;
   /** 子代理终止原因（completed/aborted/error/max-tokens/refusal）；未知为 null。 */
   stopReason?: string | null;
   /** 最后一条 assistant 消息的 text 块拼接；空/缺失 ⇒ 写占位（绝不写空文件）。 */
@@ -14062,6 +14070,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       ? Math.floor(Number(opts.maxBytes))
       : ATTEMPT_RESULTS_MAX_BYTES;
     const childId = typeof opts.childId === "string" && opts.childId.trim() ? sanitizeResultsHeaderValue(opts.childId) : null;
+    const runId = typeof opts.runId === "string" && opts.runId.trim() ? sanitizeResultsHeaderValue(opts.runId) : null;
     const stopReason = typeof opts.stopReason === "string" && opts.stopReason.trim() ? sanitizeResultsHeaderValue(opts.stopReason) : null;
     // 默认不做内容过滤；仅 CRLF → LF 归一化（跨平台一致的可读性）。
     const rawText = typeof opts.text === "string" ? opts.text.replace(/\r\n/g, "\n") : "";
@@ -14425,6 +14434,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
               details: {
                 attempt, child_id: childId, source, stop_reason: stopReason, writer: actor,
                 reason: "existing-results-kept", file, generated_at: generatedAt,
+                run_id: runId,
               },
             }],
           };
@@ -14438,6 +14448,8 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
               bytes: cut.bytes, original_bytes: cut.original_bytes,
               truncated: cut.truncated, placeholder, overwrite: existsSync(file),
               generated_at: generatedAt,
+              // g-693 att-009：这一轮（宿主 residency epoch）的身份 —— 读取方凭它判「当前轮」。
+              run_id: runId,
               // g-693：本次收尾**是否带子代理正文** —— 持久化的「这一轮确实执行过」证据，
               // 供候选固化与门禁在事后重读时判定（不依赖内存态、不猜）。
               has_message: hasText,
@@ -15179,8 +15191,26 @@ export interface AttemptActivityFacts {
   blocked: boolean;
   /** 收到 `subagent/end` 对应的结束原因（`attempt.results_written` 的 `stop_reason`）。 */
   stop_reason: string | null;
-  /** 是否已观察到「本轮输出结束」（`subagent/end` 来源的结果落盘）。 */
+  /**
+   * 是否已观察到「**当前轮**输出结束」（g-693 att-009）。
+   *
+   * 不是「历史上结束过」：宿主的**一次 residency epoch**（`runId`）才是一轮，同一 child
+   * 续轮会起新的 activation / 新 `runId`。当前轮没有对应的 `subagent/end` ⇒ false。
+   * 判据见 {@link attemptActivityFacts}：只认「最新一轮 runId」与「最近一次 end runId」配对。
+   */
   turn_ended_seen: boolean;
+  /**
+   * 当前轮（最近一次 `attempt.execution_opened`）的 `runId`。
+   *
+   * 宿主契约（`@deepseek-ai/dsh-subagent`）：`runId` 是「一次 residency epoch 的 start/end 配对」
+   * 的随机 UUID（含冷恢复），**不是**每条消息/每个模型 turn。凭它区分「新一轮」与「同一轮追加消息」。
+   * 宿主未提供（`null`）⇒ 无法配对，退回历史口径。
+   */
+  round_run_id: string | null;
+  /** 当前轮的开放时刻（同一条 open 事件的 ts；未观察到 ⇒ null）。 */
+  round_opened_at: string | null;
+  /** 最近一次 `subagent/end` 落盘所属轮次的 runId（旧记录/载荷缺失 ⇒ null）。 */
+  turn_ended_run_id: string | null;
 }
 
 /**
@@ -15196,13 +15226,24 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
   const out: AttemptActivityFacts = {
     dispatched_at: null, started: false, child_bound: false, last_activity_at: null,
     blocked: false, stop_reason: null, turn_ended_seen: false,
+    round_run_id: null, round_opened_at: null, turn_ended_run_id: null,
   };
+  // g-693 att-009：当前轮配对状态（只在本函数内用，不落接口）。
+  let roundSeen = false;
+  let roundKeyed: string | null = null;
+  let roundUnkeyed = false;
+  let endedSeen = false;
+  let endedKeyed: string | null = null;
   let events: ReturnType<typeof readEvents>;
   try {
     events = readEvents(root);
   } catch {
     return out;
   }
+  const runIdOf = (v: unknown): string | null => {
+    const s = typeof v === "string" ? v.trim() : "";
+    return s ? s : null;
+  };
   const bump = (ts: string | null): void => {
     if (!ts) return;
     // 时间戳是 ISO 8601 且**带时区偏移**（事件流实测为 `+08:00`），字符串字典序在
@@ -15232,6 +15273,17 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
       else if (normalizeAttemptStatusState(details.status_state) !== null) out.blocked = false;
       continue;
     }
+    // g-693 att-009：**当前轮的盘上事实**。宿主 `subagent/start`（每次 activation 一条，含冷恢复）
+    // 由 host 落一条 `attempt.execution_opened`；runId 变化才代表「新的一轮」。
+    // 同 runId 的追加消息不会产生新的 start ⇒ 不会凭空开新轮（不误伤正常多轮对话）。
+    if (ev.event === "attempt.execution_opened") {
+      roundSeen = true;
+      const rid = runIdOf(details.run_id);
+      out.round_run_id = rid;
+      out.round_opened_at = ts;
+      roundKeyed = rid;
+      roundUnkeyed = rid === null;
+    }
     if (details.child_id || ev.event === "attempt.child_bound") out.started = true;
     // g-693 att-008：**是否绑定子代理**（区别于「是否派发/开始」——主管自做同样有 attempt.started）。
     if (details.child_id || ev.event === "attempt.bound" || ev.event === "attempt.child_bound") {
@@ -15239,7 +15291,10 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
     }
     if (ev.event === "attempt.results_written") {
       if (String(details.source ?? "") === "subagent/end") {
-        out.turn_ended_seen = true;
+        endedSeen = true;
+        const rid = runIdOf(details.run_id);
+        endedKeyed = rid;
+        out.turn_ended_run_id = rid;
         // 同一 attempt 可能多次落盘（复用 child）；以**最后一次**结束原因为准。
         out.stop_reason = typeof details.stop_reason === "string" && details.stop_reason.trim()
           ? details.stop_reason.trim()
@@ -15247,6 +15302,12 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
       }
     }
   }
+  // 当前轮是否已收尾（g-693 att-009）：
+  //  - 没有 open 事实（旧记录 / 宿主未接 start）或 open 无 runId ⇒ 无法配对，退回历史口径；
+  //  - 有 runId ⇒ **只认属于当前轮的 end**：旧轮（迟到/历史）的 end 不得让新一轮看起来已结束。
+  out.turn_ended_seen = (!roundSeen || roundUnkeyed)
+    ? endedSeen
+    : (endedKeyed !== null && endedKeyed === roundKeyed);
   if (out.dispatched_at !== null) out.started = out.started || true; // 派发必有子代理（绑定前也算已知）
   return out;
 }
@@ -15798,18 +15859,54 @@ export function attemptLifecycle(
       ].filter((n, i, arr) => arr.indexOf(n) === i),
     };
   }
+  // g-693 att-009（读写矛盾①）：**读路径也必须走唯一推导点** `deriveTurnEnd`。
+  //
+  // 此前这里把 `activity.turn_ended_seen` 直接交给 `projectLifecycle`，于是：
+  //  - 写入侧（`writeAttemptResults`）与归档重读（`attemptArchive`）已按 `deriveTurnEnd`
+  //    处理 manual，生命周期重读却按「事件流里有没有 end」处理 —— 主管自做（无 child、
+  //    只有 manual）落盘说 `turn_end=completed`，重读却说 dispatched/running；
+  //  - 同一份文件出现两套结论，正是本目标反复出现的「一处修好、对称的另一处没修」。
+  // 现在三个点（写、归档读、生命周期读）共用同一个推导函数；`source` 取**结果文件**的
+  // 真实来源（manual 才走 manual 分支），与 `attemptArchive` 逐字同口径。
+  const manualSource = resultsInfo.present && resultsInfo.source === "manual";
+  const derivedTurnEnd = deriveTurnEnd({ source: manualSource ? "manual" : null, activity });
+  // 「结束事实」与「结束性质」分开：`indeterminate` 也可能已结束（只是原因不可判定）。
+  const turnEndedSeen = derivedTurnEnd !== "indeterminate" || activity.turn_ended_seen;
+  // 无 child 真自做由 `deriveTurnEnd` 推出 `completed`，但事件流里没有 stop_reason —— 必须
+  // 把推导结论喂回去，否则 `projectLifecycle` 会把它重算成 `indeterminate`（写入侧同款处理）。
+  const derivedStopReason = derivedTurnEnd === "completed" && !activity.turn_ended_seen
+    ? "completed"
+    : activity.stop_reason;
+  // g-693 att-009（读写矛盾②）：**不给 opts 时默认读数也不得撒谎**。
+  //
+  // 旧实现只有调用方显式传 `archiveBlockingGaps` 才把归档缺项喂进 `canEnterReview`；默认读数
+  // （GUI/CLI/测试直接调用）于是出现「归档 incomplete、门禁拒绝，默认读数却 awaiting_review/true」。
+  // 这里**不重算**归档：直接消费唯一判定点 `attemptArchive` 的阻断缺项（`blockingDeliveryGaps`
+  // 只筛选、不新增口径）。显式传入仍优先（门禁路径不会重复计算）。
+  let archiveBlockingGaps: readonly string[] | undefined = opts.archiveBlockingGaps;
+  if (archiveBlockingGaps === undefined) {
+    try {
+      archiveBlockingGaps = blockingDeliveryGaps(attemptArchive(root, goalId, attempt, {
+        transitionLegal: typeof opts.transitionLegal === "boolean" ? opts.transitionLegal : undefined,
+        activity,
+      })).map((g) => g.code);
+    } catch {
+      // 读不出归档结论 ⇒ fail-closed：不给「看起来通过」的 true（与门禁读不清时的方向一致）。
+      archiveBlockingGaps = ["archive_unavailable"];
+    }
+  }
   return projectLifecycle({
     dispatched: activity.dispatched_at !== null,
     started: activity.started,
     last_activity_at: activity.last_activity_at,
     blocked: activity.blocked,
-    stop_reason: activity.stop_reason,
-    turn_ended_seen: activity.turn_ended_seen,
+    stop_reason: derivedStopReason,
+    turn_ended_seen: turnEndedSeen,
     delivery,
     empty_delivery: emptyDelivery,
     // g-693 att-008：归档侧已判「材料不成立」⇒ `canEnterReview` 必须为 false（名副其实）。
-    // 值原样来自调用方传入的 `attemptArchive` 结论，本函数不另算一份。
-    ...(opts.archiveBlockingGaps ? { archive_blocking_gaps: opts.archiveBlockingGaps } : {}),
+    // 值来自调用方显式传入，或上面按唯一判定点算出的阻断缺项；本函数不另造一份判定。
+    ...(archiveBlockingGaps.length > 0 ? { archive_blocking_gaps: archiveBlockingGaps } : {}),
   });
 }
 

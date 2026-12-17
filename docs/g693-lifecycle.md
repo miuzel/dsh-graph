@@ -37,6 +37,30 @@ settled      显式收尾       ← 只有显式提交动作才产生，保留�
 `turn_ended=true` 且 `delivery_ok=false` 是**合法且常见**的组合（子代理跑完了，但东西不全）。
 把二者压成一个布尔值，就必然在某一侧犯错。
 
+### 1.1.1 「本轮」＝ 宿主的一次 residency epoch（runId）
+
+`turn_ended` **不能**是「历史上结束过」：同一 child 续轮时，上一轮的 `subagent/end` 会让它
+永久为真，于是新一轮（R2）尚在运行时也会被当成「本轮已收尾」，普通 `/accept` 可把执行中的目标
+推成 `delivered`（第三方评估可复现，g-693 att-009）。
+
+宿主契约（`@deepseek-ai/dsh-subagent`，0.2.2-rc.5 / 0.2.3-alpha.3 实测）：
+
+| 事实 | 契约 |
+|---|---|
+| `runId` | **一次 residency epoch（含冷恢复）**的随机 UUID；**不是**每条消息/每个模型 turn |
+| start/end 配对 | `subagent/start` 与 `subagent/end` 共享同一个 `runId`（`SubagentRunEndInfo extends SubagentRunInfo`） |
+| 新 activation | 每次生成新 `runId`（同一个 child 续轮因此有新的轮次标识） |
+
+落盘与读取口径：
+
+- host 在 `subagent/start` 落一条 `attempt.execution_opened`（`run_id` + `started_at`；只对已登记
+  为 attempt 的 child 写）；`attempt.results_written` 带上这次 end 的 `run_id`。
+- `attemptActivityFacts` **只认「最新一轮 runId」与「最近一次 end runId」配对**：旧轮的 end
+  不让新一轮看起来已结束；同 `runId` 追加消息**不产生** start ⇒ 不会凭空开新轮（正常多轮对话不误伤）。
+- 没有 open 事实（旧记录 / 宿主未接 `subagent/start`）⇒ 退回历史口径（有 end 即视为结束）。
+- 目标已 `delivered` 后：同一 child 的迟到 end **不改写已交付证据**（不写结果、不改候选），
+  只记一条可审计的 `attempt.results_skipped`（`reason=delivered-evidence-kept`）。
+
 ### 1.2 「交付材料完整性检查」的判据
 
 三项**必须同时**成立才允许进入待审（任何一项不成立 ⇒ `ok:false` 并给出缺项原因）：
@@ -62,6 +86,7 @@ settled      显式收尾       ← 只有显式提交动作才产生，保留�
 | 运行时事实 | 宿主是否提供 | 本插件能否采到 | 结论来源 |
 |---|---|---|---|
 | 子代理**开始** | 是 | 是 | `subagent/start`（`docs/subsystems/subagent.zh.md` §`subagent/start`） |
+| 轮次身份（`runId`） | 是 | 是 | `subagent/start` 与 `subagent/end` 共享同一个 `runId`（含冷恢复；一次 activation 一个） |
 | 回合**结束**及原因 | 是 | 是 | `subagent/end` 的 `SubagentRunEndInfo.stopReason` |
 | 结束原因是闭集 | 是 | 是 | `SubagentStopReasonMap`：`completed` / `aborted` / `error` / `max-tokens` / `refusal` |
 | **工作是否真的完成** | **否** | **否** | `completed` 只表示「**本轮** finished its turn normally」，没有任何字段声明工作完成 |
@@ -90,7 +115,8 @@ settled      显式收尾       ← 只有显式提交动作才产生，保留�
 | 子代理实际启动 | 显示执行中 | `phase=running`（`attempt.child_bound` / 事件带 `child_id`） |
 | 获得可观察执行活动 | 更新最近活动 | `last_activity_at` = 相关事件 ts 的**最大绝对时刻** |
 | 子代理主动报告阻塞 | 显示阻塞 | `phase=blocked`（只认结构化 `status_state==="blocked"`，不解析文本） |
-| 子代理输出完成 | **记录本轮输出结束**（≠ 工作完成） | `turn_ended=true`，另有 `delivery_ok` 独立字段 |
+| 子代理输出完成 | **记录本轮输出结束**（≠ 工作完成） | **当前轮**的 `subagent/end` 到达 ⇒ `turn_ended=true`；另有 `delivery_ok` 独立字段 |
+| 同一 child 起新一轮（新 `runId`） | 显示执行中 | 旧收尾失效（`turn_ended=false`）；同一 `runId` 追加消息不算新轮 |
 | 交付材料通过完整性检查 | 进入待审流程 | `phase=awaiting_review`（**要求** `turn_ended` **且** `delivery_ok`） |
 | 子代理异常退出 | 标记执行异常 | `phase=aborted`，`canEnterReview=false`（优先级最高） |
 
@@ -137,6 +163,14 @@ settled      显式收尾       ← 只有显式提交动作才产生，保留�
 
 恢复后：`tests 17 / pass 17 / fail 0`。说明这 6 条断言**确实在守**判据 1/2/3/5/6 与「静默不改判」，
 不是恒真的装饰。
+
+**g-693 att-009 追加负向对照（跨轮时序 + 读写对称）**：
+
+- 把 `turn_ended_seen` 改回「历史 end 即结束」⇒ 跨轮用例转红（`turn_ended_seen` 断言失败）；
+- 把生命周期重读改回「直接用 `activity.turn_ended_seen`」并去掉默认归档缺项消费 ⇒ 6 条用例转红
+  （含真自做正例与「候选==基线」的默认读数）。
+
+两处恢复后全绿（focused 136 / 136），说明这些断言在守「当前轮」与「读侧不得与门禁相反」。
 
 ---
 

@@ -343,13 +343,26 @@ test("g-693 P0① 候选与基线相同 ⇒ candidate_binding 降为显式 note�
       life.delivery_notes.some((n) => n.includes("候选绑定") && n.includes("看不到与基线")),
       `必须显式声明该项未被判通过，实际 notes=${JSON.stringify(life.delivery_notes)}`,
     );
-    // ③ 归档读数同一口径：`candidate_binding` 不成缺项（两处不许出现两套结论）。
+    // ③ 归档读数：归档的缺项码是 **`delivery_gaps`**，不是 `candidate_binding`（后者不在
+    //    归档枚举 `ARCHIVE_GAPS` 里）。旧断言用了这个不存在的 code ⇒ 恒为真、什么都没验。
+    //    真实结论：归档（= 交付门禁的唯一真源）如实把「候选==基线」判成交付完整性缺项，
+    //    缺项 detail 必须指名是哪一项不成立，而不是只给一个笼统码。
     const v = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    const deliveryGap = v.gaps.find((g) => g.code === "delivery_gaps");
     assert.ok(
-      !v.gaps.some((g) => g.code === "candidate_binding"),
-      `归档不得因候选==基线判缺项，实际 ${v.gaps.map((g) => g.code).join(",")}`,
+      deliveryGap,
+      `归档必须如实点名交付完整性缺项（实际 ${v.gaps.map((g) => `${g.code}:${g.detail}`).join(",")}）`,
     );
-    // ④ 真实交付的证据仍在：这一轮**确有收尾**，候选被如实固化（只是与基线相同）。
+    assert.match(
+      String(deliveryGap?.detail ?? ""),
+      /candidate_binding/,
+      "缺项 detail 必须指名 candidate_binding（候选==基线）",
+    );
+    // ④ 读侧与门禁同结论（g-693 att-009 读写矛盾②）：**默认读数**（不给 archiveBlockingGaps）
+    //    也必须是拒绝，不能出现「归档 incomplete、默认读数 awaiting_review/true」两套结论。
+    const defaultRead = attemptLifecycle(s.root, s.goal, s.attempt);
+    assert.equal(defaultRead.canEnterReview, false, "默认读数必须与归档/门禁同结论");
+    // ⑤ 真实交付的证据仍在：这一轮**确有收尾**，候选被如实固化（只是与基线相同）。
     const meta = loadGoal(s.attFile).meta as any;
     assert.equal(meta.candidate_commit, s.base, "候选必须如实落盘为执行树真实 HEAD");
     assert.equal(meta.candidate_base_commit, s.base, "候选与基线同锚必须留痕");
@@ -1045,7 +1058,8 @@ test("g-693 att-006 P0① 附：最新 attempt 无收尾时，旧 attempt 的成
     // 口径分两层（与 g-282「纯状态准备」同形，按判据 6 不做乐观推断）：
     // ① **显式提交意图**（`in_progress → review`）不拦 —— 一个刚派发、什么都没发生的 attempt
     //    与合法状态准备在可观测层完全同形，拦它就是「加严到误伤」（既有契约，见本文件上方
-    //    「已知不拦截」一节）；直接 `transition(delivered)` 同理走 `submit_intent` 档。
+    //    「已知不拦截」一节）。**注意**：`transition(delivered)` 不再走这一档 ——
+    //    att-007 起 `→ delivered` 缺省即 `deliver` 档（零收尾一律拒绝），两者不是同一口径。
     // ② **accept（用户点接受）** 必须按**最新** attempt 判 —— 那里没有任何可交付事实 ⇒ 拒绝。
     //    关键：理由必须指向 att-002，绝不能拿 att-001 的成功放行（P0① 附的核心）。
     toolTransition(s.root, { goal: s.goal, to: "review" });
