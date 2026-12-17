@@ -13908,10 +13908,9 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       // `turn_end_unresolved`（更宽），前文也整段消失。补证不等于撤销异常。
       // 反向也不能过头：主管自做（**从未有子代理收尾记录**）时 priorEnd 是 indeterminate，
       // 原样沿用会扣 `abnormal_turn_end`，于是「落盘 incomplete、重读 reviewable」两套口径又回来了。
-      const priorEnd = source === "subagent/end"
-        ? classifyTurnEnd(stopReason)
-        : (activity.turn_ended_seen ? classifyTurnEnd(activity.stop_reason) : "indeterminate");
-      const manualErasesAbnormality = source === "manual" && activity.turn_ended_seen && priorEnd !== "completed";
+      //
+      // g-696 P0②：**这条规则与重读路径合成一处**（{@link deriveTurnEnd}）。此前重读路径
+      // 另写了一遍「manual ⇒ completed」，两边分叉 ⇒ 异常被重读洗白。现在只有一个推导点。
       const verdict = projectArchive({
         attempt_exists: existsSync(attFile),
         results: { ...facts, report_missing_sections: missingRequired },
@@ -13929,7 +13928,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         turn_ended: source === "subagent/end" ? true : (source === "manual" || activity.turn_ended_seen),
         // g-696：同样把结束**性质**写给归档 —— 否则落盘说 reviewable、事后重读说 incomplete
         // （或反过来），就又是「两套口径」。g-693 P0③：manual 不把已有异常洗成 completed。
-        turn_end: source === "manual" && !manualErasesAbnormality ? "completed" : priorEnd,
+        turn_end: deriveTurnEnd({ source, stopReason: stopReason ?? null, activity }),
         // g-693 P0②：阻塞事实同样写给归档 —— 否则生命周期说 blocked、归档说 reviewable，
         // 又是同一份事实两套结论。值取自 `attemptActivityFacts`（与生命周期段同一次读取）。
         blocked: activity.blocked,
@@ -14708,6 +14707,42 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
   return out;
 }
 
+/**
+ * **结束性质**的唯一推导点（写入器与重读路径共用；g-696 P0②）。
+ *
+ * 为什么必须合成一处：写入路径此前有 g-693 P0③ 的保护（`manualErasesAbnormality`），
+ * 而 `attemptArchive` 的重读路径把 manual 一律当 `completed` —— 于是**同一份文件**
+ * 落盘说 `incomplete`、重读说 `reviewable`，异常被「重读洗白」。两套口径的根因就是
+ * 「同一条规则写了两遍」。这里只保留一份，两个调用点都引用它。
+ *
+ * 规则（与 g-693 P0③ 的裁决逐字一致）：
+ *  - 子代理收尾（`subagent/end`）⇒ 按本次 `stopReason` 归类；
+ *  - 主管显式写入（`manual`）：
+ *      · 此前**确有**子代理收尾记录 ⇒ 沿用那条记录的性质（补证不等于撤销异常）；
+ *      · 此前没有 ⇒ `completed`（主管自做本身即正常收尾，不得凭空制造异常）；
+ *  - 其余（读取方视角：以事件流里最近一次收尾为准）⇒ 无收尾记录即 `indeterminate`。
+ *
+ * 只收紧不放宽：任何一处都不再能把「异常」变成「正常」。
+ */
+export function deriveTurnEnd(opts: {
+  /** 本次写入的来源（`subagent/end` / `manual` / 其它）；读路径传 `null`。 */
+  source: string | null;
+  /** 本次写入的结束原因（仅 `subagent/end` 有意义）。 */
+  stopReason?: string | null;
+  /** 事件流里的活动事实（`attemptActivityFacts`）。 */
+  activity: AttemptActivityFacts;
+}): TurnEndKind {
+  const prior: TurnEndKind = opts.activity.turn_ended_seen
+    ? classifyTurnEnd(opts.activity.stop_reason)
+    : "indeterminate";
+  if (opts.source === "subagent/end") return classifyTurnEnd(opts.stopReason ?? null);
+  if (opts.source === "manual") {
+    // g-693 P0③：manual 不得抹掉此前的异常；也不得凭空制造异常（此前无收尾 ⇒ completed）。
+    return opts.activity.turn_ended_seen ? prior : "completed";
+  }
+  return prior;
+}
+
 /* ============================================================================
  * g-693：**候选绑定**的唯一解析点（写路径与读路径共用，口径不重算）
  * ========================================================================== */
@@ -15274,12 +15309,21 @@ export function attemptArchive(
     collected,
     delivery: checkDeliveryCompleteness(archiveDeliveryInput(root, goalId, attempt, facts, opts.transitionLegal)),
     turn_ended: activity.turn_ended_seen || (facts.present && facts.source === "manual"),
-    // g-696：结束**性质**与结束**事实**一起传，归档才可能区分「正常收尾」与「崩溃」。
-    // 口径直接复用 g-693 的 `classifyTurnEnd`（`attemptActivityFacts` 已按同一规则给出 stop_reason）：
-    // 主管显式写入（manual）本身即正常收尾；否则按子代理的真实 stop_reason 归类，缺失 ⇒ indeterminate。
-    turn_end: facts.present && facts.source === "manual"
-      ? "completed"
-      : (activity.turn_ended_seen ? classifyTurnEnd(activity.stop_reason) : "indeterminate"),
+    // g-696 P0②：结束**性质**与结束**事实**一起传，归档才可能区分「正常收尾」与「崩溃」。
+    //
+    // 修复前这里硬编码 `facts.source === "manual" → "completed"`，**完全不看**该 attempt
+    // 此前是否以 error/aborted 收尾 —— 于是写入器（有 g-693 P0③ 的保护）把落盘判成
+    // `incomplete`，重读却判成 `reviewable`：同一份文件两套口径，异常被「重读洗白」。
+    // 现在与写入器共用 {@link deriveTurnEnd} 这一唯一推导点，读/写不可能再分叉。
+    //
+    // 读路径没有「本次写入的 stopReason」可传（那是写入时刻的入参），因此传 `null` 让它
+    // 落到 activity 上：事件流里最近一次 `subagent/end` 的 `stop_reason` 就是那条记录的收尾性质
+    //（`attemptActivityFacts` 已按同一规则读出）。**不能**把 `facts.source` 连同空 stopReason 传进去 ——
+    // 那会把「来源是 subagent/end」误读成「这次 stopReason 缺失」⇒ indeterminate ⇒ 正常交付被判异常。
+    turn_end: deriveTurnEnd({
+      source: facts.present && facts.source === "manual" ? "manual" : null,
+      activity,
+    }),
     // g-693 P0②：读路径同样带上阻塞事实（与写入器同源，不另算）。
     blocked: activity.blocked,
   });
