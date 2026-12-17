@@ -267,30 +267,40 @@ test("g-723 ②/③：关闭 ⇒ payload.modules=false 且不下发纸条投影�
 // ③ 工具面真裁剪（同既有机制）+ 提示词/注入
 // ---------------------------------------------------------------------------
 
-test("g-723 ②：关闭 ⇒ 两个纸条工具对会话不可见；注册面恒 58；未配置零 restrict", (t) => {
-  // 全开基线
+test("g-723 ②：关闭 ⇒ 两个纸条工具对会话不可见；注册面恒 58；未配置不因模块开关 deny", (t) => {
+  // 全开基线（以主管会话为参照：g-702 身份分层对普通会话另有 deny，本用例只对纸条模块的 deny 断言）
   const on = makeWorkspace("");
+  writeSupervisorSession(on.root, "s-on", "t");
   const hOn = makeHostMock(on.ws, on.root);
   applyPlugin(t, hOn);
   assert.equal(hOn.registered.length, 58, "注册面恒 58（不随配置漂移）");
   const aOn = makeAgent(hOn, { id: "s-on" });
   emit(hOn, "agent/created", { agent: aOn });
-  assert.deepEqual(hOn.restrictCalls, [], "全开 ⇒ 零 restrict（行为与现状一致）");
-  for (const n of REQUEST_TOOLS) assert.ok(schemaNames(aOn).includes(n), `全开 ⇒ ${n} 可见`);
+  for (const c of hOn.restrictCalls) {
+    for (const n of REQUEST_TOOLS) assert.ok(!c.deny.includes(n), `未配置纸条模块 ⇒ 不得因模块开关 deny ${n}`);
+  }
+  const onVisible = schemaNames(aOn);
+  for (const n of REQUEST_TOOLS) assert.ok(onVisible.includes(n), `全开 ⇒ ${n} 可见`);
 
   // 显式关闭
   const off = makeWorkspace("modules:\n  request_notes: false\n");
+  writeSupervisorSession(off.root, "s-off", "t");
   const hOff = makeHostMock(off.ws, off.root);
   applyPlugin(t, hOff);
   assert.equal(hOff.registered.length, 58, "关闭也不改变注册面（apply 期无条件注册）");
   for (const n of REQUEST_TOOLS) assert.ok(hOff.registered.includes(n), `${n} 仍已注册（裁剪发生在会话可见面）`);
   const aOff = makeAgent(hOff, { id: "s-off" });
   emit(hOff, "agent/created", { agent: aOff });
-  assert.equal(hOff.restrictCalls.length, 1, "关闭 ⇒ 主会话也调用一次 restrict");
-  assert.deepEqual([...hOff.restrictCalls[0].deny].sort(), [...REQUEST_TOOLS].sort(), "deny 名单恰为两个纸条工具");
+  const denyUnion = new Set(hOff.restrictCalls.flatMap((c) => c.deny));
+  for (const n of REQUEST_TOOLS) assert.ok(denyUnion.has(n), `关闭 ⇒ ${n} 被 deny`);
+  assert.equal(
+    [...denyUnion].filter((n) => REQUEST_TOOLS.includes(n)).sort().join(","),
+    [...REQUEST_TOOLS].sort().join(","),
+    "模块开关的 deny 名单恰为两个纸条工具",
+  );
   const visible = schemaNames(aOff);
   for (const n of REQUEST_TOOLS) assert.ok(!visible.includes(n), `${n} 必须从模型可见工具清单消失`);
-  assert.equal(visible.length, 58 - REQUEST_TOOLS.length, "其余 56 个工具照常可见");
+  assert.equal(visible.length, onVisible.length - REQUEST_TOOLS.length, "其余可见面只少这两个工具（身份层 denylist 与全开一致）");
   // 既有 5 模块行为同机制：未配置的其它模块不产生 deny
   assert.ok(visible.includes("graph_set_goal_tags") && visible.includes("graph_memory_add") && visible.includes("graph_store_attachment"));
 });
