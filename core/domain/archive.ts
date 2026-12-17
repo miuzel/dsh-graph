@@ -81,6 +81,11 @@ import {
 // `dsh-graph:executor-report:*` —— 于是「补差额」把**已存在**的报文段当成缺失并重复追加，
 // 直接违反判据 6（只补缺失、不改写已有证据）。改为直接引用 {@link REPORT_BLOCK_BEGIN}
 // 的单一真源，标记与写入器在结构上不可能再漂移。
+// g-692 att-002：「缺项」只看**必填段**。此前这里按 `REPORT_SECTIONS`（三段全量）枚举缺段，
+// 于是模板明写「最小合法报文」的一句话被解析成「三段都缺」⇒ 合法报文被判 incomplete，
+// 而同内容写成三段就 reviewable —— 同一件事按写法不同得到不同结论。必填段的真源是
+// `REPORT_REQUIRED_SECTIONS`，本模块不再自己写一份口径（写入侧与重读侧都走
+// `reportMissingSections()`，见 `core/ops.ts`）。
 import { REPORT_BLOCK_BEGIN, REPORT_BLOCK_END } from "./report.ts";
 
 /* ============================================================================
@@ -153,7 +158,7 @@ export const ARCHIVE_GAP_LABELS: Readonly<Record<ArchiveGap, string>> = Object.f
   evidence_block: "缺少证据段（Facts / Assessment / Decision）",
   report_block: "缺少执行报文段",
   lifecycle_block: "缺少执行生命周期段",
-  report_sections: "报文三段有缺段（NOT_PROVIDED）",
+  report_sections: "报文缺少必填段（结果）；可选段未写只标 NOT_PROVIDED、不算缺项",
   not_collected: "有采集项未采到（NOT_COLLECTED）",
   delivery_gaps: "交付完整性检查未通过（g-693 三项）",
   reconciliation_conflict: "自述与机器采集值存在未裁决冲突",
@@ -248,7 +253,13 @@ export interface ArchiveResultsFacts {
   report_present: boolean;
   /** g-693 生命周期段是否存在。 */
   lifecycle_present: boolean;
-  /** 报文里缺的段（`NOT_PROVIDED` 的段 key）。 */
+  /**
+   * 报文里缺的**必填**段（键名；`NOT_PROVIDED` 的可选段不进这里）。
+   *
+   * 可选段没写只在记录里显示为 `NOT_PROVIDED`，不构成缺项（判据 5）：把它算成缺项会让
+   * 一句话报文永远停在 incomplete，也会把「没写验证」误当成「验证有问题」。
+   * 调用方必须用 `reportMissingSections()` 产生这个列表，不得自行按三段枚举。
+   */
   report_missing_sections: readonly string[];
   /** 自述与采集值冲突的 key（g-692 对账的 conflict 行）。 */
   reconciliation_conflicts: readonly string[];
@@ -427,6 +438,16 @@ export function projectArchive(input: ArchiveInput | null | undefined): ArchiveV
     gaps.push(gapItem(ARCHIVE_CODES.DELIVERY_GAPS, [...input.delivery.gaps].sort().join(",")));
   }
 
+  // 「尚未检查交付完整性」（delivery === null）只说明**这一项**未知，不说明别的缺项不存在。
+  // 旧实现把它当成「一切正常」继续往下走：证据三段落齐、gaps 为空就直接判 reviewable ——
+  // 于是「没人检查交付材料」被读成「交付材料完整」，正是本版三态语义禁止的「缺失压成 false」。
+  // 现在停下来（assembled + 明确的未检查说明），缺项清单照旧枚举，不假装没有。
+  if (!input?.delivery) {
+    return verdict("assembled", {
+      captured: true, assembled: true, gaps, capabilityAbsent,
+      summary: `证据已组装，但交付完整性尚未检查（${gaps.length > 0 ? "另有缺项 " + gaps.length + " 项" : "无其它缺项"}）⇒ 停在 assembled`,
+    });
+  }
   if (gaps.length > 0) {
     return verdict("incomplete", {
       captured: true, assembled: true, gaps, capabilityAbsent,

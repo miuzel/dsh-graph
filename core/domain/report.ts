@@ -21,6 +21,8 @@
  * | **冲突可见**（判据 3） | {@link reconcileReportFacts}：自述值 ≠ 采集值时**两值都进记录**，各带 `authority`，冲突条目单列；既不静默覆盖，也不「择优保留」 |
  * | **缺失不推断**（判据 5） | 三段缺哪段就记哪里：`NOT_PROVIDED`（没写）与 `NOT_COLLECTED`（没采到）是**两个不同标记**；本模块里没有任何一条代码会在缺段时回填上下文 |
  * | **旧格式可解析**（判据 6） | {@link isLegacyExecutorReport} / {@link extractLegacyMachineClaims}：含机器事实自述的旧报文被识别为 `legacy`，其自述照旧进 `claims` 与采集结果对账，**不报错** |
+ * | **一句话不丢**（判据 4） | {@link unheadedBody}：无标题正文（骨架写明的「最小合法报文」就是一整句）归入**必填段 `result`**，格式仍记 `freeform`，`problems` 记一条可见来源说明 |
+ * | **缺项只判必填**（判据 5） | {@link reportMissingSections}：缺项口径一律取 {@link REPORT_REQUIRED_SECTIONS}，可选段没写是 `NOT_PROVIDED`（可见）但**不是缺项** |
  *
  * ## 为什么「冲突」不合并成一个值
  *
@@ -110,10 +112,14 @@ export interface ReportParseResult {
    *  - `structured`：认识三段式（至少一段被识别）；
    *  - `legacy`：不认识三段式，但**含机器事实自述**（旧 6 项报文）⇒ 按旧格式对账，不报错；
    *  - `freeform`：既不认识三段式、也不含机器事实（例如一句话报文，或完全自由的正文）。
+   *    一句话报文的无标题正文归入 `result`（见 {@link unheadedBody}，判据 4）。
    */
   format: "structured" | "legacy" | "freeform";
   sections: Record<ReportSection, ParsedSection>;
-  /** 缺失段（`NOT_PROVIDED` 的来源，判据 5）。 */
+  /**
+   * 缺失段（`NOT_PROVIDED` 的来源，判据 5）。**含可选段**——渲染与「可见性」用它；
+   * 判定「缺项」请用 {@link reportMissingSections}（只有必填段缺失才算缺项）。
+   */
   missing: ReportSection[];
   /** 解析期问题（未知小节、重复段）。**永不因此抛错**。 */
   problems: string[];
@@ -122,6 +128,12 @@ export interface ReportParseResult {
 /** `## 标题` / `### 标题`（1–6 个 `#`；标题后可带尾部 `#`）。 */
 const headingRe = () => /^#{1,6}\s+(.*?)\s*#*\s*$/;
 
+/** 任意一级 markdown 标题（是否需要 `#` 后空格不那么严格——只用来判断「这行是不是标题」）。 */
+const anyHeadingRe = () => /^#{1,6}(\s|$)/;
+
+/** 围栏代码块的开/闭标记（``` 或 ~~~，允许缩进）。 */
+const fenceRe = () => /^\s{0,3}(?:```|~~~)/;
+
 /** 标题归一：去空白、去末尾冒号、折叠内部空白、小写（`结果：` ≡ `结果`）。 */
 function normalizeHeading(raw: string): string {
   return String(raw ?? "")
@@ -129,6 +141,39 @@ function normalizeHeading(raw: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
+}
+
+/**
+ * 抽出「无标题正文」（{@link parseExecutorReport} 用来承载一句话报文，判据 4）。
+ *
+ * ## 为什么需要它
+ *
+ * 骨架（`prompts/attempt-report-skeleton.zh.md`「最小的合法报文」）明写一句话就是合法报文，
+ * 而旧解析器只认三段标题：一句话既不落在任何段里、又不算旧报文 ⇒ `format:"freeform"` +
+ * 三段全空 ⇒ 下游把它数成「三段都缺」判 `incomplete`。**模板宣称合法、引擎静默丢弃**是自相矛盾。
+ *
+ * ## 为什么不是「凡是切不进三段的正文都收下」
+ *
+ * 那会把**旧 6 项报文**也收进 `result`（它的 `## 交付位置与改动` 等无别名标题同样是「非段正文」），
+ * 于是「旧格式报文自称结果」——判据 6 要求旧报文仍按旧格式对账，不能被新格式套走。
+ * 所以这里只收**没有自己标题**的正文：正文里出现任何一级 markdown 标题，就说明作者在**组织**
+ * 这份报文（只是标题不在别名闭集里），此时按「不认识」处理，不替它认领。
+ *
+ * 围栏代码块内的 `#` 行按代码处理，不算标题。
+ */
+function unheadedBody(raw: string): string {
+  const out: string[] = [];
+  let inFence = false;
+  for (const line of raw.split("\n")) {
+    if (fenceRe().test(line)) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (!inFence && anyHeadingRe().test(line.trim())) return "";
+    out.push(line);
+  }
+  return out.join("\n").trim();
 }
 
 const aliasIndex: ReadonlyMap<string, ReportSection> = new Map(
@@ -212,6 +257,24 @@ export function parseExecutorReport(text: unknown): ReportParseResult {
   }
   flush();
 
+  const anySection = REPORT_SECTIONS.some((k) => seen.has(k));
+  // 一句话报文（判据 4）：没有任何段标题、也不含旧报文特征 ⇒ 这整段**无标题正文**就是 `result`。
+  // 归入必填段而不是另造一个「自由文本」槽位：`result` 本来就问「做了什么」，一句话回答的正是这件事；
+  // 格式仍记 `freeform`（作者的写法确实不是三段式），读取方既能见到原文，又能见到它来自哪种写法。
+  const legacy = !anySection && isLegacyExecutorReport(raw);
+  const freeText = anySection || legacy ? "" : unheadedBody(raw);
+  if (freeText) {
+    seen.add("result");
+    sections.result = {
+      key: "result",
+      heading: null,
+      text: freeText,
+      lines: freeText.split("\n").map((l) => l.trim()).filter(Boolean),
+    };
+    // 不是问题：模板明写「不写段标题也可以」，这是**被识别**的写法而非缺陷。正文照常进
+    // `result`，`format` 仍记 `freeform`，读取方看得到它来自哪种写法；可读性建议留在骨架里。
+  }
+
   const missing = REPORT_SECTIONS.filter((k) => !seen.has(k) || !sections[k].text.trim());
   // 空段按缺失处理（`## 结果` 下面什么都不写，等于没提供）
   for (const k of missing) {
@@ -219,13 +282,36 @@ export function parseExecutorReport(text: unknown): ReportParseResult {
     sections[k] = { key: k, heading: sections[k].heading, text: "", lines: [] };
   }
 
-  const anySection = REPORT_SECTIONS.some((k) => seen.has(k));
   const format: ReportParseResult["format"] = anySection
     ? "structured"
-    : isLegacyExecutorReport(raw)
+    : legacy
       ? "legacy"
       : "freeform";
   return { format, sections, missing, problems };
+}
+
+/**
+ * **缺项**口径（判据 5 的唯一落点）：只有 {@link REPORT_REQUIRED_SECTIONS} 里没写的才是缺项。
+ *
+ * 可选段没写（`verification` / `risk`）只以 `NOT_PROVIDED` 留在记录里让读取方看见，
+ * **不是**缺项、不进归档 `report_sections`、也**绝不**被读成「已验证」或「无风险」——
+ * 读者要能分清「没写」与「写了没有问题」，这个区分只能靠「不写就不算」，不能靠推断。
+ *
+ * 写入时（`core/ops.ts` 的 `writeAttemptResults`）与重读时（`archiveResultsFacts`）**都**调
+ * 这一个函数，否则会出现「落盘说 reviewable、重读说 incomplete」两套口径。
+ *
+ * ## 一句话报文的目标结论（负责人 g-692 att-002 裁决③确认）
+ *
+ * 单句报文 ⇒ 归档 `reviewable`，且 `verification` / `risk` 记为 `NOT_PROVIDED`。
+ * 这是**设计要求**，不是缺陷：判据 5 禁止用上下文或历史猜测填充没写的段，
+ * 所以「一句话就能交付」与「验证段为空」必须同时成立，不得为了好看而补出一段验证。
+ */
+export function reportMissingSections(
+  missing: readonly ReportSection[],
+  required: readonly ReportSection[] = REPORT_REQUIRED_SECTIONS,
+): ReportSection[] {
+  const need = new Set<ReportSection>(required);
+  return (missing ?? []).filter((k) => need.has(k));
 }
 
 /* ============================================================================
@@ -465,11 +551,25 @@ export function renderExecutorReportBlock(input: {
   lines.push(`format: ${input.parsed.format}`, "");
   for (const key of REPORT_SECTIONS) {
     const title = REPORT_SECTION_TITLES_ZH[key];
-    lines.push(`### ${title}`, "");
     const sec = input.parsed.sections[key];
-    if (sec.text.trim()) {
+    const body = String(sec.text ?? "").trim();
+    // 没写的段回显 `NOT_PROVIDED`（判据 5：不推断、不留空白）。
+    const filled = body !== "" && !isNotProvided(body);
+    const alreadyMarked = !filled && isNotProvided(body);
+    /**
+     * 该段是不是「本来就标着未提供」（`NOT_PROVIDED` 开头）。
+     *
+     * 为什么要多这一层：结果文件重读（`parseExecutorReportBlock` → `archiveResultsFacts`）会把每段
+     * 正文**原样**带回，缺失段因此以 `NOT_PROVIDED: …` 的字符串形态重新出现。重渲染时若把它当成
+     * 「一段恰好这样写的正文」再套一层前缀，标记会逐次叠加成 `NOT_PROVIDED: … NOT_PROVIDED: …`。
+     * 原样回显即可：该段仍然读作「未提供」，信息一个字没丢。
+     */
+    lines.push(`### ${title}`, "");
+    if (filled) {
       // 正文逐行原样（不折行、不改写）；标记文本中和，防止正文伪造段落边界。
-      for (const l of sec.text.split("\n")) lines.push(neutralMarkers(l));
+      for (const l of body.split("\n")) lines.push(neutralMarkers(l));
+    } else if (alreadyMarked) {
+      for (const l of body.split("\n")) lines.push(neutralMarkers(l));
     } else {
       lines.push(`${REPORT_NOT_PROVIDED}: ${REPORT_NOT_PROVIDED_REASON}（${title}）`);
     }

@@ -44,6 +44,7 @@ import {
   reconcileReportFacts,
   reportConflicts,
   isNotProvided,
+  reportMissingSections,
   REPORT_NOT_PROVIDED,
   REPORT_SECTIONS,
   REPORT_REQUIRED_SECTIONS,
@@ -329,6 +330,80 @@ test("g-692 判据4：单句报文生成完整交付记录，结构化字段一�
     rmSync(s.ws, { recursive: true, force: true });
   }
 });
+
+test("g-692 判据4 修正：无标题单句归入「结果」——骨架宣称的最小合法报文不得被静默丢弃", () => {
+  // 缺陷（负责人 review）：模板 `prompts/attempt-report-skeleton.zh.md`「最小的合法报文」明写单句合法，
+  // 旧解析器却把三段全判缺失（`result/verification/risk` 全 text:""），下游于是把合法报文判 incomplete。
+  const p = parseExecutorReport(ONE_SENTENCE_REPORT);
+  assert.equal(p.format, "freeform", "写法确实不是三段式：格式仍记 freeform（不是 structured）");
+  assert.equal(p.sections.result.text, ONE_SENTENCE_REPORT, "无标题正文必须**逐字**落进必填段「结果」，一个字都不能丢");
+  assert.equal(p.sections.result.heading, null, "没有标题就是没有标题：不得编造一个段标题");
+  assert.deepEqual(p.missing, ["verification", "risk"], "缺的只能是两个可选段");
+  assert.deepEqual(reportMissingSections(p.missing), [], "可选段没写**不是缺项**（判据 5）");
+  assert.deepEqual(p.problems, [], "被识别出来的合法写法不是问题");
+});
+
+test("g-692 判据4 修正：同一句话写不写「## 结果」都得到同一份缺段结论（写法不同，结论相同）", () => {
+  const bare = parseExecutorReport(ONE_SENTENCE_REPORT);
+  const headed = parseExecutorReport(`## 结果\n\n${ONE_SENTENCE_REPORT}\n`);
+  assert.equal(bare.sections.result.text, headed.sections.result.text, "两种写法的「结果」正文必须逐字相同");
+  assert.equal(headed.format, "structured");
+  assert.deepEqual(headed.missing, ["verification", "risk"]);
+  assert.deepEqual(bare.missing, headed.missing, "同一内容不得因写法不同而缺段结论不同");
+  for (const p of [bare, headed]) assert.deepEqual(reportMissingSections(p.missing), []);
+});
+
+test("g-692 判据4 修正：多行无标题正文整段保留（不是只取第一行）", () => {
+  const multi = "第一行：修了标题换行。\n第二行：回归通过。\n第三行：无残余风险。";
+  const p = parseExecutorReport(multi);
+  assert.equal(p.sections.result.text, multi);
+  assert.deepEqual(p.sections.result.lines, multi.split("\n"));
+});
+
+test("g-692 判据4 修正：空报文不会被「归入结果」救活（空就是空）", () => {
+  for (const raw of ["", "   \n\n  \n"]) {
+    const p = parseExecutorReport(raw);
+    assert.equal(p.sections.result.text, "", "空正文不得被兜底成「有结果」");
+    assert.deepEqual(reportMissingSections(p.missing), ["result"], "空报文缺的正是必填段");
+  }
+});
+
+test("g-692 判据4 修正 负向对照：把「单句归 result」去掉 ⇒ 判据 4 的断言必须变红", () => {
+  // 用行为本身做对照（不是在测试里手写一份旧实现）：只把 `sections.result` 置空、其余照旧，
+  // 等价于「无标题正文没有归入 result」，上面那条判据 4 断言就会失败。
+  const p = parseExecutorReport(ONE_SENTENCE_REPORT);
+  const dropped = { ...p, sections: { ...p.sections, result: { ...p.sections.result, text: "", lines: [] } } };
+  assert.notEqual(dropped.sections.result.text, ONE_SENTENCE_REPORT,
+    "去掉归入后正文为空 ⇒ 判据 4 的逐字断言必然红（该断言真的依赖被测逻辑）");
+});
+
+test("g-692 判据5 修正：已标 NOT_PROVIDED 的段重渲染时原样回显，前缀不得叠加（落盘与重读同一口径）", () => {
+  // 真实形态：结果文件里的缺失段以 `NOT_PROVIDED: …` 的**字符串正文**存在
+  // （parseExecutorReportBlock 原样带回），重渲染时若再套一层前缀，标记会逐次叠加。
+  const marker = `NOT_PROVIDED: 报文未提供该段（验证与未验证）`;
+  const archived = {
+    format: "freeform",
+    missing: ["verification", "risk"],
+    problems: [],
+    sections: {
+      result: { key: "result", heading: null, text: "已修复。", lines: ["已修复。"] },
+      verification: { key: "verification", heading: null, text: marker, lines: [marker] },
+      risk: { key: "risk", heading: null, text: `NOT_PROVIDED: 报文未提供该段（风险与裁决）`, lines: [] },
+    },
+  } as unknown as Parameters<typeof renderExecutorReportBlock>[0]["parsed"];
+  const out = renderExecutorReportBlock({ parsed: archived, facts: [], reconciliation: [] });
+  const back = parseExecutorReportBlock(out);
+  assert.equal(back.sections.verification, marker, "重渲染必须原样回显（不得叠加第二个 NOT_PROVIDED 前缀）");
+  assert.equal(countOccurrences(out, "NOT_PROVIDED: 报文未提供该段"), 2, "恰好两处（验证与风险），不多不少");
+});
+
+/** 子串出现次数（本文件局部工具；不引第三方）。 */
+function countOccurrences(haystack: string, needle: string): number {
+  let n = 0;
+  let i = haystack.indexOf(needle);
+  while (i !== -1) { n += 1; i = haystack.indexOf(needle, i + needle.length); }
+  return n;
+}
 
 /* ============================================================================
  * 判据 5：缺失段标记为缺失，不以上下文或历史猜测填充

@@ -246,6 +246,8 @@ import {
   // 此前它是 core 侧零调用点的孤立实现。接线由 g-436 完成，相应前置守卫见
   // core/tests/role-contract-g253.test.ts 的「接线已完成」断言）。
   formatReviewPrompt,
+  // g-692 att-002：评审输入里剔除「没写」占位——标记与 core 同源，不手写第二份字面量。
+  REPORT_NOT_PROVIDED,
   appendReviewDispatch,
   appendReviewReused,
   bindReviewChild,
@@ -10512,19 +10514,35 @@ export function apply(ctx, config) {
         ? (view.evidence.record.facts.find((f) => String(f.key ?? "") === "git.candidate_commit")?.candidate ?? null)
         : (isCollected(facts.items["git.candidate_commit"]) ? String(facts.items["git.candidate_commit"].value) : null);
       const reportSections = view?.report_block?.present ? view.report_block.sections : null;
-      const claimsText = reportSections
-        ? ([reportSections.result, reportSections.verification, reportSections.risk]
-          .filter((s) => typeof s === "string" && s.trim()).join("\n\n") || null)
-        : (view?.body?.trim() || null);
+      // g-436 判据 3：**作者结果原文不得进评审材料**。既有口径是「正文只有一行 ⇒ 那是作者结果
+      // 文件的原文，不是执行者自述」。g-692 att-002 把无标题的一句话也归进 result 之后，这条口径
+      // 必须按**真实内容**计数：写入器会给没写的段都补上 `NOT_PROVIDED: …` 占位，
+      // 若把占位也算作一行，纯单句的作者结果就会被判成「多段自述」而漏进评审输入（实测 red）。
+      // ⚠️ 已知取舍（负责人 g-692 att-002 裁决①接受）：用 startsWith(NOT_PROVIDED) 识别占位。
+      // 若执行者**真的**写了一句以 `NOT_PROVIDED` 开头的话，会被当成「没写」而不进自述。
+      // 概率极低（该串是引擎标记，正常自述不会这样开头），且方向是「少带一句」而不是「泄露」。
+      const isPlaceholder = (t) => typeof t !== "string" || !t.trim() || t.trim().startsWith(REPORT_NOT_PROVIDED);
+      const realClaims = [];
+      if (reportSections) {
+        for (const k of ["result", "verification", "risk"]) {
+          const t = reportSections[k];
+          if (!isPlaceholder(t)) realClaims.push(String(t).trim());
+        }
+      }
+      const authoredOneLiner = realClaims.length === 1;
+      // 判据 5：没写的段（占位）不是自述——带进去等于替执行者编一句话。
+      const claimsText = authoredOneLiner || realClaims.length === 0 ? null : realClaims.join("\n\n");
+      // 自述出处保持既有的「位置」口径（不写作者结果文件名）。
+      const claimsOrigin = claimsText
+        ? "本次 attempt 的结果文件（执行报文段；三段自述）"
+        : (reportSections ? "本次 attempt 的结果文件（正文仅一行 ⇒ 视为作者结果原文，不出自述）" : "本次 attempt 的结果文件（无执行报文段 ⇒ 自述缺失）");
       // 出处**只写位置不写文件名**：g-436 判据 3 守卫要求评审输入不出现作者结果文件名
       // （文件名是作者上下文的入口线索）；这里保留「来自本次 attempt 的结果文件」这一事实即可。
       return {
         evidence: { facts, collected_at, unavailable_reason: null },
         evidenceCandidate,
         executorClaims: claimsText,
-        executorClaimsOrigin: view
-          ? `本次 attempt 的结果文件（${reportSections ? "执行报文段" : "正文"}；${reportSections ? "三段自述" : "全文自述"}）`
-          : "本次 attempt 的结果文件（未找到，自述缺失）",
+        executorClaimsOrigin: claimsOrigin,
       };
     } catch (e) {
       const why = String(e?.message ?? e ?? "").replace(/\s+/g, " ").trim() || "未知错误";
