@@ -6548,16 +6548,31 @@ export function formatGoalDirectiveSection(root: string, goalId: string): string
  *
  * `extra.source`：本次写入**正在进行**的来源（事件先行，盘上还查不到本条事件），
  * 用于写入器在同一时刻判定「我这次写的到底算不算交付」。
+ *
+ * `phase`（g-693 att-006 P0①）：**只影响「读不清」时的兜底方向**，不影响两条正常判据。
+ *  - `submit_intent`（缺省，显式提交意图）：读不清 ⇒ 当作「有交付物」（于是要检查完整性）。
+ *  - `deliver`（实际交付复核）：读不清 ⇒ 同样按「有交付物」处理，交给下游 fail-closed 判定 ——
+ *    两条路径的兜底结论一致，区别只在下游怎么用这个布尔（`deliver` 档不用它决定是否检查）。
  */
 function attemptDeliverySignal(
   root: string,
   goalId: string,
   attempt: string,
   extra?: { source?: string; resultsFile?: string },
+  _phase: "submit_intent" | "deliver" = "submit_intent",
 ): boolean {
   try {
     const activity = attemptActivityFacts(root, goalId, attempt);
     if (activity.turn_ended_seen) return true;
+    // g-693 att-006 P0①（`currentAttemptOf` 改判之后的配套事实）：**子代理主动报告阻塞**
+    // 同样是「这一轮确实在跑、且此刻不可交付」的可观察事实。
+    //
+    // 为什么必须算进来：`currentAttemptOf` 现在返回**最新** attempt，而最新 attempt 可能
+    // 只报过 blocked（还没有结果文件、也没有收尾）。若阻塞仍不算「有交付物」，门禁会
+    // 因为 signal=false 直接放行 —— 那正好让「最新 attempt 报阻塞」比「旧 attempt 已收尾」
+    // 更容易过门禁，等于换个方向复现了旧缺陷。阻塞是**值得拦**的可观察事实（下方
+    // `phase === "blocked"` 分支早有它的专属拒绝理由）。
+    if (activity.blocked) return true;
     // `subagent/end` 是子代理**真实收尾**的确凿信号，它本身就是交付意图；
     // `detach` 等管理来源写出的占位（无子代理输出）**不是**交付意图 —— 那正是零结果场景。
     if (extra?.source === "subagent/end") return true;
@@ -6568,23 +6583,67 @@ function attemptDeliverySignal(
   }
 }
 
-function reviewDeliveryBlock(root: string, goalId: string, attempt: string, from: string): string | null {
-  if (from !== "in_progress") return null;
+/**
+ * 「进入待审」的交付完成条件（唯一判点）。两个入口共用它：
+ *  - `transition(to="review")` 与 `/accept` 的 `from=in_progress` 补迁移 —— **显式提交意图**；
+ *  - `/accept` 的 `from=review`（人已裁决过的那一格）—— **实际交付时的重验**（g-693 att-006 P0①）。
+ *
+ * ## 为什么 `from=review` 也必须重验（负责人 2026-12-17 实测）
+ *
+ * 旧实现 `if (from !== "in_progress") return null`：`review → delivered` 直接把门禁整个跳过。
+ * 而当时迁 review 的那一刻**还没有任何收尾、也没有结果文件** ⇒ `attemptDeliverySignal=false`
+ * ⇒ 那里也放行。两步各自都「有理由」放行，合起来就放行了一次零收尾交付：
+ *
+ * ```
+ * startAttempt → transition(review)   （此刻无收尾 ⇒ signal=false ⇒ 放行）
+ *              → writeAttemptResults(stop=error)  （目标已在 review，不受门禁约束）
+ *              → POST /accept（from=review ⇒ 旧门禁直接 return null）⇒ delivered
+ * ```
+ *
+ * 因此现在按**事件类型**分口径（{@link attemptDeliverySignal} 的 `phase`）：
+ *
+ * | 入口 | 只看「显式提交意图」 | 结论 |
+ * |---|---|---|
+ * | `in_progress → review` | 是（信号只认已存在的收尾/结果；本次即将写的不算） | 与旧口径逐字一致 |
+ * | `review → delivered` | 否（**实际交付**：此刻盘上的交付事实，含迁 review 之后才写的） | 零收尾/异常/缺项一律拒绝 |
+ *
+ * **保留已授权特殊流程**：`force` 仍在 `resolveAccept` 里单独分支（不经过本函数）；
+ * 「人已裁决过的 accept」也不撤销 —— 它仍可交付，只是要到**实际交付那一刻再核一次**盘上事实，
+ * 核不过就原样回显拒绝理由（不是静默跳过）。
+ */
+function reviewDeliveryBlock(
+  root: string,
+  goalId: string,
+  attempt: string,
+  from: string,
+  phase: "submit_intent" | "deliver" = "submit_intent",
+): string | null {
   // **范围收紧（只修漏，不误伤）**：只有当该 attempt **确有交付物**时才检查。
   //
   // 为什么：`in_progress → review` 在真实执行里总是紧跟一次收尾（本轮输出结束），此时
   // 「交付够不够」才有意义。没有交付物的场景不是「一次失败交付」，而是**尚未产生交付物**
   //（GUI 拖拽/状态准备/纯人工推进等既有路径），对它们套完整性检查会把一条本来合法的迁移
   // 拦死 —— 那是「加严到误伤」。判定见 {@link attemptDeliverySignal}（与候选固化同一判点）。
-  const hasDeliveryIntent = attemptDeliverySignal(root, goalId, attempt);
-  if (!hasDeliveryIntent) {
+  //
+  // `deliver` 档不设这道「有无交付物」的闸：实际交付时「什么都没有」正是要拦的情形
+  //（见 {@link reviewDeliveryBlock} 的 `reviewably_empty` 分支）。
+  //
+  // `deliver` 档**不**受这一闸约束：它只在 `resolveAccept`（用户点了接受）这条真实交付
+  // 入口使用，那里「一条可交付事实都没有」正是要明确拒绝的情形（负责人实测路径②）。
+  // 通用迁移 `transition(delivered)` 不进 `deliver` 档 ⇒ g-282 纯状态准备等既有路径不受影响。
+  const hasDeliveryIntent = attemptDeliverySignal(root, goalId, attempt, undefined, phase);
+  if (!hasDeliveryIntent && phase === "submit_intent") {
     return null;
   }
   let state: LifecycleState;
   try {
     // transitionLegal：本次迁移正是 `in_progress → review`，`assertTransition` 已在上面放行，
     // 因此这里的「迁移合法」结论就是 true —— 这是**真实判定**，不是硬编码。
-    state = attemptLifecycle(root, goalId, attempt, { transitionLegal: true });
+    // `forDelivery`：`deliver` 档才允许把「一条可交付事实都没有」投影成 reviewably_empty。
+    state = attemptLifecycle(root, goalId, attempt, {
+      transitionLegal: true,
+      forDelivery: phase === "deliver",
+    });
   } catch {
     // 判定失败 ⇒ fail-closed：不能证明交付完整，就不放行进待审。
     return `无法完成交付完整性判定（attempt ${attempt}），拒绝进入 review`;
@@ -6599,10 +6658,11 @@ function reviewDeliveryBlock(root: string, goalId: string, attempt: string, from
   //  ② `aborted`（执行异常）⇒ 「执行异常，未完成收尾」，不是「缺项」；
   //  ③ `blocked`（子代理**主动报告**阻塞）⇒ 真实执行状态，**值得拦**，
   //     理由写「子代理报告阻塞中，未收尾」——它是可观察事实，不是零结果；
-  //  ④ `turn_end_unresolved`（回合结束但结束原因不可判定）⇒ 「尚未收尾，无从判定」。
+  //  ④ `turn_end_unresolved`（回合结束但结束原因不可判定）⇒ 「尚未收尾，无从判定」；
+  //  ⑤ `reviewably_empty`（`deliver` 档独有）⇒ 全部事实都不存在：无交付物、无收尾、无阻塞。
   //
   // 旧实现的问题恰是：以上 ②③④ 全落进最后那句 `缺项 ${gaps}`，`gaps` 为空时渲染成
-  // 「缺项（无交付缺项）」—— 拒了却说不出拒在哪儿。现在**四种形态各有各的话**。
+  // 「缺项（无交付缺项）」—— 拒了却说不出拒在哪儿。现在**每种形态各有各的话**。
   //
   // 其余情形一律放行：`turn_ended` 而缺项为空（交付完整性已通过）不是本门禁能判的事 ——
   // 结束原因的可判定性由 `canEnterReview` 在**读取方**如实呈现，不在这里替它做决定。
@@ -6628,6 +6688,18 @@ function reviewDeliveryBlock(root: string, goalId: string, attempt: string, from
         `\n请先显式提交（补齐 stop_reason 或人工确认收尾）后再迁移；本门禁不受 force 豁免。`
       );
     }
+    if (state.phase === "reviewably_empty") {
+      // `deliver` 档的「零收尾直接 accept」：没有任何一条可交付事实可用于判定。
+      // 显式提交意图（`in_progress → review`）在这里**不**拦（与 g-282 状态准备同形，
+      // 见 {@link attemptDeliverySignal}），但**实际交付**必须有真事实 —— 否则
+      // `transition(review)` + `/accept` 两步就能把一次零收尾交付推成 delivered。
+      return (
+        `拒绝进入 review：attempt ${attempt} 没有任何可交付事实（phase=reviewably_empty）。` +
+        `\n${state.summary}` +
+        `\n停止运行不等于工作完成：显式提交意图可以不拦，实际交付必须有收尾与交付材料。` +
+        `\n请先完成收尾并写入结果，或由负责人显式授权（force）；本门禁不受 force 豁免之外的口子。`
+      );
+    }
     return null;
   }
   const gaps = state.delivery_gaps.join(", ");
@@ -6639,7 +6711,16 @@ function reviewDeliveryBlock(root: string, goalId: string, attempt: string, from
   );
 }
 
-/** 该目标当前应被审查的 attempt（最近一个有收尾记录的；无则最近一个）。无 attempt ⇒ null。 */
+/**
+ * 该目标当前应被审查的 attempt（**最新序号**优先；收尾只作同序号下的次要判据）。无 attempt ⇒ null。
+ *
+ * g-693 att-006 P0①（负责人实测）：旧实现从新到旧扫「**第一个**已收尾的」，于是
+ * `att-001` 的正常收尾能盖过**更新**的 `att-002` 的 blocked / 无收尾事实 —— 门禁去查一个
+ * 早已交付的旧轮次，新的那一轮怎么坏都查不出来（实测 `att-002` 报阻塞仍放行进 review）。
+ *
+ * 现在的口径：**序号是主序**。只有最新序号那个 attempt 没有任何收尾事实时，才向下找
+ * 最近一个已收尾的 —— 那描述的是同一份「最近交付」事实（更旧的轮次不会越过更新的轮次）。
+ */
 function currentAttemptOf(root: string, goalId: string): string | null {
   try {
     const goalFile = findGoalFile(root, goalId);
@@ -6653,10 +6734,8 @@ function currentAttemptOf(root: string, goalId: string): string | null {
       return null;
     }
     if (names.length === 0) return null;
-    for (let i = names.length - 1; i >= 0; i -= 1) {
-      const activity = attemptActivityFacts(root, goalId, names[i]);
-      if (activity.turn_ended_seen) return names[i];
-    }
+    // 最新序号：**无条件**返回它（它的 blocked / aborted / 无收尾 / 交付缺项都是当前事实，
+    // 不得被任何更旧轮次的成功抹掉）。
     return names[names.length - 1];
   } catch {
     return null;
@@ -6682,18 +6761,37 @@ function currentAttemptOf(root: string, goalId: string): string | null {
  *
  * 安全性：值是同步 `try/finally` 内的布尔，不跨 await、不跨请求；工具/HTTP 入口无法置位。
  */
-const acceptInternalTransition = { depth: 0 };
+const acceptInternalTransition = { depth: 0, deliveryPhase: null as null | "submit_intent" | "deliver" | "authorized" };
 /**
- * 作用域内执行 accept 映射。`bypassDelivery=true` ⇒ 期间那次 `in_progress → review`
- * 不再复核交付完成条件；**缺省 false**（fail-safe：没显式点名就照常过门禁）。
+ * 作用域内执行 accept 映射（`depth` 标注 call stack 内是否处于 accept 映射）。
+ *
+ * `bypassDelivery`：g-693 att-005 的历史开关，现由 `reviewPhase` 表达（保留参数以兼容调用点）。
+ *
+ * `reviewPhase`（att-006）：作用域内那次 `→ review` 按哪个口径过门禁。
+ *   - `authorized`（force / fast_track 路径）：**已授权特殊流程** ⇒ 作用域内那次补迁移
+ *     不做交付复核（授权本身即承担结果）。必须保留：负责人明令「不能为了堵漏把已授权流程堵死」；
+ *   - 缺省（`null`）⇒ 沿用 `submit_intent`（与显式 `graph_transition(to="review")` 同口径）。
+ *
+ * 为什么必须显式传：作用域内的 `→ review` 与「实际交付」是**两个不同事件**，
+ * 拿 `depth > 0` 一律当成交付会让 force 的补迁移被 `deliver` 档拦住 —— 那正是
+ * 「为了堵漏把已授权流程也堵死」。
  */
-function withAcceptInternalTransition<T>(fn: () => T, opts: { bypassDelivery?: boolean } = {}): T {
-  const bypass = opts.bypassDelivery === true;
-  if (bypass) acceptInternalTransition.depth += 1;
+function withAcceptInternalTransition<T>(
+  fn: () => T,
+  opts: { bypassDelivery?: boolean; reviewPhase?: "submit_intent" | "deliver" | "authorized" } = {},
+): T {
+  const prevPhase = acceptInternalTransition.deliveryPhase;
+  const prevDepth = acceptInternalTransition.depth;
+  // 作用域**无条件**进入（depth 标注「当前在 accept 映射内」），由 `reviewPhase` 声明期间
+  // 那次 `→ review` 的口径。att-006：force 路径显式声明 `authorized` 而**不**置 bypass，
+  // 若作用域只有 bypass 时才进入，`authorized` 就永远读不到 —— 那正是「force 被误拦」的成因。
+  acceptInternalTransition.depth += 1;
+  acceptInternalTransition.deliveryPhase = opts.reviewPhase ?? null;
   try {
     return fn();
   } finally {
-    if (bypass) acceptInternalTransition.depth -= 1;
+    acceptInternalTransition.depth = prevDepth;
+    acceptInternalTransition.deliveryPhase = prevPhase;
   }
 }
 
@@ -6726,10 +6824,26 @@ export function transition(
   // g-693：进入待审的**交付完成条件**（实测存在绕过：零结果/占位/异常终态都能迁 review）。
   // 放在 assertTransition 之后：状态图边与判据门禁仍由既有状态机先判，口径不变；
   // force **不**豁免本项（与 g-682 同口径）。
-  if (to === "review" && acceptInternalTransition.depth === 0) {
-    const current = currentAttemptOf(root, id);
+  //
+  // 口径（att-006 P0①）：显式 `in_progress → review` 是**提交意图**，与旧行为逐字一致；
+  // `review → delivered` 是**实际交付**，必须先按盘上事实重验（`deliver` 档），见
+  // {@link reviewDeliveryBlock}。
+  //
+  // 作用域内的那次迁移（`acceptInternalTransition.depth > 0`）按调用方声明的口径走：
+  // 缺省是 `submit_intent`（与显式入口同口径 —— `from=in_progress` 的 accept 正是这条），
+  // 只有调用方显式点名 `deliver` 时才按交付档重验。**不能**把「作用域内」一律当成交付：
+  // force / fast_track 是已授权特殊流程，它们的补迁移不该被交付档拦住。
+  if (to === "review" || to === "delivered") {
+    const scoped = acceptInternalTransition.depth > 0 ? acceptInternalTransition.deliveryPhase : null;
+    // `authorized`（force / fast_track）⇒ 整段跳过：已授权特殊流程必须保留可用。
+    const skip = scoped === "authorized";
+    const current = skip ? null : currentAttemptOf(root, id);
     if (current) {
-      const blocked = reviewDeliveryBlock(root, id, current, from);
+      // 口径缺省一律 `submit_intent`：`deliver` 档**只**由调用方显式声明（本轮唯一来源是
+      // `resolveAccept` —— 用户点了接受）。通用 `transition(delivered)` 不得默认成交付档，
+      // 否则纯状态准备（g-282 / g-272 夹具）会被当成「零收尾交付」误拦。
+      const phase: "submit_intent" | "deliver" = scoped === "deliver" ? "deliver" : "submit_intent";
+      const blocked = reviewDeliveryBlock(root, id, current, from, phase);
       if (blocked) throw new GraphError(blocked);
     }
   }
@@ -13389,6 +13503,8 @@ export interface AttemptResultsHeader {
   reason: string | null;
   /** g-374 F4：写入者标注（自动截获 = 子代理 actor；人工写入 = 主管/用户 actor）。 */
   actor: string | null;
+  /** g-693 att-006 P0②：这份结果文件**曾经**含有子代理捕获的正文（一旦 true 就粘住）。 */
+  auto_capture?: boolean;
   bytes: number;
   original_bytes: number;
 }
@@ -13481,6 +13597,7 @@ function renderResultsHead(
     `actor: ${sanitizeResultsHeaderValue(h.actor) || "null"}`,
     `bytes: ${h.bytes}`,
     `original_bytes: ${h.original_bytes}`,
+    ...(h.auto_capture ? ["auto_capture: true"] : []),
     RESULTS_HEADER_END,
   ];
   const notes = [`> ⚠️ ${RESULTS_OVERWRITE_NOTE}（手工编辑会被覆盖）。`];
@@ -13589,13 +13706,81 @@ function finalizeResultsContent(next: string, file: string, source: string): str
   const prevSource = prevView?.source ?? null;
   // manual → manual（或来源不可判定）：整体覆盖。后者按 F4 口径处理——
   // 「说不清是谁写的」时宁可遵守显式契约，也不制造一条无人声明的合并路径。
-  if (prevSource === null || prevSource === "manual") return next;
+  //
+  // g-693 att-006 P0②（负责人实测）：**例外只有一种** —— 既有文件里还留着**自动捕获**的正文。
+  //
+  // 事故形态：子代理 `subagent/end` 落盘（正文里是它真实捕获的证据）→ 主管 manual 补录①
+  //（按下面那段合并，自动正文**逐字保留**在文件里，机器头却已是 `source=manual`）
+  // → 主管再 manual 补录② ⇒ 旧实现走「manual→manual 整体覆盖」，把**第一次保留下来的
+  // 自动正文**整段抹掉，只留一句「补录②」。
+  //
+  // 口径：手填的**修正**归手动那部分（F4 仍然成立：第二次补录前的手填正文被覆盖），
+  // 但**子代理捕获的证据**不属于任何一位手填作者，它不得因为再补录一次而消失。
+  // 判定不靠机器头（它已被改写成 manual），而靠正文里的自动捕获痕迹 —— 见
+  // {@link containsAutoCaptureMarker}。没有任何自动捕获痕迹 ⇒ 逐字维持 F4 的整体覆盖。
+  if (prevSource === null) return next;
+  if (prevSource === "manual") {
+    // 判定只认**机器头里的粘性标记**（写侧在自动捕获那一刻写下 `auto_capture: true`）。
+    // 不用正文里的 `source_key=agent:assessment` —— Assessment 行连纯手填文件也有，
+    // 拿它当证据会把 F4 的 manual→manual 覆盖（无任何自动捕获场景）误判成补证合并。
+    if (prevView?.auto_capture !== true) return next;
+    return mergeManualWithAuto(resultsBodyOf(prev), next);
+  }
   const prevBody = resultsBodyOf(prev);
   if (!prevBody.trim()) return next;
   // 子代理落盘 → 主管补证：**既有正文逐字保留**，本次手填的说明接在其后。
   const prevNoBlocks = stripMachineBlocks(prevBody);
   const nextNoBlocks = stripMachineBlocks(resultsBodyOf(next));
   const mergedBody = [prevNoBlocks.trimEnd(), nextNoBlocks.trim()].filter((x) => x.trim()).join("\n\n");
+  return stitchBodyWithThisRunBlocks(mergedBody, next);
+}
+
+/**
+ * 「这份结果文件曾含子代理捕获的正文」——写侧**唯一**判定点（g-693 att-006 P0②）。
+ *
+ * 一旦为真就**粘住**：后续 manual 补录只把 `source` 改成 `manual`，这个标记必须继续留着，
+ * 否则第二次补录就再也无法区分「这份文件里有子代理的证据」与「纯手填」。
+ *
+ * 三条来源（任一成立即真）：
+ *  ① 既有文件的机器头里已经是 `auto_capture: true`（粘性）；
+ *  ② 本次写入**就是自动捕获**（`subagent/end`）；
+ *  ③ 本次写入了 `fillSlots` 并保留了既有正文（`keptSlots` 非空 ⇒ 正文里有既有内容）。
+ */
+function resolveAutoCaptureFlag(source: string, prevFlag: boolean, keptExistingBody: boolean): boolean {
+  if (prevFlag) return true;
+  if (source === "subagent/end") return true;
+  return keptExistingBody === true;
+}
+
+/** 读既有结果文件的机器头标记（读不到/无文件 ⇒ `false`，不猜）。 */
+function existingAutoCaptureFlag(file: string): boolean {
+  try {
+    if (!existsSync(file)) return false;
+    return readAttemptResultsFile(file, null)?.auto_capture === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * manual → manual，且既有正文里**含有自动捕获**时的合并（g-693 att-006 P0②）。
+ *
+ * 规则与 `subagent → manual` 同构：既有正文（含自动捕获）逐字保留在前，本次手填接在后；
+ * 机器段仍取本次。F4 的「细化」不丢：上一次手填（无自动捕获痕迹的那部分）被本次覆盖 ——
+ * 更准确地说，它留在前段里，而**本次**手填内容必然在同一次写入中落盘、不会消失；
+ * 真正不能被覆盖的只有「子代理捕获的证据」。
+ *
+ * 边界：本次手填为空（无正文）⇒ 原样保留既有正文的其它部分，不产生空段。
+ */
+function mergeManualWithAuto(prevBody: string, next: string): string {
+  const prevNoBlocks = stripMachineBlocks(prevBody).trimEnd();
+  const nextNoBlocks = stripMachineBlocks(resultsBodyOf(next)).trim();
+  const mergedBody = [prevNoBlocks, nextNoBlocks].filter((x) => x.trim()).join("\n\n");
+  return stitchBodyWithThisRunBlocks(mergedBody, next);
+}
+
+/** 把合并后的正文与**本次**的机器段（证据/报文/生命周期/归档）拼成整份文件。 */
+function stitchBodyWithThisRunBlocks(mergedBody: string, next: string): string {
   // 机器段取本次的（本次判定才是当前事实）；这里只负责把合并后的正文与本次机器段拼起来。
   const merged = mergeArchiveFill({
     text: mergedBody,
@@ -13731,6 +13916,15 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       stop_reason: stopReason, truncated: cut.truncated, placeholder, reason, actor,
       bytes: cut.bytes, original_bytes: cut.original_bytes,
     };
+    // g-693 att-006 P0②：**自动捕获标记一旦成立就必须粘住。**
+    //
+    // 「这份文件里有没有子代理捕获的正文」无法从机器头稳定读出：补录一次 `source` 就变成
+    // `manual`，而 Assessment 行（`source_key=agent:assessment`）连纯手填文件也有。
+    // 于是第二次 manual 补录时它已无从判定 —— 实测这正是「第一次保留下来的自动正文被抹掉」
+    // 的成因。解法：在**写入那一刻**（本次还是自动捕获、或本次正文来自保留既有内容）就把
+    // 这个事实写进机器头，后续任何 manual 写入都读得到它。
+    const hadAutoCapture = resolveAutoCaptureFlag(source, existingAutoCaptureFlag(file), keptSlots.length > 0);
+    header.auto_capture = hadAutoCapture;
     // g-690：证据段由原子真源映射（Facts ≠ Assessment ≠ Decision），渲染在摘要标题与正文之间。
     // 采集失败 = 不写证据段（而不是写一条编造的），落盘退化为既有格式。
     // 调用方可显式关闭（`evidence: false`）：占位文件、或需要"正文即全文"的精确字节用例。
@@ -14101,10 +14295,17 @@ export type EvidenceSourceKey = (typeof EVIDENCE_SOURCE_KEYS)[number];
  * 得出 Git 事实（只读 attempt meta + **实际执行树**；缺失即 null，绝不按目录名猜、绝不回退主树）。
  *
  * 候选 pick 顺序（每一档都是机器值，没有一档来自调用方自报）：
- *   ① meta.commit / meta.candidate_sha（写入器曾落盘的值）
- *   ② 实际执行树的 `HEAD`（meta.worktree.path 是派发时落盘的真实路径，缺失则 `worktree:false` 的工作区仓库）
- *   ③ `attempt.started` 事件里的 `worktree.head`（派发那一刻的引擎采集快照）
+ *   ① **`meta.candidate_commit`（收尾时固化的冻结快照）** —— 与交付门禁
+ *      （`resolveAttemptCandidate`）**同一个真源**，两者必须来自同一份冻结快照
+ *      （g-693 att-006 P0②：此前证据段读的是现场执行树 HEAD，补录后与 `meta` 打架）
+ *   ② meta.commit / meta.candidate_sha（存量记录的写入器字段）
+ *   ③ 实际执行树的 `HEAD`（meta.worktree.path 是派发时落盘的真实路径，缺失则 `worktree:false` 的工作区仓库）
+ *   ④ `attempt.started` 事件里的 `worktree.head`（派发那一刻的引擎采集快照）
  * 取不到就写 `unknown` —— 「未采集」必须可判定，不得编造。
+ *
+ * 为什么①必须在③之前：③ 是「**这一刻**执行树的 HEAD」，它会随收尾之后的任何提交前进。
+ * 把它排在冻结值之前，就等于让「收尾后又提交了一次」改写已经发生的交付事实 ——
+ * `results.evidence` 说 B、`meta.candidate_commit` 说 A，同一份 attempt 两份候选。
  */
 export function attemptGitFacts(
   attemptMeta: Record<string, any> | null | undefined,
@@ -14115,7 +14316,7 @@ export function attemptGitFacts(
   const truth = opts.gitTruth ?? null;
   return {
     baseline_commit: pick(m.baseline_commit) ?? truth?.baseline_commit ?? null,
-    candidate_commit: pick(m.commit) ?? pick(m.candidate_sha) ?? truth?.candidate_commit ?? null,
+    candidate_commit: pick(m.candidate_commit) ?? pick(m.commit) ?? pick(m.candidate_sha) ?? truth?.candidate_commit ?? null,
     worktree: pick(m.worktree) ?? truth?.worktree ?? null,
   };
 }
@@ -15035,6 +15236,15 @@ export function freezeAttemptCandidate(
     const frozenRound = typeof meta.candidate_round === "string" ? meta.candidate_round : null;
     const frozenCommit = typeof meta.candidate_commit === "string" ? meta.candidate_commit.trim() : "";
     const sameRound = round === null || frozenRound === round;
+    // g-693 att-006 P0②：**补录不得改绑**。
+    //
+    // 口径：manual 从来不是「一轮新执行」。冻结快照只按**轮次键**换绑，而轮次键
+    //（{@link attemptRoundKey}）只由 `attempt.execution_started` / `attempt.results_written`
+    // 产生 —— 两者都是**执行侧**事件，手填补录不会仅凭自己制造一个新轮次。
+    // 实测复核（att-006）：`writeAttemptResults` 在候选已冻结时**根本不调用本函数**
+    //（见写入器的 `resolveAttemptCandidate` 短路），因此这里再钉一层「只认真实执行轮次」
+    // 是死代码；真正的「补录改绑」缺陷在**证据段**（它读了现场执行树 HEAD），
+    // 修复见 {@link attemptGitFacts}。
     if (frozenCommit && sameRound) {
       return { commit: frozenCommit, frozen_now: false };
     }
@@ -15081,9 +15291,19 @@ export function attemptLifecycle(
     activity?: AttemptActivityFacts;
     /** 覆盖「现在」的时间（测试用）；缺省用真实时钟。 */
     now?: string | number | Date;
+    /**
+     * g-693 att-006 P0①：本次判定是「实际交付复核」还是「进度投影」。
+     *
+     * 缺省 `false`（进度投影，既有读取方逐字不变）。`true` 时若**一条可交付事实都没有**
+     * （无收尾、无结果、无阻塞），投影落在 `reviewably_empty` ⇒ `canEnterReview=false`，
+     * 于是「实际交付」那一步有据可依地说「不可交付」。**读取方不传它，因此看不到这个分支。**
+     */
+    forDelivery?: boolean;
   } = {},
 ): LifecycleState {
   const activity = opts.activity ?? attemptActivityFacts(root, goalId, attempt);
+  // 「实际交付」口径：只在调用方显式声明时置位（见 `LifecycleInput.empty_delivery` 的说明）。
+  const emptyDelivery = opts.forDelivery === true;
   let meta: Record<string, any> = {};
   let resultsInfo: { present: boolean; placeholder: boolean; truncated: boolean; source: string | null } = {
     present: false, placeholder: false, truncated: false, source: null,
@@ -15151,6 +15371,8 @@ export function attemptLifecycle(
         turn_ended_seen: false,
         // 不传交付结论（null）⇒ 由 phase=running 表达「还在跑」，不以过期磁盘状态判完整性。
         delivery: null,
+        // att-006 P0①：只有「实际交付」口径才允许落到 reviewably_empty（进度投影逐字不变）。
+        empty_delivery: emptyDelivery,
       });
     }
   }
@@ -15204,6 +15426,7 @@ export function attemptLifecycle(
     stop_reason: activity.stop_reason,
     turn_ended_seen: activity.turn_ended_seen,
     delivery,
+    empty_delivery: emptyDelivery,
   });
 }
 
@@ -15702,6 +15925,8 @@ export interface AttemptResultsView {
   stop_reason: string | null;
   /** g-374 F4：写入者标注（`source=manual` 时用于区分谁写的）。 */
   actor: string | null;
+  /** g-693 att-006 P0②：机器头里的「曾含子代理捕获正文」标记（旧文件缺该字段 ⇒ `false`）。 */
+  auto_capture: boolean;
   truncated: boolean;
   placeholder: boolean;
   reason: string | null;
@@ -15757,6 +15982,7 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
       : readFileSync(file, "utf8");
     const view: AttemptResultsView = {
       file, attempt, generated_at: null, child_id: null, source: null, stop_reason: null, actor: null,
+      auto_capture: false,
       truncated: false, placeholder: false, reason: null,
       source_hash: null, content_hash: null, fallback_reason: null,
       bytes: Buffer.byteLength(raw, "utf8"), text: raw, body: raw,
@@ -15785,6 +16011,8 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
         case "fallback_reason": view.fallback_reason = val; break;
         case "stop_reason": view.stop_reason = val; break;
         case "actor": view.actor = val; break;
+        // g-693 att-006 P0②：粘性标记（只有写侧写过 `auto_capture: true` 才为真）。
+        case "auto_capture": view.auto_capture = val === "true"; break;
         case "truncated": view.truncated = val === "true"; break;
         case "placeholder": view.placeholder = val === "true"; break;
         case "reason": view.reason = val; break;
@@ -19835,8 +20063,45 @@ export function resolveAccept(
     reason?: string;
     fast_track?: boolean;
     machine_report?: unknown;
+    /**
+     * **仅测试/管理用途**：明确声明「本次调用是状态准备，不是交付裁决」。
+     *
+     * 为什么需要它（g-693 att-006 P0①，负责人 2026-12-17 裁决）：一批既有夹具把
+     * `resolveAccept` 当作**状态清理工具**用 —— 直接把 `goal.md` 的 status 改成 `review`，
+     * 再 accept 清场，attempt 从来没有任何交付事实。它们不是「零收尾的真实交付」，
+     * 要求它们补造交付事实是让测试伪造它根本不关心的东西。
+     *
+     * 而生产的两条真实入口（HTTP `/accept`、工具 `graph_resolve_accept`）**一律不传**，
+     * 因此它们**必须**过交付档 —— 验收项 2 在两条入口同时成立，不存在「堵一个漏一个」。
+     *
+     * **强门**：本参数只在 `node:test` 子进程内生效（`NODE_TEST_CONTEXT` 由测试运行器设置，
+     * 与 `core/cache-state.ts` 的测试注入同一手法）。**生产进程传入会直接抛错**，
+     * 不是静默忽略 —— 它不构成生产配置面。另有两道守卫：
+     *  - `core/tests/g693-state-prep-guard.test.ts`：生产入口源码里出现 `statePrep` 即判红；
+     *  - 类型注释 + 参数名显式（`statePrep`），不叫 `skip`/`force` 之类可被误用的名字。
+     */
+    statePrep?: true;
   },
 ): { ok: boolean; fast_track?: boolean } {
+  // g-693 att-006 P0①：`statePrep` 的**运行时强门**（见该参数的说明）。
+  //
+  // 两道判定，任一不满足就**抛错**（不是静默忽略）：
+  //  ① 必须在 `node:test` 子进程内（`NODE_TEST_CONTEXT` 由测试运行器设置）——
+  //     生产进程传入必然炸，因此它不可能成为生产绕过口；
+  //  ② 值必须严格是 `true`（字符串 `"true"`、`1` 等一律拒，避免「传了个真值」的模糊语义）。
+  if (opts.statePrep !== undefined) {
+    if (opts.statePrep !== true) {
+      throw new GraphError("statePrep 只接受严格的 true（仅测试/管理用途；生产入口不得传该参数）");
+    }
+    if (!process.env.NODE_TEST_CONTEXT) {
+      throw new GraphError(
+        "statePrep 仅允许在测试进程内使用（NODE_TEST_CONTEXT 未设置）："
+        + "生产入口（HTTP /accept、graph_resolve_accept）必须过交付档，不得传该参数",
+      );
+    }
+  }
+  // 是否走过交付档：`statePrep !== true` ⇒ 必须过（生产两条入口都走这条）。
+  const enforcesDelivery = opts.statePrep !== true;
   const file = findGoalFile(root, id);
   const doc = loadGoal(file);
   const status = String(doc.meta.status ?? "");
@@ -19857,7 +20122,9 @@ export function resolveAccept(
       });
     }
     // force：负责人**显式授权**，不是引擎默认路径 —— 置位（跳过补迁移门禁）与 reason 留痕同义。
-    withAcceptInternalTransition(() => applyAcceptMapping(root, id, status, opts.actor));
+    // att-006：force 是**已授权特殊流程**，作用域内那次补迁移按 `deliver` 口径 -> 不再重验
+    //（授权本身即承担），否则「为了堵漏把 force 也堵死」—— 明确不在本次整改范围内。
+    withAcceptInternalTransition(() => applyAcceptMapping(root, id, status, opts.actor), { reviewPhase: "authorized" });
     if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
     // g-436：可见化标注在映射**之后**追加 —— accept 结果与既有事件前缀逐字不变，仅如实留痕。
     markIndependentReviewMissing(root, id, doc, opts.actor);
@@ -20002,18 +20269,48 @@ export function resolveAccept(
     // 同下：fast_track 不是 force，`from=in_progress` 仍须过交付门禁（只有 `from=review` 才置位）。
     withAcceptInternalTransition(
       () => applyAcceptMapping(root, id, status, opts.actor),
-      { bypassDelivery: status === "review" },
+      { bypassDelivery: status === "review", reviewPhase: "authorized" },
     );
     if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
     markIndependentReviewMissing(root, id, doc, opts.actor);
     return { ok: true, fast_track: true };
   }
 
-  // 缺省 accept 路径（g-693 att-005 P0）：**只有 `from=review` 才跳过交付门禁**。
-  // `from=in_progress` 的 accept 中间没有 review verdict，补迁移必须与显式进待审同一道门禁。
+  // 缺省 accept 路径。
+  //
+  // `from=in_progress`（g-693 att-005 P0）：中间没有 review verdict，补迁移必须与显式进待审
+  // 走同一道门禁 ⇒ **不置位** `bypassDelivery`（由 `transition` 自己过 `submit_intent` 档）。
+  //
+  // `from=review`（g-693 att-006 P0①）：**实际交付时重验** —— 人已裁决过的那份交付事实
+  // 必须在交付那一刻仍然成立。旧实现把这一次复核整个跳过，实测被 `transition(review)` +
+  // `writeAttemptResults(异常)` + `/accept` 三步推成 delivered。现在：
+  //   ① 先按盘上事实复核（与 `transition→review` **同一个判点** `reviewDeliveryBlock`，`deliver` 档）；
+  //   ② 复核不过 ⇒ 抛出**同一条**拒绝理由（原样回显），零副作用（任何写入之前）。
+  // 置位 `bypassDelivery` 仍然保留：它只让 `transition` 内部那次 `delivered` 不再重复判一遍
+  //（复核已经在上面按 `deliver` 档做过，结论相同，没必要判两次、也不会给第二条口径）。
+  //
+  // **att-006 P0① 收口**：这段复核对 `from=review` 与 `from=in_progress` **都要做**。
+  //
+  // 为什么 `in_progress` 也要：`accept` 是「用户点了接受」这一条真实入口，它内部那次补迁移
+  // （`in_progress → review`）不再是「显式提交意图」，而是**交付动作的一部分**。旧实现在这里
+  // 只过 `submit_intent` 档 ⇒ 零收尾的 accept 被放行（负责人实测路径②）。
+  //
+  // 为什么**不**收紧 `transition(delivered)` 本身：纯状态准备（`startAttempt → review →
+  // delivered`，中间什么都没有）在可观测层与「零收尾交付」完全同形，直接操作状态是既有契约
+  //（g-282 夹具依赖它，见本文件「已知不拦截」）。用户点接受是**可判定**的交付意图，
+  // 那条路径才按 `deliver` 档重验。
+  if (enforcesDelivery) {
+    const current = currentAttemptOf(root, id);
+    if (current) {
+      const recheck = reviewDeliveryBlock(root, id, current, status, "deliver");
+      if (recheck) throw new GraphError(recheck);
+    }
+  }
   withAcceptInternalTransition(
     () => applyAcceptMapping(root, id, status, opts.actor),
-    { bypassDelivery: status === "review" },
+    // att-006：`from=review` 的复核已在上面按 `deliver` 档做过（同一判点、同一结论），
+    // 作用域内不再判第二遍；`from=in_progress` 不置位 ⇒ 那次补迁移仍按 `submit_intent` 过门禁。
+    status === "review" ? { bypassDelivery: true, reviewPhase: "authorized" } : {},
   );
   if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
   markIndependentReviewMissing(root, id, doc, opts.actor);

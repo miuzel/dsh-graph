@@ -824,7 +824,7 @@ test("g-693 P0④ /accept：result 缺失（已收尾但无结果文件）从 in
   }
 });
 
-test("g-693 P0④ 回归：from=review 的 accept 仍可跳过门禁并正常交付（人已裁决过）", () => {
+test("g-693 P0④ 回归：from=review 的 accept 在交付事实仍成立时正常交付（人已裁决过）", () => {
   const s = setup("accept-from-review");
   try {
     // 真实交付：正常收尾 + 真实候选 ⇒ 合法进入 review（与 happy path 同一条链）。
@@ -834,12 +834,9 @@ test("g-693 P0④ 回归：from=review 的 accept 仍可跳过门禁并正常交
     });
     toolTransition(s.root, { goal: s.goal, to: "review" });
     assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
-    // 此后即便交付事实被改成「不可评审」，人已裁决的那一格仍不回头重查 —— 这正是设计注释说的场景。
-    appendEvent(s.root, {
-      actor: "system:results", event: "attempt.results_written", goal: s.goal,
-      details: { attempt: s.attempt, source: "subagent/end", stop_reason: "aborted" },
-    });
-    assert.equal(attemptLifecycle(s.root, s.goal, s.attempt).canEnterReview, false, "前置：此刻生命周期已不可评审");
+    // att-006 P0① 修订（负责人已驳回旧断言）：旧实现「人已裁决 ⇒ 此后永不重查」正是绕过口子。
+    // 现在 from=review 的 accept 在**交付那一刻**按盘上事实复核一次 —— 事实仍然成立就正常交付。
+    assert.equal(attemptLifecycle(s.root, s.goal, s.attempt).canEnterReview, true, "前置：交付事实成立");
     const r = httpAccept(s.root, { goal: s.goal });
     assert.deepEqual(r, { ok: true });
     assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "delivered");
@@ -863,6 +860,282 @@ test("g-693 P0④ 对照：同一份 aborted 数据走 /transition 也被拒（a
       "显式进待审入口被拒 —— accept 必须给出同一结论（单一口径）",
     );
     assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * P0①（att-006）：先迁 review 再收尾 ⇒ 实际交付时必须重验（负责人实测路径）
+ * ============================================================================
+ *
+ * 缺陷（负责人跑出，两例均 delivered）：
+ *
+ * ```
+ * 正式 startAttempt（worktree.head=base）→ 真实提交 A
+ * → 先 graph_transition(review)        （此刻无收尾/无结果 ⇒ 门禁放行：显式提交意图）
+ * → writeAttemptResults(subagent/end, error+正文 或 completed+空)
+ * → webGraphRoute POST /accept         （from=review ⇒ 旧门禁直接 return null）⇒ delivered
+ * ```
+ *
+ * 定性：这**不是**绕过人类授权，而是**普通接受绕过了交付条件**。修法是区分「显式提交意图」
+ * 与「实际交付」：前者可以只描述进度，后者必须在交付那一刻按盘上事实重验一次。
+ * `force`（负责人显式授权）与「人已裁决的 accept」都**保留**（见下方正向对照）。
+ * ========================================================================== */
+
+/** 断言一条 accept 被拒且**零副作用**（目标不动、无 review.passed、无 delivered 迁移）。 */
+function assertNoSideEffects(s: ReturnType<typeof setup>, label: string, expectStatus: string): void {
+  assert.equal(
+    loadGoal(findGoalFile(s.root, s.goal)).meta.status,
+    expectStatus,
+    `${label}：目标必须停在 ${expectStatus}`,
+  );
+  const evs = readEvents(s.root).filter((e) => e.goal === s.goal);
+  assert.equal(
+    evs.filter((e) => e.event === "review.passed").length,
+    0,
+    `${label}：零副作用 —— 不得追加 review.passed`,
+  );
+  assert.equal(
+    evs.filter((e) => e.event === "goal.transition" && (e.details as any)?.to === "delivered").length,
+    0,
+    `${label}：零副作用 —— 不得留下 →delivered 迁移事件`,
+  );
+}
+
+test("g-693 att-006 P0① 先迁 review 再以 error 收尾 ⇒ /accept 在实际交付时重验并拒绝", () => {
+  const s = setup("p0a-review-then-error");
+  try {
+    // 步骤 1：此刻没有任何收尾/结果 ⇒ 显式提交意图放行（旧口径逐字不变，这是**有意保留**的）。
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
+    // 步骤 2：迁 review **之后**才写结果，且是异常收尾（目标已在 review，不受进门禁约束）。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "error", actor: "system:results",
+    });
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(b.lifecycle.state?.phase, "aborted", "前置：盘上事实已是执行异常");
+    // 步骤 3：真实 HTTP accept —— 必须在**交付那一刻**按盘上事实拒绝。
+    assert.throws(
+      () => httpAccept(s.root, { goal: s.goal }),
+      /拒绝进入 review/,
+      "from=review 的 accept 必须重验交付事实，不得因「人已裁决过」就跳过",
+    );
+    // 同时真实 HTTP transition 也不放行（两条真实入口同一结论）。
+    assert.throws(() => httpTransition(s.root, { goal: s.goal, to: "delivered" }), /拒绝进入 review/);
+    assertNoSideEffects(s, "先 review 后 error", "review");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-006 P0① 先迁 review 再写空结果（completed+空）⇒ /accept 必须拒绝", () => {
+  const s = setup("p0a-review-then-empty");
+  try {
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
+    // 收尾原因看似正常，但**没有任何可交付输出**（占位）。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: "", source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    assert.throws(() => httpAccept(s.root, { goal: s.goal }), /拒绝进入 review/);
+    assertNoSideEffects(s, "先 review 后空结果", "review");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-006 P0① 零收尾直接 /accept 必须被拒（不经 transition(review)）", () => {
+  const s = setup("p0a-zero-settle");
+  try {
+    // 真实派发后什么都没有：无收尾、无结果、无阻塞。
+    assert.equal(attemptActivityFacts(s.root, s.goal, s.attempt).turn_ended_seen, false);
+    assert.throws(
+      () => httpAccept(s.root, { goal: s.goal }),
+      /拒绝进入 review/,
+      "零收尾的 accept 没有可交付事实，不得交付",
+    );
+    // 零副作用的准确含义：**不得交付**。accept 内部的补迁移（`in_progress → review`）是
+    // 独立事件，口径与显式 `graph_transition(to="review")` 一致（提交意图）—— 目标停在
+    // `review` 是**正确**状态，不是副作用。关键断言是「没有 review.passed、没有 →delivered」。
+    // 拒绝发生在**任何写入之前**（交付档复核在补迁移之前）——真正的零副作用：目标停在 in_progress。
+    assert.equal(
+      loadGoal(findGoalFile(s.root, s.goal)).meta.status,
+      "in_progress",
+      "零收尾 accept：拒绝必须早于补迁移（目标不得被推进到 review）",
+    );
+    const evs = readEvents(s.root).filter((e) => e.goal === s.goal);
+    assert.equal(evs.filter((e) => e.event === "review.passed").length, 0, "零副作用：不记 review.passed");
+    assert.equal(
+      evs.filter((e) => e.event === "goal.transition" && (e.details as any)?.to === "delivered").length,
+      0,
+      "零副作用：不迁移到 delivered",
+    );
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-006 P0① 保留已授权特殊流程：force accept 仍可交付（负责人显式授权）", () => {
+  const s = setup("p0a-force");
+  try {
+    // 同样的零收尾/异常事实 —— 但 force 是**负责人显式授权**，必须继续可用。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "aborted", actor: "system:results",
+    });
+    const r = httpAccept(s.root, { goal: s.goal, force: true, reason: "负责人显式授权交付" });
+    assert.deepEqual(r, { ok: true }, "force 路径不得被本次整改堵死");
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "delivered");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * P0① 附（att-006）：`currentAttemptOf` 必须优先**最新** attempt
+ * ========================================================================== */
+
+test("g-693 att-006 P0① 附：旧已收尾 attempt 不得盖过新 attempt 的 blocked", () => {
+  const s = setup("p0a-latest-attempt");
+  try {
+    // att-001：正常收尾 + 真实候选（若按旧实现，它会被优先选中 ⇒ 门禁放行）。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    assert.equal(attemptActivityFacts(s.root, s.goal, s.attempt).turn_ended_seen, true);
+    // att-002：真实派发后子代理**主动报告阻塞**（没有收尾）。
+    const att2 = startAttempt(s.root, s.goal, { executor: "agent:exec", actor: "human:gui" });
+    const att2File = join(s.goalDir, "attempts", att2, "attempt.md");
+    const doc2 = loadGoal(att2File);
+    doc2.meta.baseline_commit = s.base;
+    doc2.meta.worktree = { path: join(s.ws, "repo"), branch: `${s.goal}-att-02`, head: s.base };
+    saveGoal(att2File, doc2);
+    reportStatus(s.root, s.goal, att2, "子代理报告阻塞", "agent:exec", "blocked");
+    assert.equal(attemptActivityFacts(s.root, s.goal, att2).blocked, true, "前置：att-002 确实报过阻塞");
+
+    // 门禁必须去看 att-002（最新），并且因为阻塞拒绝 —— 理由里点名 att-002。
+    assert.throws(
+      () => toolTransition(s.root, { goal: s.goal, to: "review" }),
+      (e: unknown) => e instanceof GraphError
+        && /拒绝进入 review/.test((e as Error).message)
+        && (e as Error).message.includes(att2),
+      `门禁必须命中最新 attempt（${att2}），而不是已收尾的旧 attempt`,
+    );
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-006 P0① 附：最新 attempt 无收尾时，旧 attempt 的成功不得被当成交付事实", () => {
+  const s = setup("p0a-latest-empty");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    // att-002：只是派发，什么都没发生。
+    const att2 = startAttempt(s.root, s.goal, { executor: "agent:exec", actor: "human:gui" });
+
+    // 口径分两层（与 g-282「纯状态准备」同形，按判据 6 不做乐观推断）：
+    // ① **显式提交意图**（`in_progress → review`）不拦 —— 一个刚派发、什么都没发生的 attempt
+    //    与合法状态准备在可观测层完全同形，拦它就是「加严到误伤」（既有契约，见本文件上方
+    //    「已知不拦截」一节）；直接 `transition(delivered)` 同理走 `submit_intent` 档。
+    // ② **accept（用户点接受）** 必须按**最新** attempt 判 —— 那里没有任何可交付事实 ⇒ 拒绝。
+    //    关键：理由必须指向 att-002，绝不能拿 att-001 的成功放行（P0① 附的核心）。
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
+    assert.throws(
+      () => httpAccept(s.root, { goal: s.goal }),
+      (e: unknown) => e instanceof GraphError
+        && /拒绝进入 review/.test((e as Error).message)
+        && (e as Error).message.includes(att2),
+      `实际交付时理由必须指向最新 attempt（${att2}），不得被旧 attempt（${s.attempt}）的成功放行`,
+    );
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review", "accept 被拒后状态不变");
+    const evs = readEvents(s.root).filter((e) => e.goal === s.goal);
+    assert.equal(evs.filter((e) => e.event === "review.passed").length, 0, "零副作用：不记 review.passed");
+    assert.equal(
+      evs.filter((e) => e.event === "goal.transition" && (e.details as any)?.to === "delivered").length,
+      0,
+      "零副作用：不迁移到 delivered",
+    );
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * P0②（att-006）：补录不得改绑候选；第二次 manual 不得抹掉自动正文
+ * ========================================================================== */
+
+test("g-693 att-006 P0② 补录 manual 不得改绑候选：meta 与 evidence 来自同一冻结快照", () => {
+  const s = setup("p0b-rebind");
+  try {
+    // 完整三段在 A 收尾 ⇒ 冻结候选 A。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    const frozen = loadGoal(s.attFile).meta as any;
+    assert.equal(frozen.candidate_commit, s.cand, "前置：收尾冻结候选 = A");
+
+    // 收尾之后追加真实提交 B（执行树继续前进）。
+    const repoDir = join(s.ws, "repo");
+    writeFileSync(join(repoDir, "a.txt"), "l1\nl2\nl3\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-qm", "B"]);
+    const B = git(repoDir, ["rev-parse", "HEAD"]).trim();
+    assert.notEqual(B, s.cand);
+
+    // 主管经真实入口补录（graph_write_results ⇒ source=manual）。
+    const cmd = WRITE_MODE_COMMANDS.find((c) => c.name === "graph_write_results");
+    assert.ok(cmd, "graph_write_results 必须是已注册的写模式工具");
+    (cmd!.run as any)({ graphRoot: s.root } as any, { goal: s.goal, attempt: s.attempt, text: "主管补录" });
+
+    const after = loadGoal(s.attFile).meta as any;
+    assert.equal(after.candidate_commit, s.cand, "补录不得改绑已冻结的候选（仍是 A）");
+    const txt = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    const evCands = [...txt.matchAll(/key=git\.candidate_commit value=([0-9a-f]{7,40})/g)].map((m) => m[1]);
+    assert.ok(evCands.length > 0, "证据段必须落盘 git.candidate_commit 事实");
+    assert.deepEqual(
+      [...new Set(evCands)],
+      [s.cand],
+      `results.evidence 的候选必须与 meta 同一冻结快照（A=${s.cand}），实际 ${evCands.join(",")}（B=${B}）`,
+    );
+    // 归档与门禁同口径：不得因为补录后 HEAD 前进就变得「有新的可交付物」。
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(b.archive.state, "reviewable", `补录后归档应仍为 reviewable，实际 ${b.archive.state}`);
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-006 P0② 第二次 manual 不得抹掉第一次保留的自动正文", () => {
+  const s = setup("p0b-manual-manual");
+  try {
+    // 子代理真实收尾（自动捕获正文）。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: `${FULL_REPORT}\n\n子代理自动正文AUTO\n`,
+      source: "subagent/end", stopReason: "completed", actor: "system:results",
+    });
+    // 第一次主管补录：按既有口径保留自动正文。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: "主管补录①\n", source: "manual", actor: "human:gui",
+    });
+    const f = attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt);
+    assert.ok(readFileSync(f, "utf8").includes("子代理自动正文AUTO"), "前置：第一次 manual 已保留自动正文");
+    // 第二次主管补录：**不得**把第一次保留下来的自动正文抹掉。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: "主管补录②\n", source: "manual", actor: "human:gui",
+    });
+    const txt = readFileSync(f, "utf8");
+    assert.ok(txt.includes("子代理自动正文AUTO"), "第二次 manual 不得抹掉子代理捕获的自动正文");
+    assert.ok(txt.includes("主管补录②"), "本次补录内容必须落盘（不得写了个寂寞）");
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
   }

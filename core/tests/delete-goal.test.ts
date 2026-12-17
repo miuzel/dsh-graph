@@ -253,7 +253,10 @@ function repoWithDeliverableWorktree() {
   writeFileSync(af, readFileSync(af, "utf8").replace('"status_line": null', '"status_line": "等待 review"'));
   const gf = findGoalFile(root, goal);
   writeFileSync(gf, readFileSync(gf, "utf8").replace('"status": "planning"', '"status": "review"'));
-  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept" });
+  // g-693 att-006：本夹具把 resolveAccept 当**状态清理工具**用（直接把 goal.md 的 status 改成
+  // review 再 accept 清场），attempt 从无交付事实 ⇒ 明确声明「状态准备，不是交付裁决」。
+  // 生产两条入口（HTTP /accept、graph_resolve_accept）不传该参数，必须过交付档。
+  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept", statePrep: true });
   registerWorktreeCandidates(root, goal, "test");
   return { dir, root, goal, attempt, path, gf };
 }

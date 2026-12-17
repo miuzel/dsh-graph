@@ -309,7 +309,9 @@ test("g-690 判据4 负向对照：评审 PASS 进 Decision，但「已授权交
     transition(root, goal, "in_progress", { actor: "human:gui" });
 
     // 负责人经 accept 裁决 → 才出现授权记录（另一条 Decision，来源不同）
-    resolveAccept(root, goal, { actor: "human:gui", verdict: "accept" });
+    // g-693 att-006：本用例关心的是「accept 之后留下独立授权记录」，不关心交付事实；
+    // attempt 无收尾/结果 ⇒ 明确声明状态准备口径（生产入口不传，必须过交付档）。
+    resolveAccept(root, goal, { actor: "human:gui", verdict: "accept", statePrep: true });
     const afterRec = collectAttemptEvidence(root, goal, attempt).record;
     const acceptItems = afterRec.decision.filter((d) => String(d.key).startsWith("accept."));
     assert.ok(acceptItems.length > 0, "accept 之后必须留下独立的授权记录");

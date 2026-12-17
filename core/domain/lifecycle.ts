@@ -60,6 +60,17 @@ export const LIFECYCLE_PHASES = [
   "turn_ended",
   "aborted",
   "awaiting_review",
+  /**
+   * g-693 att-006 P0①：**没有一条可交付事实**（无交付物、无收尾、无阻塞）。
+   *
+   * 为什么需要一个独立的层：`startAttempt` 之后**什么都没发生**时，上一档落在 `dispatched`
+   * （"已派发，尚未观察到启动"）—— 那是**进度描述**，不是拒绝理由。而「实际交付」这一刻
+   * 必须能说出「凭什么不许交付」。这个层就是那句话：交付材料一件都没有。
+   *
+   * 它**只由 `projectLifecycle` 在选择「显式提交意图 vs 实际交付」口径时触达**
+   * （见 `core/ops.ts` 的 `projectLifecycleInput`），属正常投影路径，不是门禁自己编的阶段。
+   */
+  "reviewably_empty",
 ] as const;
 export type LifecyclePhase = (typeof LIFECYCLE_PHASES)[number];
 
@@ -72,6 +83,7 @@ export const LIFECYCLE_PHASE_LABELS: Readonly<Record<LifecyclePhase, string>> = 
   turn_ended: "本轮输出已结束（≠ 工作完成）",
   aborted: "执行异常（异常终止，不得呈现为完成/待审）",
   awaiting_review: "待审（交付完整性检查通过）",
+  reviewably_empty: "无任何可交付事实（未收尾、无结果 ⇒ 不可交付）",
 });
 
 /**
@@ -255,6 +267,15 @@ export interface LifecycleInput {
   turn_ended_seen: boolean;
   /** 交付完整性检查结论（null ⇒ 尚未检查，等同于未通过）。 */
   delivery: DeliveryCheck | null;
+  /**
+   * g-693 att-006 P0①：本次判定所处的**口径** —— `true` 表示「实际交付」（此刻盘上的
+   * 交付事实必须成立），缺省 `false` 表示「显式提交意图」（只描述进度，不拒绝）。
+   *
+   * 为什么不用第三个 phase 枚举值表达：`phase` 是**事实层**的投影结果，本身不该带
+   * 「这次是谁在问」。口径是调用方的语境，所以它是输入，而不是输出。
+   * 缺省 `false` ⇒ 既有读取方（GUI / 结果文件 / 归档）的投影**逐字不变**。
+   */
+  empty_delivery?: boolean;
 }
 
 /**
@@ -347,6 +368,23 @@ export function projectLifecycle(input: LifecycleInput): LifecycleState {
     summary = gaps.length > 0
       ? `本轮输出已结束，但交付完整性未通过：${reasons.join("；")}`
       : "本轮输出已结束（交付完整性尚未检查）⇒ 不是工作完成";
+  } else if (input?.empty_delivery === true && !turnEnded && !deliveryOk) {
+    // g-693 att-006 P0①：**实际交付**口径下「一条可交付事实都没有」⇒ 不可交付。
+    //
+    // 位置必须在 `started` **之前**：`startAttempt` 之后 `started` 会是 true，落到
+    // `running`（"执行中"）—— 那是**进度描述**，不是拒绝理由，`canEnterReview` 也仍是 false，
+    // 门禁就没有一句能说清的拒绝。放在这里，`canEnterReview` 同样为 false，但 phase/summary
+    // 直接说出「没有任何可交付事实」—— 同一判定、可审计的理由。
+    //
+    // **`!deliveryOk` 不可省略**（att-006 返工，实测 g-436）：`delivery.ok === true` 表示
+    // 「交付材料完整性检查通过」——那本身就是**有交付事实**的确凿证据（基线/候选/结果俱在）。
+    // 没有 `subagent/end` 收尾事件不等于「没有交付物」（主管自做、manual 落盘都是这样）。
+    // 少了这一条，一份材料齐全的真实交付会被判成「没有任何可交付事实」而拒绝 —— 灾难性误伤。
+    //
+    // 只有「实际交付」口径才走这里（`empty_delivery` 由调用方按事件类型置位）；
+    // 进度投影口径（GUI / 结果文件 / 归档）标志为 false ⇒ 既有行为逐字不变。
+    phase = "reviewably_empty";
+    summary = "没有任何可交付事实（未收尾、无结果、无阻塞）⇒ 不可交付，请先完成收尾或显式授权";
   } else if (input?.started === true) {
     phase = "running";
     summary = "执行中";
@@ -355,6 +393,7 @@ export function projectLifecycle(input: LifecycleInput): LifecycleState {
     summary = "已派发（尚未观察到启动）";
   } else {
     // 什么都没观察到：不猜成任何进行中的层。
+    // （`empty_delivery` 已在上面那一支处理，到这里它必然为假 ⇒ phase 只能是 dispatched。）
     phase = "dispatched";
     summary = "无任何可观察事实（按已派发处理，不做乐观推断）";
   }
