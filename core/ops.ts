@@ -279,6 +279,7 @@ import {
   parseExecutorReportBlock,
   summarizeExecutorReport,
   isNotProvided,
+  reportMissingSections,
   REPORT_SECTIONS,
   REPORT_REQUIRED_SECTIONS,
   REPORT_SECTION_TITLES_ZH,
@@ -305,6 +306,7 @@ export {
   summarizeExecutorReport,
   reportSectionOfHeading,
   isNotProvided,
+  reportMissingSections,
   REPORT_SECTIONS,
   REPORT_REQUIRED_SECTIONS,
   REPORT_SECTION_TITLES_ZH,
@@ -13295,6 +13297,9 @@ export interface AttemptResultsHeader {
   original_bytes: number;
 }
 
+/** 补写槽位（闭集，真源在 `domain/archive.ts#ARCHIVE_SLOTS`；本文件不另立枚举）。 */
+type ArchiveSlot = keyof typeof ARCHIVE_SLOTS;
+
 export interface WriteAttemptResultsOptions {
   goal: string;
   attempt: string;
@@ -13318,6 +13323,19 @@ export interface WriteAttemptResultsOptions {
   /** g-694：默认嵌入结果归档状态段（pending/captured/assembled/incomplete/reviewable + 缺项）；
    *  显式 false 时不嵌（精确字节用例）。 */
   archive?: boolean;
+  /**
+   * g-694 判据 4（「补差额」的唯一生产接线）：本次要**补齐**的段。
+   *
+   * 为什么需要它：
+   *  - 旧实现每次写入都用「本次正文」重新渲染三段，于是「补差额」的含义是「整体覆盖」；
+   *    对**主管自做**（source=manual）来说，一次补写就会把上一次留下的关键正文冲掉。
+   *  - 而「补」的语义只能是**追加缺失**：已存在的东西逐字保留，只把缺的补上（mergeArchiveFill）。
+   *
+   * 传了它 ⇒ 先读既有结果文件、**保留其正文**，只为缺失的段渲染并追加；正文里已有
+   * dsh-graph:* 标记的段一律跳过（不重复追加、不改写已有证据）。
+   * 不传 ⇒ 既有行为逐字不变（子代理收尾走这条，不把上游的不变量改成两条路径）。
+   */
+  fillSlots?: ArchiveSlot[] | null;
 }
 
 export interface AttemptResultsWriteResult {
@@ -13348,6 +13366,38 @@ export function attemptResultsFile(goalFile: string, attempt: string): string {
   return join(goalDirOf(goalFile), `results-${attempt}.md`);
 }
 
+/** 结果文件的机器头 + 说明行（渲染与补差额合并底稿共用同一份，杜绝两份头）。 */
+function renderResultsHead(
+  h: AttemptResultsHeader,
+  warnLine: string | null,
+): { head: string[]; notes: string[] } {
+  const head = [
+    RESULTS_HEADER_BEGIN,
+    `generated_at: ${sanitizeResultsHeaderValue(h.generated_at)}`,
+    `goal: ${sanitizeResultsHeaderValue(h.goal)}`,
+    `attempt: ${sanitizeResultsHeaderValue(h.attempt)}`,
+    `child_id: ${sanitizeResultsHeaderValue(h.child_id) || "null"}`,
+    `source: ${sanitizeResultsHeaderValue(h.source)}`,
+    `stop_reason: ${sanitizeResultsHeaderValue(h.stop_reason) || "null"}`,
+    `truncated: ${h.truncated ? "true" : "false"}`,
+    `placeholder: ${h.placeholder ? "true" : "false"}`,
+    `reason: ${sanitizeResultsHeaderValue(h.reason) || "null"}`,
+    `actor: ${sanitizeResultsHeaderValue(h.actor) || "null"}`,
+    `bytes: ${h.bytes}`,
+    `original_bytes: ${h.original_bytes}`,
+    RESULTS_HEADER_END,
+  ];
+  const notes = [`> ⚠️ ${RESULTS_OVERWRITE_NOTE}（手工编辑会被覆盖）。`];
+  if (h.truncated) notes.push(`> ✂️ 已截断：原始 ${h.original_bytes} 字节，仅保留前 ${h.bytes} 字节。`);
+  if (h.placeholder) notes.push(`> 🧩 占位：source=\`${sanitizeResultsHeaderValue(h.source)}\`，reason=\`${sanitizeResultsHeaderValue(h.reason) || "null"}\`。`);
+  if (sanitizeResultsHeaderValue(h.source) === "manual") {
+    notes.push(`> ✍️ 人工写入（source=\`manual\`）；写入者：\`${sanitizeResultsHeaderValue(h.actor) || "unknown"}\`（非子代理输出）。`);
+  }
+  if (warnLine) notes.push(warnLine);
+  return { head, notes };
+
+}
+
 /** g-374：占位正文（有语义、可区分、非空）。 */
 function attemptResultsPlaceholderBody(source: string, reason: string | null, stopReason: string | null): string {
   return [
@@ -13372,40 +13422,21 @@ function renderAttemptResultsFile(
   reportBlock: string | null = null,
   lifecycleBlock: string | null = null,
   archiveBlock: string | null = null,
+  /** g-694 补差额：正文里**已有的**机器段（由 mergeArchiveFill 保留）不再重复渲染。 */
+  keepSlots: readonly ArchiveSlot[] = [],
 ): string {
-  const head = [
-    RESULTS_HEADER_BEGIN,
-    `generated_at: ${sanitizeResultsHeaderValue(h.generated_at)}`,
-    `goal: ${sanitizeResultsHeaderValue(h.goal)}`,
-    `attempt: ${sanitizeResultsHeaderValue(h.attempt)}`,
-    `child_id: ${sanitizeResultsHeaderValue(h.child_id) || "null"}`,
-    `source: ${sanitizeResultsHeaderValue(h.source)}`,
-    `stop_reason: ${sanitizeResultsHeaderValue(h.stop_reason) || "null"}`,
-    `truncated: ${h.truncated ? "true" : "false"}`,
-    `placeholder: ${h.placeholder ? "true" : "false"}`,
-    `reason: ${sanitizeResultsHeaderValue(h.reason) || "null"}`,
-    `actor: ${sanitizeResultsHeaderValue(h.actor) || "null"}`,
-    `bytes: ${h.bytes}`,
-    `original_bytes: ${h.original_bytes}`,
-    RESULTS_HEADER_END,
-  ];
-  const notes = [`> ⚠️ ${RESULTS_OVERWRITE_NOTE}（手工编辑会被覆盖）。`];
-  if (h.truncated) notes.push(`> ✂️ 已截断：原始 ${h.original_bytes} 字节，仅保留前 ${h.bytes} 字节。`);
-  if (h.placeholder) notes.push(`> 🧩 占位：source=\`${sanitizeResultsHeaderValue(h.source)}\`，reason=\`${sanitizeResultsHeaderValue(h.reason) || "null"}\`。`);
-  if (sanitizeResultsHeaderValue(h.source) === "manual") {
-    notes.push(`> ✍️ 人工写入（source=\`manual\`）；写入者：\`${sanitizeResultsHeaderValue(h.actor) || "unknown"}\`（非子代理输出）。`);
-  }
-  if (warnLine) notes.push(warnLine);
+  const { head, notes } = renderResultsHead(h, warnLine);
   // g-690：证据段插在**摘要标题之后、正文之前**——机器头仍逐字节位于文件开头（既有解析器、
   // 事件与客户端全部按此消费），正文本身逐字不动，三类证据对旧读取方是透明追加。
-  const evidence = evidenceBlock ? `${evidenceBlock}\n\n` : "";
+  const kept = new Set<string>(keepSlots);
+  const evidence = evidenceBlock && !kept.has("evidence") ? `${evidenceBlock}\n\n` : "";
   // g-692：执行报文段（三段 + 机器事实 + 对账）紧随证据段之后 —— 证据段的**位置与内容逐字不变**
   // （g-690 的格式演进策略：只追加新段落，不改旧段落），正文仍逐字不动。
-  const report = reportBlock ? `${reportBlock}\n\n` : "";
+  const report = reportBlock && !kept.has("report") ? `${reportBlock}\n\n` : "";
   // g-693：执行生命周期段紧随报文段之后 —— 前两段的位置与内容逐字不变（g-690/g-692 的
   // 格式演进策略：只追加新段落），正文仍逐字不动。本段**显式**写明「本轮结束 ≠ 工作完成」，
   // 并把交付完整性缺项一并落盘，使读取方不可能从「有结果文件」推出「已完成」。
-  const lifecycle = lifecycleBlock ? `${lifecycleBlock}\n\n` : "";
+  const lifecycle = lifecycleBlock && !kept.has("lifecycle") ? `${lifecycleBlock}\n\n` : "";
   // g-694：结果归档状态段紧随生命周期段 —— 前三段位置与内容逐字不变（同一格式演进策略：
   // 只追加新段落），正文仍逐字不动。本段把「这份结果还缺什么」显式落盘（判据 2），
   // 并保证「截获失败」在文件内就看得出来是 pending（判据 5）。
@@ -13534,7 +13565,32 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     const rawText = typeof opts.text === "string" ? opts.text.replace(/\r\n/g, "\n") : "";
     const hasText = rawText.trim().length > 0;
     const abnormal = stopReason !== null && stopReason !== "completed";
-    const placeholder = !hasText;
+    // 补差额：先读既有结果文件，判断「已有正文 / 已有机器段」。
+    // 这一步必须早于占位判定——已有的真实正文绝不能被这次补写标成「占位」。
+    const fillSlots: readonly ArchiveSlot[] | null = Array.isArray(opts.fillSlots) ? opts.fillSlots : null;
+    let keptSlots: readonly ArchiveSlot[] = [];
+    let prevBodyForFill: string | null = null;
+    if (fillSlots && existsSync(file)) {
+      try {
+        const prevView = readAttemptResultsFile(file, attempt);
+        const prevBody = prevView ? String(prevView.body ?? "") : "";
+        if (prevBody.trim()) {
+          prevBodyForFill = prevBody;
+          const keep: ArchiveSlot[] = [];
+          // 「正文是否已存在」：剥掉机器段后还剩人话 ⇒ 已有正文（不得被这次补写冲掉）。
+          if (stripMachineBlocks(prevBody).trim()) keep.push("body");
+          if (prevBody.includes(EVIDENCE_BLOCK_BEGIN)) keep.push("evidence");
+          if (prevBody.includes(REPORT_BLOCK_BEGIN)) keep.push("report");
+          if (prevBody.includes(LIFECYCLE_BLOCK_BEGIN)) keep.push("lifecycle");
+          keptSlots = keep;
+        }
+      } catch {
+        keptSlots = [];
+        prevBodyForFill = null;
+      }
+    }
+    // 补差额且已有正文 ⇒ 这次写出的文件里有真实内容，不是占位（否则会写出「占位」头，与正文矛盾）。
+    const placeholder = !hasText && prevBodyForFill === null;
     const explicitReason = typeof opts.reason === "string" && opts.reason.trim() ? sanitizeResultsHeaderValue(opts.reason) : null;
     const reason = explicitReason ?? (placeholder ? (abnormal ? `stop-${stopReason}` : "no-output") : null);
     const cut = truncateUtf8Bytes(
@@ -13564,6 +13620,11 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     } catch {
       evidenceBlock = null;
     }
+    // 补差额且已有结果文件 ⇒ 本次写入的「正文」就是**整份既有文件**（含它的机器头与全部段落），
+    // 由 renderAttemptResultsFile 原样接在本次新生成的头部之后；本次传入的文本**不参与**，
+    // 于是「补一次」不可能顺手改掉已有的成果摘要或任何既有段落。
+    const bodyForFill = fillSlots !== null && prevBodyForFill !== null ? "" : cut.text;
+    const fillBase = fillSlots !== null && prevBodyForFill !== null ? prevBodyForFill : null;
     // g-692：执行报文段（三段 + 机器事实 + 自述对账）。与证据段同一条失败策略：采集失败 ⇒
     // 不写该段（绝不写一条编造的），落盘退化为既有格式；占位文件不写（那里没有子代理报文可解析）。
     let reportBlock: string | null = null;
@@ -13571,8 +13632,10 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     let reportParsed: ReportParseResult | null = null;
     // g-693：本次写入的**完整报文记录**（含真实对账冲突），供归档段枚举冲突。
     let reportRecord: AttemptReportRecord | null = null;
-    if (opts.evidence !== false && hasText) try {
-      const collectedReport = collectAttemptReport(root, goalId, attempt, cut.text, { collectedAt: generatedAt });
+    // g-692：补差额时解析**合并后的正文**（既有正文 + 本次补的），否则刚补的段会立刻被判「没写」。
+    // 与 g-693 的 reportRecord 共存：前者决定「解析什么」，后者决定「归档缺项里的冲突从哪来」。
+    if (opts.evidence !== false && (hasText || bodyForFill.trim())) try {
+      const collectedReport = collectAttemptReport(root, goalId, attempt, bodyForFill, { collectedAt: generatedAt });
       reportParsed = collectedReport.parsed ?? null;
       reportRecord = collectedReport;
       reportBlock = renderAttemptReportSection(collectedReport);
@@ -13645,9 +13708,10 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         source,
         actor,
         // 「三段齐全」以**本次写入**为准：本函数正在写的就是这三段（被显式关闭的段按缺失计）。
-        evidence_present: evidenceBlock !== null,
-        report_present: reportBlock !== null,
-        lifecycle_present: lifecycleBlock !== null,
+        // 补差额时，正文里**已经保留**的段同样算存在——它们就在这次写出的文件里。
+        evidence_present: evidenceBlock !== null || keptSlots.includes("evidence"),
+        report_present: reportBlock !== null || keptSlots.includes("report"),
+        lifecycle_present: lifecycleBlock !== null || keptSlots.includes("lifecycle"),
         report_missing_sections: [],
         // g-693：自述与机器采集值的**真实对账冲突**（此前硬编码空 = 把对账整个跳过）。
         reconciliation_conflicts: reconcileConflicts(reportRecord),
@@ -13673,12 +13737,10 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         collectedItems = {};
       }
       // 报文缺段以**本次写入的正文**为准（同一次解析结果，不重读盘）。
-      const reportMissingSections = reportBlock !== null
-        ? (REPORT_SECTIONS as readonly ReportSection[]).filter((s) => {
-            const sec = reportParsed ? reportParsed.sections[s] : undefined;
-            const text = typeof sec?.text === "string" ? sec.text.trim() : "";
-            return text === "" || isNotProvided(text);
-          }).sort()
+      // 只取**必填段**缺失（`reportMissingSections`，判据 5）：可选段没写是 NOT_PROVIDED，不是缺项。
+      // 与重读路径 `archiveResultsFacts()` 同一个域函数 ⇒ 落盘与重读不会出两套口径。
+      const missingRequired: string[] = reportBlock !== null && reportParsed
+        ? [...reportMissingSections(reportParsed.missing)].sort()
         : [];
       const resolvedForArchive = resolveAttemptCandidate(attMeta, { liveHead: candidateResolution.commit });
       // g-693 P0③：manual 写入**不得抹掉此前已发生的异常**，但**也不得凭空制造异常**。
@@ -13694,7 +13756,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       const manualErasesAbnormality = source === "manual" && activity.turn_ended_seen && priorEnd !== "completed";
       const verdict = projectArchive({
         attempt_exists: existsSync(attFile),
-        results: { ...facts, report_missing_sections: reportMissingSections },
+        results: { ...facts, report_missing_sections: missingRequired },
         collected: collectedItems,
         delivery: checkDeliveryCompleteness({
           baseline_commit: typeof attMeta?.baseline_commit === "string" ? attMeta.baseline_commit : null,
@@ -13724,7 +13786,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       archiveBlock = null;
     }
     const contentWithEvidence = renderAttemptResultsFile(
-      header, cut.text,
+      header, bodyForFill,
       abnormal && hasText
         ? `> ⚠️ 子代理终止异常（stop_reason: \`${stopReason}\`）：以下为截获到的部分输出。`
         : null,
@@ -13732,11 +13794,32 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       reportBlock,
       lifecycleBlock,
       archiveBlock,
+      keptSlots,
     );
+    // ── g-694 判据 4：mergeArchiveFill 的**生产接线** ──────────────────────────
+    // 到此为止，三段都按「本次应有内容」渲染好了。补差额时它们不能整体贴进去：
+    //   · 正文里已有的段 → keptSlots 在渲染时已跳过；
+    //   · 仍要在**文件层面**再合一次：「已存在」的判定必须看**最终文本**，而不是本次参数。
+    // mergeArchiveFill 按段标记逐段判存在（已有 ⇒ 逐字保留、记为 skipped），只追加缺的：
+    // 「补差额」在生产路径上就是这一行，不再是「只有 import 与单测」。
+    const fillChunks: Record<string, string> = {};
+    if (fillSlots) {
+      if (evidenceBlock && !keptSlots.includes("evidence")) fillChunks.evidence = evidenceBlock;
+      if (reportBlock && !keptSlots.includes("report")) fillChunks.report = reportBlock;
+      if (lifecycleBlock && !keptSlots.includes("lifecycle")) fillChunks.lifecycle = lifecycleBlock;
+    }
+    // 合并的**底稿**（决定「补差额」会不会顺手冲掉已有内容）：
+    //   有既有文件 ⇒ 本次新头 + 既有正文全文（头按本次事实重生成，正文逐字保留）；
+    //   无既有文件 ⇒ 直接就是本次完整渲染。
+    // 不能拿 contentWithEvidence 当底稿：它已经接上了本次的「完成摘要」标题与本次正文。
+    // mergeArchiveFill 随后按段标记逐段判存在，只把缺的段追加到底稿末尾。
+    const mergeBase = fillSlots !== null && prevBodyForFill !== null
+      ? `${renderResultsHead(header, null).head.join("\n")}\n\n${prevBodyForFill}`
+      : contentWithEvidence;
+    const merged = fillSlots
+      ? mergeArchiveFill({ text: mergeBase, fill: fillChunks }).text
+      : contentWithEvidence;
     const keepExisting = opts.keepExisting === true;
-    // g-693 P0③：manual 对**已有结果文件**是「补证」而不是「重写」—— 正文逐字保留。
-    const mergedContent = finalizeResultsContent(contentWithEvidence, file, source);
-
     // 锁内判定覆盖/保留（last-wins 是默认；keepExisting 仅用于不覆盖已截获的真实输出）。
     const tx = withTx(
       { root, actor, goal: goalId },
@@ -13774,7 +13857,14 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     }
     // 事件已先行；写失败只补记失败事件，绝不抛出（不得打断 attempt 生命周期）。
     try {
-      atomicWrite(file, mergedContent);
+      // 两条路径**互斥**，不能串联：
+      //   ① g-692 `fillSlots`：调用方明确要求「补差额」时，合并语义已由上面的
+      //      `mergeArchiveFill(mergeBase, fillChunks)` 完成，`merged` 就是最终全文
+      //      （`mergeBase` 里已含既有正文）。再走 `finalizeResultsContent` 会把既有正文
+      //      二次拼接 ⇒ 正文重复、破坏「已采集内容逐字不变」。
+      //   ② g-693 `finalizeResultsContent`：仅在**普通** manual 覆盖时生效，负责「manual 是补证
+      //      不是重写」。两种情况的分流点就是 `fillSlots` 是否为 null。
+      atomicWrite(file, fillSlots !== null ? merged : finalizeResultsContent(contentWithEvidence, file, source));
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       try {
@@ -14654,13 +14744,13 @@ export function attemptLifecycle(
 export function archiveResultsFacts(view: AttemptResultsView | null): ArchiveResultsFacts {
   if (!view) return emptyResultsFacts();
   const sections: Partial<Record<ReportSection, string>> = view.report_block?.sections ?? {};
-  const reportMissing = (REPORT_SECTIONS as readonly ReportSection[])
-    .filter((s) => {
-      const sec = sections[s];
-      // `NOT_PROVIDED` 的段由解析器记为缺失；段落本身不存在时也计为缺。
-      return typeof sec !== "string" || sec.trim() === "" || isNotProvided(sec);
-    })
-    .sort();
+  // 先按**全部**段统计「没写的段」（`NOT_PROVIDED` 与空正文都算没写：渲染侧把未提供段原样回显，
+  // 重读时它就是 `NOT_PROVIDED…` 开头的一段正文），再只保留**必填段**作为缺项（判据 5）。
+  const missingAll = (REPORT_SECTIONS as readonly ReportSection[]).filter((s) => {
+    const sec = sections[s];
+    return typeof sec !== "string" || sec.trim() === "" || isNotProvided(sec);
+  });
+  const reportMissing = [...reportMissingSections(missingAll)].sort();
   const conflicts = (view.report_block?.reconciliation ?? [])
     .filter((row) => row && row.state === "conflict")
     .map((row) => String(row.key ?? "").trim())

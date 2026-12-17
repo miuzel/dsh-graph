@@ -326,6 +326,199 @@ function naiveDeliveryAndEndIsDone(deliveryOk: boolean, turnEnded: boolean) {
 }
 
 /* ============================================================================
+ * g-692 att-002：一句话合法报文经**真实链路**不得被判 incomplete（判据 4 × 判据 5）
+ *
+ * 缺陷（负责人 review）：模板宣称「一句话就是合法报文」，旧实现三段全判缺失 ⇒
+ * `report_sections=result,risk,verification` ⇒ 唯一缺项 ⇒ incomplete；同内容写成三段则 reviewable。
+ * 修法是三件事同时成立，缺一条都会让缺陷换壳复发：
+ *   ① 无标题正文归入必填段 `result`（判据 4，`core/domain/report.ts#unheadedBody`）；
+ *   ② 缺项只判**必填段**（判据 5，`reportMissingSections`）；
+ *   ③ 可选段未写仍显式标 `NOT_PROVIDED`，**绝不**被读成「已验证 / 无风险」。
+ * ========================================================================== */
+
+/** 骨架里逐字给出的「最小的合法报文」（`prompts/attempt-report-skeleton.zh.md`）。 */
+const ONE_SENTENCE = "已修复目标标题换行问题，相关回归通过，无已知残余风险。";
+
+test("g-692 修正 判据4：一句话报文经真实写入 + 真实读取 ⇒ reviewable（不得因简短判 incomplete）", () => {
+  const s = setup("g692-one-sentence");
+  try {
+    const res = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end",
+      childId: "c1", stopReason: "completed", text: ONE_SENTENCE,
+    });
+    assert.equal(res.written, true, "合法单句必须落盘");
+    assert.equal(res.placeholder, false, "单句是真实内容，不是占位");
+
+    const view = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    const block = parseExecutorReportBlock(view);
+    assert.equal(block.present, true);
+    assert.equal(block.format, "freeform", "写法不是三段式 ⇒ 格式仍是 freeform");
+    assert.equal(block.sections.result, ONE_SENTENCE, "单句必须逐字作为「结果」留在记录里");
+    assert.ok(block.sections.verification?.startsWith("NOT_PROVIDED"), "未写的可选段显式标 NOT_PROVIDED");
+    assert.ok(block.sections.risk?.startsWith("NOT_PROVIDED"), "未写的可选段显式标 NOT_PROVIDED");
+    // 两个「没写」的段**不是缺项**：缺项编码不得出现。
+    const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.deepEqual(archive.gaps.map((g) => g.code).filter((c) => c === "report_sections"), [],
+      `单句报文不得被判「报文缺段」（实测缺项=${JSON.stringify(archive.gaps.map((g) => g.code))}）`);
+    assert.equal(archive.state, "reviewable", `三段落齐、真采集、正常结束 ⇒ reviewable（实测 ${archive.state}/${archive.summary}）`);
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-692 修正 判据4：同一内容「一句话」与「写成三段」得到同一归档结论（写法不同，结论相同）", () => {
+  const s = setup("g692-one-vs-three");
+  try {
+    const one = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end", childId: "c1", stopReason: "completed", text: ONE_SENTENCE,
+    });
+    const a1 = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    const three = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end", childId: "c1", stopReason: "completed",
+      text: `## 结果\n\n${ONE_SENTENCE}\n\n## 验证与未验证\n\n未验证项见下。\n\n## 风险与裁决\n\n无。\n`,
+    });
+    assert.equal(one.written && three.written, true);
+    const a3 = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    // 「缺不缺必填段」这一条结论必须相同：不得因为写得短就多一个缺项。
+    const requiredGap = (a: typeof a1) => a.gaps.filter((g) => g.code === "report_sections").map((g) => g.detail);
+    assert.deepEqual(requiredGap(a1), requiredGap(a3), "单句与三段在「必填段缺失」上必须给出同一结论");
+    assert.deepEqual(requiredGap(a1), []);
+    assert.equal(a1.state, "reviewable");
+    assert.equal(a3.state, "reviewable");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-692 修正 判据5：缺 verification 绝不等于「已验证」——NOT_PROVIDED 与 NOT_COLLECTED 仍是两个串", () => {
+  const s = setup("g692-not-provided");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end", childId: "c1", stopReason: "completed", text: ONE_SENTENCE,
+    });
+    const view = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    const block = parseExecutorReportBlock(view);
+    const verification = String(block.sections.verification ?? "");
+    assert.ok(verification.startsWith("NOT_PROVIDED"), "未写的验证段必须标「报文未提供」");
+    assert.ok(!/NOT_COLLECTED/.test(verification), "「人没写」不得冒用「机器没采到」的标记");
+    assert.ok(!/(已验证|已通过|passed|verified)/i.test(verification.replace(/NOT_PROVIDED[^\n]*/, "")),
+      "未写验证段里不得出现任何「已验证」字样（不推断）");
+    // 采集侧的「没采到」也仍在，且与「没写」是两个不同的串。
+    const testCmd = block.facts.find((f) => f.key === "host.test_command");
+    assert.ok(testCmd && /NOT_COLLECTED/.test(testCmd.value), "机器没采到的项照旧标 NOT_COLLECTED");
+    assert.notEqual("NOT_PROVIDED", "NOT_COLLECTED");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-692 修正 判据5：缺必填段（结果）仍是缺项，可选段缺失不算——只判必填，不是三段全放过", () => {
+  const s = setup("g692-required-only");
+  try {
+    // 只有「风险」段、没有「结果」：必填段缺失 ⇒ 必须仍是 incomplete + report_sections。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end", childId: "c1", stopReason: "completed",
+      text: "## 风险与裁决\n\n无。\n",
+    });
+    const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    const gap = archive.gaps.find((g) => g.code === "report_sections");
+    assert.ok(gap, `缺必填段必须仍是缺项（实测 ${JSON.stringify(archive.gaps.map((g) => g.code))}）`);
+    assert.match(gap!.detail, /result/, "缺项详情必须点名缺的是必填段「结果」");
+    assert.equal(archive.state, "incomplete");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * g-694 判据 4 修正：补差额在**生产路径**上（不是只有 import 与单测）
+ *
+ * 缺陷（负责人 review）：
+ *   ① grep "mergeArchiveFill(" core/ops.ts 零命中 —— 「只补差额」在生产路径上不存在；
+ *   ② 原用例的起点是直接调 writeAttemptResults，等于「人记着调 A」换成「人记着调 B」，
+ *      没证明「不靠人记」；主管自做后读取方看不到任何归档状态。
+ * 修法：写入器接受 fillSlots（声明本次要补哪些段），先读既有结果文件、只补缺失的段。
+ * 本段用例的起点一律是**刚派发、还没有结果文件**，不手改 attempt 元数据、不预置 transitionLegal。
+ * ========================================================================== */
+
+test("g-694 判据4 修正：主管自做刚落盘（尚未手填结果）时，读取方就能看到 pending 与缺口", () => {
+  const s = setup("g694-fill-start");
+  try {
+    // 起点：只派发了 attempt，还没有任何结果文件（这正是「不靠人记」的真实起点）。
+    const attFile = join(dirname(findGoalFile(s.root, s.goal)), "attempts", s.attempt, "attempt.md");
+    // g-693 P0①：`worktree.head` 是**派发锚点**（恒等于基线），不是候选。
+    // 此前这里断言 head === cand，等于把「候选被写进锚点」当成前提 —— 那正是 P0① 要修掉的错误形状。
+    assert.equal(loadGoal(attFile).meta.worktree?.head, s.base, "前提：attempt 由真实派发创建，锚点等于基线（候选另采）");
+    assert.equal(loadGoal(attFile).meta.baseline_commit, s.base, "前提：基线由派发写入");
+    // 先让主管自做落一次正文（这是「人写结果」，不是「人调补写工具」——补差额由引擎负责）。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "manual", actor: "human:gui",
+      text: "主管自做：修了 A 模块的一处判定。",
+      fillSlots: ["evidence", "report", "lifecycle"],
+    });
+    const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    // 读取方必须**看得见**这份结果的状态：三段已被引擎补齐 ⇒ 不再是 captured（不再报缺段）。
+    assert.notEqual(archive.state, "captured", "三段补齐后不得再停在 captured");
+    assert.ok(!archive.gaps.some((g) => g.code === "report_block"), "执行报文段必须已被补上");
+    assert.ok(!archive.gaps.some((g) => g.code === "evidence_block"), "证据段必须已被补上");
+    assert.ok(!archive.gaps.some((g) => g.code === "lifecycle_block"), "生命周期段必须已被补上");
+    const raw = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    assert.ok(raw.includes("主管自做：修了 A 模块的一处判定。"), "主管自做的正文必须原样保留");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-694 判据4 修正：补差额只补缺失——已有段落与正文逐字保留，不重复追加、不改写", () => {
+  const s = setup("g694-fill-keep");
+  try {
+    const text = "主管自做：结论 A。";
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "manual", actor: "human:gui",
+      text, fillSlots: ["evidence", "report", "lifecycle"],
+    });
+    const file = attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt);
+    const first = readFileSync(file, "utf8");
+    const count = (hay: string, needle: string) => hay.split(needle).length - 1;
+
+    // 再补一次**已存在**的段：内容必须逐字不变（判定只看最终文本，不看本次参数）。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "manual", actor: "human:gui",
+      text: "", fillSlots: ["report"],
+    });
+    const second = readFileSync(file, "utf8");
+    assert.equal(count(second, REPORT_BLOCK_BEGIN), 1, "执行报文段不得被重复追加");
+    assert.equal(count(second, EVIDENCE_BLOCK_BEGIN), 1, "证据段不得被重复追加");
+    assert.ok(second.includes(text), "既有正文必须逐字保留");
+
+    // 既有正文（成果摘要）部分逐字相同：只有机器头的时间/字节这类「本次写入事实」会变。
+    const bodyOf = (t: string) => t.slice(t.indexOf("## " + s.attempt + " 完成摘要"));
+    assert.equal(bodyOf(second), bodyOf(first), "正文（含既有机器段）必须逐字不变");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-694 判据4 修正：补差额与读取入口看同一份事实（落盘状态 == 事后重读状态）", () => {
+  const s = setup("g694-fill-same-facts");
+  try {
+    const res = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "manual", actor: "human:gui",
+      text: "主管自做：结论 B。", fillSlots: ["evidence", "report", "lifecycle"],
+    });
+    assert.equal(res.written, true, "补差额写入必须成功");
+    // 读取入口（attemptArchive）事后重读的结论必须与文件里落盘的那份归档段一致。
+    const archive = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    const raw = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    const written = /- state: (\S+)/.exec(raw)?.[1] ?? "(缺失)";
+    assert.equal(written, archive.state, "落盘的归档状态必须与读取入口一致");
+    assert.equal(archive.state, "reviewable", "真实 git 区间 + 三段补齐 + 正常结束 ⇒ reviewable");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
  * 判据 4（指标④：旧版结果记录可继续读取）
  * ========================================================================== */
 
