@@ -38,6 +38,7 @@ import {
   setCriteria,
   findGoalFile,
   loadGoal,
+  saveGoal,
   goalDetail,
   goalReviewState,
   parseReviewConclusion,
@@ -208,6 +209,18 @@ async function prepareDispatched(h: H, o: { type?: string; brief?: string } = {}
   // 迁移到 review（accept 交互发生的阶段）
   const raw = readFileSync(goalFile, "utf8");
   writeFileSync(goalFile, raw.replace(/"status": "in_progress"/, '"status": "review"'));
+  // g-693 att-007：`→ delivered` 现在是**实际交付**（缺省 `deliver` 档），要求交付事实真的成立。
+  // 本文件的用例测的是 g-436 的评审**接线**（标注、事件序号、越权拒绝），不是交付语义；
+  // 但它确实会在最后走一次真实 accept。因此不再靠「accept 一律跳过门禁」蒙混，而是给这个
+  // attempt 一份**真实**的交付事实：基线取派发时的 HEAD，候选取夹具仓库里的一次真实提交。
+  // 这样门禁**没有被放宽**，夹具只是提供了它本来就该有的东西（本文件此前从不设这两项）。
+  execFileSync("git", ["-c", "user.email=t@e", "-c", "user.name=t",
+    "commit", "-q", "--allow-empty", "-m", "g436 fixture candidate"], { cwd: h.ws });
+  const candSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: h.ws }).toString().trim();
+  const attDoc = loadGoal(attFile);
+  attDoc.meta.baseline_commit = h.head;
+  attDoc.meta.candidate_commit = candSha;
+  saveGoal(attFile, attDoc);
   const resultsFile = join(goalDir, `results-${res.attempt}.md`);
   return {
     goal, goalDir, goalFile, attempt: res.attempt, attFile, resultsFile, authorChild,

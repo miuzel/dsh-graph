@@ -30,6 +30,8 @@ import {
   GraphConflictError,
   writeSupervisorSession,
 } from "../ops.ts";
+// g-693 att-007：`delivered` 现在是实际交付（缺省 `deliver` 档），纯状态准备改用既有显式出口。
+import { markDeliveredAsStatePrep } from "./_state-prep.ts";
 import { readEvents } from "../events.ts";
 import { apply } from "../../dist/index.js";
 
@@ -352,9 +354,7 @@ test("g-282 判据3/5：delivered 与 archived 状态目标禁止解绑", () => 
   const { goal, attempt } = legacyBoundGoal(root);
 
   // 目标迁移至 delivered
-  transition(root, goal, "in_progress", { actor: "human:gui" });
-  transition(root, goal, "review", { actor: "human:gui" });
-  transition(root, goal, "delivered", { actor: "human:gui" });
+  markDeliveredAsStatePrep(root, goal);
 
   assert.throws(
     () => unbindGoalChild(root, goal, {
@@ -528,9 +528,7 @@ test("g-282 判据2：abandonAttempt 安全门控（running 拒绝、delivered �
   );
 
   // delivered 拒绝
-  transition(root, goal, "in_progress", { actor: "human:gui" });
-  transition(root, goal, "review", { actor: "human:gui" });
-  transition(root, goal, "delivered", { actor: "human:gui" });
+  markDeliveredAsStatePrep(root, goal);
   assert.throws(
     () => abandonAttempt(root, goal, { actor: "human:gui", attempt, reason: "r", liveCheck: gone }),
     GraphError,

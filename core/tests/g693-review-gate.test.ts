@@ -58,6 +58,7 @@ import { appendEvent, readEvents } from "../events.ts";
 import { parseArchiveBlock } from "../domain/archive.ts";
 import { parseLifecycleBlock } from "../domain/lifecycle.ts";
 import { webGraphRoute } from "../service/web-routes.ts";
+import { markDeliveredAsStatePrep } from "./_state-prep.ts";
 import { WRITE_MODE_COMMANDS } from "../service/write-commands.ts";
 
 /* ============================================================================
@@ -1136,6 +1137,215 @@ test("g-693 att-006 P0② 第二次 manual 不得抹掉第一次保留的自动�
     const txt = readFileSync(f, "utf8");
     assert.ok(txt.includes("子代理自动正文AUTO"), "第二次 manual 不得抹掉子代理捕获的自动正文");
     assert.ok(txt.includes("主管补录②"), "本次补录内容必须落盘（不得写了个寂寞）");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * att-007（负责人 2026-12-17 第三次验收 123ba2f）
+ *
+ * ## 阻断① 最终动作取错档
+ *
+ * 缺陷：`transition(to)` 的档位此前**一律缺省 `submit_intent`**，于是
+ * `POST /transition {to:'delivered'}` 走意图档 ⇒ 无交付信号时直接放行（实测：已绑定 child 的
+ * 新 attempt、无收尾无结果 ⇒ 成功 `delivered`，**无需 force**）。
+ *
+ * 修法：档位**由 `to` 决定** —— `→ review` 是宣告可评审（意图，保持 `submit_intent`），
+ * `→ delivered` 是**实际交付**（终局动作，缺省 `deliver`）。已授权特殊流程（force /
+ * fast_track / `statePrep`）保留，走各自的显式声明。
+ *
+ * ## 阻断② 完整性双口径
+ *
+ * 缺陷：生命周期侧 `checkDeliveryCompleteness` 只看 6 项，而 `report_sections` /
+ * `reconciliation_conflict` 只存在于归档的缺项枚举里 ⇒ 归档称 `incomplete`、
+ * 生命周期称 `canEnterReview=true`，普通 `/accept` 照常交付。
+ *
+ * 修法：`deliver` 档**消费**归档判定（`attemptArchive` → `blockingDeliveryGaps`），
+ * 交付与归档读同一份必填缺口。不新增第三套口径：缺口真源仍是 `ARCHIVE_GAPS`。
+ * ========================================================================== */
+
+/** 一次真实派发（含真实 git 仓库与基线），用于阻断①的负向对照。 */
+function setupBlocked1(prefix: string) {
+  const s = setup(prefix);
+  // 已绑定 child（负责人实测的形态：绑定着 child、但这一轮什么都没产出）
+  const doc = loadGoal(s.attFile);
+  doc.meta.child_id = "child-att-007";
+  doc.meta.binding_token = "tok-att-007";
+  doc.meta.binding_version = 1;
+  saveGoal(s.attFile, doc);
+  return s;
+}
+
+test("g-693 att-007 阻断① 零收尾零结果：POST /transition{to:'delivered'} 必须被拒（与 resolveAccept 同档）", () => {
+  const s = setupBlocked1("att007-deliver-zero");
+  try {
+    // 前置：真实派发后什么都没有 —— 无收尾、无结果、无阻塞。
+    assert.equal(attemptActivityFacts(s.root, s.goal, s.attempt).turn_ended_seen, false, "前置：零收尾");
+    // 先按「显式提交意图」迁 review（这一格是**有意**放行的：宣告可评审 ≠ 已经交付）。
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
+
+    // 负责人实测路径：直接 POST /transition {to:'delivered'}（无 force）。
+    assert.throws(
+      () => httpTransition(s.root, { goal: s.goal, to: "delivered" }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "最终交付动作必须过交付档：零收尾零结果不得被推成 delivered（旧实现缺省 submit_intent ⇒ 放行）",
+    );
+    assertNoSideEffects(s, "att-007 阻断① 零收尾 delivered", "review");
+
+    // 同一条路径也走真实 resolveAccept（两个实际交付入口同档，不得「堵一个漏一个」）。
+    assert.throws(
+      () => httpAccept(s.root, { goal: s.goal }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "accept 必须与显式 transition(delivered) 同档",
+    );
+    assertNoSideEffects(s, "att-007 阻断① 零收尾 accept", "review");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-007 阻断① 负向对照：交付事实成立时 delivered 正常通过（门禁没被加严到误伤）", () => {
+  const s = setup("att007-deliver-ok");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.equal(attemptLifecycle(s.root, s.goal, s.attempt).canEnterReview, true, "前置：交付事实成立");
+    // 真实交付：同一条入口必须放行（证明拒绝来自「事实不成立」，不是入口一律拦死）。
+    httpTransition(s.root, { goal: s.goal, to: "delivered" });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "delivered");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-007 阻断① 保留已授权特殊流程：force 与 statePrep 仍可交付", () => {
+  const s = setupBlocked1("att007-authorized");
+  try {
+    // force 是负责人显式授权 —— 零收尾也必须继续可用（不能为了堵漏把已授权流程堵死）。
+    const r = httpAccept(s.root, { goal: s.goal, force: true, reason: "负责人显式授权交付" });
+    assert.deepEqual(r, { ok: true }, "force 路径保留");
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "delivered");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+  // statePrep（纯状态准备）同样保留，且只经既有显式出口生效。
+  const s2 = setup("att007-stateprep");
+  try {
+    markDeliveredAsStatePrep(s2.root, s2.goal);
+    assert.equal(loadGoal(findGoalFile(s2.root, s2.goal)).meta.status, "delivered", "statePrep 路径保留");
+  } finally {
+    rmSync(s2.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-007 阻断② 例①：completed 正文缺必填 result 段 ⇒ 交付与归档同结论拒绝", () => {
+  const s = setup("att007-gap-sections");
+  try {
+    // 负责人实测形态：只有「## 风险与裁决」段，缺必填的「## 结果」。
+    const text = ["## 风险与裁决", "", "需复核"].join("\n");
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    // 前置：归档确实判它缺 report_sections（这一直是对的）。
+    assert.ok(
+      readBlocks(s.root, s.goal, s.attempt).archive.gaps.includes("report_sections"),
+      "前置：归档必须以 report_sections 记缺",
+    );
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    // 关键：最终交付与归档给出**同一结论**。
+    assert.throws(
+      () => httpAccept(s.root, { goal: s.goal }),
+      (e: unknown) => e instanceof GraphError
+        && /拒绝进入 review/.test((e as Error).message)
+        && /report_sections/.test((e as Error).message),
+      "缺必填段时交付必须被拒，且理由要点名 report_sections（旧实现只判正文非空 ⇒ 放行）",
+    );
+    assertNoSideEffects(s, "att-007 阻断② 例①", "review");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-007 阻断② 例②：三段中单列 candidate_commit 与采集冲突 ⇒ 交付拒绝", () => {
+  const s = setup("att007-gap-conflict");
+  try {
+    const text = [
+      "## 结果", "", "改完了。", "",
+      "- candidate_commit: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "",
+      "## 验证与未验证", "", "跑了测试。", "",
+      "## 风险与裁决", "", "无。",
+    ].join("\n");
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    assert.ok(
+      readBlocks(s.root, s.goal, s.attempt).archive.gaps.includes("reconciliation_conflict"),
+      "前置：归档必须记 reconciliation_conflict",
+    );
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.throws(
+      () => httpAccept(s.root, { goal: s.goal }),
+      (e: unknown) => e instanceof GraphError
+        && /拒绝进入 review/.test((e as Error).message)
+        && /reconciliation_conflict/.test((e as Error).message),
+      "自述与采集冲突未裁决时不得交付（旧实现生命周期侧根本看不到这个字段）",
+    );
+    assertNoSideEffects(s, "att-007 阻断② 例②", "review");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-007 阻断② 例③：候选 == 基线 ⇒ 交付拒绝（归档与交付同一结论）", () => {
+  const s = setup("att007-gap-same");
+  try {
+    // 真实形态：这一轮收尾了、材料齐全，但**执行树上没有任何改动** —— 回滚执行树到基线，
+    // 再把候选钉成基线（`candidate_commit == baseline_commit`），HEAD 也是基线。
+    // 这样 `selectAttemptCandidate` 的「live HEAD 救回」路径也救不回候选，形态与负责人实测一致。
+    const repoDir = join(s.ws, "repo");
+    git(repoDir, ["reset", "--hard", s.base]);
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    const doc = loadGoal(s.attFile);
+    doc.meta.baseline_commit = s.base;
+    doc.meta.candidate_commit = s.base;
+    doc.meta.candidate_base_commit = s.base;
+    saveGoal(s.attFile, doc);
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.ok(b.archive.gaps.includes("delivery_gaps"), `前置：归档必须记 delivery_gaps，实际 ${b.archive.gaps.join(",")}`);
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.throws(
+      () => httpAccept(s.root, { goal: s.goal }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "候选==基线时交付必须被拒（归档称 incomplete，交付不得放行）",
+    );
+    assertNoSideEffects(s, "att-007 阻断② 例③", "review");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-007 阻断② 负向对照：材料齐全的交付仍然通过（同一入口，只差事实）", () => {
+  const s = setup("att007-gap-ok");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(b.archive.state, "reviewable", `前置：归档判 reviewable，实际 ${b.archive.state}`);
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.deepEqual(httpAccept(s.root, { goal: s.goal }), { ok: true }, "材料齐全必须正常交付");
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "delivered");
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
   }

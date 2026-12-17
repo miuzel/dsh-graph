@@ -344,6 +344,7 @@ import {
   ARCHIVE_BLOCK_END,
   ARCHIVE_BLOCK_TITLE,
   projectArchive,
+  blockingDeliveryGaps,
   isCapturedOutput,
   emptyResultsFacts,
   mergeArchiveFill,
@@ -376,6 +377,7 @@ export {
   ARCHIVE_BLOCK_END,
   ARCHIVE_BLOCK_TITLE,
   projectArchive,
+  blockingDeliveryGaps,
   isCapturedOutput,
   emptyResultsFacts,
   mergeArchiveFill,
@@ -6628,9 +6630,11 @@ function reviewDeliveryBlock(
   // `deliver` 档不设这道「有无交付物」的闸：实际交付时「什么都没有」正是要拦的情形
   //（见 {@link reviewDeliveryBlock} 的 `reviewably_empty` 分支）。
   //
-  // `deliver` 档**不**受这一闸约束：它只在 `resolveAccept`（用户点了接受）这条真实交付
-  // 入口使用，那里「一条可交付事实都没有」正是要明确拒绝的情形（负责人实测路径②）。
-  // 通用迁移 `transition(delivered)` 不进 `deliver` 档 ⇒ g-282 纯状态准备等既有路径不受影响。
+  // **`deliver` 档的入口集合**（att-007 修正）：`→ delivered` 的缺省档就是 `deliver`（见
+  // {@link transition} 的 by-`to` 表），因此实际交付的三条真实入口 —— 显式
+  // `POST /transition {to:'delivered'}`、`/accept`、`/resolve-accept` —— 全部经此过交付档，
+  // 「一条可交付事实都没有」在它们上面一律被明确拒绝。
+  // 纯状态准备（g-282 / g-272 夹具）仍走显式 `statePrep` / `authorized`，不受影响。
   const hasDeliveryIntent = attemptDeliverySignal(root, goalId, attempt, undefined, phase);
   if (!hasDeliveryIntent && phase === "submit_intent") {
     return null;
@@ -6647,6 +6651,74 @@ function reviewDeliveryBlock(
   } catch {
     // 判定失败 ⇒ fail-closed：不能证明交付完整，就不放行进待审。
     return `无法完成交付完整性判定（attempt ${attempt}），拒绝进入 review`;
+  }
+  // ==========================================================================
+  // g-693 att-007 阻断②：**交付与归档必须读同一份必填缺口**（负责人 2026-12-17 第三次验收）
+  //
+  // ## 缺陷
+  //
+  // 生命周期侧的 `checkDeliveryCompleteness` 只收 6 项（基线/候选/迁移/结果三项）。而
+  // `archive.ts` 的缺项枚举里还有两槽 **只存在于归档侧**：
+  //
+  // | 归档缺项 | 来源 | 生命周期侧此前 |
+  // |---|---|---|
+  // | `report_sections`（必填 result 段没写） | `reportMissingSections` | **完全看不到** |
+  // | `reconciliation_conflict`（自述与采集冲突） | `ReconciliationRow.state` | **完全看不到** |
+  //
+  // 实测三例都出现「归档 incomplete 但 `canEnterReview=true` ⇒ 普通 /accept 交付成功」：
+  //   ① completed 正文只有「## 风险与裁决\\n需复核」缺必填 result → `report_sections`
+  //   ② 三段中单列 `candidate_commit: deadbee`（与采集 A 冲突）→ `reconciliation_conflict`
+  //   ③ 候选 == 基线 → `delivery_gaps`
+  //
+  // ## 为什么这样不会变成「第三套口径」
+  //
+  // **不新增判定，只消费既有判定**。`attemptArchive` 是归档的**唯一判定点**
+  //（`projectArchive` + `checkDeliveryCompleteness` + `archiveResultsFacts`），它已经是
+  // 「这次交付有哪些必填缺口」的完整画像。这里直接问它「现在可评审吗」，把它的缺项**原样**
+  // 转成拒绝理由：
+  //
+  //   - 生命周期侧的 `state` 仍由 `attemptLifecycle` 判（本函数**没有**第二份完整性逻辑）；
+  //   - 归档侧的 `verdict` 仍由 `attemptArchive` 判（本函数**没有**第二份归档逻辑）；
+  //   - 两侧结论取**并集**：任一侧说「不可评审」，交付就不可放行 —— 这正是
+  //     「不可一侧称 incomplete 另一侧正常放行」的直接实现。
+  //
+  // 所以「同一份事实只有一个判定点」仍成立：缺口枚举的真源是 `archive.ts` 的 `ARCHIVE_GAPS`，
+  // 交付门禁只是**读**它，而不是另算一遍。
+  //
+  // ## 为什么放在 `attemptArchive` 里读、而不是给 `lifecycle.ts` 加字段
+  //
+  // 后者会让 `lifecycle.ts` 需要「必填段清单」与「对账冲突」两份域事实，而这两份事实的
+  // 真源分别在 `domain/report.ts` 与解析后的 `AttemptReportRecord` 里 —— 于是 `lifecycle.ts`
+  // 要么 import `archive.ts`（**环**：`archive.ts` 已 import 它的类型），要么自己复制一份
+  // 段清单/冲突口径（那才是真正的第三套口径）。而 `ops.ts` 同时 import 两者，在这里合并
+  // 不存在环，也不需要移动任何类型。
+  //
+  // ## 作用域（不误伤）
+  //
+  // 只在 `deliver` 档（实际交付）做这项并集；`submit_intent`（宣告可评审）逐字不变 ——
+  // 与 att-006「意图 vs 交付」的分层一致，也让只 startAttempt 的纯状态准备仍然只走原有闸。
+  // ==========================================================================
+  if (phase === "deliver") {
+    let archive: ArchiveVerdict | null = null;
+    try {
+      archive = attemptArchive(root, goalId, attempt, { transitionLegal: true });
+    } catch {
+      // 读不出归档结论 ⇒ fail-closed（与上面生命周期判定失败同口径）。
+      return `无法完成归档完整性判定（attempt ${attempt}），拒绝进入 review`;
+    }
+    // 只取**交付材料本身不成立**的那几槽（`DELIVERY_BLOCKING_ARCHIVE_GAPS`）：
+    // 归档还会报 `not_collected` / `evidence_block` 等与「材料是否成立」无关的项，
+    // 把它们也算进来会把「材料齐全但某项采集通道不可用」误判成不可交付。
+    const blocking = blockingDeliveryGaps(archive);
+    if (blocking.length > 0) {
+      const items = blocking.map((g) => `${g.code}${g.detail ? `(${g.detail})` : ""}`).join(", ");
+      return (
+        `拒绝进入 review：attempt ${attempt} 的归档缺项表明交付材料不成立（状态 ${archive.state}，缺项 ${items}）。`
+        + `\n归档摘要：${archive.summary}`
+        + `\n交付与归档必须读同一份必填缺口：归档判为材料不成立时不得交付；`
+        + `请先补齐上述缺项，或由负责人显式授权（force / fast_track）。`
+      );
+    }
   }
   if (state.canEnterReview) return null;
   // g-693 返工：**拒绝的理由必须真的成立**（主管 2026-12-17 裁决）。
@@ -6825,26 +6897,34 @@ export function transition(
   // 放在 assertTransition 之后：状态图边与判据门禁仍由既有状态机先判，口径不变；
   // force **不**豁免本项（与 g-682 同口径）。
   //
-  // 口径（att-006 P0①）：显式 `in_progress → review` 是**提交意图**，与旧行为逐字一致；
-  // `review → delivered` 是**实际交付**，必须先按盘上事实重验（`deliver` 档），见
-  // {@link reviewDeliveryBlock}。
+  // 口径（att-006 P0① 立，「按事件类型」定默认）：**由 `to` 决定缺省档**，不由调用方好心决定。
   //
-  // 作用域内的那次迁移（`acceptInternalTransition.depth > 0`）按调用方声明的口径走：
-  // 缺省是 `submit_intent`（与显式入口同口径 —— `from=in_progress` 的 accept 正是这条），
-  // 只有调用方显式点名 `deliver` 时才按交付档重验。**不能**把「作用域内」一律当成交付：
-  // force / fast_track 是已授权特殊流程，它们的补迁移不该被交付档拦住。
+  // | 事件 | 性质 | 缺省档 |
+  // |---|---|---|
+  // | `→ review` | **提交意图**（宣告可评审） | `submit_intent` |
+  // | `→ delivered` | **实际交付**（终局动作） | `deliver` |
+  //
+  // att-007 修正（负责人第三次验收 123ba2f 实测）：此前缺省一律 `submit_intent`，于
+  // `POST /transition {to:'delivered'}` 走意图档 ⇒ `attemptDeliverySignal=false` 时直接 return null，
+  // **已绑定 child 的新 attempt、零收尾零结果**被推成 `delivered`（无需 force）。那是把最终
+  // 交付动作当成了「宣告意图」。交付就是交付：`delivered` 这一格**必须**按盘上事实过交付档。
+  //
+  // 作用域内（`acceptInternalTransition.depth > 0`）仍按调用方声明优先：
+  //  - `authorized`（force / fast_track）⇒ 整段跳过，已授权特殊流程必须保留可用；
+  //  - `deliver` / `submit_intent` 显式声明 ⇒ 用调用方声明的口径（accept 已在外面复核过，
+  //    不重复判第二遍，也不给第二条口径）。
+  // 未声明（`null`）⇒ 落到上表的 by-`to` 缺省。
   if (to === "review" || to === "delivered") {
     const scoped = acceptInternalTransition.depth > 0 ? acceptInternalTransition.deliveryPhase : null;
     // `authorized`（force / fast_track）⇒ 整段跳过：已授权特殊流程必须保留可用。
-    const skip = scoped === "authorized";
-    const current = skip ? null : currentAttemptOf(root, id);
-    if (current) {
-      // 口径缺省一律 `submit_intent`：`deliver` 档**只**由调用方显式声明（本轮唯一来源是
-      // `resolveAccept` —— 用户点了接受）。通用 `transition(delivered)` 不得默认成交付档，
-      // 否则纯状态准备（g-282 / g-272 夹具）会被当成「零收尾交付」误拦。
-      const phase: "submit_intent" | "deliver" = scoped === "deliver" ? "deliver" : "submit_intent";
-      const blocked = reviewDeliveryBlock(root, id, current, from, phase);
-      if (blocked) throw new GraphError(blocked);
+    if (scoped !== "authorized") {
+      const current = currentAttemptOf(root, id);
+      if (current) {
+        // 缺省档由 `to` 决定（见上表）：`delivered` 是最终交付动作 ⇒ `deliver`。
+        const phase: "submit_intent" | "deliver" = scoped ?? (to === "delivered" ? "deliver" : "submit_intent");
+        const blocked = reviewDeliveryBlock(root, id, current, from, phase);
+        if (blocked) throw new GraphError(blocked);
+      }
     }
   }
   if (to === "blocked") {
@@ -20295,10 +20375,14 @@ export function resolveAccept(
   // （`in_progress → review`）不再是「显式提交意图」，而是**交付动作的一部分**。旧实现在这里
   // 只过 `submit_intent` 档 ⇒ 零收尾的 accept 被放行（负责人实测路径②）。
   //
-  // 为什么**不**收紧 `transition(delivered)` 本身：纯状态准备（`startAttempt → review →
-  // delivered`，中间什么都没有）在可观测层与「零收尾交付」完全同形，直接操作状态是既有契约
-  //（g-282 夹具依赖它，见本文件「已知不拦截」）。用户点接受是**可判定**的交付意图，
-  // 那条路径才按 `deliver` 档重验。
+  // **att-007 修正（负责人第三次验收 123ba2f）**：此前这里写着「为什么不收紧
+  // `transition(delivered)` 本身 —— g-282 夹具依赖它」。那条不收紧的理由已被否决：
+  // 实测 `POST /transition {to:'delivered'}` 在**零收尾零结果**下成功（无需 force）。
+  // 现在 `→ delivered` 缺省即 `deliver` 档（见 {@link transition}），于是：
+  //   ① 纯状态准备**不再靠隐式放行**，而是显式声明 —— `accept(..., statePrep:true)`
+  //      经 `reviewPhase:"submit_intent"` 传到作用域内那次 `delivered`（本次修复点）；
+  //   ② 真实交付入口（`/transition`、`/accept`、`/resolve-accept`）全部过交付档。
+  // 这里的外层复核照旧（对 `from=review` 与 `from=in_progress` 都做）。
   if (enforcesDelivery) {
     const current = currentAttemptOf(root, id);
     if (current) {
@@ -20309,8 +20393,17 @@ export function resolveAccept(
   withAcceptInternalTransition(
     () => applyAcceptMapping(root, id, status, opts.actor),
     // att-006：`from=review` 的复核已在上面按 `deliver` 档做过（同一判点、同一结论），
-    // 作用域内不再判第二遍；`from=in_progress` 不置位 ⇒ 那次补迁移仍按 `submit_intent` 过门禁。
-    status === "review" ? { bypassDelivery: true, reviewPhase: "authorized" } : {},
+    // 作用域内不再判第二遍；`from=in_progress` 不置位 `bypassDelivery`。
+    //
+    // att-007：`reviewPhase` 必须**跟着 `statePrep` 走**。`statePrep:true` 时外层复核整段跳过
+    // （上面 `enforcesDelivery=false`），作用域内那次 `→ delivered` 就是这条纯状态准备
+    // 唯一的落点；它若按缺省 `deliver` 档跑，跳过外层的意义立刻被内层抵消 —— 实测
+    // g-282 / g-272 / g-690 三个既有夹具正是这样炸的（`phase=reviewably_empty`）。
+    // 因此 `statePrep` ⇒ 显式声明 `submit_intent`（同一份「这是状态准备」的语义，逐层可见）；
+    // 生产两条入口一律不传 `statePrep` ⇒ 落到缺省 `deliver` 档，验收项 2 在入口层同时成立。
+    status === "review"
+      ? { bypassDelivery: true, reviewPhase: opts.statePrep === true ? "submit_intent" : "deliver" }
+      : { reviewPhase: opts.statePrep === true ? "submit_intent" : "deliver" },
   );
   if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
   markIndependentReviewMissing(root, id, doc, opts.actor);

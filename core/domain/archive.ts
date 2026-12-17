@@ -333,6 +333,44 @@ export interface ArchiveVerdict {
   summary: string;
 }
 
+/**
+ * 交付门禁必须复核的归档缺项槽位（g-693 att-007 阻断②）。
+ *
+ * 这四项是「**交付材料本身**不成立」的槽位 —— 缺一项就说明这次交付拿不出完整材料：
+ *
+ * | 槽位 | 判据 |
+ * |---|---|
+ * | `report_sections` | 报文缺**必填**段（负责人实测例①：只有「## 风险与裁决」缺 `## 结果`） |
+ * | `reconciliation_conflict` | 自述与机器采集**冲突**（实测例②：单列 `candidate_commit: deadbee`） |
+ * | `delivery_gaps` | g-693 交付完整性三项（实测例③：候选 == 基线） |
+ * | `no_output` / `truncated` | 没有可捕获输出 / 正文被截断 |
+ *
+ * 为什么**不**把整个归档判定（`state === "reviewable"`）直接当成交付否决：归档还看一些
+ * 与「交付材料是否成立」无关的状态项 —— `not_collected`（某项采集值没取到，例如夹具里
+ * 没有 git 采集通道）、`evidence_block` / `report_block` / `lifecycle_block`（三段尚未组装，
+ * 是**写入进度**不是材料缺陷）。把这些也算成「不可交付」会把「材料齐全但某项采集通道不可用」
+ * 与「材料本身缺了」混成一件事 —— 那正是「加严到误伤」。
+ *
+ * 边界（不变）：本清单**只增不减**，且判定仍由 `projectArchive` 产出，这里只做筛选。
+ */
+export const DELIVERY_BLOCKING_ARCHIVE_GAPS: readonly ArchiveGap[] = Object.freeze([
+  "no_output",
+  "truncated",
+  "report_sections",
+  "reconciliation_conflict",
+  "delivery_gaps",
+]);
+
+/**
+ * 归档缺项里**真正阻断交付**的那些（交付门禁的唯一读点）。
+ *
+ * 返回空数组 ⇒ 归档侧没有「交付材料不成立」的证据，交付可按生命周期侧结论走。
+ */
+export function blockingDeliveryGaps(verdict: ArchiveVerdict | null | undefined): ArchiveGapItem[] {
+  if (!verdict) return [];
+  return verdict.gaps.filter((g) => DELIVERY_BLOCKING_ARCHIVE_GAPS.includes(g.code));
+}
+
 /** 空的结果事实（无文件 / 读不到）——不猜「有」，也不猜「没有」。 */
 export function emptyResultsFacts(): ArchiveResultsFacts {
   return {
