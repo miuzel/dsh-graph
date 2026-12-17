@@ -424,6 +424,104 @@ test("g-693 P0① 换轮次后重新采集：新执行区间到来才允许覆�
   }
 });
 
+/* ============================================================================
+ * g-693 att-010 P0：**轮次键必须是 run_id**（同秒两轮不得撞键）
+ *
+ * 序列层（不走宿主）验证三件事：
+ *  ① 两条 `attempt.execution_opened` **同一秒**、run_id 不同 ⇒ 键必须不同（换轮才换绑）；
+ *  ② 缺 run_id 的**旧数据**（att-009 之前的事件）⇒ 退回时间戳兼容（存量仍能换轮）；
+ *  ③ 一条有 run_id、另一条没有 ⇒ **只用有键的那条**，绝不混用两档。
+ * 真实宿主链路的端到端验证在 `g696-real-host-e2e.test.ts` 的 att-010 用例。
+ * ========================================================================== */
+
+/** 在同一个「秒」落一条 open 事件（run_id 可缺省，用于复刻旧数据）。 */
+function openEvent(s: ReturnType<typeof setup>, runId: string | null, ts: string) {
+  appendEvent(s.root, {
+    actor: "system:subagent/start",
+    event: "attempt.execution_opened",
+    goal: s.goal,
+    ts,
+    details: { attempt: s.attempt, child_id: "child-x", ...(runId === null ? {} : { run_id: runId }) },
+  });
+}
+
+test("g-693 att-010 P0① 同秒两轮 run_id 不同 ⇒ 候选必须换绑到新一轮（不靠时间精度）", () => {
+  const s = setup("round-key-same-second");
+  try {
+    const T = "2026-12-17T22:08:22+08:00"; // 两轮**完全同秒**：秒级 ts 无法区分
+    openEvent(s, "run-r1", T);
+    const first = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(first.commit, s.cand, "R1 首轮候选");
+    assert.equal(first.frozen_now, true);
+
+    // 执行树前进 + R2（新 activation，同一秒）
+    const repoDir = s.repo.repo;
+    writeFileSync(join(repoDir, "b.txt"), "r2\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-qm", "round-r2"]);
+    const r2 = git(repoDir, ["rev-parse", "HEAD"]).trim();
+    openEvent(s, "run-r2", T);
+    const second = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    // 负向对照：键退回秒级 ts 时两条事件同键 ⇒ 返回 R1 的旧候选（本断言即变红）。
+    assert.equal(second.frozen_now, true, "同一秒内的新 run_id 必须算新一轮（负向对照：秒级 ts 时此处为 false）");
+    assert.equal(second.commit, r2, "新一轮候选必须是这一轮结束时的真实 HEAD");
+    assert.equal((loadGoal(s.attFile).meta as any).candidate_round, "run:run-r2", "轮次键必须是非空 run_id");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-010 P0① 缺 run_id 的**旧数据** ⇒ 退回时间戳兼容（存量仍能换轮）", () => {
+  const s = setup("round-key-legacy");
+  try {
+    // att-009 之前的事件没有 run_id：只能靠 started_at 分轮。
+    appendEvent(s.root, {
+      actor: "system:subagent/end", event: "attempt.execution_started", goal: s.goal,
+      ts: "2026-12-17T03:00:00+08:00",
+      details: { attempt: s.attempt, child_id: "child-legacy" },
+    });
+    const first = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(first.commit, s.cand);
+    const repoDir = s.repo.repo;
+    writeFileSync(join(repoDir, "c.txt"), "legacy r2\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-qm", "legacy-round-2"]);
+    const r2 = git(repoDir, ["rev-parse", "HEAD"]).trim();
+    // 跨秒的新执行区间（无 run_id）⇒ 兼容档仍能识别为新轮。
+    appendEvent(s.root, {
+      actor: "system:subagent/end", event: "attempt.execution_started", goal: s.goal,
+      ts: "2026-12-17T03:00:05+08:00",
+      details: { attempt: s.attempt, child_id: "child-legacy" },
+    });
+    const second = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(second.frozen_now, true, "缺 run_id 的旧数据必须仍能按时间戳换轮（兼容路径不得丢）");
+    assert.equal(second.commit, r2, "兼容路径同样换绑到新一轮候选");
+    assert.equal((loadGoal(s.attFile).meta as any).candidate_round, "2026-12-17T03:00:05+08:00",
+      "旧数据无可用的 run_id ⇒ 轮次键如实落时间戳（不伪造 run: 前缀）");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-010 P0① 一条有 run_id、一条没有 ⇒ 只用有键的那条，不混用两档", () => {
+  const s = setup("round-key-mixed");
+  try {
+    const T = "2026-12-17T22:08:22+08:00";
+    // 先有一条无键旧事件（同一秒），再来一条带键的新事件。
+    openEvent(s, null, T);
+    openEvent(s, "run-keyed", T);
+    const first = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(first.frozen_now, true);
+    assert.equal(
+      (loadGoal(s.attFile).meta as any).candidate_round,
+      "run:run-keyed",
+      "存在带 run_id 的事件时，键必须来自它（不因同秒的无键旧事件退回时间戳）",
+    );
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
 test("g-693 P0① worktree=false 路径：候选仍取自真实执行树，不回退锚点", () => {
   const s = setup("nonisolated");
   try {

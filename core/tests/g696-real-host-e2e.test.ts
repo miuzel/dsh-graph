@@ -69,6 +69,7 @@ import {
   startAttempt,
   transition,
   resolveAccept,
+  goalResults,
   GraphError,
   CRITERIA_VERIFIED_MARK,
 } from "../ops.ts";
@@ -735,6 +736,279 @@ test("g-693 att-009 真实宿主：同一 child 续轮（R1 已收尾、R2 在�
       "R2 error 之后同样不得交付",
     );
     assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review", "被拒后状态不变");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * g-693 att-010 P0：**同秒两轮**不得把候选冻结在旧轮
+ *
+ * 第三方评估的正反对照（只改时间偏移，其余全同）：
+ *
+ *   R1(A) → 正式消息 → R2(B) → 再两条同轮消息 → completed → graph_start_review → 普通 accept
+ *   对照组 A：R2 偏移 **100ms**（与 R1 同一秒）
+ *   对照组 B：R2 偏移 **1100ms**（跨秒）
+ *
+ * 修复前：A 组冻结 **A**、存证无 B、评审 diff=1f、verdict=mismatch，**但普通 accept 仍成功**
+ * —— 交付的就是错的候选。B 组冻结 B、match、正常交付。
+ *
+ * 根因（**经负向对照实测确认，只此一处**）：
+ *  `attemptRoundKey` 用**秒级** `ev.ts` 作轮次键 ⇒ 同秒两轮键相同 ⇒ 判「同一轮」。
+ *  真实收尾路径的候选由宿主回调在写结果前 `freezeAttemptCandidate` 一次，它读的就是这个键 ——
+ *  键相同即返回 R1 的旧候选 A。把键强制退回时间戳档 ⇒ 同秒用例如期红、跨秒用例仍绿，
+ *  恰好复刻评估者的对照组，故「问题仅在冻结键，不是宿主契约」。
+ *
+ * 为什么不用 sleep / 加毫秒：加毫秒只是降低碰撞概率而非消除（同一毫秒仍会撞）；
+ * run_id 是宿主给的随机 UUID，天然无碰撞。本用例**固定时钟**（替换全局 `Date`）构造同秒，
+ * 不依赖任何真实等待，因此结果确定。
+ *
+ * 彻底性检验（评估者要求，本用例的核心断言）：修复后这两组必须**失去区分度** ——
+ * 同秒组与跨秒组的结论逐项相同（都冻结 B、都 match、都正常交付、最终证据都是 B）。
+ * 若两组行为仍不同，说明键里还有时间因素残留。
+ * ========================================================================== */
+
+/** 固定时钟：把全局 `Date` 换成只返回给定毫秒值的实现（不 sleep、不依赖真实时间）。 */
+function withFrozenClock<T>(epochMsRef: { now: number }, fn: () => Promise<T> | T): Promise<T> | T {
+  const RealDate = Date;
+  class FrozenDate extends RealDate {
+    constructor(...args: any[]) {
+      if (args.length === 0) super(epochMsRef.now);
+      else super(...(args as [any]));
+    }
+    static now() { return epochMsRef.now; }
+  }
+  (globalThis as any).Date = FrozenDate;
+  const restore = () => { (globalThis as any).Date = RealDate; };
+  try {
+    const out = fn();
+    if (out && typeof (out as Promise<T>).then === "function") return (out as Promise<T>).finally(restore);
+    restore();
+    return out;
+  } catch (e) {
+    restore();
+    throw e;
+  }
+}
+
+/**
+ * 跑一次「同秒/跨秒两轮」的完整真实链路，返回可断言的机器读数。
+ *
+ * 全程只用正式入口：`graph_start_attempt` / `graph_message_subagent` / `graph_report_status`
+ * / 宿主 `subagent/start|end` 回调 / `graph_start_review` / `POST /api/dsh-graph/accept`。
+ * R2 的两条同轮消息是 att-009 的「同 runId 不开新轮」回归保护（不得被误判成新一轮）。
+ */
+async function runTwoRoundSameSecond(h: H, goal: string, r2OffsetMs: number) {
+  const clock = { now: Date.parse("2026-12-17T22:08:22.000+08:00") };
+  return await withFrozenClock(clock, async () => {
+    // ── R1：派发 → 提交 A → 宿主收尾 ──────────────────────────────────────
+    const d: any = await callTool(h, "graph_start_attempt", {
+      goal, attempt_brief: "g693 att-010 R1", worktree: false,
+    });
+    assert.ok(d.attempt && d.child_id, "真实派发必须产出 attempt + child");
+    h.childQueue.push(d.child_id);
+    h.emit("subagent/start", { id: d.child_id, runId: "run-r1", local: true });
+    const commitA = commitIn(h.ws, "a.txt", "l1\nR1\n", "g693 att-010 R1 A");
+    h.emit("subagent/end", {
+      id: d.child_id, runId: "run-r1", local: true, stopReason: "completed",
+      lastAssistantMessage: [{ type: "text", text: MINIMAL_REPORT }],
+    });
+    // 前提：R1 正常 ⇒ 可进 review（证明后续失败不是「R1 就没走通」）。
+    await callTool(h, "graph_transition", { goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review", "前提：R1 可正常进 review");
+
+    // ── R2：固定偏移（100ms ⇒ 同秒；1100ms ⇒ 跨秒），其余序列逐字相同 ──────
+    clock.now += r2OffsetMs;
+    const sent: any = await callTool(h, "graph_message_subagent", {
+      child_id: d.child_id, message: "R2：按评审意见继续。",
+    });
+    assert.ok(sent?.messageId, "正式投递必须返回 messageId");
+    h.emit("subagent/start", { id: d.child_id, runId: "run-r2", local: true });
+    // R2 改**两个**文件 ⇒ diff 规模与 A（1f）可区分，评审 diff 才真正有辨识力。
+    writeFileSync(join(h.ws, "b.txt"), "R2 only\n");
+    const commitB = commitIn(h.ws, "a.txt", "l1\nR2\n", "g693 att-010 R2 B");
+    await callTool(h, "graph_report_status", { goal, attempt: d.attempt, status: "R2 执行中", state: "working" });
+    // 同 runId 的追加消息**不开新轮**（att-009 回归：不得把这些误判成新 activation）。
+    await callTool(h, "graph_message_subagent", { child_id: d.child_id, message: "同轮补充 1" });
+    await callTool(h, "graph_message_subagent", { child_id: d.child_id, message: "同轮补充 2" });
+    h.emit("subagent/end", {
+      id: d.child_id, runId: "run-r2", local: true, stopReason: "completed",
+      lastAssistantMessage: [{ type: "text", text: MINIMAL_REPORT }],
+    });
+
+    const attFile = join(dirname(findGoalFile(h.root, goal)), "attempts", d.attempt, "attempt.md");
+    const meta = loadGoal(attFile).meta as any;
+    const disk = diskVerdict(h, goal, d.attempt);
+    // 存证里记下的候选（评审一致性的唯一合法比对对象：存证对存证）。
+    const recorded = disk.txt.includes(commitB) ? commitB : (disk.txt.includes(commitA) ? commitA : null);
+    // 同秒/跨秒两组的「唯一变量」真的是时间：open 事件条数与 run_id 必须一致。
+    const openEvents = readEvents(h.root).filter((e) => e.goal === goal && e.event === "attempt.execution_opened");
+    const evTs = readEvents(h.root)
+      .filter((e) => e.goal === goal && (e.event === "attempt.execution_opened"))
+      .map((e) => String(e.ts));
+    const sameSecond = new Set(evTs.map((t) => t.replace(/\+\d\d:\d\d$/, ""))).size === 1;
+
+    // ── 真实评审派发（请求 B 与请求 A 各一次，后者是「绑错候选」的负向对照）──────
+    const reviewB: any = await callTool(h, "graph_start_review", {
+      goal, attempt: d.attempt, candidate_commit: commitB, baseline_commit: h.base,
+    });
+    const reviewA: any = await callTool(h, "graph_start_review", {
+      goal, attempt: d.attempt, candidate_commit: commitA, baseline_commit: h.base,
+    });
+    // 一致性结论**从真实评审产物读**（派发返回的评审输入里那条「候选逐字比对」行），
+    // 不用纯比较函数另算一遍 —— 后者等于替真实评审下结论（本套件结构守卫明令禁止）。
+    const verdictOf = (rv: any): string | null => {
+      const m = /- 候选逐字比对：.*verdict=(\w+)/.exec(String(rv?.prompt ?? ""));
+      return m ? m[1] : null;
+    };
+    const verdictB = verdictOf(reviewB);
+    const verdictA = verdictOf(reviewA);
+
+    // ── 普通 /accept（评估者观察到的「mismatch 却仍交付」那一半）────────────────
+    let acceptError: string | null = null;
+    try {
+      httpAccept(h.root, { goal });
+    } catch (e: any) {
+      acceptError = String(e?.message ?? e);
+    }
+    const statusAfterAccept = (loadGoal(findGoalFile(h.root, goal)).meta as any).status;
+    const finalTxt = readFileSync(attemptResultsFile(findGoalFile(h.root, goal), d.attempt), "utf8");
+    const liveArchive = attemptArchive(h.root, goal, d.attempt);
+    const view = goalResults(h.root, goal).attempts.find((v) => v.attempt === d.attempt) ?? null;
+
+    return {
+      d, meta, disk, commitA, commitB, recorded, verdictA, verdictB,
+      reviewA, reviewB, acceptError, statusAfterAccept, finalTxt, liveArchive, view,
+      openCount: openEvents.length, sameSecond,
+    };
+  });
+}
+
+test("g-693 att-010 P0 真实宿主：**同秒**两轮正常完成 ⇒ 候选绑定 R2（B），三处一致", async () => {
+  const h = realHostHarness("g693-att010-same-second");
+  try {
+    const goal = makeGoal(h, "g693 att010 同秒两轮");
+    const r = await runTwoRoundSameSecond(h, goal, 100);
+
+    // 前提：确实是「同秒」（这正是缺陷的触发条件；若夹具退化成跨秒，本用例就测不到东西）。
+    assert.equal(r.sameSecond, true, "前提：两轮 open 必须落在同一秒（否则本用例测的不是同秒场景）");
+    assert.equal(r.openCount, 2, "每次 activation 一条 open（R1/R2）；同轮消息不产生新轮");
+
+    // 缺陷核心：第二轮的新 activation 必须换轮次键，候选必须绑到 B。
+    assert.equal(r.meta.candidate_commit, r.commitB, "同秒两轮 ⇒ 候选必须绑定 R2 的 B（本用例的根断言）");
+    assert.notEqual(r.meta.candidate_commit, r.commitA, "候选不得停在 R1 的 A（负向对照：修复前即为此形态）");
+    assert.ok(
+      String(r.meta.candidate_round ?? "").includes("run-r2"),
+      `轮次键必须是非空 run_id 且来自 R2（实测 ${r.meta.candidate_round}）`,
+    );
+
+    // 三处同源：meta / 存证（evidence.git.candidate_commit）/ 评审 diff。
+    assert.ok(r.disk.txt.includes(r.commitB), "存证必须记着 B（evidence.git.candidate_commit=B）");
+    assert.ok(!r.disk.txt.includes(`candidate=${r.commitA}..`), "存证不得把 A 记成候选");
+    assert.equal(r.recorded, r.commitB, "存证里的候选必须是 B");
+    assert.equal(r.reviewB.changed_paths.length, 2, "评审 diff 必须是 B 的规模（2f），不是 A 的 1f");
+    assert.equal(r.reviewA.changed_paths.length, 1, "负向对照：请求 A 时 diff 才是 1f（证明规模确实在区分候选）");
+    assert.equal(r.verdictB, "match", "评审候选 B 与存证候选逐字比对必须 match");
+    assert.equal(r.verdictA, "mismatch", "负向对照：请求 A ⇒ 与存证 B 比对必须 mismatch");
+
+    // 交付：普通 accept 成功，且最终证据是 B（不是「mismatch 却交付 A」）。
+    assert.equal(r.acceptError, null, `普通 accept 必须在候选正确时成功（实测错误：${r.acceptError}）`);
+    assert.equal(r.statusAfterAccept, "delivered", "普通 accept 成功后状态必须是 delivered");
+    assert.ok(r.finalTxt.includes(r.commitB), "最终交付证据必须是 B");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-010 P0 真实宿主：**跨秒**两轮正常完成 ⇒ 同样绑定 B（回归保护）", async () => {
+  const h = realHostHarness("g693-att010-cross-second");
+  try {
+    const goal = makeGoal(h, "g693 att010 跨秒两轮");
+    const r = await runTwoRoundSameSecond(h, goal, 1100);
+
+    assert.equal(r.sameSecond, false, "前提：两轮 open 必须跨秒（本对照组与同秒组只差这一处）");
+    assert.equal(r.openCount, 2, "跨秒组同样每次 activation 一条 open");
+    // 修复前这组本来就是对的：冻结 B、match、正常交付。它必须**保持**正确（不得改坏）。
+    assert.equal(r.meta.candidate_commit, r.commitB, "跨秒两轮 ⇒ 候选必须绑定 B（修复前已正确，不得回归）");
+    assert.ok(r.disk.txt.includes(r.commitB), "存证必须记着 B");
+    assert.equal(r.reviewB.changed_paths.length, 2, "评审 diff 必须是 B 的规模（2f）");
+    assert.equal(r.verdictB, "match", "评审候选 B 与存证候选必须 match");
+    assert.equal(r.acceptError, null, `普通 accept 必须成功（实测错误：${r.acceptError}）`);
+    assert.equal(r.statusAfterAccept, "delivered", "跨秒组同样正常交付");
+    assert.ok(r.finalTxt.includes(r.commitB), "最终交付证据必须是 B");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-010 P0 真实宿主：同秒组与跨秒组**失去区分度**（修复彻底性）", async () => {
+  // 评估者的彻底性检验：唯一变量是时间偏移。修复后两组的结论必须逐项相同 ——
+  // 若仍不同，说明轮次键里还残留时间因素。
+  const h1 = realHostHarness("g693-att010-proof-same");
+  const h2 = realHostHarness("g693-att010-proof-cross");
+  try {
+    const g1 = makeGoal(h1, "g693 att010 彻底性 同秒");
+    const g2 = makeGoal(h2, "g693 att010 彻底性 跨秒");
+    const a = await runTwoRoundSameSecond(h1, g1, 100);
+    const b = await runTwoRoundSameSecond(h2, g2, 1100);
+
+    // 前提取证：两组确实只有时间这一处不同。
+    assert.equal(a.sameSecond, true, "A 组是同秒");
+    assert.equal(b.sameSecond, false, "B 组是跨秒");
+    assert.equal(a.openCount, b.openCount, "两组 open 事件数必须相同（评估者实验的「共同点」）");
+
+    // ① 两组各自**都必须正确**（只比「相同」不够：两组都错也会相等，那样本用例会假绿）。
+    assert.equal(a.meta.candidate_commit, a.commitB, "同秒组自身必须正确：候选= B");
+    assert.equal(b.meta.candidate_commit, b.commitB, "跨秒组自身必须正确：候选= B");
+    assert.equal(a.verdictB, "match", "同秒组自身必须 match（负向对照：键退回时间戳时此处为 mismatch）");
+    assert.equal(a.recorded, a.commitB, "同秒组的存证候选必须是 B");
+
+    // ② 逐项相同（提交 SHA 各自不同，故比较「是否绑定 B」这一**结构结论**）。
+    assert.equal(a.verdictB, b.verdictB, "两组评审一致性结论必须相同");
+    assert.equal(a.verdictB, "match", "两组都必须是 match");
+    assert.equal(a.reviewB.changed_paths.length, b.reviewB.changed_paths.length, "两组评审 diff 规模必须相同");
+    assert.equal(a.acceptError, b.acceptError, "两组 accept 结果必须相同");
+    assert.equal(a.statusAfterAccept, b.statusAfterAccept, "两组交付结论必须相同");
+    assert.equal(a.statusAfterAccept, "delivered", "两组都必须正常交付");
+    assert.equal(a.disk.archive.state, b.disk.archive.state, "两组归档结论必须相同");
+  } finally {
+    rmSync(h1.ws, { recursive: true, force: true });
+    rmSync(h2.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-010 P0③ 真实宿主：`archive_block` 必须标识为**写入时刻的快照**，不是当前状态", async () => {
+  const h = realHostHarness("g693-att010-archive-snapshot");
+  try {
+    const goal = makeGoal(h, "g693 att010 快照标识");
+    const d = await runRealDelivery(h, goal, { worktree: false, label: "snap" });
+
+    // R1 收尾后：快照存在，且如实标明「这是快照」+ 快照时刻 + 应改读的实时入口。
+    const v1 = goalResults(h.root, goal).attempts.find((v) => v.attempt === d.attempt)!;
+    assert.ok(v1, "必须能读到该 attempt 的结果视图");
+    assert.equal(v1.archive_block_snapshot.is_snapshot, true, "archive_block 必须标识为快照");
+    assert.equal(
+      v1.archive_block_snapshot.captured_at,
+      v1.generated_at,
+      "快照时刻必须取自本文件机器头的 generated_at（不是现采的当前时间）",
+    );
+    assert.match(v1.archive_block_snapshot.live_source, /attemptArchive|attemptLifecycle/,
+      "必须指明实时结论应读哪里，否则读取方仍会把快照当当前状态");
+
+    // R2 活跃（新一轮 open，未收尾）⇒ 文件里的快照仍是历史值，**不改语义**；
+    // 实时投影则说「执行中」。两者的差异正是本字段要提示的东西。
+    h.emit("subagent/start", { id: d.childId, runId: "run-r2", local: true });
+    const v2 = goalResults(h.root, goal).attempts.find((v) => v.attempt === d.attempt)!;
+    assert.equal(v2.archive_block_snapshot.is_snapshot, true, "R2 活跃期间快照标识依然在");
+    assert.equal(
+      v2.archive_block_snapshot.captured_at,
+      v1.archive_block_snapshot.captured_at,
+      "快照未被重写 ⇒ 快照时刻不变（它是写入那一刻的事实，不得随读取时刻漂移）",
+    );
+    const live = attemptLifecycle(h.root, goal, d.attempt);
+    assert.equal(live.phase, "running", "实时投影在 R2 活跃时必须说「执行中」（快照不提供该信息）");
+    assert.equal(live.turn_ended, false, "R2 未收尾 ⇒ 实时投影的 turn_ended 必须是 false（快照仍是 R1 的 true）");
+    assert.equal(v2.archive_block.state, "reviewable", "快照仍是写入那一刻的结论（不改写快照语义）");
   } finally {
     rmSync(h.ws, { recursive: true, force: true });
   }

@@ -14189,13 +14189,34 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     let candidateResolution: AttemptCandidateResolution = { commit: null, source: "none" };
     try {
       const attFileForFreeze = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
-      const metaForFreeze = existsSync(attFileForFreeze) ? (loadGoal(attFileForFreeze).meta as Record<string, any>) : null;
-      const writtenCandidate = resolveAttemptCandidate(metaForFreeze);
-      if (writtenCandidate.commit) {
-        // 已有一份候选（存量的 `meta.commit` 或上一轮固化）：**不覆盖、不改写** ——
-        // 这正是 last-wins 要守的边界：后写只改本次交付的记录，不改已采到的候选事实。
-        candidateResolution = writtenCandidate;
-      } else if (attemptExecutionObserved(root, goalId, attempt, hasText)) {
+      const readMetaForFreeze = () => existsSync(attFileForFreeze)
+        ? (loadGoal(attFileForFreeze).meta as Record<string, any>)
+        : null;
+      const writtenCandidate = resolveAttemptCandidate(readMetaForFreeze());
+      // g-693 att-010：允许在**换轮次**时重采候选（原来「盘上已有候选就一律短路」会漏掉新一轮）。
+      //
+      // ⚠️ 如实说明本段的作用边界（负向对照实测，不得夸大）：
+      //  - **同秒两轮的 P0 修复不依赖本段**：宿主收尾回调 `captureAttemptResults` 在调用
+      //    `writeAttemptResults` **之前**就已 `freezeAttemptCandidate` 过一次（读的是同一个轮次键），
+      //    因此把本段整体禁用后，att-010 的同秒/跨秒用例**仍然全绿**。
+      //  - 本段真正修复的是**「无 child 真自做」采不到候选**：原实现在盘上已有候选时短路，
+      //    使 manual 自做永远采不到候选（判据 10③）。实测：去掉该分支 ⇒ 该路径两条用例立刻红。
+      //
+      // 管理来源（detach / abandon / 占位）与**已有候选时的 manual 补录**继续**不覆盖**候选
+      // （g-610 / g-374 边界；att-006「补录不得改绑」）。
+      const isRealTurnEnd = source === "subagent/end";
+      // 可重采的两种情形：
+      //  ① 真实一轮收尾（`subagent/end`）⇒ 交给 {@link freezeAttemptCandidate} 按**轮次键**
+      //     决定「同一轮不重复采、换轮次才换绑」（候选按轮次的唯一实现点）；
+      //  ② **尚未采到候选**时的 manual 自做 ⇒ 那一次写入就是全部交付，必须采（判据 10③）。
+      //
+      // 为什么②只看「有没有候选」而不看「有没有 child」：`child_bound` 判不出「已由子代理收尾过
+      // 但绑定事件缺失」的存量记录（g-696 判据1 的恢复路径正是这种形态），拿它当闸门会把
+      // **official 恢复通道**的 manual 补写也挡在外面，导致补齐后仍无候选、归档回不到 reviewable。
+      // 而「已固化候选就采用它」本身已经守住了 att-006「补录不得改绑」：
+      // 有候选时 manual 走下面的 `writtenCandidate`，绝不会重采、绝不会改绑。
+      const mayCapture = isRealTurnEnd || !writtenCandidate.commit;
+      if (mayCapture && attemptExecutionObserved(root, goalId, attempt, hasText)) {
         // **只有真的观察到那一轮的执行**才采候选。
         //
         // 实测反例（g-610 真实宿主）：child 起来后**第一次模型调用尚未开始**就被 release，
@@ -14206,6 +14227,14 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         // `subagent/start`、或「有 start 之后的 end」。都不满足 ⇒ 不采、不写，保持未采集。
         const fr = freezeAttemptCandidate(root, goalId, attempt, { actor, hasText });
         if (fr.commit) candidateResolution = { commit: fr.commit, source: "frozen" };
+        else {
+          // 同一轮重复调用且已固化 ⇒ 冻结按设计不重复采、返回 null；此时沿用盘上的固化值，
+          // 否则本次落盘会凭空「忘记」候选（判据：同轮不得把候选写丢）。
+          const after = resolveAttemptCandidate(readMetaForFreeze());
+          candidateResolution = after.commit ? after : writtenCandidate;
+        }
+      } else {
+        candidateResolution = writtenCandidate;
       }
     } catch { /* 固化失败不中断收尾：下面解析会得到 none，完整性检查按未采集处理 */ }
     // g-693 att-008：落盘的生命周期段也要看归档缺项（读取方看到的就是这一段里的
@@ -15472,31 +15501,71 @@ function candidateBaseMatches(meta: Record<string, any> | null | undefined): boo
 /**
  * 该 attempt 的**轮次标识**（候选固化的「同一轮不重复采」锚点）。
  *
- * 取值优先级：
- *  1. 宿主 `attempt.execution_started.started_at` —— 真实执行区间起点，一轮一个值（首选）；
- *  2. 否则退到该 attempt **最近一次结果落盘**的 `ts` —— 没有执行区间时（冷启动/夹具），
- *     一次落盘就是一轮；
+ * ## 为什么首选 `run_id` 而不是时间戳（g-693 att-010 P0）
+ *
+ * 宿主 `runId` 是**一次 residency epoch 一个随机 UUID**（见 `@deepseek-ai/dsh-subagent` 契约），
+ * 天然无碰撞；而事件 `ts` 是**秒级**的 ISO 串 —— 同一 child 在同一秒内连续两轮
+ * （R1 收尾 → R2 新 activation）会拿到**逐字相同**的 ts，于是 R2 被判成「同一轮」并直接返回
+ * R1 的旧候选：`candidate_commit` 停在 A，评审 diff 量的是 A，可交付的东西却是 B。
+ *
+ * 实测（评估者正反对照，只改时间偏移、其余全同）：偏移 100ms（同秒）⇒ 冻结 A ❌；
+ * 偏移 1100ms（跨秒）⇒ 冻结 B ✅ —— 缺陷只在「键用了秒级 ts」，不是宿主契约。
+ * **加毫秒不是修复**：只是把碰撞概率调低，同一毫秒两次 activation 仍会撞；run_id 才消除它。
+ *
+ * ## 取值优先级
+ *
+ *  1. **`run_id`**（非空字符串）—— 取**最新一条**带键事件（`attempt.execution_opened` 优先/
+ *     `attempt.execution_started`）的 runId，一轮一个值；键是 `run:` 前缀的 runId，与时间无关。
+ *  2. **缺 `run_id` 的旧数据**（g-693 att-009 之前的事件流、夹具）才退回时间戳兼容：
+ *     取最新 `attempt.execution_started.started_at`，再退到最近一次 `attempt.results_written`
+ *     的 `ts`。这是**兼容路径**，只为让存量 attempt 仍能换轮；新事件一律有 run_id。
  *  3. 都没有 ⇒ `null`（无轮次可锚 ⇒ 不做「同轮跳过」，见 freezeAttemptCandidate）。
+ *
+ * **两档绝不混用**：只要存在一条带非空 run_id 的事件，就只用 runId 档（哪怕同时存在无键的
+ * 旧事件）—— 混用会让「有键的那一轮」与「无键的那一轮」比较出错的相等/不等。
  *
  * 纯读事件流、不猜：取不到就是取不到。
  */
 function attemptRoundKey(root: string, goalId: string, attempt: string): string | null {
   try {
     const events = readEvents(root);
+    // 首选档：run_id（与时刻无关的唯一标识）。
+    // 「谁更新」只看**事件流里的位置**（readEvents 按落盘顺序返回）：时间戳是秒级的、同秒内
+    // 无法区分先后（那正是本缺陷的形态），所以时间戳相同或不可解析时，**位置更靠后的胜出**。
+    let latestRunKeyed: { at: number; index: number; key: string } | null = null;
+    // 兼容档：只有缺 run_id 的旧数据才落到这里。
     let execStart: string | null = null;
     let lastWrite: string | null = null;
-    for (const ev of events) {
+    for (let index = 0; index < events.length; index++) {
+      const ev = events[index];
       if (ev.goal !== goalId) continue;
       const details = (ev.details ?? {}) as any;
       if (String(details.attempt ?? "") !== String(attempt)) continue;
       const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
-      if (!ts) continue;
-      if (ev.event === "attempt.execution_started") {
-        if (execStart === null || ts > execStart) execStart = ts;
+      // 可比较的时刻：解析失败 ⇒ NaN（只按位置判先后，不丢键）。
+      const at = ts ? Date.parse(ts) : NaN;
+      if (ev.event === "attempt.execution_opened" || ev.event === "attempt.execution_started") {
+        const rid = typeof details.run_id === "string" ? details.run_id.trim() : "";
+        // open 事件比 started 事件更早给出同一轮的 runId；同轮两条都带同一个 rid（幂等）。
+        // 两档互斥地收集：带键进首选档，不带键才进兼容档。
+        if (rid) {
+          const key = `run:${rid}`;
+          const better = latestRunKeyed === null
+            || (Number.isFinite(at) && (!Number.isFinite(latestRunKeyed.at) || at > latestRunKeyed.at))
+            || (Number.isFinite(at) && Number.isFinite(latestRunKeyed.at) && at === latestRunKeyed.at
+              && index > latestRunKeyed.index)
+            || (!Number.isFinite(at) && index > latestRunKeyed.index);
+          if (better) latestRunKeyed = { at, index, key };
+        } else if (ev.event === "attempt.execution_started" && ts) {
+          // 兼容路径：旧事件（att-009 之前）没有 run_id，只能靠时间戳分轮。
+          if (execStart === null || ts > execStart) execStart = ts;
+        }
       } else if (ev.event === "attempt.results_written") {
-        if (lastWrite === null || ts > lastWrite) lastWrite = ts;
+        if (ts && (lastWrite === null || ts > lastWrite)) lastWrite = ts;
       }
     }
+    // 有键就用键；键存在时**绝不**与时间戳档混用。
+    if (latestRunKeyed !== null) return latestRunKeyed.key;
     return execStart ?? lastWrite;
   } catch {
     return null;
@@ -16438,8 +16507,36 @@ export interface AttemptResultsView {
   report_block: ReportBlockParseResult;
   /** g-694：结果归档状态段解析结果。旧格式文件 ⇒ `present:false`（读取方按既有行为消费）。 */
   archive_block: ArchiveParseResult;
+  /**
+   * g-693 att-010 P0③：`archive_block` 是**写入那一刻的历史快照**，不是当前状态。
+   *
+   * 为什么必须显式标注：`archive_block` 是随结果文件一起落盘的段落，只有在**下一次写入**时
+   * 才会刷新。于是子代理续轮（R2）正在跑、而文件还停在 R1 时，这里仍然显示 R1 的
+   * `state=reviewable` / 旧候选 —— 读取方（GUI、脚本、人）会把它当成「现在可以评审」。
+   * 实测形态：R2 活跃时 `archive_block.state=reviewable`，而实时重读 `attemptArchive` 是
+   * `assembled`（两者的差异正是「快照 vs 现场」，不是判定错误）。
+   *
+   * 本字段**只做标识、不改语义**：快照仍是写入那一刻的事实（判据不允许把它改写成实时值，
+   * 那会变成第二套判定口径）。需要当前结论的调用方读 {@link attemptArchive} /
+   * {@link attemptLifecycle}（唯一实时投影）。
+   */
+  archive_block_snapshot: ArchiveBlockSnapshotNote;
   /** 非 null ⇒ 读取期降级（oversized / unparsable-header / read-failed）。 */
   degraded: string | null;
+}
+
+/**
+ * g-693 att-010 P0③：`archive_block` 的**快照标识**（纯说明字段，不参与任何判定）。
+ */
+export interface ArchiveBlockSnapshotNote {
+  /** 恒为 `true`：提示读取方这是一份写入时刻的快照。 */
+  is_snapshot: true;
+  /** 快照的写入时刻（结果文件机器头的 `generated_at`；旧文件缺失 ⇒ null）。 */
+  captured_at: string | null;
+  /** 快照所属的那一轮（结果文件机器头的 `run_id`；旧文件缺失 ⇒ null）。 */
+  captured_run_id: string | null;
+  /** 读取方应改读的**实时**入口（一句话，便于 GUI/脚本直接用）。 */
+  live_source: string;
 }
 
 /**
@@ -16480,6 +16577,12 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
       evidence: { present: false, record: null, problems: [], raw: null },
       report_block: { present: false, format: null, sections: {}, facts: [], reconciliation: [], ignored_fields: [], problems: [] },
       archive_block: { present: false, state: null, captured: false, assembled: false, gaps: [], missing: [], capability_absent: [], summary: "", problems: [] },
+      archive_block_snapshot: {
+        is_snapshot: true,
+        captured_at: null,
+        captured_run_id: null,
+        live_source: "attemptArchive/attemptLifecycle（实时投影；archive_block 只是写入时刻的快照）",
+      },
       degraded: oversized ? "oversized" : null,
     };
     const begin = raw.indexOf(RESULTS_HEADER_BEGIN);
@@ -16519,6 +16622,15 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
     view.report_block = parseExecutorReportBlock(raw);
     // g-694：同样**全量不抛错**；旧文件没有归档段 ⇒ present:false，正文与既有段落一律不受影响。
     view.archive_block = parseArchiveBlock(raw);
+    // g-693 att-010 P0③：把「这是写入时刻的快照」**随视图一起标出**（不改快照语义、不重判）。
+    // 快照时刻取本文件机器头的 `generated_at`；文件头没有它（旧文件/损坏头）⇒ null，
+    // 不去猜一个来路不明的时刻。
+    view.archive_block_snapshot = {
+      is_snapshot: true,
+      captured_at: view.generated_at ?? null,
+      captured_run_id: null,
+      live_source: "attemptArchive/attemptLifecycle（实时投影；archive_block 只是写入时刻的快照）",
+    };
     if (!view.attempt && attempt) view.attempt = attempt;
     return view;
   } catch {
