@@ -1171,43 +1171,28 @@ test("g-696 判据10① 端到端：异常退出经真实写入器 + 真实入�
       );
       // ⑤ 也不得经 HTTP accept 的「自动补迁移」偷偷进去。
       //
-      // ⛔ KNOWN-GAP（P0，已登记到 g-693 返工项，**不在本 Goal 修**）：
-      //     `resolveAccept` 的非 force 路径用 `withAcceptInternalTransition` 置位
-      //     `acceptInternalTransition.depth`，使 `applyAcceptMapping` 里那次
-      //     `in_progress → review` **内部补迁移**跳过 `reviewDeliveryBlock`（`core/ops.ts:6718`）。
-      //     设计注释（`:6675`）的理由是「accept 已受 review verdict 门保护，人已判定过能不能接受」——
-      //     但**从 `in_progress` 起始的 accept 根本没有 verdict 可过**：那条注释描述的
-      //     `from=review` 场景，与实际放行的 `from=in_progress` 场景不是同一个。
-      //
-      //     现状（本用例断言的就是它）：引擎自己的归档/生命周期判 `canEnterReview=false`，
-      //     HTTP `/accept` 却照样把目标推到 `delivered` —— 同一份事实两个结论，
-      //     正是「异常退出被冒充为完成」。
-      //
-      //     ⚠️ 修复后**必须把本段翻转为 `assert.throws(...)`**（与 ④ 同形），并去掉 KNOWN-GAP 标记。
-      //     在那之前，下面的断言**如实记录当前确实会放行**，不做假绿、也不假装它已被防住。
-      const acceptedAnyway = (() => {
-        try {
-          return { ok: true as const, result: httpRoute(s.root, "/accept", { goal: s.goal }) };
-        } catch (e: unknown) {
-          return { ok: false as const, error: e };
-        }
-      })();
-      assert.equal(
-        acceptedAnyway.ok,
-        true,
-        `${label}：KNOWN-GAP 已修复？——本用例预期该处**当前放行**；若此处开始抛错，说明 g-693 已修，请翻转本段断言`,
+      // ✅ 已修复（g-693 att-005）：本段此前是 KNOWN-GAP，断言「当前会放行」。
+      //     `resolveAccept` 的 `withAcceptInternalTransition` 原先**无条件**跳过 `reviewDeliveryBlock`，
+      //     理由注释说「accept 已受 review verdict 门保护」——但从 `in_progress` 起始的 accept
+      //     根本没有 verdict 可过，注释描述的场景与实际放行的场景不是同一个。
+      //     att-005 把「要不要跳过」提升为调用方显式参数 `bypassDelivery`（缺省 false，fail-safe），
+      //     且**只在 `from=review` 时置位**。现按翻转要求改为 `assert.throws`。
+      assert.throws(
+        () => httpRoute(s.root, "/accept", { goal: s.goal }),
+        /拒绝进入 review/,
+        `${label}：HTTP /accept 从 in_progress 起始必须过交付门禁（无 review verdict 保护）`,
       );
-      // 放行的代价必须被如实记录：它就是「异常退出被呈现为完成」。
+      // 拒绝必须零副作用：目标仍在 in_progress，没有被偷偷推到 delivered。
       assert.equal(
         loadGoal(findGoalFile(s.root, s.goal)).meta.status,
-        "delivered",
-        `${label}：KNOWN-GAP 当前行为 = 异常退出的 attempt 经 /accept 被推到 delivered`,
+        "in_progress",
+        `${label}：/accept 被拒后目标不得离开 in_progress（零副作用）`,
       );
-      // 同一份事实在读取方仍是「不可评审」——两处结论不一致正是缺陷本身（不是被接受的终态）。
+      // 读取方与入口现在给出一致结论。
       assert.equal(
         attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true }).state,
         "incomplete",
-        `${label}：读取方仍判不可评审（与 /accept 的 delivered 矛盾 = 缺陷证据）`,
+        `${label}：读取方判不可评审，与 /accept 的拒绝一致（不再是两套结论）`,
       );
 
       // ⑥ 候选照实固化（不是「异常 ⇒ 什么都不记」），只是不拿它放行。
