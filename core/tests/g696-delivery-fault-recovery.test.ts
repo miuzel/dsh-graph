@@ -109,7 +109,10 @@ function setup(prefix = "g696") {
   const attFile = join(goalDir, "attempts", attempt, "attempt.md");
   const doc = loadGoal(attFile);
   doc.meta.baseline_commit = repo.base;
-  doc.meta.worktree = { path: repo.repo, branch: `${goal}-att-01`, head: repo.cand };
+  // g-693：`worktree.head` 是**派发锚点**，真实派发时恒等于基线（不是候选）。
+  // 旧夹具在这里写 `repo.cand` 把锚点人工"修正"成候选，掩盖了「候选从未被真正采集」的缺陷 ——
+  // 现在按真实形态写基线，候选由收尾时的真实采集/固化产生（不再靠夹具喂）。
+  doc.meta.worktree = { path: repo.repo, branch: `${goal}-att-01`, head: repo.base };
   saveGoal(attFile, doc);
   return { ws, root, goal, goalDir, attempt, attFile, repo, base: repo.base, cand: repo.cand };
 }

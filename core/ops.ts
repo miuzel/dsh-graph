@@ -272,6 +272,7 @@ export type {
 import {
   parseExecutorReport,
   extractLegacyMachineClaims,
+  extractReportClaims,
   reconcileReportFacts,
   reportConflicts,
   renderExecutorReportBlock,
@@ -293,6 +294,8 @@ import {
 export {
   parseExecutorReport,
   extractLegacyMachineClaims,
+  extractReportClaims,
+  extractExplicitStructuredClaims,
   isLegacyExecutorReport,
   reconcileReportFacts,
   reportConflicts,
@@ -6501,6 +6504,101 @@ export function formatGoalDirectiveSection(root: string, goalId: string): string
   return `## 最近指令（目标 ${goalId} 的当前补充约束）\n\n${directive}\n`;
 }
 
+/**
+ * g-693：`transition → review` 的**交付完成条件**判定（真实入口的唯一落点）。
+ *
+ * ## 为什么必须在这里
+ *
+ * 这是实测出来的绕过：`graph_transition(to="review")` 与 HTTP `POST /api/dsh-graph/transition`
+ * 两条真实入口此前**都不查**交付完成条件 —— 零结果、占位结果、乃至 `stop_reason=error`
+ * 的崩溃 attempt，都能把目标推进 `review`。`assertTransition` 只管状态图边与判据门禁，
+ * 不负责「这次的交付材料够不够」。
+ *
+ * ## 边界（只修漏，不放宽、不误伤）
+ *
+ * - **不新增可迁移性规则**：状态图边仍由 `assertTransition` 判，本函数只补「交付条件」一项；
+ * - **原始状态不是 `in_progress` 时不管**：`delivered → review`（负责人备注后回补）
+ *   等既有路径的语义与 attempt 交付无关，不在本门禁范围；
+ * - **该目标没有任何 attempt 记录时不管**：纯人工推进（无执行）走既有路径；
+ * - **`force` 不豁免**：与 g-682 同口径 —— force 只豁免判据三项，状态迁移合法性与
+ *   交付完成条件永不豁免（否则一个 `force:true` 就把整条门禁打回去）。
+ *
+ * 判定直接复用既有 `attemptLifecycle`（唯一投影点），**不重算**交付口径。
+ * 返回 null ⇒ 放行；返回字符串 ⇒ 拒绝原因（人可读，指向具体缺项）。
+ */
+function reviewDeliveryBlock(root: string, goalId: string, attempt: string, from: string): string | null {
+  if (from !== "in_progress") return null;
+  // **范围收紧（只修漏，不误伤）**：只有当该 attempt **确有收尾事实或结果文件**时才检查。
+  //
+  // 为什么：`in_progress → review` 在真实执行里总是紧跟一次收尾（本轮输出结束），此时
+  // 「交付够不够」才有意义。但没有收尾记录、也没有结果文件的场景并不是「一次失败交付」，
+  // 而是**尚未产生交付物**（GUI 拖拽/状态准备/纯人工推进等既有路径）。对这些场景套完整性检查
+  // 会把一条本来合法的迁移拦死 —— 那是「加严到误伤」，正是 brief 明令禁止的。
+  // 判定与 P0③ 同源：都看 `attemptActivityFacts().turn_ended_seen` + 结果文件是否存在。
+  let hasDeliveryIntent = false;
+  try {
+    const activity = attemptActivityFacts(root, goalId, attempt);
+    const goalFile = findGoalFile(root, goalId);
+    const rf = attemptResultsFile(goalFile, attempt);
+    // 两种「确有交付意图」的事实，任一成立即检查：
+    //  ① 本轮已收尾（`turn_ended_seen`）——只认 `source==="subagent/end"` 的结果落盘，
+    //     即「真的有一个子代理跑过并结束」的确凿信号（`child_error`/`abandon`/`detach`
+    //     是异常/管理占位，不算子代理结束）；
+    //  ② 已有结果文件——写入器确实交付过东西（含占位：占位正是不该放行的情形）。
+    // 反例（不该拦）：只 `startAttempt` 却既没子代理收尾、也没写过结果 —— 那是状态准备
+    //（例如 g-282 用 `in_progress→review→delivered` 只为摆到 delivered 再测「禁解绑」），
+    // 不是一次失败的交付。对它们套完整性检查就是「加严到误伤」。
+    // 特别地：**不用 `child_id` 非空**判交付意图 —— 夹具会为模拟 legacy 绑定而手设该字段，
+    // 据此判定会把纯状态准备误拦（负责人 2026-12-17 裁决）。
+    hasDeliveryIntent = activity.turn_ended_seen || existsSync(rf);
+  } catch {
+    // 读不清 ⇒ fail-closed：当作有交付意图，走完整检查。
+    hasDeliveryIntent = true;
+  }
+  if (!hasDeliveryIntent) return null;
+  let state: LifecycleState;
+  try {
+    // transitionLegal：本次迁移正是 `in_progress → review`，`assertTransition` 已在上面放行，
+    // 因此这里的「迁移合法」结论就是 true —— 这是**真实判定**，不是硬编码。
+    state = attemptLifecycle(root, goalId, attempt, { transitionLegal: true });
+  } catch {
+    // 判定失败 ⇒ fail-closed：不能证明交付完整，就不放行进待审。
+    return `无法完成交付完整性判定（attempt ${attempt}），拒绝进入 review`;
+  }
+  if (state.canEnterReview) return null;
+  const gaps = state.delivery_gaps.length > 0 ? state.delivery_gaps.join(", ") : "（无交付缺项）";
+  const why = state.delivery_reasons.length > 0 ? `：${state.delivery_reasons.join("；")}` : "";
+  return (
+    `拒绝进入 review：attempt ${attempt} 的交付材料完整性检查未通过（phase=${state.phase}，缺项 ${gaps}${why}）。` +
+    `\n${state.summary}` +
+    `\n请先补齐交付材料（结果/候选绑定/迁移合法性）或等子代理正常收尾；本门禁不受 force 豁免。`
+  );
+}
+
+/** 该目标当前应被审查的 attempt（最近一个有收尾记录的；无则最近一个）。无 attempt ⇒ null。 */
+function currentAttemptOf(root: string, goalId: string): string | null {
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) !== "goal.md") return null;
+    const attemptsDir = join(goalDirOf(goalFile), "attempts");
+    let names: string[] = [];
+    try {
+      names = readdirSync(attemptsDir).filter((n) => /^att-[0-9]+$/.test(n)).sort();
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
+      return null;
+    }
+    if (names.length === 0) return null;
+    for (let i = names.length - 1; i >= 0; i -= 1) {
+      const activity = attemptActivityFacts(root, goalId, names[i]);
+      if (activity.turn_ended_seen) return names[i];
+    }
+    return names[names.length - 1];
+  } catch {
+    return null;
+  }
+}
+
 /** 状态迁移：状态机校验 → 事件先行（R-02）→ 写回 frontmatter（保留正文）。
  *  g-384：顺序为 event → persist（commitPrepared）。事件追加失败 ⇒ 抛 TxError("event")，
  *  goal.md **保持原值**，不再出现「报失败但状态已改变」；persist 失败 ⇒ 记 tx.persist_failed
@@ -6527,6 +6625,16 @@ export function transition(
     reason: opts.reason,
     force: opts.force,
   });
+  // g-693：进入待审的**交付完成条件**（实测存在绕过：零结果/占位/异常终态都能迁 review）。
+  // 放在 assertTransition 之后：状态图边与判据门禁仍由既有状态机先判，口径不变；
+  // force **不**豁免本项（与 g-682 同口径）。
+  if (to === "review") {
+    const current = currentAttemptOf(root, id);
+    if (current) {
+      const blocked = reviewDeliveryBlock(root, id, current, from);
+      if (blocked) throw new GraphError(blocked);
+    }
+  }
   if (to === "blocked") {
     doc.meta.blocked_from = from;
     doc.meta.blocked_reason = opts.reason!;
@@ -13306,6 +13414,88 @@ function renderAttemptResultsFile(
 }
 
 /**
+ * g-693 P0③：决定这次写入最终落盘的内容 —— **manual 补证不销毁既有正文**。
+ *
+ * 规则：
+ *  - 默认（`subagent/end` 等子代理来源）：整体覆盖（last-wins），与既有行为一致；
+ *  - **`manual` 且目标文件已存在**：只替换机器段，正文与已有段落**逐字保留**
+ *    （用 `mergeArchiveFill` 的「已存在即跳过」不变量实现）。
+ *
+ * 为什么只对 `manual` 这么做：子代理重新收尾时，新正文就是**这一轮**的完整输出，
+ * 覆盖才是对的；而主管手填是**补证**，它不该让前一轮捕获到的证据消失。
+ */
+function finalizeResultsContent(next: string, file: string, source: string): string {
+  if (source !== "manual") return next;
+  let prev = "";
+  try {
+    if (!existsSync(file)) return next;
+    prev = readFileSync(file, "utf8");
+  } catch {
+    return next;
+  }
+  const prevBody = resultsBodyOf(prev);
+  if (!prevBody.trim()) return next;
+  // 新写入的正文（子代理段之后、机器段之前的那部分）与既有正文**都要保留**：
+  //  - 既有正文 = 前一轮真实捕获的证据（manual 是补证，不得销毁）；
+  //  - 新正文 = 本次手填的说明（manual 是**补证**，补的东西必须真的落盘）。
+  // 此前只保留 prevBody，于是 manual 补写「写了个寂寞」——新说明根本没进文件。
+  const prevNoBlocks = stripMachineBlocks(prevBody);
+  const nextNoBlocks = stripMachineBlocks(resultsBodyOf(next));
+  const mergedBody = [prevNoBlocks.trimEnd(), nextNoBlocks.trim()].filter((x) => x.trim()).join("\n\n");
+  // 机器段取**本次**的（本次判定的结论才是当前事实）；`mergeArchiveFill` 在这里只用于
+  // 把本次机器段追加到合并正文之后，不参与覆盖既有内容。
+  const merged = mergeArchiveFill({
+    text: mergedBody,
+    fill: {
+      evidence: extractBlock(next, "<!-- dsh-graph:evidence:begin -->", "<!-- dsh-graph:evidence:end -->"),
+      report: extractBlock(next, "<!-- dsh-graph:executor-report:begin -->", "<!-- dsh-graph:executor-report:end -->"),
+      lifecycle: extractBlock(next, "<!-- dsh-graph:lifecycle:begin -->", "<!-- dsh-graph:lifecycle:end -->"),
+      archive: extractBlock(next, "<!-- dsh-graph:archive:begin -->", "<!-- dsh-graph:archive:end -->"),
+    },
+  });
+  return `${resultsHeaderOf(next)}\n\n${merged.text}\n`;
+}
+
+
+/** 取结果文件的正文（机器头与说明之后的部分）；解析不出来 ⇒ 原样返回。 */
+function resultsBodyOf(text: string): string {
+  const end = text.indexOf(RESULTS_HEADER_END);
+  if (end === -1) return text;
+  return text.slice(end + RESULTS_HEADER_END.length).replace(/^\s*/, "");
+}
+
+/** 取结果文件的头部（含机器头与本文件说明），到正文之前为止。 */
+function resultsHeaderOf(text: string): string {
+  const idx = text.indexOf("完成摘要");
+  if (idx === -1) return text;
+  return text.slice(0, text.indexOf("\n", idx) + 1).trimEnd();
+}
+
+/** 从一段文本里抽出某个标记块（含标记）；没有 ⇒ 空串。 */
+function extractBlock(text: string, begin: string, end: string): string {
+  const b = text.indexOf(begin);
+  if (b === -1) return "";
+  const e = text.indexOf(end, b + begin.length);
+  if (e === -1) return "";
+  return text.slice(b, e + end.length);
+}
+
+/**
+ * 从一次报文采集记录里取出**真实的对账冲突键**（g-693）。
+ *
+ * 为什么必须真算：写入器此前把 `reconciliation_conflicts` 硬编码成 `[]`，等于把
+ * 「自述 vs 采集」这一整项检查在落盘路径上跳过。口径复用 `collectAttemptReport`
+ * 已经算好的 `conflicts`（`reconcileReportFacts` 的 `state==="conflict"` 行），**不另造判定**。
+ */
+function reconcileConflicts(record: AttemptReportRecord | null): string[] {
+  if (!record) return [];
+  const keys = (record.conflicts ?? [])
+    .map((r) => String(r.key ?? "").trim())
+    .filter(Boolean);
+  return [...new Set(keys)].sort();
+}
+
+/**
  * g-374 F1：把一次 attempt 的完成摘要落盘（零 token —— 文本来自宿主 subagent/end 事件，非 LLM 调用）。
  *
  * 契约（写死，勿改）：
@@ -13379,28 +13569,44 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     let reportBlock: string | null = null;
     // g-694：本次写入的报文解析结果另存一份，供归档段枚举「缺段」（同一个解析，不重读盘）。
     let reportParsed: ReportParseResult | null = null;
+    // g-693：本次写入的**完整报文记录**（含真实对账冲突），供归档段枚举冲突。
+    let reportRecord: AttemptReportRecord | null = null;
     if (opts.evidence !== false && hasText) try {
       const collectedReport = collectAttemptReport(root, goalId, attempt, cut.text, { collectedAt: generatedAt });
       reportParsed = collectedReport.parsed ?? null;
+      reportRecord = collectedReport;
       reportBlock = renderAttemptReportSection(collectedReport);
     } catch {
       reportBlock = null;
       reportParsed = null;
+      reportRecord = null;
     }
     // g-693：执行生命周期段。**判定与写入同一时刻**：用「本次将要写入的结果事实」而不是重新读盘
     // （事件先行写入时磁盘上还是上一版，重读会得到过期事实）。异常终止 ⇒ phase=aborted，
     // 永远不会因为「有结果文件」被渲染成完成/待审（判据 1/2）。
+    // g-693：**收尾时采集一次真实候选并固化**（在判定之前，判定才能读到真值）。
+    //
+    // 为什么必须在这里做：`worktree.head` 是**派发锚点**，正常流里恒等于 `baseline_commit`，
+    // 拿它当候选 ⇒ 候选与基线相同 ⇒ 每次真实交付都判「没有可交付的改动」。而反过来把锚点
+    // 改写成收尾 HEAD，又会让门禁的基线漂移。所以：锚点不动，候选另采一次固化为 `candidate_commit`。
+    // 只采一次：已固化就不覆盖（候选是那一刻的事实，后续 HEAD 不得偷换）。
+    let candidateResolution: AttemptCandidateResolution = { commit: null, source: "none" };
+    try {
+      const fr = freezeAttemptCandidate(root, goalId, attempt, { actor });
+      if (fr.commit) candidateResolution = { commit: fr.commit, source: "frozen" };
+    } catch { /* 固化失败不中断收尾：下面解析会得到 none，完整性检查按未采集处理 */ }
     let lifecycleBlock: string | null = null;
     if (opts.lifecycle !== false) try {
       const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
       const attMeta = existsSync(attFile) ? (loadGoal(attFile).meta as Record<string, any>) : {};
-      const wt = attMeta?.worktree && typeof attMeta.worktree === "object" ? attMeta.worktree : null;
-      // 迁移合法性：结果落盘本身不改目标状态 ⇒ 这里传 true 只表示「本动作不违反状态机」；
-      // 真正进入待审仍要由既有门禁 + 人工裁决决定（can_enter_review 只是条件之一，不是授权）。
+      // 候选：统一由 resolveAttemptCandidate 解析（固化值 → 老字段 → 现场 HEAD），**不再**用 wt.head。
+      const resolved = resolveAttemptCandidate(attMeta, { liveHead: candidateResolution.commit });
+      // 迁移合法性：**不传**（三态里的「尚未尝试」）。结果落盘本身不改目标状态，传 true 等于跳过
+      // 该项检查、传 false 等于谎称迁移失败 —— 两者都是「用错的字段表达不存在的事实」。
+      // 真正的 review 门禁在 `transition → review` 入口（那里才有真实判定结论）。
       const delivery = checkDeliveryCompleteness({
         baseline_commit: typeof attMeta?.baseline_commit === "string" ? attMeta.baseline_commit : null,
-        candidate_commit: wt?.head ? String(wt.head) : (typeof attMeta?.commit === "string" ? attMeta.commit : null),
-        transition_legal: true,
+        candidate_commit: resolved.commit,
         results_present: true,
         results_placeholder: placeholder,
         results_truncated: cut.truncated,
@@ -13413,7 +13619,9 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         last_activity_at: generatedAt,
         blocked: activity.blocked,
         // 本次落盘就是本轮结束的证据（`subagent/end`）；其它来源不构成「回合结束」。
-        stop_reason: source === "subagent/end" ? stopReason : null,
+        // g-693 P0③：manual 亦然 —— 但若此前已有结束记录，就用**事件流里那条**的 stop_reason，
+        // 绝不让一次手填把 `aborted`/`error` 抹成正常收尾（异常事实不可被文本改写）。
+        stop_reason: source === "subagent/end" ? stopReason : (activity.turn_ended_seen ? activity.stop_reason : null),
         turn_ended_seen: source === "subagent/end" ? true : activity.turn_ended_seen,
         delivery,
       }));
@@ -13441,7 +13649,8 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         report_present: reportBlock !== null,
         lifecycle_present: lifecycleBlock !== null,
         report_missing_sections: [],
-        reconciliation_conflicts: [],
+        // g-693：自述与机器采集值的**真实对账冲突**（此前硬编码空 = 把对账整个跳过）。
+        reconciliation_conflicts: reconcileConflicts(reportRecord),
       };
       const activity = attemptActivityFacts(root, goalId, attempt);
       // 采集事实必须**真的采一遍**（而不是传空对象）：否则落盘说 reviewable、事后重读说
@@ -13471,14 +13680,26 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
             return text === "" || isNotProvided(text);
           }).sort()
         : [];
+      const resolvedForArchive = resolveAttemptCandidate(attMeta, { liveHead: candidateResolution.commit });
+      // g-693 P0③：manual 写入**不得抹掉此前已发生的异常**，但**也不得凭空制造异常**。
+      //
+      // 事故形态：子代理以 `error` 收尾落盘（phase=aborted）后，主管用 write_results（manual）
+      // 补写 —— 旧实现把 `turn_end` 一律抬成 `completed` 并整段覆盖，于是 `aborted` 降级成
+      // `turn_end_unresolved`（更宽），前文也整段消失。补证不等于撤销异常。
+      // 反向也不能过头：主管自做（**从未有子代理收尾记录**）时 priorEnd 是 indeterminate，
+      // 原样沿用会扣 `abnormal_turn_end`，于是「落盘 incomplete、重读 reviewable」两套口径又回来了。
+      const priorEnd = source === "subagent/end"
+        ? classifyTurnEnd(stopReason)
+        : (activity.turn_ended_seen ? classifyTurnEnd(activity.stop_reason) : "indeterminate");
+      const manualErasesAbnormality = source === "manual" && activity.turn_ended_seen && priorEnd !== "completed";
       const verdict = projectArchive({
         attempt_exists: existsSync(attFile),
         results: { ...facts, report_missing_sections: reportMissingSections },
         collected: collectedItems,
         delivery: checkDeliveryCompleteness({
           baseline_commit: typeof attMeta?.baseline_commit === "string" ? attMeta.baseline_commit : null,
-          candidate_commit: wt?.head ? String(wt.head) : (typeof attMeta?.commit === "string" ? attMeta.commit : null),
-          transition_legal: true,
+          candidate_commit: resolvedForArchive.commit,
+          // 三态：不传 ⇒ 尚未尝试迁移，无从判定（不计缺项，显式声明）。
           results_present: true,
           results_placeholder: placeholder,
           results_truncated: cut.truncated,
@@ -13487,12 +13708,11 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         // 主管显式写入（manual）本身即「本轮已交付」；子代理交付只认 subagent/end。
         turn_ended: source === "subagent/end" ? true : (source === "manual" || activity.turn_ended_seen),
         // g-696：同样把结束**性质**写给归档 —— 否则落盘说 reviewable、事后重读说 incomplete
-        // （或反过来），就又是「两套口径」。与 g-693 的生命周期段共用同一个 classifyTurnEnd。
-        turn_end: source === "manual"
-          ? "completed"
-          : (source === "subagent/end"
-            ? classifyTurnEnd(stopReason)
-            : (activity.turn_ended_seen ? classifyTurnEnd(activity.stop_reason) : "indeterminate")),
+        // （或反过来），就又是「两套口径」。g-693 P0③：manual 不把已有异常洗成 completed。
+        turn_end: source === "manual" && !manualErasesAbnormality ? "completed" : priorEnd,
+        // g-693 P0②：阻塞事实同样写给归档 —— 否则生命周期说 blocked、归档说 reviewable，
+        // 又是同一份事实两套结论。值取自 `attemptActivityFacts`（与生命周期段同一次读取）。
+        blocked: activity.blocked,
       });
       const acquired = [
         ...(facts.evidence_present ? ["证据段（Facts / Assessment / Decision）"] : []),
@@ -13514,6 +13734,8 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       archiveBlock,
     );
     const keepExisting = opts.keepExisting === true;
+    // g-693 P0③：manual 对**已有结果文件**是「补证」而不是「重写」—— 正文逐字保留。
+    const mergedContent = finalizeResultsContent(contentWithEvidence, file, source);
 
     // 锁内判定覆盖/保留（last-wins 是默认；keepExisting 仅用于不覆盖已截获的真实输出）。
     const tx = withTx(
@@ -13552,7 +13774,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     }
     // 事件已先行；写失败只补记失败事件，绝不抛出（不得打断 attempt 生命周期）。
     try {
-      atomicWrite(file, contentWithEvidence);
+      atomicWrite(file, mergedContent);
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       try {
@@ -14228,6 +14450,123 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
   return out;
 }
 
+/* ============================================================================
+ * g-693：**候选绑定**的唯一解析点（写路径与读路径共用，口径不重算）
+ * ========================================================================== */
+
+/** 一次候选解析的结论：值 + 它到底是从哪一档机器真源取到的（`null` = 尚未采集）。 */
+export interface AttemptCandidateResolution {
+  /** 候选提交（40 位 sha）；null ⇒ 尚未采集到任何真实候选。 */
+  commit: string | null;
+  /**
+   * 取值来源（ASCII，可审计）：
+   *  - `frozen`        收尾时采集并固化进 attempt.md 的 `candidate_commit`（首选）
+   *  - `legacy-frozen` 旧字段 `meta.commit` / `meta.candidate_sha`（兼容存量记录）
+   *  - `live`          现场读执行树 HEAD（尚未固化；只用于收尾那一刻与读路径兜底）
+   *  - `none`          一档都取不到 ⇒ 候选未采集
+   */
+  source: "frozen" | "legacy-frozen" | "live" | "none";
+}
+
+/**
+ * 解析该 attempt 的**实际候选提交**。
+ *
+ * ## 为什么不能再用 `worktree.head`
+ *
+ * `worktree.head` 是**派发那一刻**的 HEAD，正常流里它**恒等于 `baseline_commit`**
+ * （真实样本 g-693/694/696 三个 att-001 全部如此）。把它当候选 ⇒
+ * `candidate_binding` 必定判「候选与基线相同（没有可交付的改动）」，即**每次真实交付都失败**；
+ * 而如果反过来把它"修正"成收尾时的 HEAD，又会让派发锚点漂移（锚点本身就是门禁的基线）。
+ *
+ * 所以两件事必须分开：
+ *  - `worktree.head` **保持派发锚点不动**（基线侧证据，绝不改写）；
+ *  - 收尾时**采集一次**真实 HEAD 并固化进 `candidate_commit`（新字段），此后写/读路径都读这份固化值。
+ *
+ * 只取得到、取不到就 `null`（判据：未采集 ⇒ 完整性检查按不成立，**不猜**、不回退到 `wt.head`）。
+ */
+export function resolveAttemptCandidate(
+  attemptMeta: Record<string, any> | null | undefined,
+  opts: { liveHead?: string | null } = {},
+): AttemptCandidateResolution {
+  const m = attemptMeta && typeof attemptMeta === "object" ? attemptMeta : {};
+  const sha = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+  // ① 收尾固化的候选（唯一首选真源）。
+  const frozen = sha(m.candidate_commit);
+  if (frozen) return { commit: frozen, source: "frozen" };
+  // ② 兼容存量：老的 `commit` / `candidate_sha` 也是机器落盘值。
+  const legacy = sha(m.commit) ?? sha(m.candidate_sha);
+  if (legacy) return { commit: legacy, source: "legacy-frozen" };
+  // ③ 现场 HEAD（调用方显式传入才用；读路径不自行读盘，保持本函数纯函数）。
+  const live = sha(opts.liveHead);
+  if (live) return { commit: live, source: "live" };
+  // ④ 一档都取不到：未采集。**绝不**回退 `worktree.head`（那是锚点，不是候选）。
+  return { commit: null, source: "none" };
+}
+
+/** 从 attempt 记录的 `worktree.path` 解析要读 HEAD 的执行树目录（`worktree:false` ⇒ 工作区仓库）。 */
+function attemptTreeDir(root: string, attemptMeta: Record<string, any> | null | undefined): string | null {
+  const wt = (attemptMeta as any)?.worktree;
+  if (wt && typeof wt === "object" && typeof wt.path === "string" && wt.path.trim()) return String(wt.path).trim();
+  if (wt === false) return resolve(dirname(root));
+  return null;
+}
+
+/** 收尾那一刻**现场采集**执行树 HEAD（用于固化）。取不到 ⇒ null（不猜、不中断收尾）。 */
+function captureTreeHead(root: string, attemptMeta: Record<string, any> | null | undefined): string | null {
+  const dir = attemptTreeDir(root, attemptMeta);
+  if (!dir) return null;
+  try {
+    return readRepoHead(dir);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 把**收尾一次采集**到的候选固化进 `attempt.md`（`candidate_commit`）。
+ *
+ * 三条纪律：
+ *  - **只写一次**：已有 `candidate_commit` 就不覆盖（候选是那一刻的事实，后续 HEAD 变动
+ *    "偷换"候选正是要禁的事）；
+ *  - **不碰 `worktree.head`**：派发锚点原样保留；
+ *  - **取不到就不写**：空值不落盘（避免把「未采集」伪装成「已采集」的空串）。
+ *
+ * 返回固化后的值与是否本次新写入。失败一律返回未写入（收尾路径不得因它抛错）。
+ */
+export function freezeAttemptCandidate(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: { actor?: string } = {},
+): { commit: string | null; frozen_now: boolean } {
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) !== "goal.md") return { commit: null, frozen_now: false };
+    const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+    if (!existsSync(attFile)) return { commit: null, frozen_now: false };
+    const doc = loadGoal(attFile);
+    const meta = doc.meta as Record<string, any>;
+    const existing = resolveAttemptCandidate(meta);
+    // 已固化（或已由老字段承载）⇒ 不覆盖：候选是一次性事实，后续 HEAD 不得偷换。
+    if (existing.commit) return { commit: existing.commit, frozen_now: false };
+    const head = captureTreeHead(root, meta);
+    if (!head) return { commit: null, frozen_now: false };
+    meta.candidate_commit = head;
+    saveGoal(attFile, doc);
+    try {
+      appendEvent(root, {
+        actor: opts.actor ?? "system:results",
+        event: "attempt.candidate_frozen",
+        goal: goalId,
+        details: { attempt, candidate_commit: head },
+      });
+    } catch { /* 留痕失败不影响固化本身 */ }
+    return { commit: head, frozen_now: true };
+  } catch {
+    return { commit: null, frozen_now: false };
+  }
+}
+
 /**
  * g-693：把「原子事实 ⇒ 交付完整性 ⇒ 生命周期分层」串起来（判据 1/2/3/4/5）。
  *
@@ -14274,13 +14613,17 @@ export function attemptLifecycle(
   } catch {
     /* 读盘失败 ⇒ 保持「未采集」口径，不猜 */
   }
-  const wt = meta?.worktree && typeof meta.worktree === "object" ? meta.worktree : null;
   const baseline = typeof meta?.baseline_commit === "string" ? meta.baseline_commit : null;
-  const candidate = (wt?.head ? String(wt.head) : (typeof meta?.commit === "string" ? meta.commit : null));
+  // g-693：候选统一由 resolveAttemptCandidate 解析（固化值 → 老字段），**不再**用 `wt.head`
+  // ——那是派发锚点，正常流里恒等于基线，拿它当候选 ⇒ 每次真实交付都判「没有可交付的改动」。
+  const candidate = resolveAttemptCandidate(meta).commit;
+  // transition_legal 三态：调用方传了结论就用它（true/false），没传 ⇒ 保持 undefined
+  //（「尚未尝试迁移，无从判定」），**不**折叠成 false —— 那会把未发生的事谎报成判定失败。
+  const transitionLegal = typeof opts.transitionLegal === "boolean" ? opts.transitionLegal : undefined;
   const delivery = checkDeliveryCompleteness({
     baseline_commit: baseline,
     candidate_commit: candidate,
-    transition_legal: opts.transitionLegal === true,
+    transition_legal: transitionLegal,
     results_present: resultsInfo.present,
     results_placeholder: resultsInfo.placeholder,
     results_truncated: resultsInfo.truncated,
@@ -14405,6 +14748,8 @@ export function attemptArchive(
     turn_end: facts.present && facts.source === "manual"
       ? "completed"
       : (activity.turn_ended_seen ? classifyTurnEnd(activity.stop_reason) : "indeterminate"),
+    // g-693 P0②：读路径同样带上阻塞事实（与写入器同源，不另算）。
+    blocked: activity.blocked,
   });
 }
 
@@ -14424,9 +14769,9 @@ function archiveDeliveryInput(
       const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
       if (existsSync(attFile)) {
         const meta = loadGoal(attFile).meta as Record<string, any>;
-        const wt = meta?.worktree && typeof meta.worktree === "object" ? meta.worktree : null;
         baseline = typeof meta?.baseline_commit === "string" ? meta.baseline_commit : null;
-        candidate = wt?.head ? String(wt.head) : (typeof meta?.commit === "string" ? meta.commit : null);
+        // g-693：与 attemptLifecycle / 写入器**同一解析**（固化值优先），不再用派发锚点 wt.head。
+        candidate = resolveAttemptCandidate(meta).commit;
       }
     }
   } catch {
@@ -14435,7 +14780,8 @@ function archiveDeliveryInput(
   return {
     baseline_commit: baseline,
     candidate_commit: candidate,
-    transition_legal: transitionLegal === true,
+    // 三态：调用方给了结论就用它；没给 ⇒ undefined（尚未尝试迁移，不计缺项）。
+    transition_legal: typeof transitionLegal === "boolean" ? transitionLegal : undefined,
     results_present: facts.present,
     results_placeholder: facts.placeholder,
     results_truncated: facts.truncated,
@@ -14738,9 +15084,13 @@ export function collectAttemptReport(
   });
 
   const parsed = parseExecutorReport(reportText ?? "");
-  // 自述事实只对**旧报文**抽取：三段式报文里没有机器事实自述，硬抽会把「结果」里的
-  // 「改了 3 个文件」这种说明也当成事实主张 —— 那是把自由文本提升成结构化声明（g-690 禁的冒充路径）。
-  const claims: ReportClaim[] = parsed.format === "legacy" ? extractLegacyMachineClaims(reportText ?? "") : [];
+  // 自述事实抽取（g-692 判据 3）：legacy 走散文识别器；**三段式只认显式键值槽位**。
+  //
+  // 判据 1 要求「三段无需自撰机器事实、散文不得被提升成结构化声明」，判据 3 要求
+  // 「显式写出的机器事实与采集不一致时冲突可见」。两者同时满足的唯一做法是：
+  //  - 显式声明（`- candidate_commit: abc123`）⇒ 对账（执行者明确说了，就该核）；
+  //  - 散文里的数字/哈希（「改了 99 个文件」）⇒ 不抽（抽了就是 g-690 禁的冒充路径）。
+  const claims: ReportClaim[] = extractReportClaims(parsed, reportText ?? "");
   const reconciliation = reconcileReportFacts(claims, collection.items);
   const facts = COLLECTION_KEYS.map((key) => ({ key, collected: collection.items[key] }));
   const required = new Set<string>(REPORT_REQUIRED_SECTIONS);

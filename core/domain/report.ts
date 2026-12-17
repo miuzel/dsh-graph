@@ -300,10 +300,81 @@ export function extractLegacyMachineClaims(text: unknown): ReportClaim[] {
   return out;
 }
 
+/**
+ * 从**三段式报文**里抽取**显式键值声明**的机器事实（g-692 判据 3 的真实缺口）。
+ *
+ * ## 为什么要有它（且与判据 1 不冲突）
+ *
+ * 判据 3 原文：「子代理**显式写出的**机器事实与自动采集结果不一致时，该冲突在读取方可见」。
+ * 实现此前只对 `legacy` 抽自述 ⇒ v1.5.0 主推的三段格式恰恰是对账覆盖最弱的一种，
+ * **显式写出的** `candidate_commit: abc123` 根本不被核 —— 这是判据未达成，不是新需求。
+ *
+ * 判据 1 同时要求：三段报文**无需**自撰机器事实，且散文不得被提升成结构化声明。
+ *
+ * ## 两条要求如何同时满足：**只认显式槽位，绝不从散文里抠**
+ *
+ * | 形态 | 例子 | 处理 |
+ * |---|---|---|
+ * | 显式键值槽位 | `- candidate_commit: abc123` / `git.changed_paths: 3` | **对账**（执行者的明确声明） |
+ * | 散文里的数字/哈希 | 「改了 99 个文件，commit `deadbeef`」 | **忽略**（抽它就是 g-690 禁的冒充路径） |
+ *
+ * 判定规则（刻意严格，宁可漏报不可误报）：
+ *  - 必须以 `- ` 列表项开头（或行首直接是键），即**整行就是一条声明**；
+ *  - 键必须是 {@link REPORT_CLAIM_KEYS} 里**已知**的机器事实键（未登记的键整行忽略）；
+ *  - 键值分隔只认 `:` `：` `=` 三种，且键名后**紧跟**分隔符（`candidate_commit 是 abc` 不算）。
+ *
+ * 抽出来的仍是 {@link ReportClaim}（与 legacy 同一个对账管道，不另造口径）。
+ */
+export function extractExplicitStructuredClaims(
+  parsed: ReportParseResult | null | undefined,
+): ReportClaim[] {
+  if (!parsed || parsed.format !== "structured") return [];
+  const out: ReportClaim[] = [];
+  const known = new Set<string>(REPORT_CLAIM_KEYS);
+  // 也接受去掉域前缀的短名（`candidate_commit` ≡ `git.candidate_commit`）：
+  // 这是同一事实的两种写法，不是两个键 —— 允许它不会放宽「必须是已知键」这条防线。
+  const byShort = new Map<string, ReportClaimKey>();
+  for (const k of REPORT_CLAIM_KEYS) {
+    const dot = k.lastIndexOf(".");
+    if (dot !== -1) byShort.set(k.slice(dot + 1), k);
+  }
+  for (const key of REPORT_SECTIONS) {
+    const sec = parsed.sections[key];
+    const text = typeof sec?.text === "string" ? sec.text : "";
+    if (!text.trim() || isNotProvided(text)) continue;
+    for (const rawLine of text.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      // 只接受「整行是一条声明」：可选列表符 `- ` / `* `，然后直接是键。
+      const m = /^(?:[-*]\s+)?([A-Za-z][\w.]*)\s*[:：=]\s*(.+)$/.exec(line);
+      if (!m) continue;
+      const rawKey = m[1].trim();
+      // 未登记的键整行忽略（不做模糊抽取）；全名或已知短名二选一。
+      const claimKey: ReportClaimKey | null = known.has(rawKey)
+        ? (rawKey as ReportClaimKey)
+        : (byShort.get(rawKey) ?? null);
+      if (!claimKey) continue;
+      const value = m[2].trim().replace(/\s+#.*$/, "").replace(/^[*`]+|[*`]+$/g, "").trim();
+      if (!value || isNotProvided(value)) continue;
+      out.push({ key: claimKey, value, excerpt: line.slice(0, 120) });
+    }
+  }
+  return out;
+}
+
+/** 从任意格式的报文里抽自述事实：legacy 走散文识别器，structured 只走**显式槽位**。 */
+export function extractReportClaims(
+  parsed: ReportParseResult | null | undefined,
+  rawText: unknown,
+): ReportClaim[] {
+  if (!parsed) return [];
+  if (parsed.format === "legacy") return extractLegacyMachineClaims(rawText);
+  return extractExplicitStructuredClaims(parsed);
+}
+
 /* ============================================================================
  * 四、对账：自述 vs 采集（判据 3 的核心）
  * ========================================================================== */
-
 /** 值来自哪一方。**没有优先级**——本模块不做「以谁为准」的裁决。 */
 export const REPORT_FACT_AUTHORITIES = ["claimed", "collected"] as const;
 export type ReportFactAuthority = (typeof REPORT_FACT_AUTHORITIES)[number];

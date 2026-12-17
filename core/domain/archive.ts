@@ -142,6 +142,8 @@ export const ARCHIVE_GAPS = [
   "reconciliation_conflict",
   /** g-696：本轮回合**异常结束**（aborted / error / max-tokens / refusal）或以未知原因结束。 */
   "abnormal_turn_end",
+  /** g-693：子代理**主动报告阻塞**（不得判为可以评审）。 */
+  "blocked_by_child",
 ] as const;
 export type ArchiveGap = (typeof ARCHIVE_GAPS)[number];
 
@@ -158,6 +160,7 @@ export const ARCHIVE_GAP_LABELS: Readonly<Record<ArchiveGap, string>> = Object.f
   delivery_gaps: "交付完整性检查未通过（g-693 三项）",
   reconciliation_conflict: "自述与机器采集值存在未裁决冲突",
   abnormal_turn_end: "本轮回合异常结束（aborted / error / max-tokens / refusal）或结束原因未知",
+  blocked_by_child: "子代理主动报告阻塞（先解除阻塞，不得视为可以评审）",
 });
 
 /** 机器可读的缺项编码（与 {@link ARCHIVE_GAPS} 的槽位一一对应；闭集）。 */
@@ -173,6 +176,7 @@ export const ARCHIVE_CODES = Object.freeze({
   DELIVERY_GAPS: "delivery_gaps",
   RECONCILIATION_CONFLICT: "reconciliation_conflict",
   ABNORMAL_TURN_END: "abnormal_turn_end",
+  BLOCKED_BY_CHILD: "blocked_by_child",
 } as const);
 
 /**
@@ -286,6 +290,14 @@ export interface ArchiveInput {
    * `abnormal` 停在 `incomplete` 并计入缺项；缺省（`indeterminate`，旧调用方）按「未证明正常结束」处理。
    */
   turn_end?: TurnEndKind;
+  /**
+   * g-693 P0②：子代理**主动报告阻塞**（复用 g-693 生命周期已判定的结论，本模块不重算）。
+   *
+   * 为什么归档也要看它：实测出现过 `phase=blocked` 而归档判 `reviewable` —— 同一份事实
+   * 两个结论。阻塞是子代理的显式声明：「现在有东西挡住我，不要当成可以评审」。
+   * 缺省 `false`（旧调用方行为不变）。
+   */
+  blocked?: boolean;
 }
 
 /** 由归档输入推导出的**归档读数**。 */
@@ -421,6 +433,12 @@ export function projectArchive(input: ArchiveInput | null | undefined): ArchiveV
       ARCHIVE_CODES.ABNORMAL_TURN_END,
       turnEnd === "abnormal" ? "stop_reason 非 completed" : "结束原因未采集（indeterminate）",
     ));
+  }
+  // g-693 P0②：子代理**主动报告阻塞** ⇒ 不得判 reviewable。
+  // 此前归档完全不看 blocked，于是出现过「生命周期 blocked / 归档 reviewable」两套结论。
+  // 判定值由调用方（ops）从 g-693 生命周期**已经算出的** blocked 传入，本模块不重算。
+  if (input?.blocked === true) {
+    gaps.push(gapItem(ARCHIVE_CODES.BLOCKED_BY_CHILD, ""));
   }
   // g-693 的 gaps **原样**进本模块的缺项清单（消费，不重算口径）。
   if (input?.delivery && input.delivery.ok !== true) {
