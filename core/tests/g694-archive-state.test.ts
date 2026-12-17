@@ -30,11 +30,17 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "no
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+// g-696 审查：夹具必须用**写入器真正落盘的**标记常量，不能手抄字面量。
+// 手抄版本曾在实现漂移时与原实现共享同一错误假设，导致实现错、测试陪跑一起绿
+// （本该守住的 run 反而掩盖了缺陷）。改为 import 单一真源后，实现再漂移必红。
+import { REPORT_BLOCK_BEGIN, REPORT_BLOCK_END } from "../domain/report.ts";
+
 import {
   init,
   createGoal,
   moveGoal,
   setCriteria,
+  transition,
   startAttempt,
   findGoalFile,
   loadGoal,
@@ -385,11 +391,47 @@ test("g-694 判据 3：补写只补缺失差额，已采集项逐字不变（逐
   // g-696：标记必须与**写入器真正落盘的**标记逐字一致（`executor-report` 而非 `report`），
   // 否则「已存在的段」会被误判成缺失并重复追加 —— 本用例此前手写了不存在的标记，掩盖了该缺陷。
   const fill = {
-    report: "<!-- dsh-graph:executor-report:begin -->\n## 执行报文\n- format: structured\n<!-- dsh-graph:executor-report:end -->",
+    report: `${REPORT_BLOCK_BEGIN}\n## 执行报文\n- format: structured\n${REPORT_BLOCK_END}`,
     archive: "<!-- dsh-graph:archive:begin -->\n## 结果归档状态\n\n- state: reviewable\n<!-- dsh-graph:archive:end -->",
     // 已存在的槽位：即便调用方传了内容，也必须被跳过（不重填）。
     evidence: "<!-- dsh-graph:evidence:begin -->\n被篡改的证据\n<!-- dsh-graph:evidence:end -->",
   };
+  // ── 槽位标记与**真实写入器**同源自证 ──────────────────────────────────────
+  // g-696 审查教训（变异 7）：`ARCHIVE_SLOTS.report` 曾手写 `dsh-graph:report:*`，
+  // 而写入器实际落 `dsh-graph:executor-report:*` —— 于是「补差额」会把**已存在**的
+  // 报文段当缺失并重复追加。当时 g-694 全绿，因为它的夹具手写了同样的错标记
+  // （实现与夹具共享同一个错误假设，一起变绿）。只把夹具改成 import 常量还不够：
+  // 实现若退回手写字面量，常量侧仍「对」，两边再次分叉。
+  // 故此处直接对**真实写入器落盘的字面字节**断言槽位标记，与常量值无关。
+  {
+    const probeRoot = mkdtempSync(join(tmpdir(), "dsh-graph-g694-slot-"));
+    try {
+      init(probeRoot);
+      const gid = createGoal(probeRoot, { title: "g-694 槽位自证", actor: "human:test" });
+      moveGoal(probeRoot, gid, { to: "standalone", actor: "human:test" });
+      setCriteria(probeRoot, gid, ["槽位自证用例"], "human:test");
+      const att = startAttempt(probeRoot, gid, { actor: "human:test" });
+      const written = writeAttemptResults(probeRoot, {
+        goal: gid, attempt: att, source: "manual", actor: "human:test",
+        text: "## 结果\n槽位自证：写入器真实产出的字节。",
+      } as any);
+      const raw = readFileSync(written.file, "utf8");
+      // 每个会由写入器落盘的槽位，其 begin/end 标记必须逐字出现在真实产物里。
+      for (const slot of ["evidence", "report", "archive"] as const) {
+        const marks = ARCHIVE_SLOTS[slot];
+        assert.ok(marks, `槽位 ${slot} 必须在 ARCHIVE_SLOTS 中登记`);
+        assert.ok(
+          raw.includes(marks!.begin),
+          `ARCHIVE_SLOTS.${slot}.begin = ${marks!.begin} 不在**真实写入器产物**里；`
+          + "补写会把它当成缺失并重复追加（g-696 变异 7 的原始缺陷形态）",
+        );
+        assert.ok(raw.includes(marks!.end), `ARCHIVE_SLOTS.${slot}.end 不在真实写入器产物里`);
+      }
+    } finally {
+      rmSync(probeRoot, { recursive: true, force: true });
+    }
+  }
+
   const merged = mergeArchiveFill({ text: original, fill });
   assert.deepEqual(merged.filled, ["report", "archive"], "只补了两项");
   assert.deepEqual(merged.skipped.sort(), ["evidence"], "已存在的证据段被跳过");
@@ -608,7 +650,7 @@ test("g-694 判据 6：归档段追加在既有段落之后，正文与前序三
     });
     const raw = readFileSync(res.file, "utf8");
     const iEv = raw.indexOf("<!-- dsh-graph:evidence:begin -->");
-    const iRep = raw.indexOf("<!-- dsh-graph:executor-report:begin -->");
+    const iRep = raw.indexOf(REPORT_BLOCK_BEGIN);
     const iLife = raw.indexOf("<!-- dsh-graph:lifecycle:begin -->");
     const iArc = raw.indexOf(ARCHIVE_BLOCK_BEGIN);
     assert.ok(iEv > 0, "证据段存在");
