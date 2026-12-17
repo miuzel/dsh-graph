@@ -43,6 +43,7 @@ import {
   readCorePromptAsset,
   getCachedBoardPayload,
   closeWatchers,
+  reportStatus,
 } from "../ops.ts";
 import { invalidateBoardCache } from "../cache.ts";
 import { appendEvent, readEvents } from "../events.ts";
@@ -313,7 +314,9 @@ test("g618 首发全量：纪律资产逐字承载检查清单 + 全部纪律条
     // ② 纪律：资产含每一道人工 gate，且唤醒正文逐条带出资产的每条纪律行
     for (const gate of CARE_PRESERVED_GATES) assert.ok(asset.includes(gate), `${lang} 资产必须含人工 gate ${gate}`);
     const bullets = disciplineBullets(lang);
-    assert.equal(bullets.length, 6, `${lang} 纪律必须为 6 条（旧内联正文的同一组条文）`);
+    // g-698 契约升级：新增一条「机器信号分类驱动关照」纪律（正常等待/执行不处罚；
+    // 证据不足健康检查 ≠ 已确认无进展）⇒ 6 → 7 条；其余断言强度不变。
+    assert.equal(bullets.length, 7, `${lang} 纪律必须为 7 条（6 条旧内联条文 + g-698 信号分类纪律）`);
     for (const bullet of bullets) assert.ok(full.includes(bullet), `${lang} 首发正文必须逐条内联纪律：${bullet.slice(0, 24)}…`);
     // ③ 占位符不得原样漏出（回填后才进入正文）
     assert.ok(!/\{\{careGates\}\}|\{\{careStallSignals\}\}/.test(full), `${lang} 首发正文不得漏出未回填占位符`);
@@ -409,6 +412,7 @@ test("g618 关闭态：全量正文与基线内联字面量逐字一致（字节
     "纪律：",
     "- 正常长耗时构建/测试/网络等待、有实质进展的任务不得仅因超时被中断；",
     "- 证据不足 ⇒ 继续观察或直接询问子代理，不要伪称已发现逻辑死循环；",
+    "- 机器信号分类驱动关照：正常等待/正常执行只延迟观察（不计无响应或无进展处罚）；异常迹象/明确阻塞请求主管诊断或进入待处理队列；证据不足的健康检查与已确认无进展区分展示，不得据此直接中断。",
     "- 干预须遵守宿主真实能力与既有人工 gate：" + CARE_PRESERVED_GATES.join(" / ") + "；",
     "- 本插件**不会**自动中断/放弃/重启子代理；宿主干预 seam 若未验证，只作提醒，由主管按授权流程处理。",
     "- 有明确僵局证据才请求暂停并确认停稳；放弃重开须先确认旧 child 不运行并按既有准入与返工授权开新 attempt；",
@@ -420,6 +424,7 @@ test("g618 关闭态：全量正文与基线内联字面量逐字一致（字节
     "Discipline:",
     "- Long builds/tests/network waits with real progress must not be interrupted merely for taking time;",
     "- If evidence is insufficient, keep observing or ask the child; never claim a proven infinite loop;",
+    "- Machine signal classification drives care: normal waits/execution only defer observation (no no-response or no-progress penalty); abnormal signs or explicit blocks request supervisor diagnosis or enter the pending queue; an insufficient-evidence health check is distinct from confirmed no-progress and must never interrupt a task.",
     "- Interventions must respect real host capabilities and existing human gates: " + CARE_PRESERVED_GATES.join(" / ") + ";",
     "- This plugin NEVER auto-interrupts/abandons/restarts a child; unverified host intervention seams are advisory only and must go through authorized human gates.",
     "- Request a pause only with clear stall evidence, and confirm the child has stopped; abandoning/restarting requires the existing admission and rework authorization;",
@@ -735,6 +740,9 @@ test("g618 生产路径：真实宿主 timer 投递的精简正文，其 inspect
     const childId = String(d.child_id ?? "");
     const attempt = String(d.attempt ?? "att-001");
     assert.ok(childId);
+    // g-698 契约升级：正常执行不再周期性唤醒；本用例验证生产唤醒正文/回传闭环，
+    // 因此注入结构化 error（abnormal/reported_error，预算到期时投递），断言强度不变。
+    reportStatus(h.root, goal, attempt, "fixture: structured error for care delivery", "agent:care-fixture", "error");
 
     // 第 1 份（生产真实 timer）：必须是全量纪律
     await waitFor(() => careInspections().length >= 1, "first care delivered");

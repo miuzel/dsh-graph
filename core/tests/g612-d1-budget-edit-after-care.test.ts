@@ -9,6 +9,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { reportStatus } from "../ops.ts";
 import { makeGoal, makeRealHost } from "./_g610-real-host.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -38,6 +39,9 @@ test("D1 用户裁定：首次关照后 unknown → goal 预算 30→120 预算�
     const d: any = await h.dispatch(goal, "D1-CHILD real care", { worktree: false });
     const childId = String(d.child_id ?? "");
     assert.ok(childId);
+    // g-698 契约升级：注入结构化 error（abnormal/reported_error，预算到期时投递），继续验证
+    // 首次关照后 unknown → 预算编辑/冷却的真实边界（旧契约假设正常任务到期必唤醒）。
+    reportStatus(h.root, goal, String(d.attempt ?? "att-001"), "fixture: structured error for care delivery", "agent:care-fixture", "error");
     const t0 = Date.now();
     await waitFor(async () => (h.childLive(childId) === "running" ? true : null), "child running");
     const first: any = await waitFor(async () => {

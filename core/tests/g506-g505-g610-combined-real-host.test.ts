@@ -43,6 +43,7 @@ import {
   readSupervisorSession,
   setCriteria,
   writeProjectConfig,
+  reportStatus,
 } from "../ops.ts";
 import { appendEvent, readEvents } from "../events.ts";
 import { invalidateBoardCache } from "../cache.ts";
@@ -231,6 +232,9 @@ for (const window of ['append-eio', 'disposed', 'sampling']) {
         const d = { child_id: spawned.childId, attempt }; childId = d.child_id;
         bindAttemptChild(h.root, goal, attempt, d.child_id, 'human:gui', sup.id);
         await waitFor(() => h.childLive(d.child_id) === 'running', 'managed child running');
+        // g-698 契约升级：正常执行不再周期性唤醒；注入结构化 error（abnormal/reported_error，
+        // 预算到期时投递），使本套件继续验证巡检签发/过期/实测拒绝等机制（断言强度不变）。
+        reportStatus(h.root, goal, attempt, 'fixture: structured error for care delivery', 'agent:care-fixture', 'error');
         care.start(); care.armForRoot(h.root); await runTurn(h, sup, 'sample window child');
         const initial: any = care.statusFor(h.root);
         await scheduler.advanceTo(Number(initial.next_due_at) + 1000);
@@ -306,6 +310,7 @@ for (const outcome of ["progress", "no-progress", "unknown"]) {
       h.fake.hold('STALE-CHILD');
       const dispatched: any = await runTool(h, 'graph_start_attempt', { goal, attempt_brief: 'STALE-CHILD', worktree: false }, sup);
       await waitFor(() => h.childLive(dispatched.child_id) === 'running', 'managed child running');
+      reportStatus(h.root, goal, dispatched.attempt, 'fixture: structured error for care delivery', 'agent:care-fixture', 'error');
       care.start(); care.armForRoot(h.root);
       await runTurn(h, sup, 'sample managed child');
       const initial: any = care.statusFor(h.root);
@@ -388,6 +393,9 @@ test("g506×g610×g505 联合真实宿主：claim 自举→自然 timer 一次�
     }, sup);
     assert.ok(d1.child_id, "首次派发必须真实启动 child");
     await waitFor(() => h.childLive(d1.child_id) === "running", "child A running");
+    // g-698 契约升级：注入结构化 error（abnormal/reported_error，预算到期时投递），
+    // 保持本联合回归对单活/保活/未答上限/自然结束的既有断言强度。
+    reportStatus(root1, goal, d1.attempt, "fixture: structured error for care delivery", "agent:care-fixture", "error");
     const binding = goalDetail(root1, goal).attempts.find((a: any) => a.id === d1.attempt);
     assert.equal(binding.child_id, d1.child_id);
     assert.equal(binding.parent_session_id, sup.id, "真实 owner 绑定（parent_session_id=主管）");
@@ -571,6 +579,7 @@ test("g506 晚 claim 联合真实宿主：私有 workspace 由真实 timer 恰�
     }, sup2);
     assert.ok(d2.child_id, `私有 ws 派发（result=${JSON.stringify(d2)}）`);
     await waitFor(() => h.childLive(d2.child_id) === "running", "child B running");
+    reportStatus(root2, goal2, d2.attempt, "fixture: structured error for care delivery", "agent:care-fixture", "error");
 
     // ③ 把真实 attempt 的 started_at 回拨到阈值之外（等价于「任务已持续工作」），保持真实 board 文件。
     const attFile = join(dirname(findGoalFile(root2, goal2)), "attempts", d2.attempt, "attempt.md");
