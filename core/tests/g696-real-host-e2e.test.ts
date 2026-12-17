@@ -598,7 +598,7 @@ test("g-696 待修A 忠实记录：只给风险段 ⇒ 归档判 incomplete 但�
  *    → `assert.rejects(..., /拒绝进入 review/)`，且 `delivered` 之后的 status 断言改为 `review` 仍在。
  * ========================================================================== */
 
-test("g-696 待修B 忠实记录：缺收尾（无 subagent/end）⇒ 当前 review 与 delivered 双双放行", async () => {
+test("g-696 缺收尾（无 subagent/end）：意图档仍可进 review，但不得经 delivered 直达交付", async () => {
   const h = realHostHarness("g696-rh-nosettle");
   try {
     const goal = makeGoal(h, "g696 缺收尾交付");
@@ -624,13 +624,18 @@ test("g-696 待修B 忠实记录：缺收尾（无 subagent/end）⇒ 当前 rev
       "⚠️ 待修B 现状：零收尾也能进 review（修复后应改为拒绝）",
     );
 
-    // ③ ⚠️ 现状：通用 `transition(delivered)` 不走 `deliver` 档 ⇒ 无 force 也放行。
-    //    修复后应改为 `assert.rejects(..., /拒绝进入 review/)`，且状态应停在 review。
-    await callTool(h, "graph_transition", { goal, to: "delivered" });
+    // ③ ✅ 已修复（g-693 att-007 阻断①）：`→ delivered` 的缺省档由 `to` 决定，不再一律
+    //    `submit_intent`。此前该动作在无 force 时也放行，使「零收尾」可经 review 直达交付。
+    //    现按本用例原先写明的翻转口径改为 `assert.rejects`，并断言状态停在 review。
+    await assert.rejects(
+      () => callTool(h, "graph_transition", { goal, to: "delivered" }),
+      /拒绝进入 review|必须读同一份必填缺口/,
+      "零收尾不得经 review → delivered 直达交付（交付档必须重验）",
+    );
     assert.equal(
       loadGoal(findGoalFile(h.root, goal)).meta.status,
-      "delivered",
-      "⚠️ 待修B 现状：零收尾经 review → delivered 直达（修复后状态应停在 review）",
+      "review",
+      "被拒后状态必须停在 review（零副作用），不得推进到 delivered",
     );
   } finally {
     rmSync(h.ws, { recursive: true, force: true });
