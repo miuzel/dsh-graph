@@ -1257,8 +1257,16 @@ test("g-693 att-007 阻断② 例①：completed 正文缺必填 result 段 ⇒ 
       readBlocks(s.root, s.goal, s.attempt).archive.gaps.includes("report_sections"),
       "前置：归档必须以 report_sections 记缺",
     );
-    toolTransition(s.root, { goal: s.goal, to: "review" });
-    // 关键：最终交付与归档给出**同一结论**。
+    // g-693 att-008：**进 review 这一步就被拒**（旧实现到这里放行，直到 accept 才拦）。
+    // 理由必须点名归档缺项 —— 「材料不成立」的判定真源仍是 attemptArchive。
+    assert.throws(
+      () => toolTransition(s.root, { goal: s.goal, to: "review" }),
+      (e: unknown) => e instanceof GraphError
+        && /拒绝进入 review/.test((e as Error).message)
+        && /report_sections/.test((e as Error).message),
+      "缺必填段时进 review 就必须被拒，且理由要点名 report_sections",
+    );
+    // 关键：最终交付与归档给出**同一结论**（accept 同样被拒，理由同源）。
     assert.throws(
       () => httpAccept(s.root, { goal: s.goal }),
       (e: unknown) => e instanceof GraphError
@@ -1266,7 +1274,7 @@ test("g-693 att-007 阻断② 例①：completed 正文缺必填 result 段 ⇒ 
         && /report_sections/.test((e as Error).message),
       "缺必填段时交付必须被拒，且理由要点名 report_sections（旧实现只判正文非空 ⇒ 放行）",
     );
-    assertNoSideEffects(s, "att-007 阻断② 例①", "review");
+    assertNoSideEffects(s, "att-007 阻断② 例①", "in_progress");
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
   }
@@ -1289,7 +1297,14 @@ test("g-693 att-007 阻断② 例②：三段中单列 candidate_commit 与采�
       readBlocks(s.root, s.goal, s.attempt).archive.gaps.includes("reconciliation_conflict"),
       "前置：归档必须记 reconciliation_conflict",
     );
-    toolTransition(s.root, { goal: s.goal, to: "review" });
+    // g-693 att-008：进 review 这一步就被拒（旧实现放到 accept 才拦）。
+    assert.throws(
+      () => toolTransition(s.root, { goal: s.goal, to: "review" }),
+      (e: unknown) => e instanceof GraphError
+        && /拒绝进入 review/.test((e as Error).message)
+        && /reconciliation_conflict/.test((e as Error).message),
+      "自述与采集冲突未裁决时不得进 review，且理由要点名 reconciliation_conflict",
+    );
     assert.throws(
       () => httpAccept(s.root, { goal: s.goal }),
       (e: unknown) => e instanceof GraphError
@@ -1297,7 +1312,7 @@ test("g-693 att-007 阻断② 例②：三段中单列 candidate_commit 与采�
         && /reconciliation_conflict/.test((e as Error).message),
       "自述与采集冲突未裁决时不得交付（旧实现生命周期侧根本看不到这个字段）",
     );
-    assertNoSideEffects(s, "att-007 阻断② 例②", "review");
+    assertNoSideEffects(s, "att-007 阻断② 例②", "in_progress");
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
   }
@@ -1322,13 +1337,20 @@ test("g-693 att-007 阻断② 例③：候选 == 基线 ⇒ 交付拒绝（归�
     saveGoal(s.attFile, doc);
     const b = readBlocks(s.root, s.goal, s.attempt);
     assert.ok(b.archive.gaps.includes("delivery_gaps"), `前置：归档必须记 delivery_gaps，实际 ${b.archive.gaps.join(",")}`);
-    toolTransition(s.root, { goal: s.goal, to: "review" });
+    // g-693 att-008：进 review 这一步就被拒（旧实现放到 accept 才拦）。
+    assert.throws(
+      () => toolTransition(s.root, { goal: s.goal, to: "review" }),
+      (e: unknown) => e instanceof GraphError
+        && /拒绝进入 review/.test((e as Error).message)
+        && /delivery_gaps/.test((e as Error).message),
+      "候选==基线时不得进 review（归档称 incomplete，交付不得放行）",
+    );
     assert.throws(
       () => httpAccept(s.root, { goal: s.goal }),
       (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
       "候选==基线时交付必须被拒（归档称 incomplete，交付不得放行）",
     );
-    assertNoSideEffects(s, "att-007 阻断② 例③", "review");
+    assertNoSideEffects(s, "att-007 阻断② 例③", "in_progress");
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
   }

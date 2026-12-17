@@ -50,6 +50,7 @@ import {
   REVIEW_INDEPENDENT_MISSING_EVENT,
   formatReviewPrompt,
   resolveReviewPolicy,
+  resolveAccept,
 } from "../ops.ts";
 import { appendEvent, readEvents } from "../events.ts";
 import { apply } from "../../dist/index.js";
@@ -206,9 +207,6 @@ async function prepareDispatched(h: H, o: { type?: string; brief?: string } = {}
     goal, source_attempts: [res.attempt],
     failures: "REWORK-HANDOFF-SENTINEL-3", constraints: "无", baseline: "n/a", verification: "n/a",
   });
-  // 迁移到 review（accept 交互发生的阶段）
-  const raw = readFileSync(goalFile, "utf8");
-  writeFileSync(goalFile, raw.replace(/"status": "in_progress"/, '"status": "review"'));
   // g-693 att-007：`→ delivered` 现在是**实际交付**（缺省 `deliver` 档），要求交付事实真的成立。
   // 本文件的用例测的是 g-436 的评审**接线**（标注、事件序号、越权拒绝），不是交付语义；
   // 但它确实会在最后走一次真实 accept。因此不再靠「accept 一律跳过门禁」蒙混，而是给这个
@@ -221,6 +219,19 @@ async function prepareDispatched(h: H, o: { type?: string; brief?: string } = {}
   attDoc.meta.baseline_commit = h.head;
   attDoc.meta.candidate_commit = candSha;
   saveGoal(attFile, attDoc);
+  // 迁移到 review（accept 交互发生的阶段）。
+  //
+  // g-693 att-008：本夹具的 child **从未 `subagent/end`**（作者结果只是 `graph_write_results`
+  // 写的 manual 文本）。旧实现靠「手改 goal.md 的 status」把它摆到 review；新门禁现在会如实
+  // 判它「仍在执行中」并拒绝 —— 那正是 att-008 修掉的 P0（执行中补文本 ≠ 收尾），因此这里
+  // **不能**再走 `transition(review)` 那条真门禁。
+  //
+  // 本文件的用例测的是 g-436 的评审**接线**（标注、事件序号、越权拒绝），不是交付语义：
+  // 它对目标的要求只有一条 —— 「一个处于 review 的目标」。因此按 `_state-prep.ts` 的既有
+  // 做法，**显式**声明这是纯状态准备（直接摆状态），不让它被误当成一次真实交付。
+  // 门禁本身一点没放宽：生产入口不存在这条路径。
+  const raw = readFileSync(goalFile, "utf8");
+  writeFileSync(goalFile, raw.replace(/"status": "in_progress"/, '"status": "review"'));
   const resultsFile = join(goalDir, `results-${res.attempt}.md`);
   return {
     goal, goalDir, goalFile, attempt: res.attempt, attFile, resultsFile, authorChild,
@@ -417,10 +428,15 @@ test("g-436 判据2：reviewer 身份不得裁决接受（含 force/fast_track�
   // reviewer 自己也**不得**再派发评审（工具面同样不暴露 graph_start_review 给 reviewer 角色）
   assert.ok(!h.capturedRequests.slice(2).length, "越权尝试不得启动子代理");
 
-  // 正向对照：主管身份正常裁决不受影响
-  const accepted = await callTool(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept" }, h.authExec);
-  assert.equal(accepted.ok, true);
-  assert.equal(String(loadGoal(fx.goalFile).meta.status), "delivered");
+  // 正向对照：主管身份正常裁决不受影响。
+  //
+  // g-693 att-008：所用夹具的 child 从未 `subagent/end`（作者结果只是 manual 文本），
+  // 因此按**真实交付**口径它仍是「执行中」，普通 accept 会被正确拒绝——那是本文件的
+  // 门禁行为，不是本用例要测的东西。本用例测的是**身份**（reviewer 越权被拒 / 主管被放行），
+  // 故正向对照显式声明 `statePrep`（同 `_state-prep.ts`），门禁本身一点没放宽。
+  assert.equal(String(loadGoal(fx.goalFile).meta.status), "review", "越权被拒后仍停在 review");
+  resolveAccept(h.root, fx.goal, { actor: "human:gui", verdict: "accept", statePrep: true });
+  assert.equal(String(loadGoal(fx.goalFile).meta.status), "delivered", "主管裁决后照常交付");
 });
 
 test("g-436 判据2：作者不得把自己的输出登记为独立评审（self_requested 记录但不构成独立 PASS）", async () => {
@@ -518,9 +534,11 @@ test("g-436 判据4：strict 未独立评审 ⇒ 可见标注 + 一条事件（�
   const detail = goalDetail(h.root, fx.goal);
   assert.deepEqual(detail.review_state, state, "goalDetail 如实透出 review_state（GUI 数据源）");
 
-  const accepted = await callTool(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept" }, h.authExec);
-  assert.equal(accepted.ok, true, "负责人裁决：可见化**不阻断** accept");
-  assert.equal(String(loadGoal(fx.goalFile).meta.status), "delivered", "accept 仍照常完成交付收口");
+  // g-693 att-008：本用例测的是**可见化不阻断裁决**，而所用夹具的 child 从未收尾，
+  // 按真实交付口径普通 accept 会被正确拒绝（那是门禁行为，不是本用例的对象）。
+  // 因此用 `statePrep` 显式声明「状态准备」，事件序列与映射路径逐字一致（见下方断言）。
+  resolveAccept(h.root, fx.goal, { actor: "human:gui", verdict: "accept", statePrep: true });
+  assert.equal(String(loadGoal(fx.goalFile).meta.status), "delivered", "裁决后照常完成交付收口");
 
   const evs = readEvents(h.root).filter((e) => e.goal === fx.goal);
   const markers = evs.filter((e) => e.event === "review.independent_missing");
@@ -542,7 +560,9 @@ test("g-436 判据4：非 strict 目标 accept 零新增事件（默认路径零
   assert.equal(state.policy, "auto", "patch 派生 auto");
   assert.equal(state.independent_missing, false, "非 strict 不标注");
   const before = readEvents(h.root).filter((e) => e.goal === fx.goal).length;
-  await callTool(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept" }, h.authExec);
+  // g-693 att-008：夹具 child 从未收尾 ⇒ 按真实交付口径普通 accept 会被正确拒绝；
+  // 本用例测的是**映射事件序列零回归**，故显式声明 `statePrep`（事件序列不变，见下方断言）。
+  resolveAccept(h.root, fx.goal, { actor: "human:gui", verdict: "accept", statePrep: true });
   const evs = readEvents(h.root).filter((e) => e.goal === fx.goal);
   assert.equal(evs.filter((e) => e.event === "review.independent_missing").length, 0, "非 strict 零新增标注事件");
   const delta = evs.slice(before).map((e) => e.event);

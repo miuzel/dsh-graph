@@ -65,10 +65,16 @@ import {
   attemptResultsFile,
   attemptArchive,
   attemptLifecycle,
+  attemptActivityFacts,
+  startAttempt,
+  transition,
+  resolveAccept,
+  GraphError,
   CRITERIA_VERIFIED_MARK,
 } from "../ops.ts";
 import { parseArchiveBlock } from "../domain/archive.ts";
 import { parseLifecycleBlock } from "../domain/lifecycle.ts";
+import { webGraphRoute } from "../service/web-routes.ts";
 import { apply } from "../../dist/index.js";
 import { ownerConnectionStub, createRegisterStub } from "./_http-auth-harness.ts";
 
@@ -238,6 +244,11 @@ function diskVerdict(h: H, goal: string, attempt: string) {
   const file = attemptResultsFile(findGoalFile(h.root, goal), attempt);
   const txt = readFileSync(file, "utf8");
   return { txt, archive: parseArchiveBlock(txt), lifecycle: parseLifecycleBlock(txt) };
+}
+
+/** 走**真实 HTTP 入口** `POST /api/dsh-graph/accept`（GUI 看板的「接受」按钮）。 */
+function httpAccept(root: string, body: Record<string, unknown>): unknown {
+  return webGraphRoute(root, "POST", new URL("http://local/api/dsh-graph/accept"), body);
 }
 
 /**
@@ -432,18 +443,40 @@ test("g-696 判据10② 真实宿主：收尾后又提交（候选漂移）⇒ �
 });
 
 /* ============================================================================
- * 判据 10-③：无子代理自做（manual）⇒ 同一状态机，缺口可见
+ * 判据 10-③ + 判据 3：**「主管自做」与「子代理正在跑、主管补了一句」是两件事**
+ *
+ * 旧用例名叫「无子代理自做」，却先 `graph_start_attempt`（真的派发了 child）、并且**没测 accept**
+ * —— 名不副实，且掩盖了一个真实缺陷（第三方评估可复现）：
+ *
+ *   派发 → `subagent/start` → 真实提交 A → **不发 end** → `graph_write_results` 补一句
+ *   「已完成初步改动，仍在验证」 ⇒ 归档被判 `reviewable`，而 `canEnterReview=false` 的目标
+ *   被普通 `POST /accept` 推成 `delivered`。
+ *
+ * 根因：`deriveTurnEnd` 把「来源是 manual」当成「本轮已收尾」，于是**执行中的补充文本被当成
+ * 完成事实**。它区分不了「无 child 自做」与「有 child 尚未收尾」。
+ *
+ * 现在按「该 attempt 的 child 是否已 `subagent/end`」区分：
+ *   - 已 end ⇒ manual 是**补证**，沿用既有收尾结论（正常功能，保留）；
+ *   - 未 end ⇒ manual 是**过程中的说明**，不构成收尾事实；
+ *   - 无 child ⇒ 真自做，这一次写入就是全部交付。
  * ========================================================================== */
 
-test("g-696 判据10③ 真实宿主：无子代理自做（graph_write_results）⇒ 进同一状态机，读取方看得见缺口", async () => {
+test("g-696 判据10③ 真实宿主：**无 child 真自做**（graph_write_results）⇒ 进同一状态机，读取方看得见缺口", async () => {
   const h = realHostHarness("g696-rh-manual");
   try {
-    const goal = makeGoal(h, "g696 无子代理自做");
-    const dispatched: any = await callTool(h, "graph_start_attempt", {
-      goal, attempt_brief: "g696 manual 自做", worktree: false,
+    const goal = makeGoal(h, "g696 无 child 自做");
+    // `graph_transition → review` 的合法前置是 in_progress（`startAttempt` 本身不改目标状态），
+    // 因此先把目标推到 in_progress 再起 attempt —— 这一步只摆状态，不产生任何交付事实。
+    transition(h.root, goal, "in_progress", { actor: "human:gui" });
+    // 真正的「无子代理」：`graph_start_attempt` 必然派发 child，因此这里用**核心入口**起 attempt，
+    // 不派发任何子代理（本用例测的是「主管自己动手」这一条路径，不是派发路径）。
+    const attempt = startAttempt(h.root, goal, {
+      executor: "supervisor:self", actor: "human:gui", worktree: false,
     });
-    const attempt = dispatched.attempt;
     const attFile = join(dirname(findGoalFile(h.root, goal)), "attempts", attempt, "attempt.md");
+    const act = attemptActivityFacts(h.root, goal, attempt);
+    assert.equal(act.child_bound, false, "前提：本用例的 attempt 从未绑定子代理");
+
     // 真实提交（工作量真实发生）。
     const candidate = commitIn(h.ws, "a.txt", "l1\nmanual\n", "g696 manual delivery");
 
@@ -451,17 +484,94 @@ test("g-696 判据10③ 真实宿主：无子代理自做（graph_write_results�
     await callTool(h, "graph_write_results", { goal, attempt, text: "主管自做：修了 A 模块的一处判定。" });
 
     const disk = diskVerdict(h, goal, attempt);
-    // ② 缺口可见：manual 没有子代理收尾记录 ⇒ 结束原因不可判定，不得放行。
-    assert.equal(disk.lifecycle.state?.turn_end, "indeterminate", "无子代理 ⇒ 结束原因不可判定");
-    assert.equal(disk.lifecycle.state?.canEnterReview, false, "不可判定不得放行");
+    // ② 无 child 自做 = 正常收尾，不凭空制造异常。
+    assert.equal(disk.lifecycle.state?.turn_end, "completed", "无 child 自做 ⇒ 正常收尾");
 
-    // ③ 与下一条断言成对保留：写入侧「有正文即可评审」，读取侧「结束原因不可判定」——
-    //    这是本 Goal 已记录的**待裁决双口径**，不是本文件引入的缺陷。如实断言现状。
-    assert.equal(disk.archive.state, "reviewable",
-      "现状记录：manual 自做的归档读数（读取侧与生命周期侧不一致 —— 待裁决项，变化时须同步复核）");
+    // ③ 两侧同口径：归档与生命周期都判「材料不成立」（候选与基线相同 ⇒ 没有可交付的改动）。
+    //    修复前这里是「归档 reviewable / 生命周期 indeterminate」的两套口径，现在只有一个结论。
+    assert.equal(disk.archive.state, "incomplete",
+      `归档必须如实判不可评审（实测 ${disk.archive.state}，缺项 ${JSON.stringify(disk.archive.gaps)}）`);
+    assert.equal(disk.lifecycle.state?.canEnterReview, false, "材料不成立不得放行");
 
-    // ④ 候选照实采集（manual 也是执行，不是「无交付」）。
+    // ④ 真实入口拒绝（理由来自归档缺项，真源仍是 attemptArchive）。
+    await assert.rejects(
+      () => callTool(h, "graph_transition", { goal, to: "review" }),
+      /拒绝进入 review/,
+      "材料不成立时真实入口不得放行",
+    );
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "in_progress", "被拒后停在 in_progress");
+
+    // ⑤ 候选照实采集（manual 也是执行，不是「无交付」）。
     assert.equal((loadGoal(attFile).meta as any).candidate_commit, candidate, "manual 同样必须采集真实候选");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-696 判据3 真实宿主：有 child **尚未收尾** + manual 补文本 ⇒ 不构成完成事实，accept 不得放行", async () => {
+  const h = realHostHarness("g696-rh-running-manual");
+  try {
+    const goal = makeGoal(h, "g696 执行中补文本");
+    const dispatched: any = await callTool(h, "graph_start_attempt", {
+      goal, attempt_brief: "g696 执行中补文本", worktree: false,
+    });
+    const attempt = dispatched.attempt;
+    assert.ok(dispatched.child_id, "前提：真实派发必须产出 child");
+    h.emit("subagent/start", { id: dispatched.child_id, runId: "run-running", local: true });
+    commitIn(h.ws, "a.txt", "l1\nrunning\n", "g696 running candidate");
+
+    // 子代理**尚未 end**，主管补一句过程中的说明（评估者的复现步骤）。
+    await callTool(h, "graph_write_results", {
+      goal, attempt, text: "已完成初步改动，仍在验证。",
+    });
+
+    const disk = diskVerdict(h, goal, attempt);
+    // ① 关键：过程中的说明**不**是收尾事实。
+    assert.equal(disk.lifecycle.state?.turn_end, "indeterminate", "有 child 未收尾 ⇒ 结束原因不可判定");
+    assert.equal(disk.lifecycle.state?.phase, "running", "子代理仍在跑");
+    assert.equal(disk.lifecycle.state?.canEnterReview, false, "仍在跑不得放行");
+    // ② 归档与生命周期同口径（修复前这里是 `reviewable`，也正是 bypass 的来源）。
+    assert.notEqual(disk.archive.state, "reviewable", `执行中的补充文本不得被判可评审（实测 ${disk.archive.state}）`);
+
+    // ③ 真实入口三连拒绝：transition(review) / POST /accept / resolve-accept。
+    await assert.rejects(
+      () => callTool(h, "graph_transition", { goal, to: "review" }),
+      /拒绝进入 review/,
+      "执行中不得进 review",
+    );
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "in_progress");
+    assert.throws(
+      () => httpAccept(h.root, { goal }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "执行中的补充文本不得让普通 /accept 交付成功",
+    );
+    assert.throws(
+      () => resolveAccept(h.root, goal, { actor: "human:gui", verdict: "accept" }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "执行中的补充文本不得让 resolve-accept 交付成功",
+    );
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "in_progress", "三条入口均零副作用");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-696 判据3 真实宿主：子代理**已收尾**后 manual 补证 ⇒ 保留（补证不被堵死）", async () => {
+  const h = realHostHarness("g696-rh-fill-after-end");
+  try {
+    const goal = makeGoal(h, "g696 事后补证");
+    const d = await runRealDelivery(h, goal, { worktree: false, label: "fill-after-end" });
+    // 收尾后补一笔说明：这是本版本的**正常功能**，不得因为堵「执行中补文本」而被一并堵死。
+    await callTool(h, "graph_write_results", {
+      goal, attempt: d.attempt, text: "主管补充：A 模块已复核，无残余风险。",
+    });
+    const disk = diskVerdict(h, goal, d.attempt);
+    assert.equal(disk.lifecycle.state?.turn_end, "completed", "已收尾 ⇒ 补证沿用收尾性质");
+    assert.equal(disk.lifecycle.state?.canEnterReview, true, "已收尾 + 材料齐全 ⇒ 可进待审");
+    assert.equal(disk.archive.state, "reviewable", `已收尾后补证仍应可评审（实测 ${disk.archive.state}）`);
+    // 真实入口可达。
+    await callTool(h, "graph_transition", { goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(h.root, goal)).meta.status, "review", "补证之后真实入口照常可达");
   } finally {
     rmSync(h.ws, { recursive: true, force: true });
   }
@@ -513,13 +623,9 @@ test("g-696 判据10④ 真实宿主：异常收尾后主管补写（manual）�
 });
 
 /* ============================================================================
- * ⚠️ 待修项 A：**完整性双口径**（归属 g-693-att-07 的「完整性双口径」返工）
+ * 判据 3（完整性双口径已收口）：**归档说材料不成立 ⇒ 生命周期也说不能进 review**
  *
- * 这一条**有意断言当前（有缺陷的）行为**，而不是断言「应该怎样」——与本套件开头删除的
- * 伪端到端段相反：**记录缺陷 ≠ 假绿**。不记录它等于假装这条路径验证通过，下一个人会以为
- * 「只写风险段也能正确拦下」。
- *
- * 现状（真实宿主链路实测，非推断）：只给风险段的报文 ⇒
+ * 曾经的双口径（真实宿主链路实测）：只给风险段的报文 ⇒
  *   · 归档 `attemptArchive` → `state=incomplete`，`gaps=["report_sections"]`；
  *   · 生命周期 `attemptLifecycle` → `canEnterReview=**true**`、`phase=awaiting_review`；
  *   · `graph_transition(review)` → **放行**。
@@ -527,14 +633,12 @@ test("g-696 判据10④ 真实宿主：异常收尾后主管补写（manual）�
  * 根因：`reviewDeliveryBlock`（`core/ops.ts`）只看 `canEnterReview`，而它由
  * `checkDeliveryCompleteness`（`core/domain/lifecycle.ts`）的三项驱动——基线/候选/结果
  * **存在性**，**完全不看报文分段**；`report_sections` 属于 `core/domain/archive.ts` 的另一套口径。
- * 两个模块对「完整性」各算各的，于是同一份交付一处说不可评审、一处放行。
  *
- * ⚠️ **修复后必须把本段翻转为拒绝断言**（与 `/accept` 那条 KNOWN-GAP 同形）：
- *    `assert.equal(life.canEnterReview, true)` → `false`，
- *    `doesNotThrow(transition(review))` → `assert.rejects(..., /拒绝进入 review/)`。
+ * 现在：归档是「材料成不成立」的唯一真源，生命周期**消费**它的 `blockingDeliveryGaps`
+ * （只筛选不重算）⇒ 两侧同结论，`canEnterReview` 名副其实。
  * ========================================================================== */
 
-test("g-696 待修A 忠实记录：只给风险段 ⇒ 归档判 incomplete 但生命周期放行、真实入口进 review", async () => {
+test("g-696 判据3 真实宿主：只给风险段 ⇒ 归档判 incomplete，生命周期同步不放行，真实入口拒绝进 review", async () => {
   const h = realHostHarness("g696-rh-dual");
   try {
     const goal = makeGoal(h, "g696 完整性双口径");
@@ -561,20 +665,29 @@ test("g-696 待修A 忠实记录：只给风险段 ⇒ 归档判 incomplete 但�
       `重算缺项必须点名「报文缺少必填段（结果）」（实测 ${JSON.stringify(archive.gaps.map((g) => g.code))}）`,
     );
 
-    // ② ⚠️ 生命周期侧：**当前放行** —— 这就是缺陷本身，不是期望行为。
+    // ② 生命周期侧：与归档**同一结论** —— 材料不成立 ⇒ canEnterReview=false。
     assert.equal(
       disk.lifecycle.state?.canEnterReview,
-      true,
-      "⚠️ 待修A 现状：生命周期当前放行（修复后应翻转为 false）—— 这就是完整性双口径缺陷本身",
+      false,
+      "归档判 incomplete 时生命周期必须同步不放行（canEnterReview 名副其实）",
     );
-    assert.equal(disk.lifecycle.state?.phase, "awaiting_review", "⚠️ 待修A 现状：当前被判为待审");
+    assert.notEqual(
+      disk.lifecycle.state?.phase,
+      "awaiting_review",
+      "材料不成立时不得被判为待审",
+    );
 
-    // ③ ⚠️ 真实入口：放行。修复后应改为 `assert.rejects(..., /拒绝进入 review/)`。
-    await callTool(h, "graph_transition", { goal, to: "review" });
+    // ③ 真实入口：拒绝，且理由点名归档缺项（真源仍是 attemptArchive）。
+    await assert.rejects(
+      () => callTool(h, "graph_transition", { goal, to: "review" }),
+      /拒绝进入 review[\s\S]*report_sections/,
+      "归档判材料不成立时，真实入口不得放行进 review",
+    );
+    // 状态停在 in_progress（零副作用：被拒的迁移不落盘）。
     assert.equal(
       loadGoal(findGoalFile(h.root, goal)).meta.status,
-      "review",
-      "⚠️ 待修A 现状：真实入口当前放行进 review（修复后应改为拒绝）",
+      "in_progress",
+      "被拒之后目标必须停在 in_progress",
     );
   } finally {
     rmSync(h.ws, { recursive: true, force: true });

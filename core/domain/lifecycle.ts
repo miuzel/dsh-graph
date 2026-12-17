@@ -276,6 +276,21 @@ export interface LifecycleInput {
    * 缺省 `false` ⇒ 既有读取方（GUI / 结果文件 / 归档）的投影**逐字不变**。
    */
   empty_delivery?: boolean;
+  /**
+   * g-693 att-008：**归档侧已判定的「交付材料不成立」**（缺项码）。
+   *
+   * 为什么要有它：`canEnterReview` 字面就是「能不能进 review」，而归档（`attemptArchive`）
+   * 在同一个时间点已经能判定「材料不成立」（例如缺必填的结果段）。若这里仍返回 `true`，
+   * 对同一个问题就给出相反答案 —— 那正是负责人裁决要消除的双口径。
+   *
+   * 语义：**只消费，不重算**。值由调用方（`ops`）从 `attemptArchive` 的
+   * `blockingDeliveryGaps` 原样传入，本模块不新增任何归档/完整性判定，只把它翻成
+   * `canEnterReview=false` + 一条如实的 `summary`。
+   *
+   * 缺省 `undefined`（零缺项）：既有读取方（GUI / 结果文件 / 归档自身投影）逐字不变；
+   * 只有交付门禁（`reviewDeliveryBlock`）与结果写入器传它，二者本来就要查归档。
+   */
+  archive_blocking_gaps?: readonly string[];
 }
 
 /**
@@ -356,12 +371,20 @@ export function projectLifecycle(input: LifecycleInput): LifecycleState {
     // 因此即使交付检查通过也停在不可判定层，等显式提交（manual）或结束原因补齐。
     phase = "turn_end_unresolved";
     summary = "回合结束原因未采集（indeterminate）⇒ 不放行：请显式提交或补齐 stop_reason";
-  } else if (deliveryOk && turnEnded) {
+  } else if (deliveryOk && turnEnded && (input?.archive_blocking_gaps?.length ?? 0) === 0) {
     // 待审要求**三个条件同时**成立：本轮已结束 **且** 结束原因可判定为正常 **且** 交付完整性通过。
     // 为什么不能只看 deliveryOk：仍在执行中的 attempt 也可能有「看起来齐全」的检查输入
     // （例如中途落过一版结果），把它提前抬到待审就是判据 6 禁止的乐观推断。
+    //
+    // g-693 att-008：另需**归档侧也不反对**（`archive_blocking_gaps` 为空）。归档与生命周期
+    // 对「材料成不成立」必须给同一个答案；归档已判不成立时不许在这里放进 awaiting_review。
     phase = "awaiting_review";
     summary = "本轮输出已结束且交付材料完整性检查通过 ⇒ 可进入待审流程";
+  } else if (turnEnded && deliveryOk && (input?.archive_blocking_gaps?.length ?? 0) > 0) {
+    // 生命周期侧那 6 项都过了，但归档侧点名了必填材料缺口（例如缺必填的结果段）——
+    // 停在 `turn_ended`：本轮确实结束了，但材料不成立，不能说「可进入待审」。
+    phase = "turn_ended";
+    summary = `本轮输出已结束，但归档判定交付材料不成立：${[...(input?.archive_blocking_gaps ?? [])].join(" / ")}`;
   } else if (turnEnded) {
     // 本轮结束但交付未通过：**停在 turn_ended**，不前进（判据 1/3）。
     phase = "turn_ended";

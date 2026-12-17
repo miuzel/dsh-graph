@@ -6642,18 +6642,60 @@ function reviewDeliveryBlock(
   // `POST /transition {to:'delivered'}`、`/accept`、`/resolve-accept` —— 全部经此过交付档，
   // 「一条可交付事实都没有」在它们上面一律被明确拒绝。
   // 纯状态准备（g-282 / g-272 夹具）仍走显式 `statePrep` / `authorized`，不受影响。
+  // 注意：`attemptDeliverySignal` 对「本轮已收尾（`turn_ended_seen`）」**恒返回 true**，
+  // 因此它只用来回答「有没有交付物」，不能拿去当「材料是否成立」的旁路。
   const hasDeliveryIntent = attemptDeliverySignal(root, goalId, attempt, undefined, phase);
+  // g-693 att-008：**`submit_intent` 档也必须读归档缺项**。
+  //
+  // att-007 只收紧了 `deliver` 档（→delivered），`submit_intent`（→review）照旧：于是
+  // 「只给风险与裁决段（缺必填的结果段）」时，归档说 `incomplete / [report_sections]`，
+  // 生命周期说 `canEnterReview=true`，`graph_transition(review)` 照常放行 —— 对同一个问题
+  //（材料成不成立）给出相反答案。
+  //
+  // 「意图 vs 交付」区分的是**时间点**（何时验），不是**结论**（能不能）：在 review 这个
+  // 时间点上归档已经能判定「材料不成立」，那结论就该是「不能进」。
+  //
+  // 这里**只改「查不查」，不改「怎么查」**：下面那次 `attemptArchive` 两档共用一份代码，
+  // 缺口清单仍只来自归档（不重算、不新增第二份完整性逻辑）。
+  //
+  // **「有无交付物」这道闸仍然只对 `submit_intent` 生效**（下面直接放行）：
+  // 纯状态准备（只 startAttempt、零收尾零结果）不是「一次失败的交付」，对它们套完整性检查
+  // 是「加严到误伤」——那批夹具按既有 `statePrep` 模式处理，不放宽门禁。
+  //
+  // | 档位 | 有无交付物闸 | 归档缺项并集 |
+  // |---|---|---|
+  // | `submit_intent`（→review） | **有**（无交付物 ⇒ 放行，纯状态准备） | **有**（att-008） |
+  // | `deliver`（→delivered） | 无（「什么都没有」正是要拦） | 有（att-007） |
   if (!hasDeliveryIntent && phase === "submit_intent") {
     return null;
   }
+  // ==========================================================================
+  // g-693 att-008：**先读归档**，再把它的结论喂给生命周期 —— 免得 `canEnterReview`
+  // 名不副实（先判完生命周期再补查归档，`state.canEnterReview` 仍是旧值）。
+  //
+  // 归档是「材料成不成立」的唯一真源；本函数只筛选（`blockingDeliveryGaps`），不重算。
+  // ==========================================================================
+  let archive: ArchiveVerdict | null = null;
+  try {
+    archive = attemptArchive(root, goalId, attempt, { transitionLegal: true });
+  } catch {
+    // 读不出归档结论 ⇒ fail-closed（与下面生命周期判定失败同口径）。
+    return `无法完成归档完整性判定（attempt ${attempt}），拒绝进入 review`;
+  }
+  // 只取**交付材料本身不成立**的那几槽（`DELIVERY_BLOCKING_ARCHIVE_GAPS`）：
+  // 归档还会报 `not_collected` / `evidence_block` 等与「材料是否成立」无关的项，
+  // 把它们也算进来会把「材料齐全但某项采集通道不可用」误判成不可交付。
+  const blocking = blockingDeliveryGaps(archive);
   let state: LifecycleState;
   try {
     // transitionLegal：本次迁移正是 `in_progress → review`，`assertTransition` 已在上面放行，
     // 因此这里的「迁移合法」结论就是 true —— 这是**真实判定**，不是硬编码。
     // `forDelivery`：`deliver` 档才允许把「一条可交付事实都没有」投影成 reviewably_empty。
+    // `archiveBlockingGaps`：归档判材料不成立 ⇒ `canEnterReview` 如实为 false（两档同口径）。
     state = attemptLifecycle(root, goalId, attempt, {
       transitionLegal: true,
       forDelivery: phase === "deliver",
+      archiveBlockingGaps: blocking.map((g) => g.code),
     });
   } catch {
     // 判定失败 ⇒ fail-closed：不能证明交付完整，就不放行进待审。
@@ -6700,32 +6742,22 @@ function reviewDeliveryBlock(
   // 段清单/冲突口径（那才是真正的第三套口径）。而 `ops.ts` 同时 import 两者，在这里合并
   // 不存在环，也不需要移动任何类型。
   //
-  // ## 作用域（不误伤）
+  // ## 作用域（att-008 修正：两档共用）
   //
-  // 只在 `deliver` 档（实际交付）做这项并集；`submit_intent`（宣告可评审）逐字不变 ——
-  // 与 att-006「意图 vs 交付」的分层一致，也让只 startAttempt 的纯状态准备仍然只走原有闸。
+  // att-007 当时只对 `deliver` 档做这项并集，`submit_intent`（宣告可评审）逐字保留旧行为 ——
+  // 结果 `canEnterReview` 名不副实。现在**两档共用**同一份 `archive` / `blocking`
+  //（上面已读过一次，这里不再重复读）：材料不成立 ⇒ 两档都拒绝。差别只在上面那道
+  //「有无交付物」的闸（只对 `submit_intent`），也就是「还没产生交付物」仍然放行，
+  //「已有交付物但材料不成立」一律不放行。
   // ==========================================================================
-  if (phase === "deliver") {
-    let archive: ArchiveVerdict | null = null;
-    try {
-      archive = attemptArchive(root, goalId, attempt, { transitionLegal: true });
-    } catch {
-      // 读不出归档结论 ⇒ fail-closed（与上面生命周期判定失败同口径）。
-      return `无法完成归档完整性判定（attempt ${attempt}），拒绝进入 review`;
-    }
-    // 只取**交付材料本身不成立**的那几槽（`DELIVERY_BLOCKING_ARCHIVE_GAPS`）：
-    // 归档还会报 `not_collected` / `evidence_block` 等与「材料是否成立」无关的项，
-    // 把它们也算进来会把「材料齐全但某项采集通道不可用」误判成不可交付。
-    const blocking = blockingDeliveryGaps(archive);
-    if (blocking.length > 0) {
-      const items = blocking.map((g) => `${g.code}${g.detail ? `(${g.detail})` : ""}`).join(", ");
-      return (
-        `拒绝进入 review：attempt ${attempt} 的归档缺项表明交付材料不成立（状态 ${archive.state}，缺项 ${items}）。`
-        + `\n归档摘要：${archive.summary}`
-        + `\n交付与归档必须读同一份必填缺口：归档判为材料不成立时不得交付；`
-        + `请先补齐上述缺项，或由负责人显式授权（force / fast_track）。`
-      );
-    }
+  if (blocking.length > 0) {
+    const items = blocking.map((g) => `${g.code}${g.detail ? `(${g.detail})` : ""}`).join(", ");
+    return (
+      `拒绝进入 review：attempt ${attempt} 的归档缺项表明交付材料不成立（状态 ${archive.state}，缺项 ${items}）。`
+      + `\n归档摘要：${archive.summary}`
+      + `\n交付与归档必须读同一份必填缺口：归档判为材料不成立时不得交付；`
+      + `请先补齐上述缺项，或由负责人显式授权（force / fast_track）。`
+    );
   }
   if (state.canEnterReview) return null;
   // g-693 返工：**拒绝的理由必须真的成立**（主管 2026-12-17 裁决）。
@@ -6765,6 +6797,23 @@ function reviewDeliveryBlock(
         `拒绝进入 review：attempt ${attempt} 尚未收尾，无从判定（phase=turn_end_unresolved）。` +
         `\n${state.summary}` +
         `\n请先显式提交（补齐 stop_reason 或人工确认收尾）后再迁移；本门禁不受 force 豁免。`
+      );
+    }
+    if (state.phase === "running" || state.phase === "dispatched") {
+      // g-693 att-008：**子代理还在跑 ⇒ 不得进 review**。
+      //
+      // 这正是第三方评估复现的那条路径：`graph_start_attempt` → `subagent/start` → 真实提交 →
+      // **不发 end** → `graph_write_results` 补一句「已完成初步改动，仍在验证」（manual）。
+      // 旧实现把这次 manual 当成收尾事实（归档判 reviewable），于是 `phase` 落在 `running` 却
+      // 一路走到「其余情形一律放行」—— 一次**执行中**的目标被推进 review。
+      //
+      // `running`/`dispatched` 是划得清的可观察事实（`started`/`dispatched_at`），不是「没办法
+      // 可判」的模糊态：既然还在跑，这一轮就没有交付可评审。理由必须说清是**在执行中**，
+      // 不能混进「缺项」口径（`delivery_gaps` 此时为空，说成缺项就是拒了却说不出拒在哪儿）。
+      return (
+        `拒绝进入 review：attempt ${attempt} 仍在执行中（phase=${state.phase}），尚未收尾。` +
+        `\n${state.summary}` +
+        `\n过程中的补充文本不构成收尾事实；请等子代理收尾（subagent/end）后再迁移；本门禁不受 force 豁免。`
       );
     }
     if (state.phase === "reviewably_empty") {
@@ -14150,6 +14199,17 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         if (fr.commit) candidateResolution = { commit: fr.commit, source: "frozen" };
       }
     } catch { /* 固化失败不中断收尾：下面解析会得到 none，完整性检查按未采集处理 */ }
+    // g-693 att-008：落盘的生命周期段也要看归档缺项（读取方看到的就是这一段里的
+    // `can_enter_review`）。这里**不复制**归档判定 —— 归档缺项全部由本次将写入的段决定
+    // （`report_missing_sections` / `reconciliation_conflicts` 两槽是归档侧独有的），
+    // 因此按同样的**谓词**求值；归档段仍由 `projectArchive` 给出最终 `state`（唯一判定点不变）。
+    const blockingFromWrite = ((): string[] => {
+      const codes: string[] = [];
+      if (reportBlock !== null && reportParsed
+        && reportMissingSections(reportParsed.missing).length > 0) codes.push("report_sections");
+      if (reconcileConflicts(reportRecord).length > 0) codes.push("reconciliation_conflict");
+      return codes;
+    })();
     let lifecycleBlock: string | null = null;
     if (opts.lifecycle !== false) try {
       const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
@@ -14168,6 +14228,30 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         results_source: source,
       });
       const activity = attemptActivityFacts(root, goalId, attempt);
+      // g-693 att-008：本段（生命周期的落盘口径）同样必须走**唯一推导点** `deriveTurnEnd`。
+      // 此前这里写的是 `turn_ended_seen: source === "subagent/end" ? true : activity.turn_ended_seen`，
+      // 也就是「manual 永远不算收尾」—— 与归档段（manual 算收尾）恰好相反，于是同一份文件里
+      // 「生命周期说 indeterminate、归档说 completed」：无 child 的真自做被生命周期判成
+      // 「结束原因不可判定」。两条口径分叉的根因，与 g-696 P0② 同形。
+      const writtenTurnEnd = deriveTurnEnd({ source, stopReason: stopReason ?? null, activity });
+      // 本轮回合**是否已结束**（与「性质是否可判定」正交，见下方 `turn_ended_seen`）。
+      const hasEndedTurn = source === "subagent/end"
+        || activity.turn_ended_seen
+        || writtenTurnEnd === "completed";
+      // `projectLifecycle` 在 `turn_ended_seen===true` 时会**重新**用 `stop_reason` 归类；
+      // 而 manual 落盘时 `stopReason` 是 null。既然 `deriveTurnEnd` 已给出结论，
+      // 非 subagent/end 的收尾必须把「已推出的性质」喂回去，否则结论会被重算覆盖掉。
+      //
+      // 例外是 `indeterminate`：它是「回合结束了、但原因不可判定」那一条**真实事实**
+      // （`subagent/end` 无 stop_reason，判据 6），`stop_reason` 必须**原样**传下去，
+      // 让 `projectLifecycle` 落到 `turn_end_unresolved` —— 不能在这里替它填一个别名。
+      const writtenStopReason = source === "subagent/end"
+        ? stopReason
+        : (writtenTurnEnd === "completed"
+          ? "completed"
+          : (writtenTurnEnd === "abnormal"
+            ? (activity.turn_ended_seen ? activity.stop_reason : stopReason)
+            : null));
       lifecycleBlock = renderLifecycleBlock(projectLifecycle({
         dispatched: true,
         started: true,
@@ -14176,9 +14260,13 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         // 本次落盘就是本轮结束的证据（`subagent/end`）；其它来源不构成「回合结束」。
         // g-693 P0③：manual 亦然 —— 但若此前已有结束记录，就用**事件流里那条**的 stop_reason，
         // 绝不让一次手填把 `aborted`/`error` 抹成正常收尾（异常事实不可被文本改写）。
-        stop_reason: source === "subagent/end" ? stopReason : (activity.turn_ended_seen ? activity.stop_reason : null),
-        turn_ended_seen: source === "subagent/end" ? true : activity.turn_ended_seen,
+        stop_reason: writtenStopReason,
+        // 「结束事实」与「结束性质」分开：`indeterminate` 只要不是「有 child 仍在跑」这一来路，
+        // 就说明**回合已经结束**（只是原因不明）—— 结束事实成立，性质仍为不可判定。
+        turn_ended_seen: writtenTurnEnd !== "indeterminate" || hasEndedTurn,
         delivery,
+        // 归档判材料不成立 ⇒ 落盘的 `can_enter_review` 同样为 false（读取方看到的两段不再矛盾）。
+        ...(blockingFromWrite.length > 0 ? { archive_blocking_gaps: blockingFromWrite } : {}),
       }));
     } catch {
       lifecycleBlock = null;
@@ -14258,8 +14346,14 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
           results_truncated: cut.truncated,
           results_source: source,
         }),
-        // 主管显式写入（manual）本身即「本轮已交付」；子代理交付只认 subagent/end。
-        turn_ended: source === "subagent/end" ? true : (source === "manual" || activity.turn_ended_seen),
+        // 本轮是否已结束：子代理交付认 `subagent/end`；manual **只有**在「无 child 的真自做」或
+        // 「此前确已收尾」时才算结束（g-693 att-008）。否则「有 child 仍在跑 + 主管补一句说明」
+        // 会被当成已完成，落盘就判 reviewable，与生命周期的 `phase=running` 自相矛盾。
+        // 与 `turn_end` 共用同一次推导，两处不可能分叉。
+        turn_ended: (source === "subagent/end"
+          ? true
+          : deriveTurnEnd({ source, stopReason: stopReason ?? null, activity }) !== "indeterminate")
+          || activity.turn_ended_seen,
         // g-696：同样把结束**性质**写给归档 —— 否则落盘说 reviewable、事后重读说 incomplete
         // （或反过来），就又是「两套口径」。g-693 P0③：manual 不把已有异常洗成 completed。
         turn_end: deriveTurnEnd({ source, stopReason: stopReason ?? null, activity }),
@@ -15069,6 +15163,16 @@ export interface AttemptActivityFacts {
   dispatched_at: string | null;
   /** 是否观察到子代理实际启动（`attempt.child_bound` 或 `subagent/start` 留痕）。 */
   started: boolean;
+  /**
+   * g-693 att-008：该 attempt **是否绑定了子代理**（`attempt.bound` 的 `child_id`，或任何带
+   * `child_id` 的 attempt 事件）。
+   *
+   * 为什么不能拿 `dispatched_at` / `started` 代替：「派发/开始」是**进度**事实，主管自做的
+   * attempt 同样会有 `attempt.started`（实测 `started=true`、`dispatched_at` 非空却从无 child）。
+   * 「有没有子代理」是**另一条**事实，`deriveTurnEnd` 必须按它区分
+   * 「无 child 自做」与「有 child 尚未收尾」——用进度事实代替会直接把自做误判成「仍在跑」。
+   */
+  child_bound: boolean;
   /** 最近一次可观察活动（取所有相关事件 ts 的最大值）。 */
   last_activity_at: string | null;
   /** 结构化阻塞（`attempt.status_reported` 的 `status_state==="blocked"`，取**最后一次**）。 */
@@ -15090,7 +15194,7 @@ export interface AttemptActivityFacts {
  */
 export function attemptActivityFacts(root: string, goalId: string, attempt: string): AttemptActivityFacts {
   const out: AttemptActivityFacts = {
-    dispatched_at: null, started: false, last_activity_at: null,
+    dispatched_at: null, started: false, child_bound: false, last_activity_at: null,
     blocked: false, stop_reason: null, turn_ended_seen: false,
   };
   let events: ReturnType<typeof readEvents>;
@@ -15129,6 +15233,10 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
       continue;
     }
     if (details.child_id || ev.event === "attempt.child_bound") out.started = true;
+    // g-693 att-008：**是否绑定子代理**（区别于「是否派发/开始」——主管自做同样有 attempt.started）。
+    if (details.child_id || ev.event === "attempt.bound" || ev.event === "attempt.child_bound") {
+      out.child_bound = true;
+    }
     if (ev.event === "attempt.results_written") {
       if (String(details.source ?? "") === "subagent/end") {
         out.turn_ended_seen = true;
@@ -15155,10 +15263,32 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
  *  - 子代理收尾（`subagent/end`）⇒ 按本次 `stopReason` 归类；
  *  - 主管显式写入（`manual`）：
  *      · 此前**确有**子代理收尾记录 ⇒ 沿用那条记录的性质（补证不等于撤销异常）；
- *      · 此前没有 ⇒ `completed`（主管自做本身即正常收尾，不得凭空制造异常）；
+ *      · 此前没有，且该 attempt **从未被派发**（无 child）⇒ `completed`（主管自做即正常收尾）；
+ *      · 此前没有，但**有 child 尚未收尾** ⇒ `indeterminate`（过程中的说明不是收尾）；
  *  - 其余（读取方视角：以事件流里最近一次收尾为准）⇒ 无收尾记录即 `indeterminate`。
  *
  * 只收紧不放宽：任何一处都不再能把「异常」变成「正常」。
+ *
+ * ## g-693 att-008：manual 不得代替**尚未收尾**的执行（第三方评估可复现反例）
+ *
+ * 旧规则「此前没有收尾 ⇒ `completed`」把两件不同的事混成一件：
+ *
+ *  - **无 child 自做**：主管自己动手、自己写结果 —— 这一次写入就是这一轮的全部，判 completed 合理；
+ *  - **有 child 尚未收尾**：子代理还在跑，主管只是往结果文件里补一句「已完成初步改动，仍在验证」——
+ *    那是一句**过程中的说明**，不是「这一轮结束了」。
+ *
+ * 反例（真实宿主夹具，修前实测）：派发 → `subagent/start` → 真实提交 A → **不发 end** →
+ * `graph_write_results` 补文本 ⇒ 归档 `reviewable`，而 `canEnterReview=false` 的目标被普通
+ * `POST /accept` 推成 `delivered`。根因正是这里：`manual` 凭空把「仍在跑」抬成 `completed`。
+ *
+ * 判据取**事件流里的绑定事实**（`activity.child_bound`），而不是「结果文件来源」，也不是
+ * `started` / `dispatched_at`：后两者是**进度**事实，主管自做的 attempt 同样为 true（实测
+ * `started=true`、`dispatched_at` 非空却从无 child），拿它们判会把真自做误判成「仍在跑」。
+ * 有 child 且未收尾 ⇒ `indeterminate`，由下游既有口径如实判「尚未收尾，无从判定」（fail-closed），
+ * 不新增拒绝理由、不引入新的门禁判定点。
+ *
+ * **保留正常功能**：子代理**已 end** 之后的 manual 补证走上面分支（沿用该次收尾的性质）；
+ * `force` / `fast_track` 授权例外完全不经过本函数（`transition` 的 `authorized` 档整段跳过）。
  */
 export function deriveTurnEnd(opts: {
   /** 本次写入的来源（`subagent/end` / `manual` / 其它）；读路径传 `null`。 */
@@ -15173,8 +15303,14 @@ export function deriveTurnEnd(opts: {
     : "indeterminate";
   if (opts.source === "subagent/end") return classifyTurnEnd(opts.stopReason ?? null);
   if (opts.source === "manual") {
-    // g-693 P0③：manual 不得抹掉此前的异常；也不得凭空制造异常（此前无收尾 ⇒ completed）。
-    return opts.activity.turn_ended_seen ? prior : "completed";
+    // g-693 P0③：manual 不得抹掉此前的异常（补证不等于撤销异常）。
+    if (opts.activity.turn_ended_seen) return prior;
+    // g-693 att-008：**有 child 且未收尾** ⇒ manual 只是过程中的说明，不构成收尾事实。
+    // 判据是「这个 attempt 绑定过子代理没有」（`child_bound`），**不是** `started`/`dispatched_at`
+    // ——那两个是进度事实，主管自做同样为 true（实测），拿它们判会把自己的自做也判成仍在跑。
+    if (opts.activity.child_bound) return "indeterminate";
+    // 无 child 的真自做：主管这一次写入就是全部交付，判 completed（不得凭空制造异常）。
+    return "completed";
   }
   return prior;
 }
@@ -15534,6 +15670,15 @@ export function attemptLifecycle(
      * 于是「实际交付」那一步有据可依地说「不可交付」。**读取方不传它，因此看不到这个分支。**
      */
     forDelivery?: boolean;
+    /**
+     * g-693 att-008：归档侧已判定的「交付材料不成立」缺项码（**原样**来自
+     * `attemptArchive` 的 `blockingDeliveryGaps`，本函数不重算）。
+     *
+     * 只有交付门禁传它 —— 这样 `canEnterReview` 与 `attemptArchive` 对「材料成不成立」
+     * 永远给同一个答案，不会出现「归档 incomplete 却 canEnterReview=true」。
+     * 读取方（GUI / 结果文件 / 归档自身投影）不传 ⇒ 既有行为逐字不变。
+     */
+    archiveBlockingGaps?: readonly string[];
   } = {},
 ): LifecycleState {
   const activity = opts.activity ?? attemptActivityFacts(root, goalId, attempt);
@@ -15662,6 +15807,9 @@ export function attemptLifecycle(
     turn_ended_seen: activity.turn_ended_seen,
     delivery,
     empty_delivery: emptyDelivery,
+    // g-693 att-008：归档侧已判「材料不成立」⇒ `canEnterReview` 必须为 false（名副其实）。
+    // 值原样来自调用方传入的 `attemptArchive` 结论，本函数不另算一份。
+    ...(opts.archiveBlockingGaps ? { archive_blocking_gaps: opts.archiveBlockingGaps } : {}),
   });
 }
 
@@ -15766,7 +15914,18 @@ export function attemptArchive(
     results: facts,
     collected,
     delivery: checkDeliveryCompleteness(archiveDeliveryInput(root, goalId, attempt, facts, opts.transitionLegal)),
-    turn_ended: activity.turn_ended_seen || (facts.present && facts.source === "manual"),
+    // g-693 att-008：**不能用「来源是 manual」判「本轮已结束」。**
+    //
+    // 旧实现是 `activity.turn_ended_seen || (facts.present && facts.source === "manual")`，
+    // 于是「有 child 仍在跑、主管补了一句过程中的说明」立刻被算成「本轮已结束」，归档判
+    // `reviewable`——与 `attemptLifecycle` 的 `phase=running` / `canEnterReview=false` 直接矛盾，
+    // 并让普通 `POST /accept` 把这次执行推成 `delivered`（第三方评估复现，见 {@link deriveTurnEnd}）。
+    //
+    // 现在与 `turn_end` 共用同一个推导点（{@link deriveTurnEnd}）：manual 只有在**无 child 的真自做**
+    // 或**此前确已收尾**时才算「本轮结束」；有 child 未收尾 ⇒ false，与生命周期同口径。
+    turn_ended: (facts.present && facts.source === "manual"
+      ? deriveTurnEnd({ source: "manual", activity })
+      : "indeterminate") !== "indeterminate" || activity.turn_ended_seen,
     // g-696 P0②：结束**性质**与结束**事实**一起传，归档才可能区分「正常收尾」与「崩溃」。
     //
     // 修复前这里硬编码 `facts.source === "manual" → "completed"`，**完全不看**该 attempt
@@ -20556,9 +20715,15 @@ export function resolveAccept(
     // g-282 / g-272 / g-690 三个既有夹具正是这样炸的（`phase=reviewably_empty`）。
     // 因此 `statePrep` ⇒ 显式声明 `submit_intent`（同一份「这是状态准备」的语义，逐层可见）；
     // 生产两条入口一律不传 `statePrep` ⇒ 落到缺省 `deliver` 档，验收项 2 在入口层同时成立。
+    // g-693 att-008：`statePrep` 现在声明 `authorized`（**整段跳过**）而不是 `submit_intent`。
+    // 理由：`submit_intent` 仍是「真门禁」，它只跳过「有无交付物」那道闸，其余照判；而
+    // att-008 新收紧的两条（有 child 未收尾 ⇒ 不可进 review；归档缺项 ⇒ 不可进 review）
+    // 恰好会让**纯状态准备**夹具（把 delivered 当状态清理工具，child 从未收尾）重新炸红。
+    // `statePrep` 的语义本来就是「这不是交付裁决」，与 `force/fast_track` 的 `authorized`
+    // 同口径才对；生产两条入口一律不传 `statePrep`，因此真实交付仍走 `deliver` 档，一点没放宽。
     status === "review"
-      ? { bypassDelivery: true, reviewPhase: opts.statePrep === true ? "submit_intent" : "deliver" }
-      : { reviewPhase: opts.statePrep === true ? "submit_intent" : "deliver" },
+      ? { bypassDelivery: true, reviewPhase: opts.statePrep === true ? "authorized" : "deliver" }
+      : { reviewPhase: opts.statePrep === true ? "authorized" : "deliver" },
   );
   if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
   markIndependentReviewMissing(root, id, doc, opts.actor);

@@ -272,6 +272,10 @@ test("g-507 S5：迁移清单上的旧套件全部经唯一门禁入口驱动（
     // v1.4.0-B：profile 通道③ 驱动 `POST /api/dsh-graph/start-execution` 断言
     // 「请求带 execution_profile ⇒ 响应与实际生效一致」。同为经入口驱动的证据套件。
     "execution-profile-g689.test.ts",
+    // g-696：真实宿主 e2e —— 补测「有 child 尚未收尾 + manual 补文本”时普通 `POST /accept`
+    // 不得交付（g-693 att-008 的 P0）。它真实装配插件入口并经 `webGraphRoute("POST", /accept)`
+    // 断言零副作用，属于**新增合法项**，不是放宽匹配。
+    "g696-real-host-e2e.test.ts",
   ]);
   // 清单不得漏（有端点引用 + 装配入口 + 已适配）的套件
   const missingFromList = outsideList.filter(

@@ -39,8 +39,15 @@ export function markDeliveredAsStatePrep(root: string, goal: string, actor = "hu
   if (status !== "in_progress" && status !== "review") {
     transition(root, goal, "in_progress", { actor });
   }
-  if (status !== "review") {
-    transition(root, goal, "review", { actor });
-  }
+  // g-693 att-008：**纯状态准备不经过交付门禁**。
+  //
+  // 此前这里用 `transition(goal, "review")` 走到待审 —— 那是**真实提交意图**的入口，它会问
+  // 「这一轮的材料成不成立」。而本 helper 的调用方（g-282 / g-610 / g-272 …）只是要一个
+  // `delivered` 的目标来测别的语义（禁解绑 / archive 的 live 门禁 / worktree 清理），它们
+  // 既不关心也没准备交付材料（候选恒等于基线是常态），走真门禁会被如实判「材料不成立」。
+  //
+  // 现在改用**既有**的显式出口 `resolveAccept(..., { statePrep: true })`：它一次完成
+  // `in_progress → review → delivered`，且 `statePrep` 声明 `authorized` ⇒ 整段不判交付。
+  // 门禁本身一点没放宽：生产入口不存在这条路径（见 `g693-state-prep-guard.test.ts`）。
   resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept", statePrep: true });
 }
