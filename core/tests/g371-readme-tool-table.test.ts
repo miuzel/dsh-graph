@@ -46,7 +46,7 @@ const HELP_EN = join(repoRoot, "prompts", "help.en.md");
 const INDEX_JS = join(repoRoot, "dsh-graph-host", "index.js");
 
 /** 判据 1 明文要求的工具数；引擎加工具时必须同步所有文档面并改这一个常量（刻意的防静默漂移门禁）。 */
-const EXPECTED_TOOL_COUNT = 60; // g-699 新增 graph_delta ⇒ 58 -> 60
+const EXPECTED_TOOL_COUNT = 61; // g-701 新增 graph_batch_manage ⇒ 60 -> 61
 
 /** 工具名 token：容忍大小写与下划线，以便「改错一个字符」也能被完整捕获（而不是当成前缀匹配）。 */
 const TOOL_TOKEN = /graph_[A-Za-z0-9_]+/g;
@@ -440,12 +440,12 @@ function realInput(): FaceInput {
   return { schemaTools: REAL_SCHEMA, ...REAL_TEXT };
 }
 
-test("g-371 判据1：四处工具名集合逐一相等（root/host-zh/host-en 表 · index.js 注册 · 引擎 schema），各恰 60", () => {
+test("g-371 判据1：四处工具名集合逐一相等（root/host-zh/host-en 表 · index.js 注册 · 引擎 schema），各恰 61", () => {
   const problems = toolFaceProblems(realInput());
   assert.deepEqual(problems, [], `工具面漂移：\n${problems.join("\n")}`);
 });
 
-test("g-371 判据1：README 工具计数声明（60）与引擎注册实数一致", () => {
+test("g-371 判据1：README 工具计数声明（61）与引擎注册实数一致", () => {
   const problems = countClaimProblems(
     [
       { id: "README.md", text: REAL_TEXT.rootReadme },
@@ -456,7 +456,7 @@ test("g-371 判据1：README 工具计数声明（60）与引擎注册实数一�
   assert.deepEqual(problems, [], `工具计数声明漂移：\n${problems.join("\n")}`);
 });
 
-test("g-371 判据1（g-436 增量，g-495 改判后）：工具计数声明覆盖面补全——6 个面逐面必中且等于 60", () => {
+test("g-371 判据1（g-436 增量，g-495 改判后）：工具计数声明覆盖面补全——6 个面逐面必中且等于 61", () => {
   const problems = toolCountFaceProblems(COUNT_DOCS(), REAL_SCHEMA.length);
   assert.deepEqual(problems, [], `工具计数面漂移：\n${problems.join("\n")}`);
 });
@@ -537,12 +537,12 @@ test("g-371 判据1（g-436 增量）负向对照：6 个计数面任一处改�
 
   // 同一条负向对照的反面：把工具计数面自身改成「无工具语境」的句子 ⇒ 必须判「声明缺失」（fail-closed）
   const contextless = docs.map((d) =>
-    d.id === "dsh-graph-host/README.md" ? { ...d, text: d.text.replace("(60 in total)", "(60 altogether)") } : d,
+    d.id === "dsh-graph-host/README.md" ? { ...d, text: d.text.replace("(61 in total)", "(61 altogether)") } : d,
   );
   expectRed(toolCountFaceProblems(contextless, EXPECTED_TOOL_COUNT), /未命中计数面/, "计数面失去工具语境 ⇒ 声明缺失必红");
 
   // 声明被整段删除 ⇒ 逐面必中口径必须报红（不得退化为「无声明即通过」）
-  const noClaim = docs.map((d) => (d.id === "dsh-graph-host/README.md" ? { ...d, text: d.text.replace(/\(60 in total\)/g, "(no total)") } : d));
+  const noClaim = docs.map((d) => (d.id === "dsh-graph-host/README.md" ? { ...d, text: d.text.replace(/\(61 in total\)/g, "(no total)") } : d));
   expectRed(toolCountFaceProblems(noClaim, EXPECTED_TOOL_COUNT), /未命中计数面/, "host README en 计数声明被删");
 
   // hermetic：负向对照只改内存副本，真实文件逐字未变
@@ -633,8 +633,8 @@ test("g-371 判据2/6 负向对照：删表行 / 工具名改错字符 / 计数�
   };
   expectRed(toolFaceProblems(dup), /root README 工具表：存在重复工具名 graph_set_criteria×2/, "表内重复行");
 
-  // ④ 计数声明改错 ⇒ 必红（60 → 60）
-  const badCount = { ...base, rootReadme: base.rootReadme.replace("60 个 `graph_*` 工具", "61 个 `graph_*` 工具") };
+  // ④ 计数声明改错 ⇒ 必红（61 → 62）
+  const badCount = { ...base, rootReadme: base.rootReadme.replace("61 个 `graph_*` 工具", "62 个 `graph_*` 工具") };
   const countProblems = countClaimProblems(
     [
       { id: "README.md", text: badCount.rootReadme },
@@ -642,7 +642,7 @@ test("g-371 判据2/6 负向对照：删表行 / 工具名改错字符 / 计数�
     ],
     base.schemaTools.length,
   );
-  expectRed(countProblems, /README\.md:18 工具计数声明为 61/, "README 工具计数改错");
+  expectRed(countProblems, /README\.md:18 工具计数声明为 62/, "README 工具计数改错");
 
   // ④′ 计数声明被整段删除 ⇒ 守卫不得恒真退化
   const stripCounts = (text) => text

@@ -68,6 +68,7 @@ export const SUPERVISOR_DAILY_TOOLS: readonly string[] = Object.freeze([
   "graph_message_subagent",
   "graph_start_review",
   "graph_resolve_accept",
+  "graph_batch_manage",
   "graph_record_attempt_handoff",
   "graph_write_results",
   "graph_refresh_results",

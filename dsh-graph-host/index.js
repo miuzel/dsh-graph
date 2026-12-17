@@ -375,6 +375,8 @@ import { sessionDeniedTools } from "./core/tool-surface.js";
 import { goalDelta } from "./core/delta.js";
 // g-700（v1.6.0-D）：统一用户决策中心（只读投影；需要用户授权/裁决的事项集中成一个队列）。
 import { decisionCenter } from "./core/decisions.js";
+// g-701（v1.6.0-E）：版本级批量协作 —— 批量管理操作（逐目标经 resolveAccept 单目标门禁，逐目标独立授权记录）。
+import { batchAccept, batchCandidates, batchRecord } from "./core/batch.js";
 import { sT, TOOL_CATEGORIES, TOOL_TAXONOMY, helpToolTaxonomyProblems } from "./lib/server-i18n.js";
 // g-133：接入 DSH profile 级用户设置（dsh-settings）。为避免在 @deepseek-ai/* 不可解析的上下文
 // （工作树 link、仅 headless、无 settings 供应商的组合）导致整个插件加载失败、拖垮 GUI，
@@ -12111,6 +12113,34 @@ export function apply(ctx, config) {
         parameters: params({}, []),
       },
       run: (a, ex) => decisionCenter(rootFor(ex)),
+    },
+    {
+      def: {
+        name: "graph_batch_manage",
+        description: sT("tool.graph_batch_manage"),
+        parameters: params({
+          action: { type: "string", enum: ["candidates", "accept", "record"] },
+          goals: strArr,
+          version: str,
+          batch_id: str,
+        }, ["action"]),
+      },
+      run: (a, ex) => {
+        const r = rootFor(ex);
+        if (a.action === "candidates") return batchCandidates(r, { version: a.version });
+        if (a.action === "record") return batchRecord(r, { batch_id: a.batch_id });
+        if (a.action === "accept") {
+          assertNotReviewerIdentity(
+            r,
+            [ex?.agent?.id, ex?.agent?.session?.id],
+            "graph_batch_manage(accept)",
+          );
+          return batchAccept(r, { goals: a.goals, actor: actorOf(ex), version: a.version });
+        }
+        throw new GraphError(
+          `graph_batch_manage 的 action 非法：${String(a.action)}（允许：candidates / accept / record）`,
+        );
+      },
     },
     {
       def: {

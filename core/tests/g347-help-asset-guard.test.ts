@@ -566,9 +566,9 @@ function toolDetailWindow(text: string, tool: string): string {
   return next < 0 ? rest : rest.slice(0, tool.length + next);
 }
 
-test("A1 schema 恰为 60 个 graph_* 工具，且名字唯一", () => {
-  assert.equal(defs.length, 60, `引擎注册的 graph_* 工具数应为 60（g-686 新增 graph_set_goal_scope），实际 ${defs.length}`);
-  assert.equal(new Set(defs.map((d) => d.name)).size, 60, "引擎工具名存在重复");
+test("A1 schema 恰为 61 个 graph_* 工具，且名字唯一", () => {
+  assert.equal(defs.length, 61, `引擎注册的 graph_* 工具数应为 61（g-701 新增 graph_batch_manage），实际 ${defs.length}`);
+  assert.equal(new Set(defs.map((d) => d.name)).size, 61, "引擎工具名存在重复");
 });
 
 test("A2' zh/en 帮助模块表与引擎模块注册表逐一相等（不缺/不多/不重复），且 zh/en 结构对称", () => {

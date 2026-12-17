@@ -585,6 +585,14 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
 - 队列只是投影：处理仍由人经既有正式工具执行（`graph_resolve_accept` / `graph_transition` 等）并留痕；机器证据不能替用户裁决，不得提供绕过人工 gate 的「一键裁决」。
 - 口径与已知限制见 `docs/g700-decision-center.md`；HTTP 只读入口为 `GET /api/dsh-graph/decisions`。
 
+## 版本级批量管理（graph_batch_manage）
+
+可批量处理时使用批量操作，但**逐目标独立判据/证据/候选绑定/授权留痕**；批量是管理操作，不是任务合并：
+- 先只读汇总：`graph_batch_manage(action="candidates", version=<版本>)` 给出同版本等待评审候选、可派发、阻塞与共同阻塞分组。
+- 批量验收：`graph_batch_manage(action="accept", goals=[...])` 一次提交逐目标返回结果；每个目标仍走与 `graph_resolve_accept` 同一单目标门禁，失败项不改动且不影响同批其他合格目标。
+- 每个成功目标独立写一条 `batch.authorized` 授权记录（带目标与批次 id），批次另有 `batch.started` / `batch.completed` 记录授权者、目标清单、时间与逐目标结果；`graph_batch_manage(action="record", batch_id=...)` 可按批次回看。
+- 不得把多个目标合并成一次共享授权；机器证据不能替用户裁决；失败目标不被改动。口径见 `docs/g701-batch-management.md`。
+
 ## 换会话
 
 1. **旧会话交接**：`graph_handoff` —— 自动生成/更新 `.dsh-graph/HANDOFF.md`（board

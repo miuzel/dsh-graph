@@ -585,6 +585,14 @@ When the user must authorize or decide something, **gather it into one decision 
 - The queue is only a projection: handling still goes through the existing formal tools by the human (`graph_resolve_accept` / `graph_transition`, etc.) and leaves its audit trail; machine evidence cannot decide for the user, and no "one-click verdict" bypassing the human gate is offered.
 - Definitions and known limits: `docs/g700-decision-center.md`; the read-only HTTP entry is `GET /api/dsh-graph/decisions`.
 
+## Version-level batch management (`graph_batch_manage`)
+
+When things can be batched, use batch operations, but **keep criteria/evidence/candidate binding/authorization records independent per goal**; batching is a management operation, not a task merge:
+- First read the summary: `graph_batch_manage(action="candidates", version=<version>)` lists waiting-review candidates, dispatchable goals, and blocked goals with shared-blocker groups in the same version.
+- Batch acceptance: `graph_batch_manage(action="accept", goals=[...])` submits once and returns per-goal results; every goal still goes through the same single-goal gate as `graph_resolve_accept`, a failed item is untouched and never affects other eligible goals in the batch.
+- Every successful goal writes its own `batch.authorized` authorization record (with goal and batch id); the batch also has `batch.started` / `batch.completed` events recording the authorizer, goal list, time and per-goal results; `graph_batch_manage(action="record", batch_id=...)` looks up a batch.
+- Never merge multiple goals into one shared authorization; machine evidence cannot decide for the user; failed goals are never modified. See `docs/g701-batch-management.md` for the full contract.
+
 ## Switching Sessions
 
 1. **Handoff from the old session**: `graph_handoff`—automatically generate/update `.dsh-graph/HANDOFF.md` (board
