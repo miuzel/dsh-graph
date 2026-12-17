@@ -2,6 +2,7 @@
  * Never accept a workspace, actor, or graph root from the browser. All mutations use core ops.
  */
 import * as ops from "../ops.ts";
+import { decisionCenter } from "../decisions.ts";
 import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { listToolDescriptors } from "./mcp.ts";
@@ -23,6 +24,7 @@ export function webGraphRoute(root: string, method: string, url: URL, body: any 
       case "/backlog-goals": return { ok: true, goals: ops.backlogGoals(root, { includeArchived: archived }) };
       case "/attachments": { const attachments = ops.listAttachments(root); return { attachments, infos: attachments.map(n => ops.attachmentInfo(root, n)) }; }
       case "/shared-cards": return { cards: ops.sharedCards(root) };
+      case "/decisions": return decisionCenter(root);
       case "/card": {
         const id = q.get("id");
         const detail = q.get("goal") ? ops.goalDetail(root, q.get("goal")!) : null;

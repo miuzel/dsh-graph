@@ -4,7 +4,7 @@
  * 实测（不是 mock）：真实 `@deepseek-ai/dsh-tools` 的 `tools.restrict({deny})` +
  * `agent/created` 事件 + 真实 `AgentRegistry.create()` 创建的新会话。
  * 覆盖判据 2（普通会话隐藏管理/维护）、3（主管隐藏维护）、4（claim 后升级）、
- * 5（隐藏 ≠ 授权放宽：直接调用仍按既有授权被拒）、7（注册面恒 59）。
+ * 5（隐藏 ≠ 授权放宽：直接调用仍按既有授权被拒）、7（注册面恒 60）。
  *
  * 能力探测结论与宿主代码位置见 `docs/g702-session-tool-surface.md`。
  */
@@ -57,7 +57,7 @@ async function withHost(
 
 test("g-702 判据2（真实宿主）：普通会话只见帮助/只读/显式接管；管理/维护类被真实裁剪，宿主工具不受影响", async () => {
   await withHost("supervisor:\n  session: sess-other\n", async (h) => {
-    assert.equal(h.registered.length, 59, "apply 期仍注册全部 59 个 graph 工具（判据 7）");
+    assert.equal(h.registered.length, 60, "apply 期仍注册全部 60 个 graph 工具（判据 7）");
     const agent = await h.createSession("sess-normal");
     const names = visibleToolNames(agent);
     const graph = visibleGraphNames(agent);
@@ -81,7 +81,7 @@ test("g-702 判据3（真实宿主）：主管会话可见日常管理/派发/�
     const agent = await h.createSession("sess-sup");
     const graph = visibleGraphNames(agent);
     assert.deepEqual(graph, [...sessionVisibleTools("supervisor")].sort(), "主管会话 graph_* 可见面 = 普通层 ∪ 日常层");
-    assert.equal(graph.length, NORMAL_SESSION_TOOLS.length + SUPERVISOR_DAILY_TOOLS.length, "52 个可见 graph 工具（59 − 7 维护类）");
+    assert.equal(graph.length, NORMAL_SESSION_TOOLS.length + SUPERVISOR_DAILY_TOOLS.length, "53 个可见 graph 工具（60 − 7 维护类）");
     for (const daily of ["graph_create_goal", "graph_start_attempt", "graph_start_review", "graph_resolve_accept", "graph_transition", "graph_fill_card"]) {
       assert.ok(graph.includes(daily), `日常工具 ${daily} 必须可见`);
     }

@@ -107,7 +107,8 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-702: 会话身份分层工具面编译到 dist/core/tool-surface.js（+1）⇒ 141 + 1 = 142。
 // g-699: 主管增量视图编译到 dist/core/delta.js（+1）⇒ 142 + 1 = 143。
 // g-698: 关照机器信号分类（异常驱动关照）编译到 dist/core/domain/care-triage.js（+1）⇒ 143 + 1 = 144。
-const DIST_FILE_COUNT = 144;
+// g-700: 统一用户决策中心编译到 dist/core/decisions.js（+1）⇒ 144 + 1 = 145。
+const DIST_FILE_COUNT = 145;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）

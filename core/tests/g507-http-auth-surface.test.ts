@@ -28,11 +28,14 @@ import { createRegisterStub, assertSingleProtectedEntry, OWNER_HEADER } from "./
  *  不经 HTTP）⇒ 68 条：66 exact + 2 prefix 资产路由）。
  *  g-667 增加看板纸条**归档** prefix 路由（`/api/dsh-graph/requests/archive`）⇒ 69 条；
  *  追加范围 B 再增加纸条**作废** prefix 路由（`/api/dsh-graph/requests/revoke`）⇒ 70 条：
- *  66 exact + 4 prefix。归档与作废都必须是**独立** prefix（`REQUESTS_ROUTE` 仍是 exact，否则
+ *  66 exact + 4 prefix；g-700 增加 `/api/dsh-graph/decisions` 只读决策队列路由 ⇒ 71 条：
+ *  67 exact + 4 prefix。归档与作废都必须是**独立** prefix（`REQUESTS_ROUTE` 仍是 exact，否则
  *  `/requests/<任意子路径>` 会落进 gateway.write/snapshot），且必须进本矩阵 ——
  *  否则新增路由就逃出了拒绝覆盖。逐条在此登记。 */
 const BASELINE_EXACT = [
   "/api/dsh-graph/supervisor-session",
+  // g-700：统一用户决策中心（只读投影；只读端点同样必须受鉴权保护并进本拒绝矩阵）。
+  "/api/dsh-graph/decisions",
   "/api/dsh-graph",
   "/api/dsh-graph/goal",
   "/api/dsh-graph/refresh-results",
@@ -244,15 +247,15 @@ test("g-507 A1：唯一受保护入口 —— 注册集合恰为 1 个 prefix，
 test("g-507 A2：基线路由全集与**实现快照**双向对账（单行新增/删除都会判红）", () => {
   // 数量锚：基线 67 = 65 exact + 2 prefix；任一清单漂移都会在此判红（需人工确认新增/删除理由）。
   // g-650 att-003：+1 exact（`/api/dsh-graph/care/self-check`，显式能力自检）。
-  assert.equal(BASELINE_EXACT.length, 66, "基线 exact 路由 66 条");
+  assert.equal(BASELINE_EXACT.length, 67, "基线 exact 路由 67 条");
   // g-667：prefix 由 2（diagram/help asset）增到 3（+ `/requests/archive`），追加范围 B 再增 1（`/requests/revoke`）⇒ 4。
   assert.equal(BASELINE_PREFIX.length, 4, "基线 prefix 路由 4 条（2 条资产 + 纸条归档 + 纸条作废）");
-  assert.equal(BASELINE_EXACT.length + BASELINE_PREFIX.length, 70, "基线路由全集 70 条");
+  assert.equal(BASELINE_EXACT.length + BASELINE_PREFIX.length, 71, "基线路由全集 71 条");
   assert.equal(new Set(BASELINE_EXACT).size, BASELINE_EXACT.length, "exact 清单无重复");
   for (const p of [...BASELINE_EXACT, ...BASELINE_PREFIX]) {
     assert.ok(p === API_NAMESPACE || p.startsWith(`${API_NAMESPACE}/`), `${p} 在受保护命名空间内`);
   }
-  assert.deepEqual(allEndpointPaths().length, 70, "端点矩阵 = 70 条基线");
+  assert.deepEqual(allEndpointPaths().length, 71, "端点矩阵 = 71 条基线");
 
   // g-507 返工：不再用源码文本计数（`\n    {\n` 对单行追加静默失聪），改用**真实注册时刻的快照**
   // `getRegisteredRoutes()`（由插件在注册前生成，仅 path+kind）做**双向**对账：
@@ -266,12 +269,12 @@ test("g-507 A2：基线路由全集与**实现快照**双向对账（单行新�
   const implPrefix = registered!.filter((r) => r.kind === "prefix").map((r) => r.path).sort();
   assert.deepEqual(implExact, [...BASELINE_EXACT].sort(), "实现 exact 集合必须与测试全集逐条一致");
   assert.deepEqual(implPrefix, [...BASELINE_PREFIX].sort(), "实现 prefix 集合必须与测试全集逐条一致");
-  assert.equal(registered!.length, 70, "实现快照总数 = 70（单行新增一条也会在此判红）");
+  assert.equal(registered!.length, 71, "实现快照总数 = 71（单行新增一条也会在此判红）");
   // 快照只含 path+kind，绝不含 handler（不得变成绕过门禁的调用面）
   for (const r of registered!) assert.deepEqual(Object.keys(r).sort(), ["kind", "path"], "快照字段只允许 kind/path");
 });
 
-test("g-507 A3：全部 70 条端点 × 匿名/伪造/信任边界形态 ⇒ 一律拒绝，业务零触达", async () => {
+test("g-507 A3：全部 71 条端点 × 匿名/伪造/信任边界形态 ⇒ 一律拒绝，业务零触达", async () => {
   const { entry, calls } = makeEntry();
   const endpoints = allEndpointPaths();
   const unknownPaths = [
@@ -319,7 +322,7 @@ test("g-507 A3：全部 70 条端点 × 匿名/伪造/信任边界形态 ⇒ 一
     }
     checked++;
   }
-  assert.equal(checked, 70 * REQUEST_SHAPES.length + unknownPaths.length, "矩阵覆盖数自证");
+  assert.equal(checked, 71 * REQUEST_SHAPES.length + unknownPaths.length, "矩阵覆盖数自证");
   assert.equal(calls.spawns, 0, "子代理派发零触达");
   assert.equal(calls.worktreeCleans, 0, "worktree 清理零触达");
   assert.equal(calls.bodyReaders, 0, "body 读取零触达");

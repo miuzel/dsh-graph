@@ -384,7 +384,7 @@ test("g-501 判据3：注册面不新增工具名（55 红线）——保底通�
   const ws = makeWorkspace("");
   const h = makeHostMock(ws.ws);
   apply(h.ctx, {});
-  assert.equal(h.registered.length, 59, `注册数应为 59（g-686 扩至 59；实得 ${h.registered.length}）`);
+  assert.equal(h.registered.length, 60, `注册数应为 60（g-686 扩至 60；实得 ${h.registered.length}）`);
   assert.equal(new Set(h.registered).size, h.registered.length, "无重名工具");
   // 未新增共享池专属工具名：否则会被模块映射表的命名面前缀（/_shared_cards?$/）吞并 ⇒ 关模块时保底入口一并消失
   const sharedish = h.registered.filter((n) => /_shared_cards?$/.test(n)).sort();

@@ -97,7 +97,7 @@ test("g-507 S4：业务路由集合来自**真实注册快照**，且与命名�
   bootPlugin();
   const registered = getRegisteredRoutes();
   assert.ok(registered, "必须能从真实注册获得路由快照");
-  assert.equal(registered!.length, 70, `真实业务路由必须恰为 70 条（实得 ${registered!.length}）`);
+  assert.equal(registered!.length, 71, `真实业务路由必须恰为 71 条（实得 ${registered!.length}）`);
   const prefixes = registered!.filter((r) => r.kind === "prefix").map((r) => r.path).sort();
   // g-667：纸条归档是第三条有意 prefix。它必须**独立**于 `REQUESTS_ROUTE`（后者是 exact），
   // 否则 `/requests/<任意子路径>` 会被 prefix 匹配进 gateway.write/snapshot。
@@ -212,6 +212,8 @@ const MIGRATED_SUITES = [
   "root.test.ts",
   "unbind-child.test.ts",
   "version-lane-rest.test.ts",
+  // g-700：统一用户决策中心只读 HTTP 入口（GET /api/dsh-graph/decisions）经唯一受保护入口驱动。
+  "g700-decision-center.test.ts",
 ];
 
 test("g-507 S5：迁移清单上的旧套件全部经唯一门禁入口驱动（逐条静态+行为双证）", () => {

@@ -12,6 +12,7 @@ dsh-graph 是把工作组织成「目标看板」的插件。你有 graph_* 工�
 - graph_archive_goal(goal) 归档目标（仅 draft/planning/delivered 可归档）；graph_unarchive_goal(goal) 取消归档；
 - graph_amend_goal(goal, note) 记录修订/人工反馈；graph_validate / graph_rebuild 校验与对账；
 - graph_delta([cursor][, rebase]) 主管按游标只读读取「自上次处理以来」的增量视图：新完成（证据齐全/等待评审）、新阻塞（含原因）、需要决策、可派发（前置已交付/判据已确认）、正常执行计数；未变化目标不逐条出现。首次不传 cursor 返回基线并发放游标；游标失效/事件流被重写或截断返回 cursor_invalid 与恢复路径（不传 cursor 或 rebase=true 重新基线）；摘要只是事件流投影，不写盘、不替代事件流与 goal.md；
+- graph_decision_center() 只读读取统一用户决策队列：目标验收（review 待负责人裁决）、未决评审异议（review.objected）、执行阻塞（blocked）、关照升级（humanLocked）；每项带类型/目标/标题/原因依据/可追溯事件证据/排序编号，以及指向既有正式工具的可选项（graph_resolve_accept / graph_transition / graph_postpone_goal / graph_message_subagent / graph_abandon_attempt）。普通活动与进展不进入队列；队列不写盘、不自动裁决（机器证据不能替用户裁决），处理仍经既有正式工具并留痕；空队列明确返回空。详见 docs/g700-decision-center.md；
 - graph_write_results(goal, attempt, text) 写某次 attempt 的完成摘要（默认 source=manual + 写入者标注）；graph_refresh_results(goal | goals[]) 从目标历史零 LLM 重写 results.md（旧版自动归档，可批量）——归档状态由引擎落盘（结果文件 `archive` 段给出 state 与缺项，主管自做无子代理同样落盘），按缺项补差额即可，不必重填整份；需要 LLM 质量（结合目标详情写改动/影响/注意）时派专用摘要子代理并以 `graph_refresh_results(content=…)` 落盘（source=llm）。
 ## 工具细则（描述里已裁剪，按需查这里）
 

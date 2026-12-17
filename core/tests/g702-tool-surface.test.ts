@@ -9,7 +9,7 @@
  *  · 判据 3：主管会话加日常管理/派发/评审/验收，仍看不到低频维护类（rebuild/clean_worktree/
  *    unbind/abandon/update_settings/delete_goal/unarchive_goal）。
  *  · 判据 4：普通会话 claim 成功后可见面升级为主管层（同一会话，无需重启）。
- *  · 判据 7：全部 59 个 graph_* 工具在 apply 期照常注册；裁剪只影响 sessions 的可见面。
+ *  · 判据 7：全部 60 个 graph_* 工具在 apply 期照常注册；裁剪只影响 sessions 的可见面。
  *
  * 真实宿主（0.2.2-rc.5）端到端测量在 `g702-tool-surface-real-host.test.ts`（integration 层）。
  */
@@ -46,12 +46,12 @@ function registeredToolNames(): string[] {
 // ① 分类真源：与注册面精确相等、互斥、覆盖三层
 // ---------------------------------------------------------------------------
 
-test("g-702 分类表与真实注册面精确相等（59 个 graph_* 工具三层全覆盖、无重叠、无残留）", () => {
+test("g-702 分类表与真实注册面精确相等（60 个 graph_* 工具三层全覆盖、无重叠、无残留）", () => {
   const real = registeredToolNames();
-  assert.equal(real.length, 59, `真实注册工具名应为 59 个（实得 ${real.length}）`);
+  assert.equal(real.length, 60, `真实注册工具名应为 60 个（实得 ${real.length}）`);
   const all = [...ALL_SESSION_SURFACE_TOOLS];
   assert.equal(new Set(all).size, all.length, "分层表内不得有重复工具名");
-  assert.equal(all.length, 59, "三层并集应恰为 59 个工具");
+  assert.equal(all.length, 60, "三层并集应恰为 60 个工具");
   assert.deepEqual([...all].sort(), real, "分层表必须与真实注册工具名集合精确相等（新增工具必须归类）");
 
   // 三层互斥
@@ -79,11 +79,11 @@ test("g-702 分类表与真实注册面精确相等（59 个 graph_* 工具三�
     assert.ok(!sessionVisibleTools("supervisor").includes(name), `${name} 对主管会话同样隐藏`);
   }
   // 纯函数：deny 候选 = 全部 − 可见层
-  assert.equal(sessionDeniedTools("normal").length, 59 - NORMAL_SESSION_TOOLS.length);
+  assert.equal(sessionDeniedTools("normal").length, 60 - NORMAL_SESSION_TOOLS.length);
   assert.equal(sessionDeniedTools("supervisor").length, MAINTENANCE_TOOLS.length);
   assert.deepEqual(sessionDeniedTools("supervisor"), [...MAINTENANCE_TOOLS]);
-  assert.equal(sessionDeniedTools("normal").length + sessionVisibleTools("normal").length, 59);
-  assert.equal(sessionDeniedTools("supervisor").length + sessionVisibleTools("supervisor").length, 59);
+  assert.equal(sessionDeniedTools("normal").length + sessionVisibleTools("normal").length, 60);
+  assert.equal(sessionDeniedTools("supervisor").length + sessionVisibleTools("supervisor").length, 60);
 });
 
 // ---------------------------------------------------------------------------
@@ -206,7 +206,7 @@ test("g-702 判据2：普通会话只见帮助/只读/显式接管 —— 管理
   const { ws } = makeWorkspace("supervisor:\n  session: sup-other\n");
   const h = makeHostMock(ws);
   apply(h.ctx, {});
-  assert.equal(h.registered.length, 59, "apply 期仍注册全部 59 个工具（判据 7）");
+  assert.equal(h.registered.length, 60, "apply 期仍注册全部 60 个工具（判据 7）");
   const agent = createAgent(h, { id: "normal-1" });
   const names = schemaNames(agent);
   assert.deepEqual(
@@ -246,11 +246,11 @@ test("g-702 判据2/6：子代理不接收身份层裁剪（既有角色 allow +
   apply(h.ctx, {});
   // 子代理：显式 parent → 身份层跳过（不应出现 identity 的 deny 调用）
   const child = createAgent(h, { id: "sub-1", parent: "sup-1" });
-  assert.equal(schemaNames(child).filter((n: string) => n.startsWith("graph_")).length, 57, "身份层不裁剪子代理；只被既有纸条裁剪去掉 2 个消费工具");
+  assert.equal(schemaNames(child).filter((n: string) => n.startsWith("graph_")).length, 58, "身份层不裁剪子代理；只被既有纸条裁剪去掉 2 个消费工具");
   assert.deepEqual(h.restrictCalls, [{ agentId: "sub-1", deny: ["graph_claim_request", "graph_ack_request"] }], "子代理只触发既有纸条裁剪，无身份层 restrict");
   // 无 cwd：不猜 workspace ⇒ 不裁剪、不抛错（与模块裁剪同一 fail-safe 口径）
   const nocwd = createAgent(h, { id: "s-nocwd", cwd: null });
-  assert.equal(schemaNames(nocwd).filter((n: string) => n.startsWith("graph_")).length, 59, "无 cwd ⇒ 不裁剪");
+  assert.equal(schemaNames(nocwd).filter((n: string) => n.startsWith("graph_")).length, 60, "无 cwd ⇒ 不裁剪");
   assert.equal(h.restrictCalls.length, 1, "无 cwd ⇒ 不新增 restrict");
 });
 
@@ -259,10 +259,10 @@ test("g-702 判据6：宿主缺 ctx.on 或 tools.restrict ⇒ 静默降级，工
     const { ws } = makeWorkspace("supervisor:\n  session: sup-1\n");
     const h = makeHostMock(ws, opts);
     assert.doesNotThrow(() => apply(h.ctx, {}), `降级 ${JSON.stringify(opts)} 下 apply 不得抛错`);
-    assert.equal(h.registered.length, 59, "降级不改变注册面");
+    assert.equal(h.registered.length, 60, "降级不改变注册面");
     const normal = makeAgent(h, { id: "normal-x" });
-    assert.equal(schemaNames(normal).filter((n: string) => n.startsWith("graph_")).length, 59, "无裁剪能力 ⇒ 全部工具照常可见");
-    assert.equal(schemaNames(normal).length, 59 + 4, "含宿主 4 个工具也全部可见");
+    assert.equal(schemaNames(normal).filter((n: string) => n.startsWith("graph_")).length, 60, "无裁剪能力 ⇒ 全部工具照常可见");
+    assert.equal(schemaNames(normal).length, 60 + 4, "含宿主 4 个工具也全部可见");
     assert.deepEqual(h.restrictCalls, [], "无裁剪能力 ⇒ 零 restrict 调用");
   }
 });
@@ -312,6 +312,6 @@ test("g-702 判据7：裁剪只动可见面 —— 注册清单在普通/主管/
   const before = [...h.registered].sort();
   createAgent(h, { id: "normal-1" });
   createAgent(h, { id: "sup-1" });
-  assert.equal(h.registered.length, 59, "任何身份下注册数恒为 59");
+  assert.equal(h.registered.length, 60, "任何身份下注册数恒为 60");
   assert.deepEqual([...h.registered].sort(), before, "注册清单不随可见面裁剪变化");
 });

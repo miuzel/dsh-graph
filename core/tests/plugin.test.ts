@@ -39,7 +39,7 @@ test("全部 graph_* 工具在 mock ctx 下可执行且输出无损 JSON", async
     },
   };
   apply(ctx as any, { root });
-  assert.equal(registered.length, 59); // 全量 59 个 graph_* 工具（g-661 新增 graph_claim_request/graph_ack_request）（g-374 新增 graph_write_results/graph_refresh_results；g-380 新增 graph_set_relation；g-436 新增 graph_start_review）
+  assert.equal(registered.length, 60); // 全量 60 个 graph_* 工具（g-661 新增 graph_claim_request/graph_ack_request）（g-374 新增 graph_write_results/graph_refresh_results；g-380 新增 graph_set_relation；g-436 新增 graph_start_review）
 
   const byName = new Map(registered.map((d) => [d.name, d]));
   const exec = { agent: undefined, signal: new AbortController().signal };

@@ -207,7 +207,7 @@ test("g-480 ①：写入入口 schema —— 未知模块键与非布尔值一�
 
 test("g-480 ①：映射表以**真实注册清单**为真源 —— 不漏一个受管工具、不越界、不重复归属", () => {
   const real = registeredToolNames();
-  assert.equal(real.length, 59, `真实注册清单应为 59 个工具（实得 ${real.length}）`);
+  assert.equal(real.length, 60, `真实注册清单应为 60 个工具（实得 ${real.length}）`);
   const managed = moduleToolNames();
   const realSet = new Set(real);
   for (const name of managed) {
@@ -229,7 +229,7 @@ test("g-480 ①：映射表以**真实注册清单**为真源 —— 不漏一�
   assert.deepEqual([...MODULE_TOOL_NAMES.automation_prompts], [], "automation_prompts 是纯提示词面模块（无受管工具）");
   // 边界如实登记：graph_add_card 属于**目标自有卡片**（组装目标的部件），不随 shared_cards 关闭
   assert.ok(!managed.includes("graph_add_card"), "shared_cards 不越界禁目标自有卡片工具 graph_add_card");
-  assert.ok(realSet.has("graph_add_card"), "graph_add_card 仍在 59 个注册工具内（只不受模块开关管理）");
+  assert.ok(realSet.has("graph_add_card"), "graph_add_card 仍在 60 个注册工具内（只不受模块开关管理）");
 
   // prompt_face 面：每个模块都必须在 host 侧登记其提示词投影口径（新增模块漏登记 ⇒ 必红）
   const hostSrc = readFileSync(join(HOST, "index.js"), "utf8");
@@ -453,19 +453,19 @@ test("g-480 ②：真裁剪 —— 关闭模块的工具从模型可见清单消
   const on = makeWorkspace("");
   const ho = makeHostMock(on.ws);
   applyHost(ho);
-  assert.equal(ho.registered.length, 59, "apply 期注册 59 个工具");
+  assert.equal(ho.registered.length, 60, "apply 期注册 60 个工具");
   const aOn = createAgent(ho, { id: "s-on" });
-  assert.equal(schemaNames(aOn).length, 59 - MAINTENANCE_TOOLS.length, "全开 ⇒ 主管可见 59 − 7 维护类");
+  assert.equal(schemaNames(aOn).length, 60 - MAINTENANCE_TOOLS.length, "全开 ⇒ 主管可见 60 − 7 维护类");
   assert.deepEqual(ho.restrictCalls, [{ agentId: "s-on", deny: [...MAINTENANCE_TOOLS] }], "模块全开 ⇒ 只裁身份层维护类（g-702）");
 
   // 关闭 tags + attachments
   const off = makeWorkspace(OFF_TAGS_ATTACH);
   const h = makeHostMock(off.ws);
   applyHost(h);
-  assert.equal(h.registered.length, 59, "关闭模块**不改变**注册面（判据 4：不做 apply 期条件跳过）");
+  assert.equal(h.registered.length, 60, "关闭模块**不改变**注册面（判据 4：不做 apply 期条件跳过）");
   const a = createAgent(h, { id: "s-1" });
   const names = schemaNames(a);
-  assert.equal(names.length, 49, "49 = 59 − 7 维护类 − 3 模块（tags 1 + attachments 2）");
+  assert.equal(names.length, 50, "50 = 60 − 7 维护类 − 3 模块（tags 1 + attachments 2）");
   for (const n of ["graph_set_goal_tags", "graph_store_attachment", "graph_delete_attachment"]) {
     assert.ok(!names.includes(n), `${n} 必须从模型可见清单消失（真裁剪，非 UI 隐藏）`);
   }
@@ -479,14 +479,14 @@ test("g-480 ②：真裁剪 —— 关闭模块的工具从模型可见清单消
   // g-661：子代理必须带 parentSession（真实子代理由父会话创建）——它还会被额外 deny 纸条消费工具。
   const b = createAgent(h, { id: "sub-1", parent: "s-1" });
   assert.equal(h.restrictCalls.length, 3, "主会话两次 restrict（身份层 + 模块层）＋子代理一次模块/纸条 restrict");
-  assert.equal(schemaNames(b).length, 59 - 3 - 2, "子代理会话看不到被关模块的工具，且另被 deny 两个纸条消费工具");
+  assert.equal(schemaNames(b).length, 60 - 3 - 2, "子代理会话看不到被关模块的工具，且另被 deny 两个纸条消费工具");
   assert.ok(!schemaNames(b).includes("graph_claim_request"), "子代理不持有纸条领用工具（判据 6 真裁剪）");
   assert.ok(!schemaNames(b).includes("graph_ack_request"), "子代理不持有纸条结单工具（判据 6 真裁剪）");
-  assert.equal(schemaNames(a).length, 49, "先建会话的可见面不被后建会话影响（各自独立作用域；主会话无纸条 deny）");
+  assert.equal(schemaNames(a).length, 50, "先建会话的可见面不被后建会话影响（各自独立作用域；主会话无纸条 deny）");
 
   // 无 cwd：不裁剪、不抛错（避免错 workspace 误判）
   const c = createAgent(h, { id: "s-nocwd", cwd: null });
-  assert.equal(schemaNames(c).length, 59, "无 cwd ⇒ 不裁剪（fail-safe）");
+  assert.equal(schemaNames(c).length, 60, "无 cwd ⇒ 不裁剪（fail-safe）");
   assert.equal(h.restrictCalls.length, 3, "无 cwd 不产生 restrict 调用");
 });
 
@@ -500,17 +500,17 @@ test("g-480 ②：deny 名单**作用域过滤**（硬约束②）—— 不可�
   //     ⇒ 点名这种名字必抛 `unknown global tool`，而在 setup / 会话创建路径上抛错会**回滚整个会话**。
   const h = makeHostMock(ws, { hideGlobal: ["graph_memory_remove"] });
   applyHost(h);
-  assert.equal(h.registered.length, 59, "注册面不受影响（判据 4 红线：漂移只影响可见性解析）");
+  assert.equal(h.registered.length, 60, "注册面不受影响（判据 4 红线：漂移只影响可见性解析）");
   const a = createAgent(h, { id: "s-drift", own: ["graph_memory_remove"] });
   assert.equal(h.restrictCalls.length, 2, "身份层 1 次 + 漂移候选被剔除后仍有 3 个候选的模块层 1 次");
   assert.deepEqual(h.restrictCalls[0].deny, [...MAINTENANCE_TOOLS], "身份层只裁维护类");
   assert.deepEqual(h.restrictCalls[1].deny, MEM.filter((n) => n !== "graph_memory_remove"), "漂移候选不进 deny");
-  assert.equal(schemaNames(a).length, 59 - MAINTENANCE_TOOLS.length - 3, "可见面 = 59 − 7 − 3；own 层那个名字不在 deny 内 ⇒ 仍可见");
+  assert.equal(schemaNames(a).length, 60 - MAINTENANCE_TOOLS.length - 3, "可见面 = 60 − 7 − 3；own 层那个名字不在 deny 内 ⇒ 仍可见");
   assert.ok(schemaNames(a).includes("graph_memory_remove"), "own 层注册不受 restriction 影响（不误删会话自有工具）");
   // 反证：本夹具**不宽松** —— 直接点名该名字确实抛 `unknown global tool`，
   // ⇒ 上面的绿灯来自我们的作用域过滤（`tools.get(name)` 全局视图判定），而不是夹具对未知名的宽容。
   assert.throws(() => a.ctx.tools.restrict({ deny: ["graph_memory_remove"] }), /unknown global tool/);
-  assert.equal(schemaNames(a).length, 59 - MAINTENANCE_TOOLS.length - 3, "抛错零副作用（真源校验先于落地，不留半截限制）");
+  assert.equal(schemaNames(a).length, 60 - MAINTENANCE_TOOLS.length - 3, "抛错零副作用（真源校验先于落地，不留半截限制）");
 
   // (b) 该名字在任何平面都解析不到（宿主版本已移除）⇒ 两个条件都不过 ⇒ 同样被过滤，不抛错
   const h2 = makeHostMock(ws, { hideGlobal: ["graph_memory_recall"] });
@@ -518,8 +518,8 @@ test("g-480 ②：deny 名单**作用域过滤**（硬约束②）—— 不可�
   const b = createAgent(h2, { id: "s-gone" });
   assert.deepEqual(h2.restrictCalls[0].deny, [...MAINTENANCE_TOOLS], "身份层只裁维护类");
   assert.deepEqual(h2.restrictCalls[1].deny, MEM.filter((n) => n !== "graph_memory_recall"));
-  // 本夹具额外隐藏一个全局工具（hideGlobal: graph_memory_recall）⇒ 基线 59 − 1 = 57，再减被 deny 的 3
-  assert.equal(schemaNames(b).length, 58 - MAINTENANCE_TOOLS.length - 3, "可见面 = (59 − 1 隐藏) − 7 − 3");
+  // 本夹具额外隐藏一个全局工具（hideGlobal: graph_memory_recall）⇒ 基线 60 − 1 = 59，再减被 deny 的 3
+  assert.equal(schemaNames(b).length, 59 - MAINTENANCE_TOOLS.length - 3, "可见面 = (60 − 1 隐藏) − 7 − 3");
 
   // (c) own 层同名遮蔽全局同名：**全局同名仍在** ⇒ 仍可点名（restrictableNames 含它），
   //     且 deny 只作用于继承面 ⇒ 不误删会话自有工具。
@@ -530,7 +530,7 @@ test("g-480 ②：deny 名单**作用域过滤**（硬约束②）—— 不可�
   assert.deepEqual(h3.restrictCalls[0].deny, [...MAINTENANCE_TOOLS], "身份层只裁维护类");
   assert.deepEqual(h3.restrictCalls[1].deny, MEM, "全局同名仍进 deny（known 集含全局名）");
   assert.ok(schemaNames(c).includes("graph_memory_add"), "own 层注册不受 restriction 影响");
-  assert.equal(schemaNames(c).length, 59 - MAINTENANCE_TOOLS.length - 3, "另外 3 个受管工具照常从可见面消失");
+  assert.equal(schemaNames(c).length, 60 - MAINTENANCE_TOOLS.length - 3, "另外 3 个受管工具照常从可见面消失");
 
   // (d) 候选全部被祖先层遮蔽（可见面里已无）⇒ 过滤后名单为空 ⇒ 一次 restrict 都不调（不做空调用）
   const h4 = makeHostMock(ws);
@@ -538,7 +538,7 @@ test("g-480 ②：deny 名单**作用域过滤**（硬约束②）—— 不可�
   const d = createAgent(h4, { id: "s-hidden", hidden: MEM });
   assert.deepEqual(h4.restrictCalls, [{ agentId: "s-hidden", deny: [...MAINTENANCE_TOOLS] }], "模块层过滤后名单为空 ⇒ 不做空调用；只剩身份层一次");
   assert.ok(!h4.restrictCalls.some((c) => c.deny.some((n) => MEM.includes(n))), "被祖先层遮蔽的模块候选不进任何 deny");
-  assert.equal(schemaNames(d).length, 59 - MEM.length - MAINTENANCE_TOOLS.length, "候选本就被祖先层遮蔽（可见面已少 4）⇒ 不再重复 deny");
+  assert.equal(schemaNames(d).length, 60 - MEM.length - MAINTENANCE_TOOLS.length, "候选本就被祖先层遮蔽（可见面已少 4）⇒ 不再重复 deny");
 });
 
 test("g-480 ②：监听器的 workspace 口径**与工具侧/提示面同源**（header.cwd，无兜底）+ 监听器结构不变式", () => {
@@ -582,14 +582,14 @@ test("g-480 ②：监听器的 workspace 口径**与工具侧/提示面同源**�
   assert.ok(src.includes("ex?.agent?.session?.header?.cwd ?? ctx.get?.(\"sandboxPolicy\")?.workspaceRoot ?? null"), "工具侧 sessionWorkspace() 的既有口径不得被改动（两边同源）");
 });
 
-test("g-480 ④：能力缺失静默降级 —— 无 ctx.on / 无 tools.restrict 时零报错、零裁剪、59 个工具照常可见", () => {
+test("g-480 ④：能力缺失静默降级 —— 无 ctx.on / 无 tools.restrict 时零报错、零裁剪、60 个工具照常可见", () => {
   for (const opts of [{ on: false }, { restrict: false }, { on: false, restrict: false }]) {
     const { ws } = makeWorkspace(OFF_TAGS_ATTACH);
     const h = makeHostMock(ws, opts);
     applyHost(h); // 不得抛错（旧宿主 / 测试夹具只有 tools.register+get）
-    assert.equal(h.registered.length, 59, `降级 ${JSON.stringify(opts)} 下注册数恒为 59`);
+    assert.equal(h.registered.length, 60, `降级 ${JSON.stringify(opts)} 下注册数恒为 60`);
     const a = createAgent(h, { id: "s" });
-    assert.equal(schemaNames(a).length, 59, "降级时不裁剪（可见面与改造前一致）");
+    assert.equal(schemaNames(a).length, 60, "降级时不裁剪（可见面与改造前一致）");
     assert.deepEqual(h.restrictCalls, []);
   }
 });
@@ -602,11 +602,11 @@ test("g-480 ④：apply 期注册无条件 —— 五模块全关时注册清单
   const hf = makeHostMock(off.ws);
   applyHost(hf);
   assert.deepEqual([...hf.registered].sort(), [...ho.registered].sort(), "注册清单与配置无关（无条件注册）");
-  assert.equal(hf.registered.length, 59);
+  assert.equal(hf.registered.length, 60);
   // 全关时：所有受管工具都从可见面消失，其余工具（含不受模块管理的 graph_add_card）仍在
   const a = createAgent(hf, { id: "s" });
   const names = schemaNames(a);
-  assert.equal(names.length, 59 - MAINTENANCE_TOOLS.length - moduleToolNames().length, `全关后可见面 = 59 − 7 维护类 − ${moduleToolNames().length} 个受管工具`);
+  assert.equal(names.length, 60 - MAINTENANCE_TOOLS.length - moduleToolNames().length, `全关后可见面 = 60 − 7 维护类 − ${moduleToolNames().length} 个受管工具`);
   for (const n of moduleToolNames()) assert.ok(!names.includes(n), `${n} 应不可见`);
   for (const n of MAINTENANCE_TOOLS) assert.ok(!names.includes(n), `${n} 属于身份层维护类，应不可见`);
   for (const n of hf.registered) if (!moduleToolNames().includes(n) && !MAINTENANCE_TOOLS.includes(n)) assert.ok(names.includes(n), `${n} 不受模块/身份层管理，必须仍可见`);
@@ -636,20 +636,20 @@ test("g-480 ②：接线永不抛错（硬约束①）—— restrict 抛错被�
   const notes = captureStderr(() => { for (const fn of h.events.get("agent/created") ?? []) fn({ agent: a }); });
   assert.match(notes, /模块裁剪跳过[\s\S]*simulated restrict failure/, "必须 try/catch 并留痕（可诊断，不静默）");
   assert.doesNotMatch(notes, /\bg-\d+\b/, "裁剪失败留痕不得包含目标编号（中性功能描述）");
-  assert.equal(schemaNames(a).length, 59, "裁剪失败 ⇒ 可见面保持原状（fail-open 到「全开」= 等价降级）");
+  assert.equal(schemaNames(a).length, 60, "裁剪失败 ⇒ 可见面保持原状（fail-open 到「全开」= 等价降级）");
   assert.equal(h.restrictCalls.length, 0, "抛错的 restrict 不记账");
 
   // 接线无残留状态：一次抛错不得毒化后续会话
   const b = createAgent(h, { id: "s-after" });
-  assert.equal(schemaNames(b).length, 59 - MAINTENANCE_TOOLS.length - 3, "前一会话抛错不影响后一会话的裁剪（49 = 59 − 7 − 3）");
+  assert.equal(schemaNames(b).length, 60 - MAINTENANCE_TOOLS.length - 3, "前一会话抛错不影响后一会话的裁剪（50 = 60 − 7 − 3）");
   assert.deepEqual(h.restrictCalls.map((c) => c.agentId), ["s-after", "s-after"]);
 
   // 事件注册本身抛错（旧宿主 / 事件名不支持）⇒ 特性探测静默降级，注册面不漂移
   const h2 = makeHostMock(ws, { onThrows: true });
   assert.doesNotThrow(() => applyHost(h2), "ctx.on 抛错必须被吞掉（特性探测）");
-  assert.equal(h2.registered.length, 59, "降级路径不改变注册面");
+  assert.equal(h2.registered.length, 60, "降级路径不改变注册面");
   const c = createAgent(h2, { id: "s-nolisten" });
-  assert.equal(schemaNames(c).length, 59, "无监听 ⇒ 零裁剪（与改造前一致）");
+  assert.equal(schemaNames(c).length, 60, "无监听 ⇒ 零裁剪（与改造前一致）");
 
   // info 形状退化（无 agent.ctx.tools）/ 无 cwd：监听器只 return，不抛错
   const h3 = makeHostMock(ws);
@@ -1007,7 +1007,7 @@ function modulesSchemaProblems(validate: (v: unknown, s: unknown) => { valid: bo
 /** 不变式 C：55 红线（注册面不多不少、无重名、受管工具都在注册面里）。 */
 function registrationProblems(registered: string[], map: Record<string, readonly string[]>): string[] {
   const problems: string[] = [];
-  if (registered.length !== 59) problems.push(`注册数 ${registered.length} ≠ 59（判据 4 红线）`);
+  if (registered.length !== 60) problems.push(`注册数 ${registered.length} ≠ 60（判据 4 红线）`);
   if (registered.length !== new Set(registered).size) problems.push("注册清单有重复项");
   const set = new Set(registered);
   for (const names of Object.values(map)) for (const n of names) if (!set.has(n)) problems.push(`${n} 未被无条件注册`);
@@ -1022,7 +1022,7 @@ function driftTrim(applyFn: (ctx: any, cfg: any) => void, ws: string) {
   const a = makeAgent(h, { id: "s-drift", own: ["graph_memory_remove"] });
   const notes = captureStderr(() => { for (const fn of h.events.get("agent/created") ?? []) fn({ agent: a }); });
   const moduleCall = h.restrictCalls.find((c) => c.deny.some((n) => MODULE_TOOL_NAMES.memory.includes(n)));
-  return { trimmed: 59 - schemaNames(a).length, deny: h.restrictCalls[0]?.deny ?? [], moduleDeny: moduleCall?.deny ?? [], notes, registered: h.registered.length };
+  return { trimmed: 60 - schemaNames(a).length, deny: h.restrictCalls[0]?.deny ?? [], moduleDeny: moduleCall?.deny ?? [], notes, registered: h.registered.length };
 }
 
 test("g-480 ⑧：负向对照 —— 四条变异（漏工具 / 去作用域过滤 / 放宽 schema / 注册少一个）都必须报红", async () => {
@@ -1037,7 +1037,7 @@ test("g-480 ⑧：负向对照 —— 四条变异（漏工具 / 去作用域过
   assert.deepEqual(registrationProblems(hOn.registered, MODULE_TOOL_NAMES), []);
   const good = driftTrim((ctx, cfg) => apply(ctx, cfg), ws);
   assert.deepEqual([good.trimmed, good.moduleDeny.length, good.notes], [MAINTENANCE_TOOLS.length + 3, 3, ""], "真 dist：漂移候选被过滤、3 个模块工具真被裁掉（另有 7 个身份层维护类）、零错误留痕");
-  assert.equal(good.registered, 59, "漂移不影响注册面");
+  assert.equal(good.registered, 60, "漂移不影响注册面");
 
   // —— 变异 ①：映射表漏一个受管工具（模拟「漏 deny 映射」）——
   const leaked: Record<string, readonly string[]> = {
@@ -1071,7 +1071,7 @@ test("g-480 ⑧：负向对照 —— 四条变异（漏工具 / 去作用域过
     const bad = driftTrim((ctx, cfg) => mutated.apply(ctx, cfg), ws);
     assert.equal(bad.trimmed, MAINTENANCE_TOOLS.length, "去掉全局视图判定 ⇒ 模块 restrict 抛 unknown global tool ⇒ 被吞掉 ⇒ 模块层**零裁剪**（只剩 7 个身份层维护类被隐藏）");
     assert.match(bad.notes, /模块裁剪跳过[\s\S]*unknown global tool/, "留痕点名真因（可诊断，不静默）");
-    assert.equal(bad.registered, 59, "裁剪失效不改变注册面");
+    assert.equal(bad.registered, 60, "裁剪失效不改变注册面");
 
     const mutatedSchema: any = await import(pathToFileURL(schPath).href);
     assert.ok(

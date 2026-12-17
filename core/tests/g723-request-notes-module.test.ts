@@ -6,7 +6,7 @@
  *  ② 关闭后整块安静：看板 payload 不下发纸条投影；UI 入口（chip/面板）不渲染；两个消费工具对该会话不可见；
  *     提示词注入停、动态记忆里工具名提及被剔；宿主轮询/投递/唤醒停止；独立服务纸条路由/待办端点/MCP 纸条工具停。
  *  ③ 数据不删除：关闭不删 `requests/` 文件；重新开启后投影与功能恢复。
- *  ④ 与既有机制同源：工具注册面恒为 59（不随配置漂移）、既有 5 个模块开关行为由 g480/g494 原样守住。
+ *  ④ 与既有机制同源：工具注册面恒为 60（不随配置漂移）、既有 5 个模块开关行为由 g480/g494 原样守住。
  *  ⑤ 负向对照：去掉关闭逻辑（poller 无 isEnabled / dist 私有副本把模块门控变异为恒真）⇒ 判据必须报红。
  */
 import { test } from "node:test";
@@ -267,13 +267,13 @@ test("g-723 ②/③：关闭 ⇒ payload.modules=false 且不下发纸条投影�
 // ③ 工具面真裁剪（同既有机制）+ 提示词/注入
 // ---------------------------------------------------------------------------
 
-test("g-723 ②：关闭 ⇒ 两个纸条工具对会话不可见；注册面恒 59；未配置不因模块开关 deny", (t) => {
+test("g-723 ②：关闭 ⇒ 两个纸条工具对会话不可见；注册面恒 60；未配置不因模块开关 deny", (t) => {
   // 全开基线（以主管会话为参照：g-702 身份分层对普通会话另有 deny，本用例只对纸条模块的 deny 断言）
   const on = makeWorkspace("");
   writeSupervisorSession(on.root, "s-on", "t");
   const hOn = makeHostMock(on.ws, on.root);
   applyPlugin(t, hOn);
-  assert.equal(hOn.registered.length, 59, "注册面恒 59（不随配置漂移）");
+  assert.equal(hOn.registered.length, 60, "注册面恒 60（不随配置漂移）");
   const aOn = makeAgent(hOn, { id: "s-on" });
   emit(hOn, "agent/created", { agent: aOn });
   for (const c of hOn.restrictCalls) {
@@ -287,7 +287,7 @@ test("g-723 ②：关闭 ⇒ 两个纸条工具对会话不可见；注册面恒
   writeSupervisorSession(off.root, "s-off", "t");
   const hOff = makeHostMock(off.ws, off.root);
   applyPlugin(t, hOff);
-  assert.equal(hOff.registered.length, 59, "关闭也不改变注册面（apply 期无条件注册）");
+  assert.equal(hOff.registered.length, 60, "关闭也不改变注册面（apply 期无条件注册）");
   for (const n of REQUEST_TOOLS) assert.ok(hOff.registered.includes(n), `${n} 仍已注册（裁剪发生在会话可见面）`);
   const aOff = makeAgent(hOff, { id: "s-off" });
   emit(hOff, "agent/created", { agent: aOff });
