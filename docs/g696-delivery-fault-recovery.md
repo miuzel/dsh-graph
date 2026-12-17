@@ -5,7 +5,8 @@
 那四种交付故障**。
 
 本页是「整合验证」的唯一真源；实现真源在
-`core/tests/g696-delivery-fault-recovery.test.ts`（新套件）+ `core/domain/archive.ts`（两处修正）。
+`core/tests/g696-delivery-fault-recovery.test.ts`（新套件）+ `core/domain/archive.ts`（两处修正）
++ `core/ops.ts#deriveTurnEnd`（att-002 新增的结束性质唯一推导点）。
 
 ---
 
@@ -80,7 +81,76 @@ g-694 的单测没抓到它，因为该用例用的是**手写夹具**，而夹�
 环境前置（本 worktree 内 `tmp/`）：`node scripts/host-profile.mjs install 0.2.2-rc.5`（shakedown）
 与 `0.2.3-alpha.3`（g-650 集成用例）各一次；缺失时对应用例整体报「宿主 profile 未安装」，与被测代码无关。
 
-## 6. 边界
+## 6. att-002：版本级**端到端**验证（判据 8 / 9 / 10）
+
+### 6.1 为什么 att-001 还不够
+
+att-001 的每条用例都从 `setup()` 起步 —— 它自己 new 出 `attempt.md`，再由夹具手写
+`baseline_commit` / `worktree`。那证明的是「**给定一份 attempt 记录**，读取方判得对」，
+**不证明**「**真实派发**产出的那份记录，读取方也判得对」。而 `g696:111-113` 把
+`worktree.head` 人工写成候选，正是这种「夹具替代了被测环节」造成的。
+
+att-002 因此新增 `dispatchFixture`：attempt 由**真实 `startAttempt`** 创建，执行树里做
+**真实 `git commit`**，收尾由**真实写入器**完成，迁移一律走**真实入口**
+（`graph_transition` / `graph_write_results` 工具入口、HTTP `webGraphRoute`）。
+**全程不手改 attempt 元数据、不预置 `transitionLegal=true`、不直接调纯函数**
+（每处都有「元数据一字未变」的断言作证）。
+
+> 夹具口径（诚实说明）：core 的 `startAttempt` **不写** `baseline_commit` —— 生产上它由宿主
+> `prepareAttemptWorktree` 解析后经 `baselineCommit` 传入。夹具必须显式传入这一项（模拟派发端），
+> 否则 `candidate_binding` / `git.baseline_commit` 必然报缺。**这是夹具漏喂输入，不是引擎缺陷**。
+
+### 6.2 正常路径与共享树（判据 8 / 9）
+
+| 路径 | 断言 |
+|---|---|
+| 隔离派发 | 派发锚点 == 真实起点；候选由收尾现场采集并固化；`candidate_base_commit` 同锚 |
+| 三处一致 | 看板（`results.attempts[].evidence` + `archive_block`）/ 归档（`attemptArchive`）/ 评审（`reviewCandidateConsistency`）认定**同一个候选** |
+| 真实入口 | `graph_transition → review` 成功；HTTP `/accept` 交付后三处结论不漂移 |
+| 共享树 | `worktree=false` + **单句最小报文** 同样可达 `reviewable → review → delivered`；单句不算缺段，未写段如实标 `NOT_PROVIDED` |
+
+> 看板契约说明：`attempts[]` **刻意不投影 `candidate_commit`**（只带派发事实）；候选与归档状态
+> 随**结果投影**（`results.attempts[].evidence` / `.archive_block`）下发。断言按真实契约写。
+
+### 6.3 异常路径（判据 10）
+
+| 场景 | 端点断言 |
+|---|---|
+| ① 异常退出 | 四种宿主闭集 + 原因缺失，**故意写满正文** ⇒ 归档非 reviewable；`/transition` 与 `/accept` 均拒绝；状态不变 |
+| ② 候选漂移 | 收尾后继续提交 ⇒ 候选停在**收尾那一刻**，存证不被后续 HEAD 偷换；评审指向后续 HEAD 判 `mismatch` |
+| ③ 无子代理自做 | `graph_write_results` 进同一状态机；候选照实采集；**属「仅派发」不可区分形态**，`/transition` 放行（既有已文档化行为，已用修复前对照确认） |
+| ④ 补写缺口 | 异常收尾后 manual 补写 ⇒ 只补差额，前文保留、候选不改；**落盘与重读同为 `incomplete`** |
+
+### 6.4 本阶段抓到并修掉的第三处 P0（`deriveTurnEnd`）
+
+**缺陷**：写入路径有 g-693 P0③ 的保护（manual 不洗掉异常），而 `attemptArchive` 的
+**重读路径**把 manual 一律当 `completed`：
+
+```ts
+// 修复前（重读侧）
+turn_end: facts.present && facts.source === "manual" ? "completed" : …
+```
+
+**后果（实测）**：子代理以 `error` 收尾 → 主管 manual 补写 → **磁盘上写 `incomplete`，
+重新读一遍却得到 `reviewable`**，而生命周期仍说 `aborted`。同一份文件三种结论，异常被「重读洗白」。
+
+**修法**：把「结束性质」合成**唯一推导点** `deriveTurnEnd`（`core/ops.ts`），写入器与重读路径共用，
+不再各写一遍。规则与 g-693 P0③ 裁决逐字一致，**只收紧不放宽**：
+
+- `subagent/end` ⇒ 按本次 `stopReason` 归类；
+- `manual` ⇒ 此前**确有**子代理收尾则沿用那条记录；否则 `completed`（不凭空制造异常）；
+- 其余 ⇒ 以事件流为准，无收尾记录即 `indeterminate`。
+
+**负向对照**：把重读路径改回硬编码 `completed` ⇒ 判据 10④ 与 `deriveTurnEnd` 对照用例**变红**（已实测）。
+
+### 6.5 已知问题（不在本目标修）
+
+| 问题 | 状态 |
+|---|---|
+| HTTP `/accept` 从 `in_progress` 起始时跳过交付门禁（`acceptInternalTransition`），异常 attempt 可被推到 `delivered` | **已登记到 g-693 返工**；本套件以 `KNOWN-GAP` 如实记录现状（判据 10①⑤），修复后须翻转为 `assert.throws` |
+| 无子代理自做时归档说 `reviewable`、生命周期说 `running` | **待主管裁决**是否统一；已实测与 `deriveTurnEnd` 修复**不同源**，本目标不预设 |
+
+## 7. 边界
 
 不改判据完整性、交付证据要求、人工裁决边界；不改 `main`、不打 tag、不发布。
 恢复路径补完后状态回到 `reviewable` 只是**具备评审条件**，进入 review 仍由既有门禁与人工裁决决定。
