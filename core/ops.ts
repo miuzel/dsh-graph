@@ -304,6 +304,10 @@ export {
   renderExecutorReportBlock,
   parseExecutorReportBlock,
   summarizeExecutorReport,
+  // g-692 att-003：行内 `key=value` 识别与「未登记机器字段已忽略」的可见说明（指令/解析统一）
+  parseInlineAssignments,
+  REPORT_UNREGISTERED_MACHINE_FIELD_NOTICE,
+  REPORT_IGNORED_FIELDS_TITLE,
   reportSectionOfHeading,
   isNotProvided,
   reportMissingSections,
@@ -1947,6 +1951,9 @@ export const EXECUTION_PROFILE_RULE_BLOCKS: Record<ExecutionProfileCoreItem, Exe
     // 用它当 selector 会让「删掉交付证据行、只留 Timeline」仍被判为在场（实测过的漏法）。
     acceptedLineSelectors: [
       "**交付证据**", "**delivery evidence**",
+      // g-692 att-003：guided 档自述标题由「照抄格式」改为「不手抄机器字段」——语义随本版核心主张
+      // （不要求手抄机器字段）一起更正；旧标题仍登记，避免历史产物/夹具被误判成「该条缺席」。
+      "**交付证据（不手抄机器字段）**", "**delivery evidence (never copy machine facts by hand)**",
       "**交付证据（照抄格式）**", "**delivery evidence (copy the format)**",
       // standard 档：该条以「4. 证据形式：**测试证据**…」承载（无自述标题），
       // 唯一可辨识的承诺就是「测试证据」+ 行格式本身。
@@ -15987,7 +15994,7 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
       source_hash: null, content_hash: null, fallback_reason: null,
       bytes: Buffer.byteLength(raw, "utf8"), text: raw, body: raw,
       evidence: { present: false, record: null, problems: [], raw: null },
-      report_block: { present: false, format: null, sections: {}, facts: [], reconciliation: [], problems: [] },
+      report_block: { present: false, format: null, sections: {}, facts: [], reconciliation: [], ignored_fields: [], problems: [] },
       archive_block: { present: false, state: null, captured: false, assembled: false, gaps: [], missing: [], capability_absent: [], summary: "", problems: [] },
       degraded: oversized ? "oversized" : null,
     };

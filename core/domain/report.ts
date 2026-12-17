@@ -123,6 +123,15 @@ export interface ReportParseResult {
   missing: ReportSection[];
   /** 解析期问题（未知小节、重复段）。**永不因此抛错**。 */
   problems: string[];
+  /**
+   * 解析期的**可见说明**（g-692 att-003）：不是错误，但读取方必须看得见。
+   *
+   * 目前唯一来源是「行内出现了未登记的机器字段」——按整改要求，这类写法要么对账、要么
+   * **显式忽略并说明**，不能像过去那样静默丢弃（「按指令写了、引擎看不见」）。
+   * 与 `problems` 分开：`problems` 是结构疑点（可能意味着报文写坏了），`notices` 是
+   * 关于**内容里夹带的机器字段如何被处理**的事实说明，不影响格式判定、不进缺项口径。
+   */
+  notices: string[];
 }
 
 /** `## 标题` / `### 标题`（1–6 个 `#`；标题后可带尾部 `#`）。 */
@@ -287,7 +296,7 @@ export function parseExecutorReport(text: unknown): ReportParseResult {
     : legacy
       ? "legacy"
       : "freeform";
-  return { format, sections, missing, problems };
+  return { format, sections, missing, problems, notices: [] };
 }
 
 /**
@@ -405,25 +414,32 @@ export function extractLegacyMachineClaims(text: unknown): ReportClaim[] {
  * | 散文里的数字/哈希 | 「改了 99 个文件，commit `deadbeef`」 | **忽略**（抽它就是 g-690 禁的冒充路径） |
  *
  * 判定规则（刻意严格，宁可漏报不可误报）：
- *  - 必须以 `- ` 列表项开头（或行首直接是键），即**整行就是一条声明**；
- *  - 键必须是 {@link REPORT_CLAIM_KEYS} 里**已知**的机器事实键（未登记的键整行忽略）；
- *  - 键值分隔只认 `:` `：` `=` 三种，且键名后**紧跟**分隔符（`candidate_commit 是 abc` 不算）。
+ *  - 要么整行是一条声明（可选 `- ` / `* ` 列表符后直接是键），要么行内出现 `key=value` 形态；
+ *  - 键必须能解析成 {@link REPORT_CLAIM_KEYS} 里**已知**的机器事实键；
+ *  - 键值分隔只认 `:` `：` `=` 三种，且键名后**紧跟**分隔符（`candidate_commit 是 abc` 不算）；
+ *  - 散文里的裸数字/哈希（没有自己的键）**不抽**。
  *
- * 抽出来的仍是 {@link ReportClaim}（与 legacy 同一个对账管道，不另造口径）。
+ * ## g-692 att-003：为什么还要认「行内多个 key=value」
+ *
+ * 缺陷（负责人实测）：三段验证行写 `diff=77f/+10/-12 commit=deadbee` ⇒ **完全不报冲突**。
+ * 根因是旧实现要求**整行就是一条声明**：正则把它解析成键 `diff`，而 `diff` 未登记 ⇒ 整行 `continue`。
+ * 而那行的 `commit=deadbee` 恰恰是**已登记**的自述事实。于是「按指令写了、引擎看不见」——
+ * 指令与解析不匹配（生产指令曾经就要求写这串格式，见 v1.5.0 前 `execution-profile-discipline`）。
+ *
+ * 现在分两步：① 整行形态优先（保持旧口径不变）；② 整行不是声明时，按 `key=value` 逐段重切，
+ * 把**已知键**纳入对账。`key=value` 的键在写法上已自带分隔符，不构成「散文被提升成声明」——
+ * 分离出来的值必须有边界（空白/标点/行尾且其后不再紧跟 `=`），故 URL、相对路径等整段值仍按原样保留。
+ *
+ * ## 为什么不认识的键不能静默丢弃
+ *
+ * 三项整改要求里写得很明白：「要么对账、要么**显式忽略并说明**」。所以未登记的键一律进
+ * {@link ReportParseResult.notices}（读取方可见），而不是像过去那样整行 `continue` 了事。
  */
 export function extractExplicitStructuredClaims(
   parsed: ReportParseResult | null | undefined,
 ): ReportClaim[] {
   if (!parsed || parsed.format !== "structured") return [];
   const out: ReportClaim[] = [];
-  const known = new Set<string>(REPORT_CLAIM_KEYS);
-  // 也接受去掉域前缀的短名（`candidate_commit` ≡ `git.candidate_commit`）：
-  // 这是同一事实的两种写法，不是两个键 —— 允许它不会放宽「必须是已知键」这条防线。
-  const byShort = new Map<string, ReportClaimKey>();
-  for (const k of REPORT_CLAIM_KEYS) {
-    const dot = k.lastIndexOf(".");
-    if (dot !== -1) byShort.set(k.slice(dot + 1), k);
-  }
   for (const key of REPORT_SECTIONS) {
     const sec = parsed.sections[key];
     const text = typeof sec?.text === "string" ? sec.text : "";
@@ -431,21 +447,126 @@ export function extractExplicitStructuredClaims(
     for (const rawLine of text.split("\n")) {
       const line = rawLine.trim();
       if (!line) continue;
-      // 只接受「整行是一条声明」：可选列表符 `- ` / `* `，然后直接是键。
-      const m = /^(?:[-*]\s+)?([A-Za-z][\w.]*)\s*[:：=]\s*(.+)$/.exec(line);
-      if (!m) continue;
-      const rawKey = m[1].trim();
-      // 未登记的键整行忽略（不做模糊抽取）；全名或已知短名二选一。
-      const claimKey: ReportClaimKey | null = known.has(rawKey)
-        ? (rawKey as ReportClaimKey)
-        : (byShort.get(rawKey) ?? null);
-      if (!claimKey) continue;
-      const value = m[2].trim().replace(/\s+#.*$/, "").replace(/^[*`]+|[*`]+$/g, "").trim();
-      if (!value || isNotProvided(value)) continue;
-      out.push({ key: claimKey, value, excerpt: line.slice(0, 120) });
+      // ① 整行是一条声明：可选列表符 `- ` / `* `，然后直接是键（旧口径，逐字不变）。
+      const whole = /^(?:[-*]\s+)?([A-Za-z][\w.]*)\s*[:：=]\s*(.+)$/.exec(line);
+      let consumed = false;
+      if (whole) {
+        const rawKey = whole[1].trim();
+        const claimKey = resolveClaimKey(rawKey);
+        if (claimKey) {
+          const value = claimValue(whole[2]);
+          if (value) {
+            out.push({ key: claimKey, value, excerpt: line.slice(0, 120) });
+            consumed = true;
+          }
+        } else {
+          // 未登记的键不再整行丢弃：记一条可见说明（口径同下面 ② 的未识别分支）。
+          pushUnregisteredNotice(parsed, rawKey, line);
+          consumed = true;
+        }
+      }
+      if (consumed) continue;
+      // ② 行内多个 `key=value`：只有**带已知键**的段纳入对账；值必须有自己的右边界。
+      const inner = parseInlineAssignments(line);
+      let matchedAny = false;
+      for (const a of inner.pairs) {
+        const claimKey = resolveClaimKey(a.key);
+        if (!claimKey) continue;
+        matchedAny = true;
+        out.push({ key: claimKey, value: a.value, excerpt: line.slice(0, 120) });
+      }
+      if (!matchedAny && inner.sawUnknownKey) pushUnregisteredNotice(parsed, inner.firstUnknownKey, line);
     }
   }
   return out;
+}
+
+/** 去掉域前缀的短名 ⇒ 全名（`candidate_commit` ≡ `git.candidate_commit`，同一事实的两种写法）。 */
+const CLAIM_KEY_BY_SHORT: ReadonlyMap<string, ReportClaimKey> = new Map(
+  REPORT_CLAIM_KEYS.flatMap((k) => {
+    const dot = k.lastIndexOf(".");
+    return dot === -1 ? [] : [[k.slice(dot + 1), k] as const];
+  }),
+);
+
+/** 键名 ⇒ 已登记的采集键（全名或短名）；不认识 ⇒ `null`（**不猜**）。 */
+function resolveClaimKey(rawKey: string): ReportClaimKey | null {
+  if ((REPORT_CLAIM_KEYS as readonly string[]).includes(rawKey)) return rawKey as ReportClaimKey;
+  return CLAIM_KEY_BY_SHORT.get(rawKey) ?? null;
+}
+
+/** 自述值的归一：去行尾注释、去两侧反引号/加粗标记；空值或未提供标记 ⇒ `""`。 */
+function claimValue(raw: string): string {
+  const v = raw.trim().replace(/\s+#.*$/, "").replace(/^[*`]+|[*`]+$/g, "").trim();
+  return !v || isNotProvided(v) ? "" : v;
+}
+
+/**
+ * 值在行内的**右边界**（`key=value` 形态专用）。
+ *
+ * 先按空白切；再按「其后还跟着另一个 `=`」切——`a=1 b=2` ⇒ `1`、`a=1，b=2` ⇒ `1，`（标点留给下一个键）。
+ * 一旦出现第二个 `=` 就继续往后剥，直到值里不再含 `=`：这样 URL 查询串、`--flag=a=b` 这类
+ * **整段就是一个值**的写法仍按原样保留（它们的 `=` 之后没有「键 + `=`」形态）。
+ */
+function inlineValueOf(raw: string): string {
+  let v = claimValue(raw.split(/\s+/)[0] ?? "");
+  while (v.includes("=")) {
+    const cut = v.indexOf("=");
+    const next = v.slice(cut + 1);
+    if (next.includes("=")) v = claimValue(next);
+    else break;
+  }
+  return v;
+}
+
+/** 行内 `key=value` 的切分结果（只认 `=`：`:` 出现在散文里太常见，认它会误抽）。 */
+export interface InlineAssignments {
+  pairs: Array<{ key: string; value: string }>;
+  /** 行内是否出现过「像键但未登记」的 `key=`。 */
+  sawUnknownKey: boolean;
+  /** 第一个未登记键（用于可见说明）。 */
+  firstUnknownKey: string;
+}
+
+/**
+ * 把一行按 `key=value` 切分（键必须是 `[A-Za-z][\w.]*` 且**紧贴** `=`）。
+ *
+ * 为什么键名要求紧贴 `=`：`diff = 3`（等号两侧有空格）是「散文里提到 diff」，不是键值声明；
+ * 而 `diff=3` 是明确赋值。只有后者才可能是「有人按指令抄了机器字段」的形态。
+ */
+export function parseInlineAssignments(line: string): InlineAssignments {
+  const out: InlineAssignments = { pairs: [], sawUnknownKey: false, firstUnknownKey: "" };
+  const re = /(?:^|[\s,;，；、])([A-Za-z][\w.]*)=(?=\S)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line))) {
+    const key = m[1];
+    const value = inlineValueOf(line.slice(m.index + m[0].length));
+    if (!value) continue;
+    out.pairs.push({ key, value });
+    if (!resolveClaimKey(key) && !out.sawUnknownKey) {
+      out.sawUnknownKey = true;
+      out.firstUnknownKey = key;
+    }
+  }
+  return out;
+}
+
+/** 把一条「未登记的机器字段已忽略」说明记进解析结果的可见通道（幂等：同一行只记一次）。 */
+function pushUnregisteredNotice(parsed: ReportParseResult, key: string, line: string): void {
+  const notice = REPORT_UNREGISTERED_MACHINE_FIELD_NOTICE(key, line);
+  if (!parsed.notices.includes(notice)) parsed.notices.push(notice);
+}
+
+/**
+ * 未登记机器字段的**可见说明**文案（唯一文案源：写在报文里的那一句就是这里渲染的）。
+ *
+ * 语义分两种，文案必须分开，否则读取方分不清「他写错了键」与「他写了一个本来就不该手抄的字段」：
+ *  - 已知键：已被纳入对账（`claim` 分支不会走到这里，保留本函数只为文档完整）；
+ *  - 未登记键：**已忽略**——他写的不是可对账的事实，引擎不认它，也就不能装作没看见。
+ */
+export function REPORT_UNREGISTERED_MACHINE_FIELD_NOTICE(key: string, line: string): string {
+  const excerpt = String(line ?? "").trim().slice(0, 80);
+  return `本行含未登记的机器字段「${key}」：已忽略，不纳入对账（原文：${excerpt}）`;
 }
 
 /** 从任意格式的报文里抽自述事实：legacy 走散文识别器，structured 只走**显式槽位**。 */
@@ -608,10 +729,14 @@ function renderCollectedValue(c: Collected<unknown> | null): string {
  * - [agree] key=git.baseline_commit claimed=<v> collected=<v>
  * - [conflict] key=git.changed_paths claimed=3 collected=5 excerpt=<原文>
  * - [claimed_only] key=git.change_scale claimed=3f/+1/-0 collected=NOT_COLLECTED
+ * ### 未登记的机器字段（已忽略）
+ * - [ignored] <本行含未登记的机器字段「diff」：已忽略，不纳入对账（原文：…）>
  * <!-- dsh-graph:executor-report:end -->
  * ```
  *
  * **空组显式写 `- （0 条）`**：不写「0 条」会让「没有冲突」与「没做对账」长得一样。
+ * 同理，「未登记的机器字段」这一组也总是渲染——不写就等于**静默丢弃**，
+ * 而「按指令写了、引擎看不见」正是 g-692 att-003 要消灭的缺陷形态。
  */
 export function renderExecutorReportBlock(input: {
   parsed: ReportParseResult;
@@ -671,9 +796,19 @@ export function renderExecutorReportBlock(input: {
   }
   lines.push("");
   lines.push("> 冲突行同时保留自述与采集两个值，**不以任何一方为准**；哪一个是真相由复核者判断。");
+  // g-692 att-003：未登记的机器字段**不能被静默丢弃**（「按指令写了、引擎看不见」是本缺陷形态）。
+  // 这一组总是渲染：读取方必须能一眼看出「他写的某个字段引擎不认」，而不是以为「他什么都没写」。
+  lines.push("");
+  lines.push(`### ${REPORT_IGNORED_FIELDS_TITLE}`, "");
+  const notices = Array.isArray(input.parsed?.notices) ? input.parsed.notices : [];
+  if (notices.length === 0) lines.push("- （0 条）");
+  else for (const n of notices) lines.push(`- [ignored] ${neutralMarkers(n)}`);
   lines.push(REPORT_BLOCK_END);
   return lines.join("\n");
 }
+
+/** 「未登记的机器字段」一节的标题（读取方与测试共用同一常量）。 */
+export const REPORT_IGNORED_FIELDS_TITLE = "未登记的机器字段（已忽略）";
 
 /** 正文里的标记文本中和为占位（与 g-690 的 `[evidence-marker]` 同一手法）。 */
 function neutralMarkers(value: unknown): string {
@@ -699,11 +834,19 @@ export interface ReportBlockParseResult {
   sections: Partial<Record<ReportSection, string>>;
   facts: Array<{ state: string; key: string; value: string }>;
   reconciliation: ParsedReconRow[];
+  /**
+   * g-692 att-003：被显式忽略的**未登记机器字段**说明（`### 未登记的机器字段（已忽略）` 一节）。
+   *
+   * 读取方靠它区分「他什么都没写机器字段」与「他写了但引擎不认」——后者必须可见，
+   * 否则就是「按指令写了、引擎看不见」的静默丢弃。旧文件没有这一节 ⇒ 空数组（兼容）。
+   */
+  ignored_fields: string[];
   problems: string[];
 }
 
 const reconRowRe = () => /^-\s*\[(agree|conflict|claimed_only|collected_only)\]\s+key=(\S+)\s+claimed=(.*?)\s+collected=(.*?)(?:\s+excerpt=(.*))?$/;
 const factRowRe = () => /^-\s*\[(collected|not_collected)\]\s+key=(\S+)\s+source=\S+\s+value=(.*)$/;
+const ignoredRowRe = () => /^-\s*\[ignored\]\s+(.*)$/;
 
 /**
  * 读取一份结果文件里的执行报文段（**永不抛错**）。
@@ -713,7 +856,7 @@ const factRowRe = () => /^-\s*\[(collected|not_collected)\]\s+key=(\S+)\s+source
 export function parseExecutorReportBlock(text: unknown): ReportBlockParseResult {
   const raw = String(text ?? "");
   const out: ReportBlockParseResult = {
-    present: false, format: null, sections: {}, facts: [], reconciliation: [], problems: [],
+    present: false, format: null, sections: {}, facts: [], reconciliation: [], ignored_fields: [], problems: [],
   };
   const begin = raw.indexOf(REPORT_BLOCK_BEGIN);
   if (begin === -1) return out;
@@ -736,7 +879,7 @@ export function parseExecutorReportBlock(text: unknown): ReportBlockParseResult 
         continue;
       }
       if (trimmed.startsWith("### ")) {
-        // 「机器事实」/「自述与采集对账」两节：结束三段模式，但不报错。
+        // 「机器事实」/「自述与采集对账」/「未登记的机器字段」各节：结束三段模式，但不报错。
         section = null;
         continue;
       }
@@ -750,6 +893,11 @@ export function parseExecutorReportBlock(text: unknown): ReportBlockParseResult 
       const fc = factRowRe().exec(trimmed);
       if (fc) {
         out.facts.push({ state: fc[1], key: fc[2], value: fc[3] });
+        continue;
+      }
+      const ig = ignoredRowRe().exec(trimmed);
+      if (ig) {
+        out.ignored_fields.push(ig[1]);
         continue;
       }
       const rc = reconRowRe().exec(trimmed);
