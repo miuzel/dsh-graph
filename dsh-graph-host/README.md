@@ -173,6 +173,10 @@ attempt 与结果面、独立复核与留痕真源、版本泳道与发布红线
   子代理既拿不到消费入口，也无法反向指挥主管。`GUIDE_HINT` 仍零增量（不写纸条路径与格式细节）。
 - **能力缺失 fail-closed**：宿主缺少 `agent/status` 事件或 `tools.restrict` 时整块不启用，写一行可读诊断，
   看板、其余工具、关照与保活均不受影响。
+- **模块开关（`modules.request_notes`）**：纸条是一个可关闭的工作区模块切片（见下方「模块开关」）。
+  关闭后看板不显示纸条 chip/面板（含「无在线接收方」提示）、`graph_claim_request` / `graph_ack_request`
+  对该会话不可见、轮询/投递/注入与纸条 HTTP/待办端点均停下；**已有 `requests/` 数据不删除**，重新开启即恢复。
+  未配置/缺省 = 开启，行为与当前一致。
 - **宿主面依赖清单**（升级 DSH 时逐项核对）：
 
   | 依赖 | 用途 | 缺失/改名后果 |
@@ -184,6 +188,27 @@ attempt 与结果面、独立复核与留痕真源、版本泳道与发布红线
   | `ctx.tools.restrict({ deny })` | 子代理真裁剪（`graph_claim_request`/`graph_ack_request`） | 整块 fail-closed，不启用纸条通道 |
 
   `ex.agent.session.id`（工具执行上下文）是消费侧**唯一**身份来源，属宿主公开契约。
+
+---
+
+### 模块开关（`project.yaml` 的 `modules`）
+
+工作区级单层开关（`project.yaml` 的 `modules` 段，只允许真布尔或 `null`；未配置 / `null` / 畸形值一律按**开启**，
+非法值不猜「关闭」）。设置弹窗「模块」页签可切换；也可用 `graph_update_settings` / `POST /api/dsh-graph/settings`。
+
+| 模块 id | 关闭后的影响面 | 受管工具 |
+| --- | --- | --- |
+| `tags` | 看板标签筛选入口与目标标签编辑器隐藏；工具面裁剪 | `graph_set_goal_tags` |
+| `memory` | 记忆入口隐藏；常驻记忆段整段不注入；工具面裁剪 | `graph_memory_add` / `replace` / `remove` / `recall` |
+| `shared_cards` | 知识库入口隐藏；共享池工具裁剪；动态记忆里的工具名提及按行剔除 | 共享池五个工具 |
+| `automation_prompts` | 主管纪律提示词中的六键自动化指导段不追加（纯提示词面） | 无 |
+| `attachments` | 附件工具裁剪；collector 档案与派发提示词自适应 | `graph_store_attachment` / `graph_delete_attachment` |
+| `request_notes`（g-723） | 看板纸条 chip/面板隐藏（含「🗒 纸条 N」与「无在线接收方」提示）；两个消费工具对该会话不可见；纸条轮询/投递/唤醒/注入停止；纸条 HTTP 写/诊断/归档/作废路由与独立服务待办端点、MCP 纸条工具一并停下 | `graph_claim_request` / `graph_ack_request` |
+
+共同语义：关闭 = 隐藏/停用能力与入口，**从不删除任何数据**（记忆、卡片、附件、`requests/` 纸条等原样保留），
+重新开启即恢复可见与功能。`graph_get_settings` / `graph_help` 的模块元信息与帮助表都列出当前六个模块。
+apply 期一次性注册的静态文档（skill 正文、help 资产）按既有边界保留文字说明（无法按 workspace 裁剪），
+但受管工具面、运行时轮询/投递/注入与看板入口都按本开关停下。
 
 ---
 

@@ -118,6 +118,7 @@ const KEY_ANCHORS: Record<string, string> = {
   "modules.shared_cards": MODULE_SWITCH_ANCHOR,
   "modules.automation_prompts": MODULE_SWITCH_ANCHOR,
   "modules.attachments": MODULE_SWITCH_ANCHOR,
+  "modules.request_notes": MODULE_SWITCH_ANCHOR,
 };
 
 /** 六键自动化的键名数组（页签归属之外，还要与**真实**审计过的键名逐个对上）。 */

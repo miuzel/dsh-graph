@@ -936,11 +936,13 @@
       'settings.module.sharedCards': '项目知识库（共享卡片）',
       'settings.module.automationPrompts': '自动化任务提示词',
       'settings.module.attachments': '附件',
+      'settings.module.requestNotes': '看板纸条（request notes）',
       'settings.moduleHint.tags': '目标标签的读写工具（graph_set_goal_tags）',
       'settings.moduleHint.memory': '记忆的增删改查工具与常驻记忆段（graph_memory_*）',
       'settings.moduleHint.sharedCards': '共享卡片池的工具（graph_*_shared_card / graph_convert_card_to_*）',
       'settings.moduleHint.automationPrompts': '主管提示词里的自动化动作指导段（supervisor.automation 六键）',
       'settings.moduleHint.attachments': '附件的存取与删除工具（graph_store_attachment / graph_delete_attachment）',
+      'settings.moduleHint.requestNotes': '看板纸条 chip/面板、轮询投递与注入、两个消费工具（graph_claim_request / graph_ack_request）；关闭后整块安静、数据不删除',
 
       // === 判据编辑弹窗 ===
       'criteria.editTitle': '✏️ 编辑质量判据',
@@ -2651,11 +2653,13 @@
       'settings.module.sharedCards': 'Project knowledge base (shared cards)',
       'settings.module.automationPrompts': 'Automation task guidance',
       'settings.module.attachments': 'Attachments',
+      'settings.module.requestNotes': 'Board request notes',
       'settings.moduleHint.tags': 'Read/write tools for goal tags (graph_set_goal_tags)',
       'settings.moduleHint.memory': 'Create/replace/remove/recall tools plus the standing-memory section (graph_memory_*)',
       'settings.moduleHint.sharedCards': 'Shared card pool tools (graph_*_shared_card / graph_convert_card_to_*)',
       'settings.moduleHint.automationPrompts': 'The automation action guidance section in the supervisor prompt (the six supervisor.automation keys)',
       'settings.moduleHint.attachments': 'Tools to store and delete attachments (graph_store_attachment / graph_delete_attachment)',
+      'settings.moduleHint.requestNotes': 'Board notes chip/panel, polling delivery and injection, two consumption tools (graph_claim_request / graph_ack_request); when off the whole slice stays quiet and no data is deleted',
 
       // === Criteria modal ===
       'criteria.editTitle': '✏️ Edit Quality Criteria',

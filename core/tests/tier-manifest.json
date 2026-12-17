@@ -268,7 +268,8 @@
         "g695-review-evidence-input.test.ts",
         "g695-candidate-consistency-source.test.ts",
         "g696-delivery-fault-recovery.test.ts",
-        "g721-evidence-source-binding.test.ts"
+        "g721-evidence-source-binding.test.ts",
+        "g723-request-notes-module.test.ts"
       ]
     },
     "integration": {

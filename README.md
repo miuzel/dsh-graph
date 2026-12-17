@@ -80,6 +80,7 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 - **换会话交接**：`graph_handoff` 生成交接文档（board 投影 + 长期记忆 + 环境事实），`graph_claim_supervisor` 由新会话幂等接管。
 - **目标间关系**：目标之间可标记「取代 / 调整 / 补充 / 相关」四类关系（`graph_set_relation`，可增可删）；关系只记在目标 frontmatter 这一处真源，看板卡片与目标弹窗直接可见。
 - **Profile 全局设置**：子代理默认 provider / model、推理档位、执行模式、提示词语言与补充提示词，可在「设置 → 看板设置」「右侧栏 → 插件 → dsh-graph」两处任一打开，两处读写同一份 profile 配置（workspace `project.yaml` 明确配置优先）。
+- **工作区级模块开关**：`project.yaml` 的 `modules` 段可关闭标签、记忆、共享卡、自动化提示词、附件、纸条（`request_notes`）六个模块（未配置/畸形一律按开启）；关闭只隐藏入口与裁剪能力、停止相关运行时，**不删除数据**，重新开启即恢复。
 
 ## 提供的工具
 
