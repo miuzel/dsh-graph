@@ -417,15 +417,18 @@ test("g-694 判据 3：补写只补缺失差额，已采集项逐字不变（逐
       } as any);
       const raw = readFileSync(written.file, "utf8");
       // 每个会由写入器落盘的槽位，其 begin/end 标记必须逐字出现在真实产物里。
-      for (const slot of ["evidence", "report", "archive"] as const) {
+      // 覆盖**全部**槽位：审查发现手写清单漏了 lifecycle —— 下次新增槽位同样会漏。
+      // 用 Object.keys(ARCHIVE_SLOTS) 让新增槽位自动纳入。
+      for (const slot of Object.keys(ARCHIVE_SLOTS)) {
         const marks = ARCHIVE_SLOTS[slot];
         assert.ok(marks, `槽位 ${slot} 必须在 ARCHIVE_SLOTS 中登记`);
+        if (!marks) continue;
         assert.ok(
-          raw.includes(marks!.begin),
-          `ARCHIVE_SLOTS.${slot}.begin = ${marks!.begin} 不在**真实写入器产物**里；`
+          raw.includes(marks.begin),
+          `ARCHIVE_SLOTS.${slot}.begin = ${marks.begin} 不在**真实写入器产物**里；`
           + "补写会把它当成缺失并重复追加（g-696 变异 7 的原始缺陷形态）",
         );
-        assert.ok(raw.includes(marks!.end), `ARCHIVE_SLOTS.${slot}.end 不在真实写入器产物里`);
+        assert.ok(raw.includes(marks.end), `ARCHIVE_SLOTS.${slot}.end 不在真实写入器产物里`);
       }
     } finally {
       rmSync(probeRoot, { recursive: true, force: true });

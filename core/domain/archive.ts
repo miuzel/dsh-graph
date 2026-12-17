@@ -51,7 +51,10 @@
  *
  * `g-693`（`domain/lifecycle.ts`）管**执行生命周期**（跑没跑完、停在哪里、能不能进待审），
  * 本模块管**结果归档**（结果文件到了哪一步、缺什么）。两者不重叠：
- *  - 本模块**消费** `checkDeliveryCompleteness()`，不重新实现交付完整性判定口径
+ *  - 本模块**不调用** `checkDeliveryCompleteness()`：它接收调用方（`ops.ts` 的
+ *    `attemptArchive`）已经算好的 `DeliveryCheck` 结论并原样并入缺项，因此同样
+ *    **不重新实现**交付完整性判定口径。真正的调用点在 `ops.ts`，不在本模块——
+ *    此前文件头写成「本模块消费 `checkDeliveryCompleteness()`」会让维护者以为这里有调用点。
  *    （否则就会出现两套「什么算完整」的答案——那是 g-693 自己列的被否方案）；
  *  - 本模块**不**产 `canEnterReview` 的最终裁决，也不绕开 `attemptIsActive` / 人工 gate：
  *    `reviewable` 是**归档**层的读数（「材料齐了，可以开始看」），不是「已经批准」。
@@ -67,7 +70,7 @@
  * **零 fs、零抛错、纯函数**，不 import 宿主服务 / Node 内置 / SDK / GUI / 提示词资产。
  */
 
-import { checkDeliveryCompleteness, type DeliveryCheck, type DeliveryGap, type TurnEndKind } from "./lifecycle.ts";
+import type { DeliveryCheck, TurnEndKind } from "./lifecycle.ts";
 import {
   isNotCollectedMarker,
   isNotCollected,
