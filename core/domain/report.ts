@@ -448,9 +448,15 @@ export function extractExplicitStructuredClaims(
       const line = rawLine.trim();
       if (!line) continue;
       // ① 整行是一条声明：可选列表符 `- ` / `* `，然后直接是键（旧口径，逐字不变）。
+      //
+      // 但「整行形态」只在**值里不含另一段 `key=`** 时成立：`diff=77f/+10/-12 commit=deadbee`
+      // 与 `commit=deadbee, baseline=abc1234` 都会被整行正则匹配（正则会把后随的已知键一并吞进
+      // 第一个键的值里），而它们其实是**多段行内声明**。此时必须交给 ② 逐段重切，否则
+      // 「按指令写了、引擎看不见」（负责人实测缺陷）只是换了个键名继续发生。
       const whole = /^(?:[-*]\s+)?([A-Za-z][\w.]*)\s*[:：=]\s*(.+)$/.exec(line);
+      const multiSegment = /(?:^|[\s,;，；、])[A-Za-z][\w.]*=\S/.test(whole?.[2]?.trim() ?? "");
       let consumed = false;
-      if (whole) {
+      if (whole && !multiSegment) {
         const rawKey = whole[1].trim();
         const claimKey = resolveClaimKey(rawKey);
         if (claimKey) {
@@ -459,11 +465,9 @@ export function extractExplicitStructuredClaims(
             out.push({ key: claimKey, value, excerpt: line.slice(0, 120) });
             consumed = true;
           }
-        } else {
-          // 未登记的键不再整行丢弃：记一条可见说明（口径同下面 ② 的未识别分支）。
-          pushUnregisteredNotice(parsed, rawKey, line);
-          consumed = true;
         }
+        // 未登记的键**不在这里收口**：整行正则会把后随的已知键一起吞进它的值里，
+        // 例如负责人实测的 `diff=77f/+10/-12 commit=deadbee` —— 交给 ② 逐段重切。
       }
       if (consumed) continue;
       // ② 行内多个 `key=value`：只有**带已知键**的段纳入对账；值必须有自己的右边界。
@@ -481,18 +485,29 @@ export function extractExplicitStructuredClaims(
   return out;
 }
 
-/** 去掉域前缀的短名 ⇒ 全名（`candidate_commit` ≡ `git.candidate_commit`，同一事实的两种写法）。 */
-const CLAIM_KEY_BY_SHORT: ReadonlyMap<string, ReportClaimKey> = new Map(
-  REPORT_CLAIM_KEYS.flatMap((k) => {
+/**
+ * 键名别名 ⇒ 已登记的采集键（同一事实的不同写法，不是两个键）。
+ *
+ * 两类：
+ *  - **去掉域前缀的短名**（`candidate_commit` ≡ `git.candidate_commit`）；
+ *  - **裸键名**（`commit` ≡ `git.candidate_commit`、`baseline` ≡ `git.baseline_commit`）——
+ *    后者正是生产指令曾经要求的手抄形态 `evidence: … diff=… commit=…`，也是旧散文识别器
+ *    （{@link extractLegacyMachineClaims}）一直在认的写法；这里不认就等于「按老写法写了、引擎看不见」。
+ *    只登记无歧义的裸名：`diff` / `scale` 这类有别的常见含义（`diff` 也指 git diff 命令/补丁）**不登记**。
+ */
+const CLAIM_KEY_ALIASES: ReadonlyMap<string, ReportClaimKey> = new Map<string, ReportClaimKey>([
+  ...REPORT_CLAIM_KEYS.flatMap((k) => {
     const dot = k.lastIndexOf(".");
-    return dot === -1 ? [] : [[k.slice(dot + 1), k] as const];
+    return dot === -1 ? [] : ([[k.slice(dot + 1), k]] as Array<[string, ReportClaimKey]>);
   }),
-);
+  ["commit", "git.candidate_commit"],
+  ["baseline", "git.baseline_commit"],
+]);
 
-/** 键名 ⇒ 已登记的采集键（全名或短名）；不认识 ⇒ `null`（**不猜**）。 */
+/** 键名 ⇒ 已登记的采集键（全名、短名或裸名）；不认识 ⇒ `null`（**不猜**）。 */
 function resolveClaimKey(rawKey: string): ReportClaimKey | null {
   if ((REPORT_CLAIM_KEYS as readonly string[]).includes(rawKey)) return rawKey as ReportClaimKey;
-  return CLAIM_KEY_BY_SHORT.get(rawKey) ?? null;
+  return CLAIM_KEY_ALIASES.get(rawKey) ?? null;
 }
 
 /** 自述值的归一：去行尾注释、去两侧反引号/加粗标记；空值或未提供标记 ⇒ `""`。 */
@@ -509,13 +524,11 @@ function claimValue(raw: string): string {
  * **整段就是一个值**的写法仍按原样保留（它们的 `=` 之后没有「键 + `=`」形态）。
  */
 function inlineValueOf(raw: string): string {
-  let v = claimValue(raw.split(/\s+/)[0] ?? "");
-  while (v.includes("=")) {
-    const cut = v.indexOf("=");
-    const next = v.slice(cut + 1);
-    if (next.includes("=")) v = claimValue(next);
-    else break;
-  }
+  // 值在空白或分隔符处结束（`a=1, b=2` ⇒ `1`；`a=1 b=2` ⇒ `1`）。
+  let v = claimValue(String(raw ?? "").split(/[\s,;，；、]+/)[0] ?? "");
+  // 剩下的 `=` 一律是「上一个键 + `=`」的痕迹（`77f/+10/-12` 之类具有外部形状）；
+  // 一路剥到不含 `=` 为止，URL 查询串等整段值因此仍被完整保留在最后一段里。
+  while (v.includes("=")) v = claimValue(v.slice(v.indexOf("=") + 1));
   return v;
 }
 
@@ -540,7 +553,9 @@ export function parseInlineAssignments(line: string): InlineAssignments {
   let m: RegExpExecArray | null;
   while ((m = re.exec(line))) {
     const key = m[1];
-    const value = inlineValueOf(line.slice(m.index + m[0].length));
+    // 值从**键名 + `=` 之后**开始（不能用 `m[0].length`：那会把前导分隔符一起算进去，
+    // 于是 `a=1, b=2` 的 `b` 值会连同逗号被整段粘上）。
+    const value = inlineValueOf(line.slice(m.index + m[0].length - 1));
     if (!value) continue;
     out.pairs.push({ key, value });
     if (!resolveClaimKey(key) && !out.sawUnknownKey) {

@@ -40,6 +40,7 @@ import {
   parseExecutorReport,
   parseExecutorReportBlock,
   extractLegacyMachineClaims,
+  extractExplicitStructuredClaims,
   isLegacyExecutorReport,
   reconcileReportFacts,
   reportConflicts,
@@ -49,6 +50,7 @@ import {
   REPORT_SECTIONS,
   REPORT_REQUIRED_SECTIONS,
   REPORT_BLOCK_BEGIN,
+  REPORT_IGNORED_FIELDS_TITLE,
   // g-691 采集（判据 2 的机器真源）
   collected,
   notCollected,
@@ -299,6 +301,158 @@ test("g-692 判据3：采集侧未采集时是 claimed_only（不是假冲突，
   assert.equal(row.collected, null);
   assert.match(String(row.collected_reason), /执行树不可用/, "未采集原因必须保留给读取方");
   assert.deepEqual(reportConflicts(rows), [], "未采集不得被当成冲突（那是两回事）");
+});
+
+/* ============================================================================
+ * g-692 att-003：指令与解析统一 —— 「按指令写了、引擎看不见」必须消失
+ *
+ * 负责人实测缺陷：三段验证行写 `diff=77f/+10/-12 commit=deadbee` ⇒ **完全不报冲突**。
+ * 根因是旧实现只认「整行是一条声明」：该行被解析成未登记的键 `diff` 后整行丢弃，
+ * 而其中的 `commit=deadbee` 恰恰是已登记、可对账的事实。
+ *
+ * 两项要求（本段逐条断言）：
+ *  ① 含**已知键**的行内 `key=value` ⇒ 纳入对账（能与采集结果形成 conflict / agree）；
+ *  ② 全是**未登记键** ⇒ 不能静默丢弃 ⇒ 解析结果带可见说明，且落盘后读取方可见。
+ * ========================================================================== */
+
+/** 负责人实测的那一行（逐字取自 brief，不另造样本）。 */
+const INLINE_MACHINE_LINE = "diff=77f/+10/-12 commit=deadbee";
+
+/** 带该行的三段报文（写进「验证与未验证」——缺陷报告里它出现的位置）。 */
+function reportWithInlineLine(line: string): string {
+  return [
+    "## 结果", "", "修复卡片标题溢出。", "",
+    "## 验证与未验证", "", "已跑核心回归。", line, "",
+    "## 风险与裁决", "", "无。", "",
+  ].join("\n");
+}
+
+test("g-692 att-003 缺陷二：行内 `key=value` 含已知键 ⇒ 纳入对账（不再整行静默丢弃）", () => {
+  const claims = extractExplicitStructuredClaims(parseExecutorReport(reportWithInlineLine(INLINE_MACHINE_LINE)));
+  const cand = claims.find((c) => c.key === "git.candidate_commit");
+  assert.ok(cand, `行内的 commit 必须被抽成自述事实（实测 ${JSON.stringify(claims)}）`);
+  assert.equal(cand!.value, "deadbee", "自述值必须是原文里的那个值（不改写）");
+  // 未登记的 `diff` 不被模糊抽成任何已登记键（宁可漏报，不可误报）
+  assert.ok(!claims.some((c) => c.key === "git.change_scale"), "`diff=` 不是已登记键，不得被硬塞进变更规模");
+  assert.ok(!claims.some((c) => c.key === "git.changed_paths"), "`diff=f/+a/-d` 里的 77 不得被塞进改动文件数");
+});
+
+test("g-692 att-003：行内已登记键真的与采集结果对账——`commit=deadbee` 与真实候选不一致必须现形", () => {
+  const s = setup();
+  try {
+    const res = writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end", text: reportWithInlineLine(INLINE_MACHINE_LINE),
+    });
+    assert.equal(res.written, true, "带行内机器字段的三段报文必须能正常落盘");
+    const text = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    const block = parseExecutorReportBlock(text);
+    const row = block.reconciliation.find((r) => r.key === "git.candidate_commit");
+    assert.ok(row, "候选人提交必须有对账行（此前这一行被整行丢弃、根本不产生对账行）");
+    assert.equal(row!.state, "conflict", "自述 deadbee 与真实候选不一致 ⇒ 必须是 conflict");
+    assert.equal(row!.claimed, "deadbee", "自述值必须保留");
+    assert.equal(row!.collected, s.cand, "采集值必须保留（真实执行树 HEAD）");
+    // 渲染层可被读取方检索（判据 3 的机读形态）
+    assert.match(text, new RegExp(`\\[conflict\\] key=git\\.candidate_commit claimed=deadbee collected=${s.cand}`));
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-692 att-003：行内键与采集一致时判 agree（不是「凡出现即冲突」的过度反应）", () => {
+  const s = setup();
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end", text: reportWithInlineLine(`commit=${s.cand}`),
+    });
+    const text = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    const block = parseExecutorReportBlock(text);
+    const row = block.reconciliation.find((r) => r.key === "git.candidate_commit")!;
+    assert.equal(row.state, "agree", "写对了就是 agree —— 对账不是只在冲突时才工作");
+    assert.equal(block.reconciliation.filter((r) => r.state === "conflict").length, 0, "一致时不得误报冲突");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-692 att-003 缺陷二：全是未登记键 ⇒ 显式忽略并说明（不静默丢弃）", () => {
+  const p = parseExecutorReport(reportWithInlineLine("diff=77f/+10/-12 lines=99"));
+  assert.equal(p.format, "structured");
+  // 说明由**抽取**阶段写入（抽取才知道哪些键未登记），故先抽取再读说明——与 `collectAttemptReport` 同序。
+  const claims = extractExplicitStructuredClaims(p);
+  assert.deepEqual(claims, [], "全是未登记键 ⇒ 一条自述事实都不该产生（不猜）");
+  assert.deepEqual(p.problems, [], "未登记字段是内容说明，不是结构问题（不得判成报文写坏了）");
+  assert.ok(p.notices.length > 0, "未登记的机器字段必须留下可见说明（静默丢弃正是本缺陷）");
+  const notice = p.notices.join("\n");
+  assert.match(notice, /未登记的机器字段/, "说明必须点名它是「未登记的机器字段」");
+  assert.match(notice, /diff/, "说明必须点名被忽略的是哪个键");
+  assert.match(notice, /已忽略/, "说明必须明确它被忽略（而不是悄悄消失）");
+});
+
+test("g-692 att-003：未登记字段的说明落盘后读取方可见（结果文件里有一节，可读回 ignored_fields）", () => {
+  const s = setup();
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, source: "subagent/end", text: reportWithInlineLine("diff=77f/+10/-12 lines=99"),
+    });
+    const text = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    assert.ok(text.includes(REPORT_IGNORED_FIELDS_TITLE), "结果文件必须有一节「未登记的机器字段（已忽略）」");
+    const block = parseExecutorReportBlock(text);
+    assert.ok(block.present);
+    assert.ok(block.ignored_fields.length > 0, `读取方必须能读回被忽略的字段说明（实测 ${JSON.stringify(block.ignored_fields)}）`);
+    assert.match(block.ignored_fields.join("\n"), /diff/, "被忽略的键名必须可读回");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-692 att-003：没有未登记字段时该节显式写「0 条」（空组不得消失）", () => {
+  const s = setup();
+  try {
+    writeAttemptResults(s.root, { goal: s.goal, attempt: s.attempt, source: "subagent/end", text: THREE_SECTION_REPORT });
+    const text = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    const at = text.indexOf(`${REPORT_IGNORED_FIELDS_TITLE}`);
+    assert.ok(at > 0, "空组也要有标题——不写会让「没有未登记字段」与「没做这项检查」长得一样");
+    assert.match(text.slice(at).split("\n").slice(0, 3).join("\n"), /0 条/, "空组必须显式写 0 条");
+    assert.deepEqual(parseExecutorReportBlock(text).ignored_fields, []);
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-692 att-003 负向对照：改回「整行不是声明就忽略」⇒ 上面两组断言必须变红", () => {
+  // 对照的是**行为本身**（不是在测试里再写一份旧实现）：把行内切分关掉，等价于修复前的
+  // 「整行不是声明就 `continue`」，于是 ① 已知键抽不到、② 未登记键也留不下说明。
+  const line = INLINE_MACHINE_LINE;
+  const reverted = (text: string) => {
+    // 旧口径：只把「整行是 key<sep>value」的行当作声明，其余行一律丢弃。
+    const out: string[] = [];
+    for (const l of text.split("\n").map((x) => x.trim()).filter(Boolean)) {
+      const m = /^(?:[-*]\s+)?([A-Za-z][\w.]*)\s*[:：=]\s*(.+)$/.exec(l);
+      if (m) out.push(m[1]);
+    }
+    return out;
+  };
+  const revertedKeys = reverted(line);
+  assert.deepEqual(revertedKeys, ["diff"], "旧口径下这一行只被读成未登记的键 diff");
+  assert.ok(!revertedKeys.includes("commit"), "旧口径下 commit 根本不会被看见 ⇒ 判据 3 的断言必然红");
+  // 正向：新实现确实看得见它（与上面的「红」构成对照）
+  const claims = extractExplicitStructuredClaims(parseExecutorReport(reportWithInlineLine(line)));
+  assert.ok(claims.some((c) => c.key === "git.candidate_commit"), "新实现必须看得见 commit（对照成立）");
+});
+
+test("g-692 att-003：行内值必须有右边界（URL 等整段值不被切坏；散文不误抽）", () => {
+  // 多段并列（逗号分隔）：两个已知键都要抽到，且各自的值不被粘上分隔符
+  const two = extractExplicitStructuredClaims(parseExecutorReport(reportWithInlineLine("commit=deadbee, baseline=abc1234")));
+  assert.deepEqual(two.map((c) => `${c.key}=${c.value}`).sort(), ["git.baseline_commit=abc1234", "git.candidate_commit=deadbee"]);
+  // 值本身含 `=` 但后面没有「键 + `=`」 ⇒ 整段保留（不得把 URL 的查询串切断）
+  const url = extractExplicitStructuredClaims(parseExecutorReport(reportWithInlineLine("candidate_commit=https://x.invalid/a?b=c")));
+  assert.deepEqual(url.map((c) => c.value), ["https://x.invalid/a?b=c"]);
+  // 前一段的值在空白处结束（`diff=77f/+10/-12` 不会把后面的 commit 一起吞掉）
+  const split = extractExplicitStructuredClaims(parseExecutorReport(reportWithInlineLine(INLINE_MACHINE_LINE)));
+  assert.deepEqual(split.map((c) => `${c.key}=${c.value}`), ["git.candidate_commit=deadbee"]);
+  // 散文里只是「提到」某键（等号两侧有空格）不是声明（宁可漏报，不可误报）
+  const prose = extractExplicitStructuredClaims(parseExecutorReport(reportWithInlineLine("我看了 diff = 3 之后才 commit 的")));
+  assert.deepEqual(prose, [], "散文里的数字/键名不得被提升成结构化声明");
 });
 
 /* ============================================================================
