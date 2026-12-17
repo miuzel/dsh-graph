@@ -104,7 +104,8 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-692: 执行结果报文重构编译到 dist/core/domain/report.js（+1）⇒ 137 + 1 = 138.
 // g-693: 执行生命周期模型编译到 dist/core/domain/lifecycle.js（+1）⇒ 138 + 1 = 139.
 // g-697: 活动/进展/健康三概念观测模型编译到 dist/core/domain/observation.js（+1）⇒ 140 + 1 = 141。
-const DIST_FILE_COUNT = 141;
+// g-702: 会话身份分层工具面编译到 dist/core/tool-surface.js（+1）⇒ 141 + 1 = 142。
+const DIST_FILE_COUNT = 142;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）

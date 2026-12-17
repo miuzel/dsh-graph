@@ -364,6 +364,8 @@ import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revo
 //   · `createRequestPoller` 是纯策略层（timers + 时钟 + 上限），可在假时钟下逐毫秒断言（判据 3/4）。
 import { RequestAuthority, RequestError } from "./core/requests.js";
 import { createRequestPoller, checkRequestWriteGate } from "./core/request-poller.js";
+// g-702：会话身份分层工具面（唯一分类真源在 core/tool-surface.ts）。
+import { sessionDeniedTools } from "./core/tool-surface.js";
 import { sT, TOOL_CATEGORIES, TOOL_TAXONOMY, helpToolTaxonomyProblems } from "./lib/server-i18n.js";
 // g-133：接入 DSH profile 级用户设置（dsh-settings）。为避免在 @deepseek-ai/* 不可解析的上下文
 // （工作树 link、仅 headless、无 settings 供应商的组合）导致整个插件加载失败、拖垮 GUI，
@@ -11106,6 +11108,78 @@ export function apply(ctx, config) {
     return { messageId };
   };
 
+  // ==== g-702：按会话身份分层的工具可见面（普通会话 / 主管；维护类对两者都隐藏）====
+  // 分类真源在 core/tool-surface.ts（宿主不另抄一份字面量）；本段只负责把当前会话解析到
+  // normal / supervisor 两层，并用宿主 `agent.ctx.tools.restrict({ deny })` 裁剪可见面。
+  // 硬约束：
+  //   · 注册面恒定（全部 graph_* 工具照常注册），裁剪只在会话可见面；
+  //   · 能力探测复用 moduleTrimSupported（同一次 `ctx.on` + `tools.restrict` 判定，缺能力时
+  //     静默降级：不注册监听、不抛错、全部工具照常可见）；
+  //   · 子代理跳过（执行子代理的工具面由既有角色 allow 过滤与纸条裁剪负责）；
+  //   · workspace 口径唯一：`agent.session.header.cwd`（无 cwd ⇒ 不裁剪，不猜 workspace）；
+  //   · 身份口径与主管守则 section 同源：`agent.session.id === readSupervisorSession(root)`；
+  //   · claim 成功后由 `graph_claim_supervisor` 调用本 helper 把该会话升级为主管层。
+  const sessionSurfaceStates = new WeakMap();
+  const isChildSession = (agent) => {
+    try {
+      const head = agent?.session?.header?.parentSession;
+      if (head !== undefined && head !== null && head !== "") return true;
+      const meta = agent?.meta?.parentSessionId;
+      return !(meta === undefined || meta === null || meta === "");
+    } catch { return false; }
+  };
+  /**
+   * 给一个会话应用/更新身份分层限制。
+   * @returns {{tier: "normal"|"supervisor", root: string, deny: string[], dispose: Function|null}|null}
+   */
+  const applySessionToolSurface = (agent, opts = {}) => {
+    try {
+      if (!moduleTrimSupported) return null;
+      if (!agent || isChildSession(agent)) return null;
+      const at = agent?.ctx?.tools;
+      if (!at || typeof at.restrict !== "function") return null;
+      let root = typeof opts.root === "string" && opts.root ? opts.root : null;
+      if (!root) {
+        const cwd = agent?.session?.header?.cwd;
+        if (!cwd) return null; // workspace 口径唯一：无 cwd 不裁剪
+        try { root = resolveCanonicalRoot(config, cwd).root; } catch { root = null; }
+        if (!root) return null;
+      }
+      const sid = agent?.session?.id;
+      let supervisor = opts.supervisor === true;
+      if (!supervisor && sid) {
+        try { supervisor = readSupervisorSession(root) === sid; } catch { supervisor = false; }
+      }
+      const tier = supervisor ? "supervisor" : "normal";
+      const prev = sessionSurfaceStates.get(agent);
+      if (prev && prev.tier === tier && prev.root === root) return prev;
+      if (prev && typeof prev.dispose === "function") {
+        try { prev.dispose(); } catch { /* 旧限制撤销失败不影响后续重算 */ }
+      }
+      const deny = sessionDeniedTools(tier).filter((toolName) => {
+        try {
+          return at.get(toolName) !== undefined && at.get(toolName, agent) !== undefined;
+        } catch { return false; }
+      });
+      if (!deny.length) {
+        sessionSurfaceStates.delete(agent);
+        return { tier, root, deny: [], dispose: null };
+      }
+      const dispose = at.restrict({ deny });
+      const state = { tier, root, deny, dispose };
+      sessionSurfaceStates.set(agent, state);
+      if (typeof dispose === "function" && typeof agent.ctx?.effect === "function") {
+        // 会话结束即撤销限制（restrict 的 disposer 精确还原）
+        try { agent.ctx.effect(() => dispose); } catch { /* 无法挂载 ⇒ 由会话销毁兜底 */ }
+      }
+      return state;
+    } catch (e) {
+      // 裁剪失败绝不阻断会话创建（fail-open 到全部可见 = 等价降级），留痕可诊断
+      try { process.stderr.write(`[dsh-graph-host] 会话工具面分层跳过: ${e?.message ?? e}\n`); } catch { /* 忽略 */ }
+      return null;
+    }
+  };
+
   /** @type {Array<{def: object, run: (args: any, exec: any) => any}>} */
   const tools = [
     {
@@ -11815,6 +11889,9 @@ export function apply(ctx, config) {
       run: (a, ex) => {
         const r = rootFor(ex);
         const res = claimSupervisor(r, ex?.agent?.session?.id, actorOf(ex));
+        // g-702：接管成功后本会话立即获得主管工具面（普通层 → 主管层；维护类仍隐藏）。
+        // 升级失败/无裁剪能力一律静默：claim 的成功语义不受可见面裁剪影响。
+        try { applySessionToolSurface(ex?.agent, { root: r, supervisor: true }); } catch { /* 忽略 */ }
         // g-506 返工（3110 现场根因）：claim 只写 project.yaml，不产生 Cordis 事件。若关照运行时
         // 启动时的默认根不是本 root（或当时默认 workspace 还没就绪），无人布防 ⇒ 到阈值也永不投递。
         // 这里在**成功 claim 后**把 canonical root 显式交给运行时（内部重验 live 主管一致性，幂等），
@@ -14947,6 +15024,23 @@ export function apply(ctx, config) {
     //      同样只认 header.cwd，兜底会造成「工具面裁了、提示词面没裁」的新分歧。实测（真机 e2e）：
     //      `dsh-subagent` 的 `cwd` 参数只改**有效工作目录**，不改子会话 header.cwd ⇒ 子会话的开关与
     //      其 graph_* 工具落在**同一个** board root，二者一致。
+    // ==== g-702：按会话身份分层的工具可见面（监听器）====
+    // 普通会话只保留帮助/只读查询/显式接管；主管会话另加日常管理/派发/评审/验收；
+    // 低频维护类（rebuild/clean_worktree/unbind/abandon/update_settings/delete_goal/unarchive_goal）
+    // 两层都隐藏。分类与 deny 计算全部走 core/tool-surface.ts（唯一真源）。
+    // 能力缺失（无 ctx.on 或 tools.restrict）⇒ 不注册监听、不抛错、全部工具照常可见（静默降级）。
+    if (moduleTrimSupported === true) {
+      try {
+        const offSurface = ctx.on("agent/created", (info) => {
+          try {
+            const agent = info?.agent ?? (info?.ctx?.tools ? info : null);
+            if (!agent) return;
+            applySessionToolSurface(agent);
+          } catch { /* 绝不因可见面裁剪影响会话创建 */ }
+        });
+        if (typeof offSurface === "function") disposers.push(offSurface);
+      } catch { /* 事件面不支持 ⇒ 静默降级（工具面不受影响） */ }
+    }
     if (moduleTrimSupported) {
       try {
         const off = ctx.on("agent/created", (info) => {
