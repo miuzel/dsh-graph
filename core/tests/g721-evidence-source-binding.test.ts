@@ -46,6 +46,7 @@ import {
   settleReview,
   transition,
   resolveAccept,
+  freezeAttemptCandidate,
   parseEvidenceBlock,
   REVIEW_EVIDENCE_SOURCES,
   COLLECTION_KEYS,
@@ -240,7 +241,15 @@ test("g-721 判据4：目标级 accept 事件不带候选锚点 ⇒ Decision 候
   const { ws, root, goal } = setup();
   try {
     const { attempt } = seedAttempt(root, goal, CANDIDATE_B);
-    writeAttemptResults(root, { goal, attempt, source: "subagent/end", text: "执行者输出" });
+    // g-693 att-005：从 `in_progress` 起始的 accept **已过交付门禁**（与显式进待审同一判定），
+    // 因此这里必须给出一份**真实可交付**的收尾事实（正常收尾 + 真实候选），而不是「只有结果文件」：
+    // 缺陷修复前它靠「accept 一律跳过门禁」蒙混过去，那正是被修掉的绕过口子。
+    appendEvent(root, {
+      actor: "system:results", event: "attempt.execution_started", goal,
+      details: { attempt, child_id: "child-g721", started_at: "2026-12-17T03:00:00.000Z" },
+    });
+    freezeAttemptCandidate(root, goal, attempt);
+    writeAttemptResults(root, { goal, attempt, source: "subagent/end", stopReason: "completed", text: "执行者输出" });
     // 真实 accept 链：in_progress → review → delivered，并追加 review.passed（details 里无候选）
     transition(root, goal, "in_progress", { actor: "human:gui" });
     resolveAccept(root, goal, { actor: "human:gui", verdict: "accept" });

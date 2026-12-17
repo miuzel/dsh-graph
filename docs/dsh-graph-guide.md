@@ -252,6 +252,8 @@ goal-graph claim g-42 --json     # 结构化（供脚本/Agent 读取）
 | --- | --- |
 | `in_progress → review`，该 attempt **已收尾**（`turn_ended_seen`）或**已有结果文件** | 查 `canEnterReview`；不通过 ⇒ 拒绝并列出缺项与 `phase` |
 | `in_progress → review`，**只派发**：无 `subagent/end`、无结果文件 | **不触发**（见下方「已知不可区分」） |
+| `/accept`（`POST /api/dsh-graph/accept`、`/resolve-accept`、`graph_resolve_accept`）**从 `in_progress` 起始** | **触发同一门禁**：accept 会替调用方补一次 `in_progress → review`，此刻**没有任何 review verdict**，等价于「跳过整个评审环节直接交付」；不放行 ⇒ 整条 accept 失败、目标停在 `in_progress`、不写 `review.passed` |
+| `/accept` **从 `review` 起始** | **不触发**（人已裁决过：那次 `in_progress → review` 已过门禁，accept 只把裁决落成 `delivered`） |
 | `delivered → review`（负责人备注后回补）、目标无 attempt | **不触发**（与执行交付无关的既有路径） |
 
 拒绝时报错形如：
@@ -265,6 +267,19 @@ goal-graph claim g-42 --json     # 结构化（供脚本/Agent 读取）
 实测过绕开：`graph_transition(to="review")` 与 HTTP `POST /api/dsh-graph/transition` 两条真实入口
 此前都不查交付条件，于是零结果、占位结果、乃至 `stop_reason=error` 的崩溃 attempt 都能把目标推进
 `review`，与结果文件里落盘的 `can_enter_review=false` 自相矛盾。
+
+**第二条漏口（`/accept`，g-696 收口时实测，已在 g-693 att-005 修复）**：`applyAcceptMapping` 的
+`from=in_progress` 分支会替调用方补 `in_progress → review`，而那次补迁移曾被
+`acceptInternalTransition` **无条件**置位跳过门禁。设计注释的理由是「accept 已受 review verdict
+门保护，人已判定过能不能接受」——
+**但从 `in_progress` 起始的 accept 没有任何 review verdict 可过**，注释描述的场景与实际放行的场景
+不是同一个。实测：`stop=aborted` / `stop=error` / `stop=null` 且归档 `incomplete`、
+`canEnterReview=false` 时，`/accept` 仍返回 ACCEPTED 并把目标推到 `delivered`；同一批数据走
+`/transition (to=review)` 与 `graph_transition` 都被正确拒绝。
+
+现在的口径是**只有 `from=review` 才跳过**（`withAcceptInternalTransition(..., { bypassDelivery:
+status === "review" })`，缺省 `false` 即 fail-safe）。`force` 不受影响：它是负责人的**显式授权**，
+不是引擎默认路径。
 
 #### ⚠️ 已知不可区分：仅派发就迁 review 不会被拦截（g-693）
 

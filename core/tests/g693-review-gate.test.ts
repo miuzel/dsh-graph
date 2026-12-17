@@ -52,8 +52,9 @@ import {
   reportStatus,
   attemptActivityFacts,
   GraphError,
+  resolveAccept,
 } from "../ops.ts";
-import { appendEvent } from "../events.ts";
+import { appendEvent, readEvents } from "../events.ts";
 import { parseArchiveBlock } from "../domain/archive.ts";
 import { parseLifecycleBlock } from "../domain/lifecycle.ts";
 import { webGraphRoute } from "../service/web-routes.ts";
@@ -133,6 +134,16 @@ function toolTransition(root: string, args: Record<string, unknown>): unknown {
 /** 走**真实 HTTP 入口** `POST /api/dsh-graph/transition`。 */
 function httpTransition(root: string, body: Record<string, unknown>): unknown {
   return webGraphRoute(root, "POST", new URL("http://local/api/dsh-graph/transition"), body);
+}
+
+/** 走**真实 HTTP 入口** `POST /api/dsh-graph/accept`（GUI 看板的「接受」按钮）。 */
+function httpAccept(root: string, body: Record<string, unknown>): unknown {
+  return webGraphRoute(root, "POST", new URL("http://local/api/dsh-graph/accept"), body);
+}
+
+/** 走**真实 HTTP 入口** `POST /api/dsh-graph/resolve-accept`（GUI 的裁决面板）。 */
+function httpResolveAccept(root: string, body: Record<string, unknown>): unknown {
+  return webGraphRoute(root, "POST", new URL("http://local/api/dsh-graph/resolve-accept"), body);
 }
 
 /** 从结果文件读两段的机器读数（落盘口径）。 */
@@ -674,6 +685,184 @@ test("g-693 三态：写入时目标尚未迁移 ⇒ 落盘必须声明「本项
       (b.lifecycle.state?.delivery_notes ?? []).some((n) => /尚未尝试迁移/.test(n)),
       `落盘必须声明「尚未尝试迁移，无从判定」，实际 notes=${JSON.stringify(b.lifecycle.state?.delivery_notes)}`,
     );
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * P0④：`/accept` 从 `in_progress` 起始不得绕过交付门禁（g-696 收口时实测）
+ * ============================================================================
+ *
+ * 缺陷（实测，非夹具）：`stop=aborted` / `stop=error` / `stop=null` 且归档 `incomplete`、
+ * `canEnterReview=false` 时，`POST /api/dsh-graph/accept` 仍 **ACCEPTED** 并把目标推到
+ * `delivered`；同一批数据走 `/transition (to=review)` 与 `graph_transition` 都被正确拒绝。
+ *
+ * 根因：`applyAcceptMapping` 的 `from=in_progress` 分支会**替调用方补**一次
+ * `in_progress → review`，而那次补迁移被 `acceptInternalTransition` 无条件置位 ⇒ 门禁跳过。
+ * 设计注释的理由是「accept 已受 review verdict 门保护，人已判定过能不能接受」——
+ * 但从 `in_progress` 起始的 accept **没有任何 review verdict 可过**，注释描述的场景
+ * 与放行的场景不是同一个。
+ *
+ * 修法：只有 `from=review`（人已裁决过）才跳过门禁；`from=in_progress` 必须与显式
+ * `graph_transition(to="review")` 走同一道门禁，不放行 ⇒ 整条 accept 失败且零副作用。
+ *
+ * 每条用例都断言同一组**真实入口结论**：
+ *  ① HTTP `/accept` 被拒；② HTTP `/resolve-accept`（verdict=accept）被拒；
+ *  ③ 核心入口 `resolveAccept` 被拒；④ 目标**没变** `delivered`（仍停在 `in_progress`）；
+ *  ⑤ 零副作用：没有 `review.passed`、没有 `→review` / `→delivered` 迁移事件。
+ * ========================================================================== */
+
+/** 断言 accept 的真实入口结论：三条入口全部拒绝、目标未变 delivered、零副作用。 */
+function assertAcceptBlocked(s: ReturnType<typeof setup>, label: string): void {
+  const file = findGoalFile(s.root, s.goal);
+  // 只按**契约**判错误类型 + 门禁文案：`GraphError` 是 `extends Error {}` 的**空子类**
+  //（`core/domain/machine.ts`），不设 `name`/`code`，唯一可稳定断言的就是构造器名。
+  // 不用 `instanceof`：这三条拒绝都在 `ops.ts` **内部**跨越模块边界抛出，同一份源码
+  // 在测试 loader 下可能是另一个运行时类 ⇒ `instanceof` 会在契约成立时假红（实测如此）。
+  const rejected = () => (e: unknown) =>
+    typeof e === "object" && e !== null
+    && (e as any).constructor?.name === "GraphError"
+    && /拒绝进入 review/.test(String((e as Error).message ?? ""));
+  assert.throws(() => httpAccept(s.root, { goal: s.goal }), rejected(), `${label}：HTTP /accept 必须被拒`);
+  assert.throws(
+    () => httpResolveAccept(s.root, { goal: s.goal, verdict: "accept" }),
+    rejected(),
+    `${label}：HTTP /resolve-accept 必须被拒`,
+  );
+  assert.throws(
+    () => resolveAccept(s.root, s.goal, { actor: "human:gui", verdict: "accept" }),
+    rejected(),
+    `${label}：核心入口 resolveAccept 必须被拒`,
+  );
+  assert.equal(loadGoal(file).meta.status, "in_progress", `${label}：目标必须停在 in_progress，不得变成 delivered`);
+  const evs = readFileSnapshot(s.root).filter((e) => e.goal === s.goal);
+  assert.equal(
+    evs.filter((e) => e.event === "review.passed").length,
+    0,
+    `${label}：不得追加 review.passed（那是「已判定通过」的记录）`,
+  );
+  for (const to of ["review", "delivered"]) {
+    assert.equal(
+      evs.filter((e) => e.event === "goal.transition" && (e.details as any)?.to === to && (e.details as any)?.from !== "blocked").length,
+      0,
+      `${label}：不得留下 →${to} 迁移事件（零副作用）`,
+    );
+  }
+}
+
+/** 只读事件快照（判定「有没有留下痕迹」用）。 */
+function readFileSnapshot(root: string) {
+  return readEvents(root);
+}
+
+test("g-693 P0④ /accept：stop=aborted 从 in_progress 起始必须被拒（实测曾放行到 delivered）", () => {
+  const s = setup("accept-aborted");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "aborted", actor: "system:results",
+    });
+    // 前置：引擎自己的归档与生命周期都判「不可评审」—— accept 不得给它第二个结论。
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(b.lifecycle.state?.phase, "aborted");
+    assert.equal(b.lifecycle.state?.canEnterReview, false, "前置：aborted 不可进待审");
+    assert.notEqual(b.archive.state, "reviewable", "前置：归档必须判 incomplete");
+    assertAcceptBlocked(s, "stop=aborted");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0④ /accept：stop=error 从 in_progress 起始必须被拒（实测曾放行到 delivered）", () => {
+  const s = setup("accept-error");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "error", actor: "system:results",
+    });
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(b.lifecycle.state?.phase, "aborted");
+    assert.equal(b.lifecycle.state?.canEnterReview, false, "前置：error 不可进待审");
+    assert.notEqual(b.archive.state, "reviewable", "前置：归档必须判 incomplete");
+    assertAcceptBlocked(s, "stop=error");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0④ /accept：stop=null（结束原因不可判定）从 in_progress 起始必须被拒", () => {
+  const s = setup("accept-nullstop");
+  try {
+    // `stop_reason` 缺失 = 宿主无法区分「正常收尾」与「中断」⇒ 判据 6 明令不得乐观推断。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      actor: "system:results",
+    });
+    const b = readBlocks(s.root, s.goal, s.attempt);
+    assert.equal(b.lifecycle.state?.phase, "turn_end_unresolved");
+    assert.equal(b.lifecycle.state?.canEnterReview, false, "前置：结束原因不可判定时不可进待审");
+    assert.notEqual(b.archive.state, "reviewable", "前置：归档必须判 incomplete");
+    assertAcceptBlocked(s, "stop=null");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0④ /accept：result 缺失（已收尾但无结果文件）从 in_progress 起始同样被拒", () => {
+  const s = setup("accept-noresult");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: "", source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    rmSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), { force: true });
+    assert.equal(attemptActivityFacts(s.root, s.goal, s.attempt).turn_ended_seen, true, "前置：收尾事实存在");
+    assertAcceptBlocked(s, "结果缺失");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0④ 回归：from=review 的 accept 仍可跳过门禁并正常交付（人已裁决过）", () => {
+  const s = setup("accept-from-review");
+  try {
+    // 真实交付：正常收尾 + 真实候选 ⇒ 合法进入 review（与 happy path 同一条链）。
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
+    // 此后即便交付事实被改成「不可评审」，人已裁决的那一格仍不回头重查 —— 这正是设计注释说的场景。
+    appendEvent(s.root, {
+      actor: "system:results", event: "attempt.results_written", goal: s.goal,
+      details: { attempt: s.attempt, source: "subagent/end", stop_reason: "aborted" },
+    });
+    assert.equal(attemptLifecycle(s.root, s.goal, s.attempt).canEnterReview, false, "前置：此刻生命周期已不可评审");
+    const r = httpAccept(s.root, { goal: s.goal });
+    assert.deepEqual(r, { ok: true });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "delivered");
+    const evs = readEvents(s.root).filter((e) => e.goal === s.goal);
+    assert.ok(evs.some((e) => e.event === "review.passed"), "review 起始的 accept 仍须记 review.passed");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 P0④ 对照：同一份 aborted 数据走 /transition 也被拒（accept 与显式入口同结论）", () => {
+  const s = setup("accept-parity");
+  try {
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "aborted", actor: "system:results",
+    });
+    assert.throws(
+      () => httpTransition(s.root, { goal: s.goal, to: "review" }),
+      /拒绝进入 review/,
+      "显式进待审入口被拒 —— accept 必须给出同一结论（单一口径）",
+    );
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress");
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
   }

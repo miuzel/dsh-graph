@@ -6670,19 +6670,30 @@ function currentAttemptOf(root: string, goalId: string): string | null {
  * （「事件先行」负向对照要能在源码副本里精确替换那个函数头）。改签名会让那条既有自检的
  * 锚点失效 —— 既有测试不得为准入让步。因此改用一个**只在同步调用栈内生效**的内部标志。
  *
- * 语义：{@link resolveAccept} 的非 force 路径在 `applyAcceptMapping` 期间把它置位，
- * 使那次 `in_progress → review` **补迁移**不再复核交付完成条件（accept 已受 review verdict
- * 门保护，人已判定过能不能接受；补迁移不是「显式进待审」请求）。
+ * 语义（g-693 att-005 收窄）：**只有 `from=review` 的 accept** 才把 `bypassDelivery` 置位。
+ * 那一格才是「人已经裁决过」的场景 —— 目标已停在 `review`，意味着先前那次
+ * `in_progress → review` 已经过了交付门禁，accept 只是把裁决落成 `delivered`。
+ *
+ * **`from=in_progress` 的 accept 不再置位**（此前置位正是绕过口子）：它中间没有任何 review
+ * verdict —— 引擎自己替调用方补了 `in_progress → review`，等价于「跳过整个评审环节直接交付」。
+ * 此刻没有任何人能保证交付完整，因此那次补迁移必须与显式 `graph_transition(to="review")`
+ * 走**同一道**门禁（`reviewDeliveryBlock`）；不放行就整条 accept 失败，且零副作用
+ * （补迁移在任何写入之前抛错，目标停在 `in_progress`，不写 `review.passed`）。
  *
  * 安全性：值是同步 `try/finally` 内的布尔，不跨 await、不跨请求；工具/HTTP 入口无法置位。
  */
 const acceptInternalTransition = { depth: 0 };
-function withAcceptInternalTransition<T>(fn: () => T): T {
-  acceptInternalTransition.depth += 1;
+/**
+ * 作用域内执行 accept 映射。`bypassDelivery=true` ⇒ 期间那次 `in_progress → review`
+ * 不再复核交付完成条件；**缺省 false**（fail-safe：没显式点名就照常过门禁）。
+ */
+function withAcceptInternalTransition<T>(fn: () => T, opts: { bypassDelivery?: boolean } = {}): T {
+  const bypass = opts.bypassDelivery === true;
+  if (bypass) acceptInternalTransition.depth += 1;
   try {
     return fn();
   } finally {
-    acceptInternalTransition.depth -= 1;
+    if (bypass) acceptInternalTransition.depth -= 1;
   }
 }
 
@@ -19801,6 +19812,7 @@ export function resolveAccept(
         details: { note: `强制接受理由：${opts.reason}` },
       });
     }
+    // force：负责人**显式授权**，不是引擎默认路径 —— 置位（跳过补迁移门禁）与 reason 留痕同义。
     withAcceptInternalTransition(() => applyAcceptMapping(root, id, status, opts.actor));
     if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
     // g-436：可见化标注在映射**之后**追加 —— accept 结果与既有事件前缀逐字不变，仅如实留痕。
@@ -19943,13 +19955,22 @@ export function resolveAccept(
         },
       },
     });
-    withAcceptInternalTransition(() => applyAcceptMapping(root, id, status, opts.actor));
+    // 同下：fast_track 不是 force，`from=in_progress` 仍须过交付门禁（只有 `from=review` 才置位）。
+    withAcceptInternalTransition(
+      () => applyAcceptMapping(root, id, status, opts.actor),
+      { bypassDelivery: status === "review" },
+    );
     if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
     markIndependentReviewMissing(root, id, doc, opts.actor);
     return { ok: true, fast_track: true };
   }
 
-  withAcceptInternalTransition(() => applyAcceptMapping(root, id, status, opts.actor));
+  // 缺省 accept 路径（g-693 att-005 P0）：**只有 `from=review` 才跳过交付门禁**。
+  // `from=in_progress` 的 accept 中间没有 review verdict，补迁移必须与显式进待审同一道门禁。
+  withAcceptInternalTransition(
+    () => applyAcceptMapping(root, id, status, opts.actor),
+    { bypassDelivery: status === "review" },
+  );
   if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
   markIndependentReviewMissing(root, id, doc, opts.actor);
   return { ok: true };
@@ -19962,9 +19983,10 @@ const ACCEPT_MAPPED_STATUSES = new Set([
 
 /** 接受生效的阶段映射（内部复用）。调用方必须先校验 status ∈ ACCEPT_MAPPED_STATUSES。 */
 function applyAcceptMapping(root: string, id: string, status: string, actor: string): void {
-  // g-693 返工：本映射里的 `in_progress → review` 是 `resolveAccept` 的**内部补迁移**，
-  // 不是调用方的显式「进待审」动作（accept 本身已过 review verdict 门），
-  // 因此不再复核交付完成条件 —— 见 `acceptInternalTransition` 的说明。
+  // g-693 att-005 P0：本映射里的 `in_progress → review` 是 `resolveAccept` 的**内部补迁移**。
+  // 它是否复核交付完成条件**不再由这里决定**，而由调用方经 `acceptInternalTransition` 显式声明：
+  // 只有 `from=review`（人已裁决过）才置位跳过；`from=in_progress` 与显式进待审同口径过门禁。
+  // 见 `acceptInternalTransition` 的说明。
   if (status === "draft" || status === "planning") {
     appendEvent(root, { actor, event: "description.confirmed", goal: id, details: {} });
   } else if (status === "collecting") {
