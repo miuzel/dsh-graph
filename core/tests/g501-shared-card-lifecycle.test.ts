@@ -245,7 +245,13 @@ test("g-501 判据2：shared_cards 关闭 ⇒ 共享池工具被裁掉，但 gra
   const off = makeWorkspace("modules:\n  shared_cards: false\n");
   const h = makeHostMock(off.ws);
   apply(h.ctx, {});
+  // g-702：把本会话登记为主管（身份层会裁剪普通会话的管理工具），临时写入、调用后还原，
+  // 使本用例聚焦 g-501 的模块裁剪语义（与 g-480 夹具同口径）。
+  const yamlPath = join(off.root, "project.yaml");
+  const beforeYaml = readFileSync(yamlPath, "utf8");
+  writeFileSync(yamlPath, beforeYaml.trimEnd() + "\nsupervisor:\n  session: s-g501\n");
   const agent = createAgent(h, off.ws);
+  writeFileSync(yamlPath, beforeYaml);
   const names = new Set(schemaNames(agent));
 
   // ① 共享池专属工具确实被裁剪（真裁剪生效，不是「看起来关了」）
@@ -256,9 +262,11 @@ test("g-501 判据2：shared_cards 关闭 ⇒ 共享池工具被裁掉，但 gra
   assert.ok(names.has("graph_delete_card"), "graph_delete_card 不被模块开关裁剪（保底通道的前提）");
   const managed = new Set<string>(Object.values(MODULE_TOOL_NAMES).flat() as string[]);
   assert.ok(!managed.has("graph_delete_card"), "graph_delete_card 不被任何模块管理（单一真源断言）");
-  // ③ 裁剪真源：确实调了 restrict，且 deny 名单 = 该模块受管工具
-  assert.equal(h.restrictCalls.length, 1, "恰一次 restrict");
-  assert.deepEqual([...h.restrictCalls[0].deny].sort(), [...MODULE_TOOL_NAMES.shared_cards].sort());
+  // ③ 裁剪真源：模块层确实调了 restrict，且 deny 名单 = 该模块受管工具（另有身份层维护类 deny）
+  const moduleCall = h.restrictCalls.find((c) => c.deny.some((n) => MODULE_TOOL_NAMES.shared_cards.includes(n)));
+  assert.ok(moduleCall, "模块层必须调用一次 restrict");
+  assert.equal(moduleCall!.deny.length, MODULE_TOOL_NAMES.shared_cards.length, "模块层 deny 恰为 shared_cards 受管工具");
+  assert.deepEqual([...moduleCall!.deny].sort(), [...MODULE_TOOL_NAMES.shared_cards].sort());
 });
 
 test("g-501 判据2：模块关闭时用 graph_delete_card detach_only 完成解除引用（卡本体保留、事件同口径）", () => {
@@ -266,7 +274,11 @@ test("g-501 判据2：模块关闭时用 graph_delete_card detach_only 完成解
   const root = off.root;
   const h = makeHostMock(off.ws);
   apply(h.ctx, {});
+  const yamlPath = join(off.root, "project.yaml");
+  const beforeYaml = readFileSync(yamlPath, "utf8");
+  writeFileSync(yamlPath, beforeYaml.trimEnd() + "\nsupervisor:\n  session: s-g501\n");
   const agent = createAgent(h, off.ws);
+  writeFileSync(yamlPath, beforeYaml);
   const sessionId = "session-owner";
   const goal = createGoal(root, { title: "G", version: "v-t", actor: `agent:${sessionId}` });
   const sid = createSharedCard(root, { title: "保底解除", kind: "text", actor: "test" });

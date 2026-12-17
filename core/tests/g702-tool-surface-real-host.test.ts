@@ -1,0 +1,127 @@
+/**
+ * g-702：会话身份分层工具面（integration 层，真实 0.2.2-rc.5 宿主栈）。
+ *
+ * 实测（不是 mock）：真实 `@deepseek-ai/dsh-tools` 的 `tools.restrict({deny})` +
+ * `agent/created` 事件 + 真实 `AgentRegistry.create()` 创建的新会话。
+ * 覆盖判据 2（普通会话隐藏管理/维护）、3（主管隐藏维护）、4（claim 后升级）、
+ * 5（隐藏 ≠ 授权放宽：直接调用仍按既有授权被拒）、7（注册面恒 58）。
+ *
+ * 能力探测结论与宿主代码位置见 `docs/g702-session-tool-surface.md`。
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { makeRealHost } from "./_g610-real-host.ts";
+import { readSupervisorSession } from "../ops.ts";
+import {
+  MAINTENANCE_TOOLS,
+  NORMAL_SESSION_TOOLS,
+  SUPERVISOR_DAILY_TOOLS,
+  sessionVisibleTools,
+} from "../tool-surface.ts";
+
+const sig = () => new AbortController().signal;
+
+/** 真实宿主当前对话可见的工具名（0.2.2-rc.5 用 schemas(scope)，0.2.3-alpha.3 用 getAll(scope)）。 */
+function visibleToolNames(agent: any): string[] {
+  const t = agent.ctx.tools;
+  const defs = typeof t.getAll === "function" ? t.getAll(agent) : t.schemas(agent);
+  return defs.map((d: any) => d.name).sort();
+}
+
+const visibleGraphNames = (agent: any): string[] => visibleToolNames(agent).filter((n) => n.startsWith("graph_")).sort();
+
+async function withHost(
+  projectYaml: string,
+  fn: (h: any) => Promise<void>,
+): Promise<void> {
+  const h = await makeRealHost({ projectYaml });
+  const handles: any[] = [];
+  try {
+    await fn(Object.assign(h, {
+      createSession: async (sessionId: string) => {
+        const handle = await h.reg.create({
+          sessionId,
+          meta: { cwd: h.ws },
+          agentOptions: { provider: "fake", model: "fake-model" },
+        });
+        handles.push(handle);
+        return handle.agent;
+      },
+    }));
+  } finally {
+    for (const handle of handles.reverse()) { try { await handle.dispose(); } catch { /* disposed */ } }
+    await h.shutdown();
+  }
+}
+
+test("g-702 判据2（真实宿主）：普通会话只见帮助/只读/显式接管；管理/维护类被真实裁剪，宿主工具不受影响", async () => {
+  await withHost("supervisor:\n  session: sess-other\n", async (h) => {
+    assert.equal(h.registered.length, 58, "apply 期仍注册全部 58 个 graph 工具（判据 7）");
+    const agent = await h.createSession("sess-normal");
+    const names = visibleToolNames(agent);
+    const graph = visibleGraphNames(agent);
+    assert.deepEqual(graph, [...NORMAL_SESSION_TOOLS].sort(), "普通会话 graph_* 可见面恰为普通层");
+    for (const hidden of ["graph_create_goal", "graph_set_criteria", "graph_start_attempt", "graph_resolve_accept", "graph_rebuild", "graph_clean_worktree", "graph_update_settings"]) {
+      assert.ok(!names.includes(hidden), `${hidden} 不得对普通会话可见`);
+    }
+    assert.ok(names.includes("graph_claim_supervisor"), "显式接管入口可见");
+    assert.ok(names.includes("graph_help"), "帮助可见");
+    for (const hostTool of ["read", "write", "edit", "bash"]) {
+      assert.ok(names.includes(hostTool), `宿主工具 ${hostTool} 不受身份裁剪影响`);
+    }
+    // 旧普通层限制真的在真实宿主上生效（不只是 mock 记账）
+    assert.equal(agent.ctx.tools.get("graph_create_goal", agent), undefined, "真实 tools.get(scope) 读不到被裁剪工具");
+    assert.ok(agent.ctx.tools.get("graph_help", agent), "普通层工具仍可解析");
+  });
+});
+
+test("g-702 判据3（真实宿主）：主管会话可见日常管理/派发/评审/验收，低频维护类隐藏", async () => {
+  await withHost("supervisor:\n  session: sess-sup\n", async (h) => {
+    const agent = await h.createSession("sess-sup");
+    const graph = visibleGraphNames(agent);
+    assert.deepEqual(graph, [...sessionVisibleTools("supervisor")].sort(), "主管会话 graph_* 可见面 = 普通层 ∪ 日常层");
+    assert.equal(graph.length, NORMAL_SESSION_TOOLS.length + SUPERVISOR_DAILY_TOOLS.length, "51 个可见 graph 工具（58 − 7 维护类）");
+    for (const daily of ["graph_create_goal", "graph_start_attempt", "graph_start_review", "graph_resolve_accept", "graph_transition", "graph_fill_card"]) {
+      assert.ok(graph.includes(daily), `日常工具 ${daily} 必须可见`);
+    }
+    for (const hidden of MAINTENANCE_TOOLS) {
+      assert.ok(!graph.includes(hidden), `低频维护类 ${hidden} 不得对主管可见`);
+    }
+  });
+});
+
+test("g-702 判据4（真实宿主）：普通会话 claim 成功后同一会话升级为主管工具面（维护类仍隐藏）", async () => {
+  await withHost("supervisor:\n  session: sess-other\n", async (h) => {
+    const agent = await h.createSession("sess-claimant");
+    assert.deepEqual(visibleGraphNames(agent), [...NORMAL_SESSION_TOOLS].sort(), "claim 前：普通层");
+    assert.ok(!visibleGraphNames(agent).includes("graph_create_goal"), "claim 前：管理工具不可见");
+
+    const out: any = await h.tools.get("graph_claim_supervisor").execute({}, { agent, signal: sig() });
+    assert.equal(out.supervisor_session, "sess-claimant", "claim 成功更新 supervisor.session");
+    assert.equal(readSupervisorSession(h.root), "sess-claimant", "project.yaml 已登记新主管");
+
+    const after = visibleGraphNames(agent);
+    assert.deepEqual(after, [...sessionVisibleTools("supervisor")].sort(), "claim 后：升级为主管层");
+    assert.ok(after.includes("graph_create_goal"), "claim 后管理工具可见");
+    assert.ok(after.includes("graph_start_attempt"), "claim 后派发工具可见");
+    assert.ok(after.includes("graph_resolve_accept"), "claim 后验收工具可见");
+    for (const hidden of MAINTENANCE_TOOLS) assert.ok(!after.includes(hidden), `claim 后维护类 ${hidden} 仍隐藏`);
+    assert.ok(agent.ctx.tools.get("graph_create_goal", agent), "真实 tools.get(scope) 升级后能解析管理工具");
+    assert.deepEqual(agent.ctx.tools.get("graph_rebuild", agent), undefined, "维护类仍不可解析");
+  });
+});
+
+test("g-702 判据5（真实宿主）：隐藏不等于授权放宽 —— 被隐藏的管理工具直接调用仍按既有授权被拒", async () => {
+  await withHost("supervisor:\n  session: sess-other\n", async (h) => {
+    const normal = await h.createSession("sess-normal-auth");
+    assert.ok(!visibleGraphNames(normal).includes("graph_claim_request"), "前置：普通会话看不到 supervisor-only 的纸条工具");
+    // 绕过可见面直接调用注册 def（隐藏工具的既有授权仍由 core 按 supervisor.session 强校验）
+    const out: any = await h.tools.get("graph_claim_request").execute(
+      { id: "000000000001.0123456789abcdef" },
+      { agent: normal, signal: sig() },
+    );
+    assert.equal(out.ok, false, "直接调用必须被拒");
+    assert.equal(out.code, "unauthorized_consumer", "拒绝原因 = 既有授权校验（非主管会话不得消费纸条）");
+  });
+});
