@@ -25,6 +25,7 @@ import {
   type BoardGoal,
 } from "./ops.ts";
 import { goalReviewFacts } from "./review-facts.ts";
+import { careLockStillActive } from "./decisions.ts";
 
 /** 游标版本前缀（格式 `dg1:<position>:<digest16>`）。 */
 export const DELTA_CURSOR_VERSION = "dg1";
@@ -134,6 +135,10 @@ export interface GoalDeltaOptions {
 export interface ParsedDeltaCursor {
   position: number;
   digest: string;
+}
+
+function normalizeRootForCompare(root: string): string {
+  return String(root ?? "").replace(/\/+$/, "") || "/";
 }
 
 /** 事件流前缀摘要：规范化逐事件 JSON（逐行）+ sha256 前 16 hex。 */
@@ -343,6 +348,47 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
   const transitionedInWindow = (goalId: string, to: string): boolean =>
     hasInWindow(goalId, "goal.transition", (ev) => String(ev.details?.to ?? "") === to);
 
+  /**
+   * g-699 返工（v1.6.0-alpha.2 缺陷）：**可能使 review 可审事实翻转**的事件名（窗口证据用）。
+   *
+   * 背景：`status === "review"` 的目标可能在游标之前就停在 review（reviewable=false，在
+   * unreviewable），窗口内 receipt（`attempt.results_written` 的 subagent/end 等）使其变为
+   * reviewable=true，但状态未变、窗口里没有新的 `goal.transition → review`。旧实现只认
+   * 「窗口内迁 review」，于是同终点重放 c0 得 completed=1，而 c1 增量却 completed=0。
+   *
+   * 判定口径（确定性、不依赖窗口外事件重放）：
+   *   · 当前 review 且可审 ⇒ 只要**本窗口**（即游标之后）存在可能改变可审事实的事件，就视为
+   *     「窗口内变为可审」，列入 completed（reviewable:true）；
+   *   · 窗口内没有任何可能改变可审事实的事件 ⇒ 不列入 completed（无变化不进 completed）；
+   *   · 当前 review 且不可审 ⇒ 永远走 unreviewable（可审→不可审必须进 unreviewable）。
+   *
+   * 事件集合与会审事实真源（review-facts / attemptLifecycle / attemptArchive）的消费面同源：
+   * 状态汇报（blocked）、执行区间开/关、收尾落盘、绑定/解绑/放弃、结果文件/候选/归档槽位写入。
+   */
+  const REVIEWABILITY_CHANGING_EVENTS = new Set<string>([
+    "goal.transition",
+    "attempt.started",
+    "attempt.bound",
+    "attempt.child_bound",
+    "attempt.execution_opened",
+    "attempt.execution_started",
+    "attempt.execution_unobserved",
+    "attempt.results_written",
+    "attempt.results_skipped",
+    "attempt.candidate_frozen",
+    "attempt.status_reported",
+    "attempt.settled",
+    "attempt.abandoned",
+    "attempt.detached",
+    "attempt.unbound",
+    "attempt.superseded",
+    "attempt.reused",
+    "attempt.handoff",
+    "attempt.manual_results",
+  ]);
+  const reviewFactsChangedInWindow = (goalId: string): boolean =>
+    (windowByGoal.get(goalId) ?? []).some((e) => REVIEWABILITY_CHANGING_EVENTS.has(String(e.ev.event ?? "")));
+
   const criteriaConfirmed = (goalId: string): boolean =>
     (eventsByGoal.get(goalId) ?? []).some((e) => e.ev.event === "criteria.confirmed");
 
@@ -370,6 +416,43 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
     return latest.ev.event === "review.objected" ? latest : null;
   };
 
+  /**
+   * g-700 返工：care_state 快照里的 humanLocked 任务——**只认最新 care_state 快照**且
+   * 绑定仍有效（与 decision_center 共用 `careLockStillActive` 同一口径）。
+   * 过期锁（attempt 已放弃/解绑/取代、换 attempt、目标不在 in_progress）按无锁处理。
+   * 返回 null 表示该目标没有需要 care 决策的有效锁（按无该锁的常规分类）。
+   */
+  const careLockedFor = (goal: BoardGoal): Array<{ child: string | null; attempt: string | null }> | null => {
+    let state: any = null;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i];
+      if (!ev || !String(ev.event ?? "").startsWith("care.")) continue;
+      const cs = ev.details && typeof ev.details === "object" ? (ev.details as Record<string, any>).care_state : null;
+      if (!cs || typeof cs !== "object" || Array.isArray(cs)) continue;
+      state = cs;
+      break;
+    }
+    if (!state || state.version !== 1) return null;
+    if (typeof state.root === "string" && normalizeRootForCompare(state.root) !== normalizeRootForCompare(root)) return null;
+    const out: Array<{ child: string | null; attempt: string | null }> = [];
+    const collect = (raws: unknown): void => {
+      for (const raw of Array.isArray(raws) ? raws : []) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const t = raw as Record<string, unknown>;
+        if (t.humanLocked !== true) continue;
+        if (String(t.goal ?? "") !== goal.id) continue;
+        out.push({
+          child: typeof t.child === "string" && t.child ? t.child : null,
+          attempt: typeof t.attempt === "string" && t.attempt ? t.attempt : null,
+        });
+      }
+    };
+    collect(state.tasks);
+    collect(state.dormant);
+    const active = out.filter((t) => careLockStillActive(root, events, goal, t));
+    return active.length > 0 ? active : null;
+  };
+
   const completed: DeltaItem[] = [];
   const unreviewable: DeltaItem[] = [];
   const blocked: DeltaItem[] = [];
@@ -381,6 +464,40 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
     const id = g.id;
     const ownWindowRefs = refsFor(id, { windowOnly: true });
     const baselineEvidence = () => refsFor(id, { windowOnly: false, limit: 10 });
+
+    // 0) g-700 返工：有效 care 人工锁 ⇒ 需要决策（过期锁按无锁处理，继续常规分类）。
+    const careLocked = careLockedFor(g);
+    if (careLocked) {
+      const careSnapIdx = (() => {
+        for (let i = events.length - 1; i >= 0; i -= 1) {
+          const ev = events[i];
+          if (!ev || !String(ev.event ?? "").startsWith("care.")) continue;
+          const cs = ev.details && typeof ev.details === "object" ? (ev.details as Record<string, any>).care_state : null;
+          if (cs && typeof cs === "object" && !Array.isArray(cs)) return i;
+        }
+        return -1;
+      })();
+      const caretEv = careSnapIdx >= 0 ? events[careSnapIdx] : null;
+      const careRefs = caretEv && careSnapIdx >= 0 ? [eventRef(caretEv, careSnapIdx)] : [];
+      decision.push({
+        goal: id,
+        title: g.title,
+        status: g.status,
+        kind: null,
+        reason: `关照升级：${careLocked.length} 个任务进入人工裁决（${careLocked.map((t) => t.attempt ?? t.child ?? "unknown").join("、")}）`,
+        status_line: g.status_line ?? null,
+        blocked_reason: null,
+        observation: observationFor(g),
+        basis: {
+          status: g.status,
+          human_locked: true,
+          care_tasks: careLocked.map((t) => ({ child: t.child, attempt: t.attempt })),
+        },
+        evidence: [...careRefs, ...ownWindowRefs].sort((a, b) => a.index - b.index),
+      });
+      listed.add(id);
+      continue;
+    }
 
     // 1) review 目标先看**可审事实**（与 resolveAccept 交付门禁同口径），再区分需要决策/新完成：
     //    不可审的 review 不进 completed（不把意图当完成），也不静默消失，统一进 unreviewable。
@@ -451,7 +568,9 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
         continue;
       }
       // 1b) 新完成（review 且可审）：只有可审事实成立才标「已完成，等待评审」。
-      if (baseline || transitionedInWindow(id, "review")) {
+      //     窗口内要么迁入 review，要么存在可能翻转可审事实的事件（跨游标：c0 时不可审、
+      //     窗口中 receipt 使其可审，状态不变也必须在 completed 出现，与同终点重放 c0 一致）。
+      if (baseline || transitionedInWindow(id, "review") || reviewFactsChangedInWindow(id)) {
         completed.push({
           goal: id,
           title: g.title,

@@ -53,6 +53,7 @@ import {
   DECISION_KIND_LABELS,
   type DecisionQueueResult,
 } from "../decisions.ts";
+import { goalDelta } from "../delta.ts";
 import { apply } from "../../dist/index.js";
 import { createRegisterStub, entryHandler, ownerConnectionStub, OWNER_HEADER } from "./_http-auth-harness.ts";
 
@@ -728,4 +729,123 @@ test("g-700 ⑥ 负向对照：普通活动入队 / 机器证据替人裁决 / �
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+/* ============================================================================
+ * ⑦ g-700 返工（1.6.0-alpha.2）：过期 care 锁过滤（decision_center + delta）
+ * ========================================================================== */
+
+test("g-700 返工 ① 旧快照 humanLocked + attempt 已放弃（快照未刷新）⇒ 不产生 care_escalation 项（无 message/abandon 过期选项）", () => {
+  withRoot((root) => {
+    const goal = versionGoal(root, "放弃后残留锁");
+    setCriteria(root, goal, ["判据一"], ACTOR);
+    transition(root, goal, "in_progress", { actor: ACTOR });
+    makeAttempt(root, goal, "att-007", "child-old");
+    // 旧快照把 att-007（child-old）锁成 humanLocked。
+    appendCareSnapshot(root, {
+      tasks: [careTask(goal, "child-old", "att-007", { humanReason: "no_progress_limit" })],
+    });
+    // 快照后：attempt 被放弃成功（事件先行 attempt.abandoned + 清绑定），但快照未刷新。
+    appendEvent(root, {
+      actor: "human:gui",
+      event: "attempt.abandoned",
+      goal,
+      details: { attempt: "att-007", child_id: "child-old", reason: "失联已放弃", actor: "human:gui" },
+    });
+    // 放弃后 attempt.md 已被标记 detached/cancelled（与真实 abandonAttempt 落盘同形）。
+    const attFile = join(dirname(findGoalFile(root, goal)), "attempts", "att-007", "attempt.md");
+    const attDoc = loadGoal(attFile);
+    attDoc.meta.result = "cancelled";
+    attDoc.meta.detached = true;
+    attDoc.meta.child_id = null;
+    attDoc.meta.detached_at = "2026-12-19T00:00:00+08:00";
+    attDoc.meta.detached_by = "human:gui";
+    saveGoal(attFile, attDoc);
+
+    const queue = decisionCenter(root);
+    assert.deepEqual(queueProblems(root, queue), []);
+    const careItems = queue.items.filter((i) => i.goal === goal && i.kind === "care_escalation");
+    assert.equal(careItems.length, 0, "过期锁（attempt 已放弃）不得产生 care_escalation 项");
+    assert.equal(
+      queue.items.some((i) => i.goal === goal && i.options.some((o) => o.id.startsWith("message:") || o.id.startsWith("abandon:"))),
+      false,
+      "不得输出 message:旧child / abandon:已放弃attempt 选项",
+    );
+
+    // delta：仅有过期 care 锁的目标不得把该锁当作需要决策的新增项；按无锁处理（不进 decision）。
+    const c0 = (goalDelta(root) as any).cursor;
+    appendEvent(root, { actor: "human:gui", event: "goal.comment_added", goal, details: { text: "无害事件", ts: "2030-01-01T00:00:00+08:00" } });
+    const d = goalDelta(root, { cursor: c0 }) as any;
+    assert.equal(d.ok, true);
+    assert.equal(d.decision.some((i: any) => i.goal === goal), false, "过期 care 锁不得列为 decision（无有效绑定）");
+    const listed = [...d.completed, ...d.blocked, ...d.decision, ...d.dispatchable, ...d.removed].some((i: any) => i.goal === goal);
+    assert.equal(listed, false, "过期锁按无锁处理：目标不在任何新增条目（记入 normal）");
+    assert.ok(d.normal.count >= 1, "过期锁目标计入 normal 而非 decision");
+  });
+});
+
+test("g-700 返工 ③ 快照后更换 attempt（旧锁指向旧 attempt）⇒ 旧锁过期、无 care_escalation", () => {
+  withRoot((root) => {
+    const goal = versionGoal(root, "换 attempt 后残留锁");
+    setCriteria(root, goal, ["判据一"], ACTOR);
+    transition(root, goal, "in_progress", { actor: ACTOR });
+    makeAttempt(root, goal, "att-001", "child-a");
+    appendCareSnapshot(root, {
+      tasks: [careTask(goal, "child-a", "att-001", { humanReason: "no_progress_limit" })],
+    });
+    // 新 attempt 出现（更晚序号）——旧锁的 attempt 不再是当前 attempt。
+    makeAttempt(root, goal, "att-002", "child-b");
+    const queue = decisionCenter(root);
+    assert.equal(
+      queue.items.some((i) => i.goal === goal && i.kind === "care_escalation"),
+      false,
+      "旧 attempt 的锁不得对当前绑定生效",
+    );
+  });
+});
+
+test("g-700 返工 ④ 快照后解绑（attempt.unbound）⇒ 锁失效、无选项", () => {
+  withRoot((root) => {
+    const goal = versionGoal(root, "解绑后残留锁");
+    setCriteria(root, goal, ["判据一"], ACTOR);
+    transition(root, goal, "in_progress", { actor: ACTOR });
+    makeAttempt(root, goal, "att-005", "child-u");
+    appendCareSnapshot(root, {
+      tasks: [careTask(goal, "child-u", "att-005", { humanReason: "no_response_limit" })],
+    });
+    appendEvent(root, {
+      actor: "human:gui",
+      event: "attempt.unbound",
+      goal,
+      details: { attempt: "att-005", child_id: "child-u", reason: "人工解绑", detached_at: "2026-12-19T00:00:00+08:00" },
+    });
+    const queue = decisionCenter(root);
+    const item = queue.items.find((i) => i.goal === goal && i.kind === "care_escalation");
+    assert.equal(item, undefined, "已解绑 attempt 的过期锁不得产生 care_escalation");
+  });
+});
+
+test("g-700 返工 ② 活动绑定仍在（有效锁）⇒ care_escalation 保留且 delta 列为 decision", () => {
+  withRoot((root) => {
+    const goal = versionGoal(root, "有效锁目标");
+    setCriteria(root, goal, ["判据一"], ACTOR);
+    transition(root, goal, "in_progress", { actor: ACTOR });
+    makeAttempt(root, goal, "att-009", "child-live");
+    appendCareSnapshot(root, {
+      tasks: [careTask(goal, "child-live", "att-009", { humanReason: "no_progress_limit" })],
+    });
+    const queue = decisionCenter(root);
+    const item = queue.items.find((i) => i.goal === goal && i.kind === "care_escalation")!;
+    assert.ok(item, "有效绑定锁必须产生 care_escalation");
+    assert.ok(item.options.some((o) => o.tool === "graph_message_subagent" && o.args.child_id === "child-live"));
+    assert.ok(item.options.some((o) => o.tool === "graph_abandon_attempt" && o.args.attempt === "att-009"));
+
+    const c0 = (goalDelta(root) as any).cursor;
+    appendEvent(root, { actor: "human:gui", event: "goal.comment_added", goal, details: { text: "无害事件", ts: "2030-01-01T00:00:00+08:00" } });
+    const d = goalDelta(root, { cursor: c0 }) as any;
+    const dec = d.decision.find((i: any) => i.goal === goal);
+    assert.ok(dec, "有效 care 锁应按需要决策列入 delta.decision");
+    assert.equal(dec.basis.human_locked, true);
+    assert.deepEqual(dec.basis.care_tasks, [{ child: "child-live", attempt: "att-009" }]);
+  });
 });

@@ -2,9 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 产品源基线 | `7487d44d4d130294a265f3c426e6c8678c888432`（v1.6.0-test 最终集成 SHA，含 g-693/g-699/g-702/g-723 返工） |
-| 本次候选基线 | `v1.6.0-test` HEAD `7487d44d4d130294a265f3c426e6c8678c888432`（本次复跑；产品源即最终集成 SHA） |
-| 产品源绑定 | `git diff --name-only 7487d44 -- core dsh-graph-host prompts scripts/build.sh package.json` 为空（脚本首断言；本 Goal 只新增本报告与测量脚本，未改产品代码） |
+| 产品源基线 | `3bd1a9ab42a81cff4e76fd37f5069e8134e998c6`（v1.6.0-test 返工后最终集成 SHA，含 g-698/g-699/g-700 返工） |
+| 本次候选基线 | `v1.6.0-test` HEAD `3bd1a9ab42a81cff4e76fd37f5069e8134e998c6`（本次复跑；产品源即最终集成 SHA） |
+| 产品源绑定 | `git diff --name-only 3bd1a9a -- core dsh-graph-host prompts scripts/build.sh package.json` 为空（脚本首断言；本 Goal 只新增本报告与测量脚本，未改产品代码） |
 | `dist/prompts` 摘要 | `98630757aec77db51c40ced9cfdbd6c10a6557f51b7e02a3958c3802a7b8215d`（与 `measure-execution-prompt` 的 promptsDigest 逐字一致） |
 | 可复跑脚本 | `scripts/g703-cognitive-cost-validation.mjs`（本次实测 `1056/1056` 断言通过、`exit=0`） |
 | 真实宿主 harness | `apply(ctx)` 真实插件 + 确定性 provider stub（`subagents.startActivation` 捕获请求，不调真实 LLM）+ 真实工具入口 + 真实宿主 `subagent/start|end` 回调 + 真实 Git 提交/隔离树 |
@@ -215,11 +215,11 @@ Roadmap 的成功标准是：**随着版本中 Goal 数量增加，主管和用�
 - 30 目标：**30/30（100%）** 目标完成 `graph_set_criteria` 的判据在交付后 `allCriteriaVerified=true`；
   且独立核对候选提交内容：`git show <candidate>:goal-NN.txt` 逐目标等于判据要求的 `token-NN`（不是只看标记）。
 - 5 目标：5/5；评审记录 `conclusion=PASS` 30/30；最终状态 `delivered` 30/30。
-- 未改变判据完整性门禁（产品源与 `7487d44` 无 diff，全量测试覆盖既有判据门禁）。
+- 未改变判据完整性门禁（产品源与 `3bd1a9a` 无 diff，全量测试覆盖既有判据门禁）。
 
 ### 4.2 测试可靠性
 
-- 产品源未改（`core/`、`dsh-graph-host/`、`prompts/`、`scripts/build.sh`、`package.json` 与 `7487d44` 逐字一致）；未删改/削弱任何既有测试。
+- 产品源未改（`core/`、`dsh-graph-host/`、`prompts/`、`scripts/build.sh`、`package.json` 与 `3bd1a9a` 逐字一致）；未删改/削弱任何既有测试。
 - 全量测试（本工作树，`node scripts/run-tests.mjs`）：
 
 ```
@@ -292,3 +292,9 @@ node scripts/run-tests.mjs
 - 未在原生 Windows 上运行（WSL2 Linux 环境实测）；未测超过 30 目标的大规模。
 - g-698 的周期唤醒契约由全量测试覆盖；本脚本不依赖唤醒，未额外模拟真实 wall-clock 等待与 care 定时器。
 - 链路中执行子代理按执行提示词自行 `graph_transition → review`；若执行者未迁 `review`，g-699 增量将其计入 `normal` 而未标 `completed` 的异常路径未在本脚本覆盖（已如实记录，不改产品）。
+
+### 6.3 v1.6.0-alpha.2 返工复跑（g-698 / g-699 / g-700）
+
+- 绑定基线更新为返工提交后的最终 SHA `3bd1a9ab42a81cff4e76fd37f5069e8134e998c6`；在该 SHA 的隔离 worktree 上重建 `dist/` 后运行 `node scripts/g703-cognitive-cost-validation.mjs --json`。
+- 结果：`binding.product_source_unchanged = true`（对 `core/`、`dsh-graph-host/`、`prompts/`、`scripts/build.sh`、`package.json` 的 diff 为空），断言 **1056/1056 通过，exit=0**；既有断言与保护逻辑未删除、未弱化。
+- 口径提醒：§2.3 的「用户呈报次数」始终是**协议定义下的用户呈报计数**（主管每把一次非空决策队列呈报给用户计 1 次；由真实 `graph_decision_center` 读取日志 + harness 呈报记录核核算，`is_human_interruption_measurement=false`），**不是实际人类注意力/打断的实测**。

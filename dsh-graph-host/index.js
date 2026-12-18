@@ -3575,7 +3575,24 @@ export function createCareRuntime(options = {}) {
         });
       }
     }
-    return classifyCareSignal({ observation, statusReports, endedRounds });
+    // g-700 返工 / g-698：把宿主可得的运行态显式传给唯一分类器——「运行时不可确认」必须
+    // 分类为 unknown（不猜成正常等待），持续未知才进入退避/健康检查。
+    let runtimeState = "unknown";
+    try {
+      const agents = getService("agents");
+      if (agents && typeof agents.get === "function" && task.child) {
+        const live = agents.get(String(task.child));
+        if (!live) runtimeState = "gone";
+        else {
+          const st = statusOf(live);
+          if (st === "running" || st === "idle") runtimeState = st;
+          else runtimeState = "unknown";
+        }
+      }
+    } catch {
+      runtimeState = "unknown";
+    }
+    return classifyCareSignal({ observation, statusReports, endedRounds, runtimeState });
   };
 
   /** g-698：为当前任务表派生全部任务的机器信号分类（key = goal\0attempt）。 */

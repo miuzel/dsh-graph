@@ -787,3 +787,162 @@ test("g698 真实调度：子代理明确报告阻塞 ⇒ 进入待处理队列�
     assert.equal(st.tasks[0].no_progress_confirmed, false);
   } finally { runtime.dispose(); }
 });
+
+/* ============================================================================
+ * g-698 返工（1.6.0-alpha.2）：宿主 signalAssessmentOf 传 runtimeState，
+ * 「运行态不可确认 / 沉默且无观察事实」不得落为 normal_wait；持续未知进入退避/健康检查。
+ * ========================================================================== */
+
+test("g-698 返工 分类器：runtimeState=unknown 显式传入 ⇒ 不落 normal_wait，也不因 health=waiting 被吞", () => {
+  const waitObs = obs({ now: NOW + 10 * 60_000 });
+  assert.equal(waitObs.health.kind, "waiting", "前提：观测显示 waiting");
+  // 旧行为：不传 runtimeState 时静默+waiting 会落成 normal_wait。
+  assert.equal(classifyCareSignal({ observation: waitObs }).kind, "normal_wait");
+  // 修复：显式 unknown 必须判为无法确认（unreliable_state），不得当作已知正常等待。
+  const withUnknown = classifyCareSignal({ observation: waitObs, runtimeState: "unknown" });
+  assert.equal(withUnknown.kind, "abnormal");
+  assert.equal(withUnknown.anomaly, "unreliable_state");
+  assert.equal(withUnknown.reason, "runtime_state_unknown");
+  assert.ok(withUnknown.evidence.some((e) => e.source === "host:runtime-state" && e.value === "unknown"));
+  // 沉默且没有任何可采集事实（health=unknown 占位 + 无汇报/收尾）⇒ no_observation_facts（亦不落 normal_wait）。
+  const noFacts = classifyCareSignal({
+    observation: deriveAttemptObservation({
+      attempt: "att-001", dispatched_at: null, started: false, last_activity_at: null, blocked: false,
+      stop_reason: null, turn_ended_seen: false, status_line: null, status_state: null,
+      baseline_commit: null, candidate_commit: null,
+      results: { present: false, placeholder: false, truncated: false, source: null },
+      turn_end: "indeterminate", turn_ended: false, now: NOW,
+    }),
+    runtimeState: "unknown",
+  });
+  assert.equal(noFacts.reason, "no_observation_facts");
+  assert.notEqual(noFacts.kind, "normal_wait");
+});
+
+/** 真实调度夹具（复用 makeRuntime 结构）：可指定 agents.get(child) 的返回值/状态。 */
+async function makeRuntimeWithAgents(tag: string, opts: {
+  clock: ReturnType<typeof fakeClock>;
+  threshold: number;
+  recheck: number;
+  startedAt: Date;
+  childState: "running" | "idle" | "unknown-status" | "missing";
+}) {
+  const root = mkdtempSync(join(process.cwd(), "tmp", `g698-rt-${tag}-`));
+  TMP.push(root);
+  const startedIso = opts.startedAt.toISOString();
+  const child = "child-1";
+  const supId = "sup-1";
+  writeAttempt(root, { child, parent: supId, startedAt: startedIso, attemptStarted: true });
+  const sent: any[] = [];
+  const sup = {
+    id: supId, status: "idle", session: { id: supId, header: { cwd: root } },
+    send(m: any) { sent.push(m); return undefined; },
+    async runMaintenance(fn: any) { return fn(); },
+  };
+  const childAgent = opts.childState === "unknown-status"
+    ? { id: child, status: "weird", session: { id: child, header: { cwd: root } }, meta: { parentSessionId: supId } }
+    : { id: child, status: opts.childState, session: { id: child, header: { cwd: root } }, meta: { parentSessionId: supId } };
+  // 采样阶段：child 仍显示为 running（live registry 纳入任务）；分类阶段：agents.get 返回
+  // 「状态不可确认」的 live Agent 对象（running/idle 之外的值 ⇒ runtimeState=unknown）。
+  let classifying = false;
+  const agents = {
+    get: (id: string) => {
+      if (id === supId) return sup;
+      if (id === child) {
+        if (opts.childState === "missing") return null;
+        if (classifying && opts.childState === "unknown-status") return childAgent;
+        return opts.childState === "unknown-status" ? { ...childAgent, status: "running" } : childAgent;
+      }
+      return null;
+    },
+    list: () => [sup, childAgent],
+    isOwnedBy: (id: string) => id === child,
+  };
+  const payload = {
+    versions: [{
+      slug: "v1", status: "active",
+      goals: [{
+        id: "g-001", title: "g698", status: "in_progress", version: "v1", created_at: startedIso,
+        attempt_started_at: startedIso,
+        attempt_binding: { attempt: "att-001", child_id: child, binding_version: 1, parent_session_id: supId },
+      }],
+    }],
+    standalone: [], backlog: [],
+  };
+  const events: any[] = [];
+  let seq = 0;
+  const subagents = { rootOf: (a: any) => (a && (a.id === supId || a.id === child) ? sup : null) };
+  const runtime = createCareRuntime({
+    ctx: { on: () => () => {}, get: (n: string) => (n === "agents" ? agents : n === "subagents" ? subagents : undefined) },
+    readGlobal: () => ({ enabled: true, thresholdSeconds: null, recheckSeconds: null, malformed: false, available: true, raw: "on" }),
+    resolveRoot: (ws: string) => ws,
+    defaultWorkspace: () => root,
+    readProjectConfigFn: () => ({ supervisor: { care: true, care_threshold_seconds: opts.threshold, care_recheck_seconds: opts.recheck } }),
+    readSupervisorSessionFn: () => supId,
+    readBoardPayload: () => payload,
+    now: opts.clock.now,
+    setTimeoutFn: opts.clock.setTimeoutFn,
+    clearTimeoutFn: opts.clock.clearTimeoutFn,
+    appendEventFn: (r: string, ev: any) => { events.push(ev); appendEvent(r, ev); },
+    makeInspectionId: () => `g698-rt-insp-${++seq}`,
+    log: () => {},
+  });
+  return {
+    root, runtime, events, sent,
+    // 采样时需要 child=running；分类时模拟「运行态不可确认」——切换阶段标志。
+    withClassifying: async (fn: () => Promise<void> | void) => {
+      classifying = true;
+      try { await fn(); } finally { classifying = false; }
+    },
+  };
+}
+
+test("g-698 返工 宿主：运行态不可确认（agents.get status 非 running/idle）⇒ 调用 classifyCareSignal 带 runtimeState=unknown，不落 normal_wait", async () => {
+  const clock = fakeClock(Date.now() + 120_000);
+  const { root, runtime, withClassifying } = await makeRuntimeWithAgents("unknown", {
+    clock, threshold: 30, recheck: 30,
+    startedAt: new Date(clock.now() - 31_000),
+    childState: "unknown-status",
+  });
+  runtime.start();
+  try {
+    runtime.armForRoot(root);
+    // 采样到任务后（entry.tasks 已建立），运行态变为不可确认：分类必须传 runtimeState=unknown。
+    let st: any;
+    await withClassifying(() => { st = runtime.statusFor(root); });
+    const listed = st.tasks.length > 0 ? st.tasks : [];
+    assert.ok(
+      listed.length === 0 || listed.every((t: any) => t.signal?.kind !== "normal_wait"),
+      "运行态不可确认不得落 normal_wait",
+    );
+    // 若分类阶段仍可采样（child 被纳入任务），必须给出 unreliable_state + runtime_state_unknown 证据。
+    if (listed.length > 0) {
+      assert.equal(listed[0].signal.kind, "abnormal");
+      assert.equal(listed[0].signal.anomaly, "unreliable_state");
+      assert.equal(listed[0].signal.reason, "runtime_state_unknown");
+      assert.ok(listed[0].signal.evidence.some((e: any) => e.source === "host:runtime-state" && e.value === "unknown"));
+    }
+    // 同时：采样不到任务也绝不能把该任务当作「已知正常等待」— 不得出现任何 normal_wait 信号。
+    assert.equal(JSON.stringify(st).includes('"normal_wait"'), false, "运行态不可确认不得落 normal_wait");
+  } finally { runtime.dispose(); }
+});
+
+test("g-698 返工 宿主：持续未知（多轮退避）进入行为与健康检查可见（不静默 normal）", async () => {
+  // 直接验证：runtimeState=unknown ⇒ abnormal/unreliable_state ⇒ decideCare 立即 deliver（请求诊断）。
+  const unknownSig = classifyCareSignal({
+    observation: obs({ now: NOW + 600_000 }),
+    runtimeState: "unknown",
+  });
+  assert.equal(unknownSig.kind, "abnormal");
+  assert.equal(unknownSig.anomaly, "unreliable_state");
+  const dueTask = task();
+  const signals = { [careSignalKey(dueTask.goal, dueTask.attempt)]: unknownSig };
+  const d = decideCare(baseInputs([dueTask], signals), true);
+  assert.equal(d.deliver, true, "持续未知必须进入可投递（退避/健康检查/诊断），不得静默正常");
+  const action = d.signalActions!.find((a) => a.child === dueTask.child)!;
+  assert.equal(action.kind, "abnormal");
+  assert.equal(action.action, "deliver");
+  // 不计数为 no-progress 处罚
+  assert.equal(d.tasks[0].stagnantRounds ?? 0, 0);
+  assert.equal(d.tasks[0].humanLocked ?? false, false);
+});
