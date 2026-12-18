@@ -131,7 +131,8 @@ function realHostHarness(prefix: string) {
   apply(ctx, { root });
   const toolsByName = new Map<string, any>(registeredTools.map((t: any) => [t.name, t]));
   const execContext = {
-    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec-g699" } },
+    // g-702 授权边界：工具调用者必须是当前主管会话（supervisor.session）；本夹具的 callTool 均为主管动作。
+    agent: { id: "sess-super-g699", session: { header: { cwd: ws }, id: "sess-super-g699" } },
     signal: new AbortController().signal,
   };
   const emit = (name: string, info: any) => {
