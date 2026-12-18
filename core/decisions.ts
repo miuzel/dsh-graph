@@ -24,7 +24,7 @@
  */
 import { readEvents, readEventsSkipped, type GraphEvent } from "./events.ts";
 import { STATUSES } from "./machine.ts";
-import { boardProjection, type BoardGoal } from "./ops.ts";
+import { boardProjection, currentAttemptOf, type BoardGoal } from "./ops.ts";
 import { goalReviewFacts } from "./review-facts.ts";
 
 export const DECISION_CENTER_VERSION = 1;
@@ -240,6 +240,73 @@ function normalizeRootForCompare(root: string): string {
 }
 
 /**
+ * g-700 返工：care_state 快照里的 humanLocked 任务**是否仍是当前活动绑定**
+ * （过期锁过滤的唯一口径；decision_center 与 delta 共用同一语义）。
+ *
+ * 事件流中针对某个 goal/attempt 的「绑定失效」事实：attempt 被放弃（`attempt.abandoned`）、
+ * 解绑/分离（`attempt.detached` / `attempt.unbound`）、被取代/复用（`attempt.superseded` /
+ * `attempt.reused`）、结果占位（`attempt.results_written` 的 source=abandon/detach）。
+ *
+ * 判定（fail-closed，按「有效绑定」而非「快照自称」）：
+ *  - goal 当前绑定的 attempt = `currentAttemptOf(root, goal)`（与交付门禁同一函数）；无绑定 ⇒ 无有效锁；
+ *  - 目标状态必须是 `in_progress`（review/blocked/delivered/draft 等都不是活动执行）；
+ *  - 锁定任务的 `attempt` 必须等于当前 attempt（换 attempt ⇒ 旧锁不再对应当前绑定）；
+ *  - 该 attempt 在事件流中**没有**放弃/解绑/取代事件（硬件证据优先于快照缓存）。
+ *  - child 字段若与当前绑定 attempt 的 child_id 不一致也算失效（防止旧 child 的锁挂到新轮）。
+ */
+export function careLockStillActive(
+  root: string,
+  events: GraphEvent[],
+  goal: BoardGoal,
+  task: { attempt: string | null; child: string | null },
+): boolean {
+  if (String(goal.status ?? "") !== "in_progress") return false;
+  const attempt = typeof task.attempt === "string" && task.attempt ? task.attempt : null;
+  if (!attempt) return false;
+  let current: string | null = null;
+  try {
+    current = currentAttemptOf(root, goal.id);
+  } catch {
+    current = null;
+  }
+  if (current && current !== attempt) return false; // 换 attempt ⇒ 旧锁不再对应当前绑定
+  // 当前绑定的 child（看板绑定；attempt 不一致时才用绑定值，缺绑定不臆造）
+  let boundChild: string | null = null;
+  try {
+    boundChild = goal.attempt_binding?.attempt === attempt ? (goal.attempt_binding?.child_id ?? null) : null;
+  } catch {
+    boundChild = null;
+  }
+  if (boundChild && task.child && task.child !== boundChild) return false;
+  // 事件流：该 attempt（或同 goal 同 child 的放弃/解绑/取代）的绑定失效事实
+  // （硬件证据优先；快照未刷新也不影响）。
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (!ev || String(ev.goal ?? "") !== String(goal.id)) continue;
+    const details = (ev.details ?? {}) as Record<string, unknown>;
+    const evAttempt = String(details.attempt ?? "");
+    const evChild = String(details.child_id ?? details.child ?? "");
+    const sameAttempt = evAttempt === attempt;
+    const sameChild = !evAttempt && task.child && evChild === task.child;
+    if (!sameAttempt && !sameChild) continue;
+    if (
+      ev.event === "attempt.abandoned"
+      || ev.event === "attempt.detached"
+      || ev.event === "attempt.unbound"
+      || ev.event === "attempt.superseded"
+      || ev.event === "attempt.reused"
+    ) {
+      return false;
+    }
+    if (ev.event === "attempt.results_written") {
+      const src = String(details.source ?? "");
+      if (src === "abandon" || src === "detach") return false;
+    }
+  }
+  return true;
+}
+
+/**
  * 主入口：读取统一用户决策队列（只读、零写盘、确定性）。
  */
 export function decisionCenter(root: string): DecisionQueueResult {
@@ -448,6 +515,16 @@ export function decisionCenter(root: string): DecisionQueueResult {
       };
       collect(state.tasks, false);
       collect(state.dormant, true);
+
+      // g-700 返工：快照里 humanLocked=true 的任务若绑定已失效（attempt 已放弃/解绑/取代，
+      // 或不再是当前 attempt / 目标已不在 in_progress），不得作为 message/abandon 选项出现；
+      // 无有效锁时该 goal 不产生 care_escalation（不得输出已放弃 attempt 的选项）。
+      for (const [gid, arr] of [...byGoal.entries()]) {
+        const g = goalById.get(gid);
+        const kept = g ? arr.filter((t) => careLockStillActive(root, events, g, t)) : [];
+        if (kept.length === 0) byGoal.delete(gid);
+        else byGoal.set(gid, kept);
+      }
 
       for (const goalId of [...byGoal.keys()].sort()) {
         const goal = goalById.get(goalId);

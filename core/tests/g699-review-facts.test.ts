@@ -38,7 +38,7 @@ import {
   resolveAccept,
   CRITERIA_VERIFIED_MARK,
 } from "../ops.ts";
-import { readEvents } from "../events.ts";
+import { appendEvent, readEvents } from "../events.ts";
 import { goalDelta, type DeltaOk } from "../delta.ts";
 import { decisionCenter, type DecisionQueueResult } from "../decisions.ts";
 import { goalReviewFacts } from "../review-facts.ts";
@@ -492,3 +492,150 @@ test("g-699-att-002 ⑤ 负向对照：dist 私有副本把可审判据改回 st
     rmSync(h.ws, { recursive: true, force: true });
   }
 });
+
+/* ============================================================================
+ * ⑥ g-699 返工（1.6.0-alpha.2）：跨游标「不可审 → 可审」必须进 completed（确定性）
+ * ========================================================================== */
+
+test("g-699 返工 跨游标：c0 时 review 不可审 → 窗口内 receipt 使其可审 ⇒ completed（与同终点重放 c0 一致）", async () => {
+  const h = realHostHarness("cross-cursor");
+  try {
+    const goal = h.makeGoal("跨游标可审目标");
+    const d = await beginDelivery(h, goal, "x1");
+    // 无收尾（running）进入 review ⇒ 不可审。
+    await enterReview(h, goal);
+    assert.equal(goalReviewFacts(h.root, goal).reviewable, false, "c0 时当前轮未收尾：不可审");
+
+    // 基线游标 c0：此刻不可审（列入 unreviewable）。
+    const c0 = (goalDelta(h.root) as DeltaOk).cursor;
+    const atC0 = goalDelta(h.root, { cursor: c0 }) as DeltaOk;
+    // c0 是「事件位置」；要复现「c0 时不可审」的窗口起点，在 receipt 之前取游标：
+    const cBefore = atC0.cursor;
+
+    // 窗口内 receipt：subagent/end 正常收尾（状态仍为 review，窗口内无 goal.transition→review）。
+    h.emit("subagent/end", {
+      id: d.childId,
+      runId: d.runId,
+      local: true,
+      stopReason: "completed",
+      lastAssistantMessage: [{ type: "text", text: FULL_REPORT }],
+    });
+    const facts = goalReviewFacts(h.root, goal);
+    assert.equal(facts.reviewable, true, "receipt 后应可审");
+    assert.equal(statusOf(h, goal), "review", "状态未变（仍 review）");
+    const windowEvents = readEvents(h.root).slice(Number(String(cBefore).split(":")[1]));
+    assert.equal(
+      windowEvents.some((e) => e.goal === goal && e.event === "goal.transition" && String(e.details?.to ?? "") === "review"),
+      false,
+      "窗口内不得有迁入 review 的事件（复现前提）",
+    );
+
+    const c1 = goalDelta(h.root, { cursor: cBefore }) as DeltaOk;
+    const queue = decisionCenter(h.root);
+    assert.equal(
+      deltaReviewableProblems(c1, queue, goal),
+      "completed",
+      "窗口内 receipt 使 review 从不可审变为可审：必须列入 completed（含 reviewable:true），不得只进 unreviewable",
+    );
+    const item = c1.completed.find((i) => i.goal === goal)!;
+    assert.equal(item.kind, "review");
+    assert.equal(item.basis.reviewable, true);
+    assert.deepEqual(c1.unreviewable.filter((i) => i.goal === goal), []);
+    assert.ok(queue.items.some((i) => i.goal === goal && i.kind === "goal_acceptance"), "决策中心已有 goal_acceptance");
+
+    // 确定性：同终点重放 c0（更早的游标）与同终点重放 cBefore 都得到 completed=1。
+    const replayEarly = goalDelta(h.root, { cursor: c0 }) as DeltaOk;
+    assert.equal(
+      deltaReviewableProblems(replayEarly, queue, goal),
+      "completed",
+      "同终点重放早期游标也必须 completed",
+    );
+    const replaySame = goalDelta(h.root, { cursor: cBefore }) as DeltaOk;
+    assert.deepEqual(replaySame, c1, "同一游标 + 同一事件流重放逐字段一致（确定性）");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-699 返工 反例：窗口内无任何可审事实变化不得进 completed；可审→不可审必须进 unreviewable", async () => {
+  const h = realHostHarness("cross-cursor-neg");
+  try {
+    // 场景 A：可审 review，窗口内只有无关事件（评论）⇒ 不进 completed（无变化不列）。
+    const goalA = h.makeGoal("可审无变化目标");
+    const dA = await beginDelivery(h, goalA, "na");
+    h.emit("subagent/end", {
+      id: dA.childId,
+      runId: dA.runId,
+      local: true,
+      stopReason: "completed",
+      lastAssistantMessage: [{ type: "text", text: FULL_REPORT }],
+    });
+    await enterReview(h, goalA);
+    assert.equal(goalReviewFacts(h.root, goalA).reviewable, true);
+    const cA = (goalDelta(h.root) as DeltaOk).cursor;
+    // 窗口内只追加一条与可审事实无关的评论事件。
+    appendEvent(h.root, { actor: ACTOR, event: "goal.comment_added", goal: goalA, details: { text: "无关注释", ts: "2030-01-01T00:00:00+08:00" } });
+    const rA = goalDelta(h.root, { cursor: cA }) as DeltaOk;
+    assert.equal(rA.events.pending, 1, "窗口确实有新事件（但无可审事实变化）");
+    assert.equal(rA.completed.some((i) => i.goal === goalA), false, "无变化不得进 completed");
+    assert.equal(rA.unreviewable.some((i) => i.goal === goalA), false, "可审目标不得进 unreviewable");
+    assert.equal(rA.normal.count >= 1, true);
+
+    // 场景 B：不可审 review（running），窗口内只有无关事件 ⇒ 不进 completed（也不进 unreviewable？按既有口径：有窗口事件则列入 unreviewable，不得 completed）。
+    const goalB = h.makeGoal("不可审无变化目标");
+    const dB = await beginDelivery(h, goalB, "nb");
+    await enterReview(h, goalB);
+    assert.equal(goalReviewFacts(h.root, goalB).reviewable, false);
+    const cB = (goalDelta(h.root) as DeltaOk).cursor;
+    appendEvent(h.root, { actor: ACTOR, event: "goal.comment_added", goal: goalB, details: { text: "无关注释", ts: "2030-01-01T00:01:00+08:00" } });
+    const rB = goalDelta(h.root, { cursor: cB }) as DeltaOk;
+    assert.equal(rB.completed.some((i) => i.goal === goalB), false, "不可审目标即使有窗口事件也不得进 completed");
+    assert.equal(rB.unreviewable.some((i) => i.goal === goalB), true, "不可审 review 有窗口事件应列 unreviewable");
+
+    // 场景 C：可审 → 不可审（R2 新一轮运行中）必须进 unreviewable 而非 completed。
+    const goalC = h.makeGoal("可审退化目标");
+    const dC = await beginDelivery(h, goalC, "nc");
+    h.emit("subagent/end", {
+      id: dC.childId,
+      runId: dC.runId,
+      local: true,
+      stopReason: "completed",
+      lastAssistantMessage: [{ type: "text", text: FULL_REPORT }],
+    });
+    await enterReview(h, goalC);
+    const rc0 = (goalDelta(h.root) as DeltaOk).cursor;
+    h.emit("subagent/start", { id: dC.childId, runId: "run-r2-degrade", local: true });
+    assert.equal(goalReviewFacts(h.root, goalC).reviewable, false, "R2 运行中：可审 → 不可审");
+    const rC = goalDelta(h.root, { cursor: rc0 }) as DeltaOk;
+    const qC = decisionCenter(h.root);
+    assert.equal(
+      deltaReviewableProblems(rC, qC, goalC),
+      "unreviewable",
+      "可审→不可审必须进 unreviewable 而非 completed",
+    );
+    assert.equal(rC.completed.some((i) => i.goal === goalC), false);
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
+  }
+});
+
+/** 跨游标可审分类不变量：返回 "completed" | "unreviewable" | ...（违反时返回问题串）。 */
+function deltaReviewableProblems(delta: DeltaOk, queue: DecisionQueueResult, goal: string): string {
+  const inCompleted = delta.completed.some((i) => i.goal === goal);
+  const inUnreviewable = delta.unreviewable.some((i) => i.goal === goal);
+  const qItems = queue.items.filter((i) => i.goal === goal);
+  const hasAccept = qItems.some((i) => i.options.some((o) => o.tool === "graph_resolve_accept" && o.args.verdict === "accept"));
+  if (inCompleted && !inUnreviewable) {
+    const item = delta.completed.find((i) => i.goal === goal)!;
+    if (item.basis?.reviewable !== true) return "completed 缺 reviewable:true";
+    if (!qItems.some((i) => i.kind === "goal_acceptance" || i.kind === "review_objection")) return "completed 但决策队列未呈报";
+    if (!hasAccept) return "completed 但决策队列缺 accept 选项";
+    return "completed";
+  }
+  if (inUnreviewable && !inCompleted) {
+    if (qItems.length > 0) return "unreviewable 却进入决策队列";
+    return "unreviewable";
+  }
+  if (inCompleted && inUnreviewable) return "completing 与 unreviewable 同时出现";
+  return "neither";
+}
