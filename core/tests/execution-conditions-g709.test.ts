@@ -435,7 +435,7 @@ async function dispatchRealPrompt(goalType: string, brief: string): Promise<stri
   ops.setCriteria(root, goal, ["判据 A"], "human:gui");
   await startAttempt.execute(
     { goal, attempt_brief: brief, task_type: "fix" },
-    { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } }, signal: new AbortController().signal },
+    { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } }, signal: new AbortController().signal },
   );
   assert.equal(captured.length, 1, "真实派发必须恰好产生一次 startActivation");
   return captured[0].prompt[0].text as string;

@@ -26,6 +26,8 @@ test("全部 graph_* 工具在 mock ctx 下可执行且输出无损 JSON", async
   initDispatchGit(ws);
   const root = join(ws, ".dsh-graph");
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: plugin-sup\n", "utf8");
   const registered: any[] = [];
   const ctx = {
     get: () => undefined, // 无 subagents 服务 → 走降级分支
@@ -42,7 +44,10 @@ test("全部 graph_* 工具在 mock ctx 下可执行且输出无损 JSON", async
   assert.equal(registered.length, 61); // 全量 61 个 graph_* 工具（g-701 新增 graph_batch_manage）
 
   const byName = new Map(registered.map((d) => [d.name, d]));
-  const exec = { agent: undefined, signal: new AbortController().signal };
+  const exec = {
+    agent: { id: "plugin-agent", session: { id: "plugin-sup", header: { cwd: ws } } },
+    signal: new AbortController().signal,
+  };
   const call = async (name: string, args: Record<string, unknown>) => {
     const out = await byName.get(name)!.execute(args, exec);
     assertLossless(out);
@@ -113,8 +118,11 @@ test("g-113 host 工具按 session.header.cwd 建目标（不用服务进程 cwd
   const ws = join(base, "proj");
   const { registered, ctx } = hostCtx();
   apply(ctx, {}); // 无 config.root → 完全由会话 workspace 决定
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  init(join(ws, ".dsh-graph"));
+  writeFileSync(join(ws, ".dsh-graph", "project.yaml"), "supervisor:\n  session: g113-sup\n", "utf8");
   const byName = new Map(registered.map((d) => [d.name, d]));
-  const exec = { agent: { session: { header: { cwd: ws } } }, signal: new AbortController().signal };
+  const exec = { agent: { session: { id: "g113-sup", header: { cwd: ws } } }, signal: new AbortController().signal };
   const out = await byName.get("graph_create_goal")!.execute({ title: "ws 目标" }, exec);
   const goalFile = findGoalFile(join(ws, ".dsh-graph"), out.goal);
   assert.ok(goalFile.startsWith(join(ws, ".dsh-graph")), "目标落在会话 workspace 的 .dsh-graph");
@@ -131,8 +139,11 @@ test("g-113 host 工具兜底 sandboxPolicy.workspaceRoot（无 session header �
   const ws = join(base, "proj2");
   const { registered, ctx } = hostCtx({ sandboxPolicy: { workspaceRoot: ws } });
   apply(ctx, {});
+  // g-702 返工：写工具要求当前主管会话；会话仍无 header.cwd（继续测 sandboxPolicy 兜底）。
+  init(join(ws, ".dsh-graph"));
+  writeFileSync(join(ws, ".dsh-graph", "project.yaml"), "supervisor:\n  session: g113-sp\n", "utf8");
   const byName = new Map(registered.map((d) => [d.name, d]));
-  const exec = { agent: {}, signal: new AbortController().signal }; // 无 session → 走 sandboxPolicy
+  const exec = { agent: { session: { id: "g113-sp" } }, signal: new AbortController().signal }; // 无 header.cwd → 走 sandboxPolicy
   const out = await byName.get("graph_create_goal")!.execute({ title: "sp 目标" }, exec);
   const goalFile = findGoalFile(join(ws, ".dsh-graph"), out.goal);
   assert.ok(goalFile.startsWith(join(ws, ".dsh-graph")), "目标落在 sandboxPolicy.workspaceRoot 的 .dsh-graph");
@@ -143,6 +154,8 @@ test("g-113 graph_start_attempt 注入目标相对路径以 workspace 根为基�
   const ws = join(base, "proj");
   initDispatchGit(ws);
   init(join(ws, ".dsh-graph"));
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(ws, ".dsh-graph", "project.yaml"), "supervisor:\n  session: s1\n", "utf8");
   const goalId = createGoal(join(ws, ".dsh-graph"), { title: "rel 目标", version: "v-t", actor: "test" });
   setCriteria(join(ws, ".dsh-graph"), goalId, ["判据一"], "test");
   let capturedPrompt = "";
@@ -180,6 +193,8 @@ test("g-202 graph_start_attempt：无 card 创建并绑定 Goal attempt、ready�
   initDispatchGit(ws);
   const root = join(ws, ".dsh-graph");
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: super\n", "utf8");
   // g-378：ready 目标派发要求目标描述非空（空描述须先 graph_set_description 补写）。
   const goal = createGoal(root, {
     title: "执行目标", version: "v-t", actor: "test",
@@ -208,6 +223,8 @@ test("g-202 graph_start_attempt：无 card 创建并绑定 Goal attempt、ready�
 test("g-202 graph_start_attempt：合法 card 用标准 prompt 派发并绑定，不创建 Goal attempt", async () => {
   const root = mkdtempSync(join(tmpdir(), "dsh-graph-g202-card-"));
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: super\n", "utf8");
   const goal = createGoal(root, { title: "收集目标", version: "v-t", actor: "test" });
   const registered: any[] = [];
   let request: any;
@@ -221,8 +238,8 @@ test("g-202 graph_start_attempt：合法 card 用标准 prompt 派发并绑定�
   };
   apply(ctx as any, { root });
   const byName = new Map(registered.map((d) => [d.name, d]));
-  const card = (await byName.get("graph_add_card")!.execute({ goal, title: "资料", kind: "text" }, { agent: undefined })).card;
   const exec = { agent: { session: { id: "super" } }, signal: new AbortController().signal };
+  const card = (await byName.get("graph_add_card")!.execute({ goal, title: "资料", kind: "text" }, exec)).card;
   const brief = "CARD_BRIEF_SENTINEL";
   const out = await byName.get("graph_start_attempt")!.execute({ goal, card, provider: "p", model: "m", attempt_brief: brief }, exec);
   assert.deepEqual(Object.keys(out).sort(), ["card", "child_id", "child_error", "model_route"].sort());
@@ -242,13 +259,15 @@ test("g-202 graph_start_attempt：合法 card 用标准 prompt 派发并绑定�
 test("g-202 graph_start_attempt：无 subagents/非法 goal-card 返回明确错误且不污染状态", async () => {
   const root = mkdtempSync(join(tmpdir(), "dsh-graph-g202-errors-"));
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: super\n", "utf8");
   const goal = createGoal(root, { title: "错误目标", version: "v-t", actor: "test" });
   const registered: any[] = [];
   const ctx = { get: () => undefined, effect: (fn: () => unknown) => fn(), tools: { register: (d: any) => { registered.push(d); return () => {}; }, get: () => ({}) } };
   apply(ctx as any, { root });
   const byName = new Map(registered.map((d) => [d.name, d]));
-  const card = (await byName.get("graph_add_card")!.execute({ goal, title: "资料", kind: "text" }, { agent: undefined })).card;
   const exec = { agent: { session: { id: "super" } }, signal: new AbortController().signal };
+  const card = (await byName.get("graph_add_card")!.execute({ goal, title: "资料", kind: "text" }, exec)).card;
   const out = await byName.get("graph_start_attempt")!.execute({ goal, card }, exec);
   assert.equal(out.card, card); assert.equal(out.child_id, null); assert.match(out.child_error, /subagents/);
   assert.equal(loadGoal(loadCard(root, goal, card).file).meta.status, "empty");
@@ -278,6 +297,9 @@ test("g-117 graph_handoff / graph_claim_supervisor：生成交接 + claim 会话
     agent: { id: "a1", session: { id: "session-claim", header: { cwd: root } } },
     signal: new AbortController().signal,
   };
+  // g-702 返工：graph_handoff 是主管写工具 ⇒ 先 claim 成为当前主管，再生成交接。
+  const c0 = await byName.get("graph_claim_supervisor")!.execute({}, exec);
+  assert.equal(c0.supervisor_session, "session-claim");
   // graph_handoff：生成 + 落盘，产物含 board（无 standing memory 时不含环境事实段）
   const h = await byName.get("graph_handoff")!.execute({}, exec);
   assert.equal(h.ok, true);
@@ -358,12 +380,15 @@ test("g-310 graph_get_settings：无 project.yaml 时返回全 null 默认值", 
 test("g-310 graph_update_settings：合法 patch 成功写入并记 project.config_set 事件", async () => {
   const root = mkdtempSync(join(tmpdir(), "dsh-graph-update-settings-"));
   init(root);
-  writeFileSync(join(root, "project.yaml"), "executor:\n  provider: old-provider\nsupervisor:\n  automation:\n    scope_planning: human\n", "utf8");
+  writeFileSync(join(root, "project.yaml"), "executor:\n  provider: old-provider\nsupervisor:\n  session: plugin-sup\n  automation:\n    scope_planning: human\n", "utf8");
   const registered: any[] = [];
   const ctx = { get: () => undefined, effect: (fn: () => unknown) => fn(), tools: { register: (d: any) => { registered.push(d); return () => {}; }, get: () => ({}) } };
   apply(ctx as any, { root });
   const byName = new Map(registered.map((d) => [d.name, d]));
-  const exec = { agent: undefined, signal: new AbortController().signal };
+  const exec = {
+    agent: { id: "plugin-sup", session: { id: "plugin-sup", header: { cwd: root } } },
+    signal: new AbortController().signal,
+  };
   const result = await byName.get("graph_update_settings")!.execute({
     patch: {
       executor: { provider: "new-provider", model: "new-model" },
@@ -386,13 +411,16 @@ test("g-310 graph_update_settings：合法 patch 成功写入并记 project.conf
 test("g-310 graph_update_settings：非法 patch 拒绝且原文件不变", async () => {
   const root = mkdtempSync(join(tmpdir(), "dsh-graph-update-settings-reject-"));
   init(root);
-  const original = "executor:\n  provider: good-provider\n";
+  const original = "executor:\n  provider: good-provider\nsupervisor:\n  session: plugin-sup\n";
   writeFileSync(join(root, "project.yaml"), original, "utf8");
   const registered: any[] = [];
   const ctx = { get: () => undefined, effect: (fn: () => unknown) => fn(), tools: { register: (d: any) => { registered.push(d); return () => {}; }, get: () => ({}) } };
   apply(ctx as any, { root });
   const byName = new Map(registered.map((d) => [d.name, d]));
-  const exec = { agent: undefined, signal: new AbortController().signal };
+  const exec = {
+    agent: { id: "plugin-sup", session: { id: "plugin-sup", header: { cwd: root } } },
+    signal: new AbortController().signal,
+  };
   // 非法枚举值：schema 校验拦截
   try {
     await byName.get("graph_update_settings")!.execute({ patch: { supervisor: { automation: { scope_planning: "invalid" } } } }, exec);

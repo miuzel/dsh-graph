@@ -115,7 +115,7 @@
 - `graph_decision_center` 归入普通会话可见层（`core/tool-surface.ts` 的 `NORMAL_SESSION_TOOLS`）：
   只读查询，普通会话与主管会话都能读取；不新增任何维护/写工具。
 - 工具分类（`dsh-graph-host/lib/server-i18n.js` 的 `TOOL_TAXONOMY`）归 `handoff`（协同交接/视图类），
-  带 zh/en 描述与简称；README 工具表、usage 资产同步到 60 个工具。
+  带 zh/en 描述与简称；README 工具表、usage 资产同步到 61 个工具。
 - 主管守则 `prompts/supervisor-guide.zh.md` / `.en.md` 增加「需要用户授权或裁决的事项集中成一个决策队列
   一次呈现」的指引；usage 增加 `graph_decision_center()` 速查条目。
 

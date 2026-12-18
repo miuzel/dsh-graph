@@ -11,7 +11,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -45,8 +45,13 @@ function setup() {
   };
   apply(ctx as any, { root });
   const byName = new Map<string, any>(registered.map((d: any) => [d.name, d]));
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: agent-supervisor\n", "utf8");
   const call = async (args: Record<string, unknown>) =>
-    await byName.get(TOOL)!.execute(args, { agent: { id: "agent-supervisor" }, signal: new AbortController().signal });
+    await byName.get(TOOL)!.execute(args, {
+      agent: { id: "agent-supervisor", session: { id: "agent-supervisor", header: { cwd: root } } },
+      signal: new AbortController().signal,
+    });
   return { root, registered, byName, call };
 }
 

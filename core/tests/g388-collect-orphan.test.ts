@@ -112,7 +112,7 @@ function post(routes: Map<string, any>, path: string, body: unknown) {
 }
 
 const exFor = (ws: string) => ({
-  agent: { id: "agent", session: { id: "parent", header: { cwd: ws } } },
+  agent: { id: "agent", session: { id: "sess-g388", header: { cwd: ws } } },
   signal: new AbortController().signal,
 });
 

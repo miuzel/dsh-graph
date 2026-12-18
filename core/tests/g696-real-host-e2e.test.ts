@@ -154,7 +154,7 @@ function realHostHarness(prefix: string) {
   apply(ctx, { root });
   const toolsByName = new Map<string, any>(registeredTools.map((t: any) => [t.name, t]));
   const execContext = {
-    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec-g696" } },
+    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super-g696" } },
     signal: new AbortController().signal,
   };
 

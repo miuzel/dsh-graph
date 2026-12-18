@@ -17,17 +17,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   ALL_SESSION_SURFACE_TOOLS,
+  CHILD_ACCESSIBLE_WRITE_TOOLS,
+  EXISTING_AUTH_WRITE_TOOLS,
+  HIDDEN_READ_ONLY_TOOLS,
   MAINTENANCE_TOOLS,
   NORMAL_SESSION_TOOLS,
   SUPERVISOR_DAILY_TOOLS,
+  SUPERVISOR_WRITE_TOOLS,
+  isChildAccessibleWriteTool,
+  needsSupervisorWriteAuth,
   sessionDeniedTools,
   sessionVisibleTools,
   toolSurfaceTierOf,
 } from "../tool-surface.ts";
-import { init, readSupervisorSession } from "../ops.ts";
+import { init, readSupervisorSession, findGoalFile, saveGoal } from "../ops.ts";
+import { appendEvent, readEvents } from "../events.ts";
 import { apply } from "../../dist/index.js";
 
 const repoRoot = join(import.meta.dirname, "../..");
@@ -315,3 +322,190 @@ test("g-702 判据7：裁剪只动可见面 —— 注册清单在普通/主管/
   assert.equal(h.registered.length, 61, "任何身份下注册数恒为 61");
   assert.deepEqual([...h.registered].sort(), before, "注册清单不随可见面裁剪变化");
 });
+
+// ---------------------------------------------------------------------------
+// g-702 返工：写授权分类真源 + 主管写入口拒绝（判据 5）
+// ---------------------------------------------------------------------------
+
+test("g-702 返工分类：主管写工具 = 隐藏写面扣除只读与既有授权项（单一真源，无遗漏无重叠）", () => {
+  const hidden = [...SUPERVISOR_DAILY_TOOLS, ...MAINTENANCE_TOOLS];
+  assert.equal(NORMAL_SESSION_TOOLS.length, 9, "普通层 9（帮助/只读/显式接管）");
+  assert.equal(SUPERVISOR_DAILY_TOOLS.length, 45, "主管日常层 45");
+  assert.equal(MAINTENANCE_TOOLS.length, 7, "维护层 7");
+  assert.equal(ALL_SESSION_SURFACE_TOOLS.length, 61, "总注册面 61");
+  assert.equal(sessionVisibleTools("supervisor").length, 54, "主管可见 54（9 + 45）");
+  // 主管写集合与隐藏写面的补集关系：隐藏 = 只读 ∪ 既有授权 ∪ 主管写（互斥且穷尽）
+  const groups = [
+    [...HIDDEN_READ_ONLY_TOOLS],
+    [...EXISTING_AUTH_WRITE_TOOLS],
+    [...SUPERVISOR_WRITE_TOOLS],
+  ];
+  const all = groups.flat();
+  assert.equal(new Set(all).size, all.length, "三类互不重叠");
+  assert.deepEqual([...all].sort(), [...hidden].sort(), "三类并集恰为隐藏面（daily + maintenance）");
+  assert.equal(SUPERVISOR_WRITE_TOOLS.length, 44, "主管写工具 44（52 隐藏 − 1 只读 − 7 既有授权）");
+  for (const name of ["graph_batch_manage", "graph_resolve_accept", "graph_create_goal", "graph_update_settings", "graph_delete_goal", "graph_rebuild", "graph_clean_worktree"]) {
+    assert.ok(SUPERVISOR_WRITE_TOOLS.includes(name), `${name} 必须在主管写授权守卫集合`);
+    assert.equal(needsSupervisorWriteAuth(name, {}), true, `${name} 需要当前主管授权`);
+  }
+  for (const name of ["graph_claim_request", "graph_ack_request", "graph_care_outcome", "graph_attach_shared_card", "graph_detach_shared_card", "graph_unbind_goal_child", "graph_abandon_attempt"]) {
+    assert.ok(EXISTING_AUTH_WRITE_TOOLS.includes(name), `${name} 保既有授权（不重复拦截、不改变错误形状）`);
+    assert.equal(needsSupervisorWriteAuth(name, {}), false, `${name} 不进入通用主管守卫`);
+  }
+  assert.deepEqual([...HIDDEN_READ_ONLY_TOOLS], ["graph_delta"]);
+  assert.equal(needsSupervisorWriteAuth("graph_delta", {}), false, "只读隐藏工具不受写授权守卫");
+  // 普通层 9 个一律不受写守卫
+  for (const name of NORMAL_SESSION_TOOLS) assert.equal(needsSupervisorWriteAuth(name, {}), false, `${name} 不受写守卫`);
+  // graph_delete_card：普通删除需主管；detach_only 分支保持既有 owner/主管授权
+  assert.equal(needsSupervisorWriteAuth("graph_delete_card", {}), true);
+  assert.equal(needsSupervisorWriteAuth("graph_delete_card", { detach_only: true }), false);
+  // 子代理免守卫集合 = 角色契约内写工具
+  for (const name of CHILD_ACCESSIBLE_WRITE_TOOLS) {
+    assert.ok(SUPERVISOR_WRITE_TOOLS.includes(name), `${name} 是主管写工具，但子代理契约内放行`);
+    assert.equal(isChildAccessibleWriteTool(name), true);
+  }
+  assert.equal(isChildAccessibleWriteTool("graph_batch_manage"), false, "accept 类不得被子代理豁免");
+  assert.equal(isChildAccessibleWriteTool("graph_resolve_accept"), false, "accept 类不得被子代理豁免");
+});
+
+test("g-702 判据5（返工）：隐藏写工具直接调用按当前主管会话授权被拒且零副作用；executor 子代理不被误伤", async () => {
+  const { ws, root } = makeWorkspace("supervisor:\n  session: sup-1\n");
+  const h = makeHostMock(ws);
+  apply(h.ctx, {});
+  const sup = createAgent(h, { id: "sup-1" });
+  const oldSup = createAgent(h, { id: "old-sup" });
+  const normal = createAgent(h, { id: "normal-1" });
+  const child = createAgent(h, { id: "child-exec-1", parent: "sup-1" });
+  const sig = () => new AbortController().signal;
+  const call = (name: string, args: Record<string, unknown>, agent: any) =>
+    h.registeredDefs.get(name).execute(args, { agent, signal: sig() });
+
+  const goal = (await call("graph_create_goal", { title: "review 目标", version: "v-t" }, sup)).goal;
+  await call("graph_set_criteria", { goal, criteria: ["判据一：产品行为"] }, sup);
+  await call("graph_transition", { goal, to: "in_progress" }, sup);
+  await call("graph_transition", { goal, to: "review" }, sup);
+  assert.equal(readSupervisorSession(root), "sup-1");
+
+  const goalFile = findGoalFile(root, goal);
+  const goalBytes = readFileSync(goalFile, "utf8");
+  const eventsBefore = readEvents(root).length;
+  const projectYaml = readFileSync(join(root, "project.yaml"), "utf8");
+
+  // 旧主管（曾可见主管面）、普通会话、未绑定 reviewer 的子代理：accept 写入口一律被拒
+  for (const [label, agent] of [["旧主管", oldSup], ["普通会话", normal], ["executor 子代理", child]] as const) {
+    await assert.rejects(
+      async () => call("graph_batch_manage", { action: "accept", goals: [goal] }, agent),
+      (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+      `${label} 调 graph_batch_manage(accept) 必须被拒`,
+    );
+    await assert.rejects(
+      async () => call("graph_resolve_accept", { goal, verdict: "accept" }, agent),
+      (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+      `${label} 调 graph_resolve_accept 必须被拒`,
+    );
+  }
+  // force / fast_track 旁路同样必须被拒
+  for (const args of [
+    { goal, verdict: "accept", force: true, reason: "x" },
+    { goal, verdict: "accept", fast_track: true },
+  ]) {
+    await assert.rejects(
+      async () => call("graph_resolve_accept", args, oldSup),
+      (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+    );
+    await assert.rejects(
+      async () => call("graph_resolve_accept", args, normal),
+      (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+    );
+  }
+  // 其它隐藏写工具（主管日常层 + 维护层）直接调用同样被拒
+  for (const [name, args] of [
+    ["graph_create_goal", { title: "越权", version: "v-t" }],
+    ["graph_set_criteria", { goal, criteria: ["x"] }],
+    ["graph_update_settings", { patch: { executor: { provider: "evil" } } }],
+    ["graph_rebuild", {}],
+    ["graph_archive_goal", { goal }],
+  ] as const) {
+    await assert.rejects(
+      async () => call(name, args as any, normal),
+      (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+      `普通会话直接调 ${name} 必须被拒`,
+    );
+  }
+  // 零副作用：目标逐字节不变、事件流零新增、project.yaml 零改动、仍非 delivered
+  assert.equal(readFileSync(goalFile, "utf8"), goalBytes, "拒绝不得改 goal.md");
+  assert.equal(readEvents(root).length, eventsBefore, "拒绝不得写任何事件（含 batch.authorized）");
+  assert.equal(readFileSync(join(root, "project.yaml"), "utf8"), projectYaml, "拒绝不得改 project.yaml");
+  assert.ok(!readEvents(root).some((e: any) => e.event.startsWith("batch.")), "无 batch 事件");
+
+  // 当前主管成功（正对照）：batch accept 走既有交付门禁并写 batch.authorized
+  const ok: any = await call("graph_batch_manage", { action: "accept", goals: [goal] }, sup);
+  assert.equal(ok.all_ok, true, "当前主管可批量验收");
+  assert.equal(ok.counts.succeeded, 1);
+  assert.equal(loadGoalStatus(goalFile), "delivered");
+
+  // executor 子代理：graph_report_status / graph_transition 不被误伤（真实 parentSession 形态）
+  const g2 = (await call("graph_create_goal", { title: "执行目标", version: "v-t" }, sup)).goal;
+  await call("graph_set_criteria", { goal: g2, criteria: ["判据一：产品行为"] }, sup);
+  await call("graph_transition", { goal: g2, to: "in_progress" }, sup);
+  const attDir = join(dirname(findGoalFile(root, g2)), "attempts", "att-001");
+  mkdirSync(attDir, { recursive: true });
+  saveGoal(join(attDir, "attempt.md"), {
+    meta: {
+      id: "att-001", goal: g2, status: "in_progress", result: "pending",
+      child_id: "child-exec-1", started_at: "2026-12-18T00:00:00+08:00",
+      baseline_commit: "abc123", status_line: "开工", status_state: "working",
+    },
+    body: "",
+  } as any);
+  const rep: any = await call("graph_report_status", { goal: g2, attempt: "att-001", status: "阶段完成", state: "working" }, child);
+  assert.equal(rep.ok, true, "executor 子代理可 graph_report_status");
+  const tr: any = await call("graph_transition", { goal: g2, to: "blocked", reason: "等待依赖" }, child);
+  assert.equal(tr.ok, true, "executor 子代理可 graph_transition");
+  // 同一工具普通会话调用仍被拒且零副作用
+  const g2Bytes = readFileSync(findGoalFile(root, g2), "utf8");
+  const evs2 = readEvents(root).length;
+  await assert.rejects(
+    async () => call("graph_transition", { goal: g2, to: "review" }, normal),
+    (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+  );
+  assert.equal(readFileSync(findGoalFile(root, g2), "utf8"), g2Bytes);
+  assert.equal(readEvents(root).length, evs2);
+
+  // reviewer 身份仍按既有 assertNotReviewerIdentity 被拒 accept（有 parentSession 的真实 child 形态）
+  const g3 = (await call("graph_create_goal", { title: "评审目标", version: "v-t" }, sup)).goal;
+  await call("graph_set_criteria", { goal: g3, criteria: ["判据一：产品行为"] }, sup);
+  await call("graph_transition", { goal: g3, to: "in_progress" }, sup);
+  await call("graph_transition", { goal: g3, to: "review" }, sup);
+  appendEvent(root, {
+    actor: "agent:rev-child-1",
+    event: "review.bound",
+    goal: g3,
+    details: {
+      review_id: "rev-att-001-01", source_attempt: "att-001",
+      candidate_sha: "abc123", reviewer_child_id: "rev-child-1",
+      parent_session_id: "sup-1",
+    },
+  });
+  const reviewer = createAgent(h, { id: "rev-child-1", parent: "sup-1" });
+  const g3Bytes = readFileSync(findGoalFile(root, g3), "utf8");
+  const evs3 = readEvents(root).length;
+  await assert.rejects(
+    async () => call("graph_batch_manage", { action: "accept", goals: [g3] }, reviewer),
+    (e: any) => e instanceof Error && /复核子代理身份不得执行「graph_batch_manage\(accept\)」/.test(e.message),
+    "reviewer 仍由既有 assertNotReviewerIdentity 拒绝（错误形状保持）",
+  );
+  await assert.rejects(
+    async () => call("graph_resolve_accept", { goal: g3, verdict: "accept", force: true, reason: "x" }, reviewer),
+    (e: any) => e instanceof Error && /复核子代理身份不得执行「graph_resolve_accept\(force\)」/.test(e.message),
+  );
+  assert.equal(readFileSync(findGoalFile(root, g3), "utf8"), g3Bytes, "reviewer 拒绝零副作用");
+  assert.equal(readEvents(root).length, evs3, "reviewer 拒绝零事件");
+});
+
+function loadGoalStatus(file: string): string {
+  const raw = readFileSync(file, "utf8");
+  const m = /"status":\s*"([^"]+)"/.exec(raw);
+  assert.ok(m, "goal.md 必须含 status");
+  return m[1];
+}

@@ -23,7 +23,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { apply, formatAttemptPrompt } from "../../dist/index.js";
@@ -65,7 +65,12 @@ function hostHarness(root: string) {
   };
   apply(ctx, { root });
   const byName = new Map(registered.map((d: any) => [d.name, d]));
-  const exec = { agent: undefined, signal: new AbortController().signal };
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: g689-sup\n", "utf8");
+  const exec = {
+    agent: { id: "g689-sup", session: { id: "g689-sup", header: { cwd: root } } },
+    signal: new AbortController().signal,
+  };
   const callTool = (name: string, args: Record<string, unknown> = {}) => byName.get(name)!.execute(args, exec);
   return { byName, routeDefs: stub.routes, callTool };
 }

@@ -50,14 +50,14 @@
 脚本（`tmp/` 一次性探针，不入库；等价断言在 `core/tests/g702-tool-surface-real-host.test.ts`）：
 
 ```
-normal: graph_visible=8 has_help=true has_claim=true has_create_goal=false has_start_attempt=false has_rebuild=false has_clean_worktree=false
-supervisor: graph_visible=51 has_help=true has_claim=true has_create_goal=true has_start_attempt=true has_rebuild=false has_clean_worktree=false
-claim-before: graph_visible=8 has_help=true has_claim=true has_create_goal=false has_start_attempt=false has_rebuild=false has_clean_worktree=false
+normal: graph_visible=9 has_help=true has_claim=true has_create_goal=false has_start_attempt=false has_rebuild=false has_clean_worktree=false
+supervisor: graph_visible=54 has_help=true has_claim=true has_create_goal=true has_start_attempt=true has_rebuild=false has_clean_worktree=false
+claim-before: graph_visible=9 has_help=true has_claim=true has_create_goal=false has_start_attempt=false has_rebuild=false has_clean_worktree=false
 claim-result: supervisor_session=sess-claimant project_yaml_supervisor=sess-claimant
-claim-after: graph_visible=51 has_help=true has_claim=true has_create_goal=true has_start_attempt=true has_rebuild=false has_clean_worktree=false
+claim-after: graph_visible=54 has_help=true has_claim=true has_create_goal=true has_start_attempt=true has_rebuild=false has_clean_worktree=false
 ```
 
-同一套真实宿主测试在 `0.2.2-rc.5` 与 `0.2.3-alpha.3` 两个 profile 上均通过（4/4）。
+同一套真实宿主测试在 `0.2.2-rc.5` 与 `0.2.3-alpha.3` 两个 profile 上均通过（5/5）。
 
 ---
 
@@ -66,22 +66,22 @@ claim-after: graph_visible=51 has_help=true has_claim=true has_create_goal=true 
 | 身份 | 可见 `graph_*` 工具 | 数量 |
 |---|---|---|
 | 普通会话（非主管、非子代理） | 帮助 / 只读查询 / 显式接管 | 9 |
-| 项目主管（`supervisor.session === session.id`） | 普通层 + 日常项目管理 / 派发 / 评审 / 验收 / 记忆 / 协同交接 / 状态 | 52 |
+| 项目主管（`supervisor.session === session.id`） | 普通层 + 日常项目管理 / 派发 / 评审 / 验收 / 记忆 / 协同交接 / 状态 | 54 |
 | 低频维护类（普通与主管都隐藏） | 修复 / 特殊解绑 / 配置 / 历史管理 | 7 |
 
 - **普通层（9）**：`graph_help`、`graph_get_settings`、`graph_decision_center`、`graph_list_shared_cards`、
   `graph_list_subagents`、`graph_list_worktrees`、`graph_memory_recall`、`graph_validate`、
   `graph_claim_supervisor`。
-- **主管日常层（43，与普通层合计 52）**：目标与判据（create/set_criteria/scope/transition/move/
+- **主管日常层（45，与普通层合计 54）**：目标与判据（create/set_criteria/scope/transition/move/
   rename/type/tags/budget/relation/amend/description/directive/comment/archive/postpone）、
   卡片与附件（add/fill/review/delete/convert×2/attach/detach/store/delete/bind_collect）、
   派发执行评审验收（start_attempt/message_subagent/start_review/resolve_accept/
-  record_attempt_handoff/write_results/refresh_results/care_outcome）、记忆写（add/replace/remove）、
+  batch_manage/record_attempt_handoff/write_results/refresh_results/care_outcome）、记忆写（add/replace/remove）、
   协同交接（handoff/claim_request/ack_request）、状态（report_status/report_supervisor_status）。
 - **维护类（7）**：`graph_rebuild`、`graph_clean_worktree`、`graph_unbind_goal_child`、
   `graph_abandon_attempt`、`graph_update_settings`、`graph_delete_goal`、`graph_unarchive_goal`。
 
-分类表与真实注册面**精确相等**（60 个工具三层全覆盖、不重叠、无残留；g-700 新增只读 `graph_decision_center` 归普通层），由
+分类表与真实注册面**精确相等**（61 个工具三层全覆盖、不重叠、无残留；g-700 新增只读 `graph_decision_center` 归普通层，g-701 新增 `graph_batch_manage` 归主管日常层），由
 `g702-tool-surface.test.ts` 从 `dsh-graph-host/index.js` 的注册真源校验；新增工具未归类即判红。
 
 ---
@@ -100,35 +100,56 @@ claim-after: graph_visible=51 has_help=true has_claim=true has_create_goal=true 
 3. `agent/created` 监听器（在模块裁剪监听器之前注册，互不覆盖；限制层求交）为每个新会话应用一次。
 4. `graph_claim_supervisor` 成功后调用 `applySessionToolSurface(ex.agent, { root, supervisor: true })`：
    撤销旧普通层限制并追加主管层限制（同层同 root 幂等，不重复叠加）。
-5. **注册面无条件**：60 个 `graph_*` 工具照常全部注册（与 g-480 模块裁剪叠加时同理）。
+5. **注册面无条件**：61 个 `graph_*` 工具照常全部注册（与 g-480 模块裁剪叠加时同理）。
 
 ---
 
-## 4. 权限边界（隐藏 ≠ 授权变化）
+## 4. 权限边界（隐藏写工具必须同时是授权边界）
 
-- 分层只改变**模型可见面 / `tools.get(name, agent)` 解析**，不删除注册、不改任何工具 handler 的
-  授权校验；`graph_claim_request` / `graph_ack_request` / 解绑 / 放弃 / 关照回传等既有
-  supervisor / owner 校验原样生效。
-- 真实宿主实测（判据 5）：普通会话绕过可见面直接调用被隐藏的 `graph_claim_request` 仍被判
-  `E_FORBIDDEN` / `unauthorized_consumer`（core 按 `supervisor.session` 强校验）。
-- 工具面是**上下文收敛**手段，不是安全边界；不新增元守卫、不改变人工裁决或判据门禁。
+身份分层只改变**模型可见面 / `tools.get(name, agent)` 解析**；被隐藏的写工具即使被直接调用，
+也必须通过**当前主管会话**的授权校验（g-702 返工伤口修复：此前 `graph_batch_manage(accept)` /
+`graph_resolve_accept` 只做了 reviewer 身份检查，旧主管/普通会话可直接批量验收）。
+
+- 写工具分类的**单一真源**在 `core/tool-surface.ts`：
+  - 普通层 9 个（帮助 / 只读 / 显式接管）与只读隐藏工具 `graph_delta` 不进入写守卫；
+  - 既有显式授权工具（`graph_claim_request` / `graph_ack_request` / `graph_care_outcome` /
+    `graph_attach_shared_card` / `graph_detach_shared_card` / `graph_unbind_goal_child` /
+    `graph_abandon_attempt`）保持各自既有校验与错误形状/owner 语义，不重复拦截；
+  - 其余隐藏写工具（`SUPERVISOR_WRITE_TOOLS`，44 个）在 host 统一 `execute` 入口核验
+    `agent.session.id === readSupervisorSession(root)`，不匹配（含旧主管与普通会话）一律拒绝且
+    **零副作用**（不写事件 / 不改 goal.md / 不写 batch.authorized / 不 delivered）。
+- **子代理不被误伤**：`CHILD_ACCESSIBLE_WRITE_TOOLS`（executor: `graph_report_status` /
+  `graph_transition`；collector: `graph_fill_card` / `graph_store_attachment`；summarizer:
+  `graph_refresh_results`）对有 `parentSession` 的子代理免主管守卫（仍走各自 handler/core 校验）；
+  其余写工具（尤其 accept 类）子代理照常被拒。
+- **reviewer 既有错误形状保持**：`graph_resolve_accept`（含 force/fast_track）、
+  `graph_batch_manage(accept)`、`graph_transition(to=delivered)` 由既有
+  `assertNotReviewerIdentity` 继续拒绝并抛既有错误（仍零副作用）。
+- **真实宿主实测（判据 5）**：旧主管 A（B claim 后仍可见主管面但不再是当前主管）、普通 C 直接
+  `tool.execute` 调 `graph_batch_manage(accept)` / `graph_resolve_accept` 均被拒且零副作用；
+  当前主管 B 成功；`graph_claim_request` 仍返回既有 `unauthorized_consumer`、`graph_care_outcome`
+  仍返回既有 `wrong_identity`。
+- 工具面是**上下文收敛**手段，授权边界由当前主管会话校验承担；不新增元守卫、不改变人工裁决或
+  判据门禁。
 
 ---
 
 ## 5. 降级与已知限制
 
 - **宿主不支持**（无 `ctx.on` 或无 `tools.restrict`，含旧宿主/精简夹具）：整块不注册监听、不抛错，
-  全部工具照常可见（与改造前一致）。
+  全部工具照常可见（与改造前一致）；主管写授权守卫不依赖 `tools.restrict`，仍在执行入口生效。
 - **无 cwd 的会话**：不裁剪（无法确定 workspace；不兜底 `sandboxPolicy`/`process.cwd()`，保证与
   提示词 section 的 workspace 口径同源）。
 - **project.yaml 缺失/损坏/未登记 supervisor**：`readSupervisorSession` 返回 `null` ⇒ 按普通会话
   处理（fail-closed 隐藏管理面；普通会话仍可调用 `graph_claim_supervisor` 完成接管）。
 - **旧主管被新主管取代**：新会话 claim 只升级自身工具面；原主管会话若仍存活，其先前分配的主管层
-  限制不会在同一进程内自动降级（但任何依赖 `supervisor.session` 的授权都会按新值拒绝）。重新开会话
-  或插件重载后按当前登记计算。
+  限制不会在同一进程内自动降级（**可见面**仍是主管层，这是已文档化限制）；但所有主管写工具在
+  执行入口按当前 `supervisor.session` 强校验，旧主管无法实际验收/改判据/写配置——拒绝且零副作用。
+  重新开会话或插件重载后按当前登记计算。
 - **插件运行时重载**：限制在 `agent/created` 与 claim 时应用；重载后既有存活会话不重新计算，直到
   会话重建或再次 claim。
-- **子代理**：不参与身份分层裁剪；工具面仍由既有角色 allow 过滤与纸条 deny 决定。
+- **子代理**：不参与身份分层裁剪；工具面仍由既有角色 allow 过滤与纸条 deny 决定。写授权侧只对
+  角色契约内写工具（见 §4）免主管守卫，其余隐藏写工具仍被拒。
 - **只裁本插件工具**：不触碰宿主工具与其他插件的工具；宿主是否进一步在 `execute` 侧限制被裁剪工具
   不在本目标范围（本目标只依赖既有 `tools.restrict` 语义）。
 - **多会话共享同一 session id**：身份判定只看 `session.id` 与 `supervisor.session` 相等；不额外
@@ -139,8 +160,10 @@ claim-after: graph_visible=51 has_help=true has_claim=true has_create_goal=true 
 ## 6. 测试
 
 - `core/tests/g702-tool-surface.test.ts`（shakedown）：分类表与注册真源精确相等；严格宿主 mock 下
-  普通/主管/子代理/无 cwd/能力缺失降级/claim 升级/注册面不变。
+  普通/主管/子代理/无 cwd/能力缺失降级/claim 升级/注册面不变；写工具分类单一真源、旧主管/普通
+  会话/子代理直接调用隐藏写工具拒绝且零副作用、executor 子代理不被误伤、reviewer 既有错误形状保持。
 - `core/tests/g702-tool-surface-real-host.test.ts`（integration）：真实 `0.2.2-rc.5` 宿主栈上的
-  判据 2/3/4/5/7 端到端（`0.2.3-alpha.3` 同套件实测通过）。
+  判据 2/3/4/5/7 端到端（`0.2.3-alpha.3` 同套件实测通过）；返回工新增真实宿主复现场景：
+  初始主管 A → B claim → A/普通 C 直接调用批量验收与裁决被拒且零副作用、当前主管 B 成功。
 - 既有 `g480-modules.test.ts` / `g501-shared-card-lifecycle.test.ts`：夹具把模块裁剪测试会话登记为
-  主管，模块裁剪断言与注册计数（59）保持有效；身份分层由本专项测试覆盖。
+  主管，模块裁剪断言与注册计数（61）保持有效；身份分层由本专项测试覆盖。

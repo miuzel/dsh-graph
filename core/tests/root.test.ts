@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { init, listGoalFiles } from "../ops.ts";
@@ -371,10 +371,12 @@ test("g-149 工具有明确 session.header.cwd 时正常读写", async () => {
   const createGoalTool = registered.find((d) => d.name === "graph_create_goal");
   assert.ok(createGoalTool, "graph_create_goal 已注册");
 
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: test\n", "utf8");
   // 调用时 ex 有 session.header.cwd（明确 workspace）→ 正常工作
   const result = await createGoalTool.execute(
     { title: "test-goal" },
-    { agent: { id: "test", session: { header: { cwd: base } } } },
+    { agent: { id: "test", session: { id: "test", header: { cwd: base } } } },
   );
   assert.ok(result.goal, "明确 workspace 时工具调用成功");
 });

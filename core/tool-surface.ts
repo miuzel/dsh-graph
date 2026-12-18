@@ -105,6 +105,87 @@ export const ALL_SESSION_SURFACE_TOOLS: readonly string[] = Object.freeze([
   ...MAINTENANCE_TOOLS,
 ]);
 
+/**
+ * g-702 返工：隐藏写工具的主管授权边界（唯一分类真源，供 host 执行层守卫消费）。
+ *
+ * 背景：身份分层只裁可见面，不改授权。此前只有 `graph_claim_request` 等少数工具自带
+ * `supervisor.session` 校验，其余隐藏写工具（如 `graph_batch_manage(accept)` /
+ * `graph_resolve_accept`）在直接调用时可被旧主管或普通会话执行。本模块把「需要当前主管
+ * 会话授权的隐藏写工具」收成一份显式清单，host 在统一 execute 入口按此拦截（零副作用）。
+ *
+ * 分类口径（daily + maintenance = 52 个隐藏工具）：
+ *  · 只读工具（`graph_delta`）：不改看板状态，不进入写授权守卫；
+ *  · 既有显式授权写工具（下 `EXISTING_AUTH_WRITE_TOOLS`）：handler/core 已按
+ *    `supervisor.session` / 目标 owner 做授权并返回既有错误形状/语义，守卫不重复拦截，
+ *    以免改变既有行为（例如 `unauthorized_consumer` / `wrong_identity` / owner 放行）；
+ *  · 其余隐藏写工具 = `SUPERVISOR_WRITE_TOOLS`：调用者 `agent.session.id` 必须等于
+ *    `readSupervisorSession(root)`，否则拒绝且零副作用；
+ *  · 其中 `CHILD_ACCESSIBLE_WRITE_TOOLS` 是子代理角色契约内需要的写工具：有
+ *    `parentSession` 的子代理免主管守卫（仍走各自 handler/core 校验），普通会话仍须主管。
+ */
+
+/** 只读的隐藏工具：不进入主管写授权守卫。 */
+export const HIDDEN_READ_ONLY_TOOLS: readonly string[] = Object.freeze([
+  "graph_delta",
+]);
+
+/**
+ * 已有自身授权校验、须保持既有错误形状/语义的隐藏写工具：
+ *  · `graph_claim_request` / `graph_ack_request`：gateway/core 按 supervisor.session 强校验，
+ *    拒绝形态为 `{ ok:false, code:"unauthorized_consumer" }`；
+ *  · `graph_care_outcome`：handler 按 supervisor.session 强校验，拒绝形态为
+ *    `{ ok:false, code:"wrong_identity" }`；
+ *  · `graph_attach_shared_card` / `graph_detach_shared_card` / `graph_unbind_goal_child` /
+ *    `graph_abandon_attempt`：既有 owner 或主管授权（authorizeSharedCardLink / authorizeUnbind），
+ *    非 owner 普通会话本就拒绝且零副作用（有意保留 owner 语义）。
+ */
+export const EXISTING_AUTH_WRITE_TOOLS: readonly string[] = Object.freeze([
+  "graph_claim_request",
+  "graph_ack_request",
+  "graph_care_outcome",
+  "graph_attach_shared_card",
+  "graph_detach_shared_card",
+  "graph_unbind_goal_child",
+  "graph_abandon_attempt",
+]);
+
+/**
+ * 子代理角色契约内需要的写工具（有 parentSession 的子代理免主管写守卫，但仍有各自校验）：
+ *  · executor（极简 6 工具）：`graph_report_status` / `graph_transition`；
+ *  · collector：`graph_fill_card` / `graph_store_attachment`；
+ *  · summarizer：`graph_refresh_results`。
+ */
+export const CHILD_ACCESSIBLE_WRITE_TOOLS: readonly string[] = Object.freeze([
+  "graph_transition",
+  "graph_report_status",
+  "graph_fill_card",
+  "graph_store_attachment",
+  "graph_refresh_results",
+]);
+
+/** 需要「当前主管会话」授权的隐藏写工具（单一真源；daily+maintenance 中扣除只读与既有授权项）。 */
+export const SUPERVISOR_WRITE_TOOLS: readonly string[] = Object.freeze(
+  ALL_SESSION_SURFACE_TOOLS.filter((name) =>
+    !NORMAL_SESSION_TOOLS.includes(name)
+    && !HIDDEN_READ_ONLY_TOOLS.includes(name)
+    && !EXISTING_AUTH_WRITE_TOOLS.includes(name)
+  ),
+);
+
+/** 某工具是否需要「当前主管会话」写授权（单一判定；含 detach_only 的既有 owner 授权分支）。 */
+export function needsSupervisorWriteAuth(name: string, args?: Record<string, unknown> | null): boolean {
+  if (!SUPERVISOR_WRITE_TOOLS.includes(name)) return false;
+  // graph_delete_card 的 detach_only 分支走既有 owner/主管授权（authorizeSharedCardLink）；
+  // 普通删除分支没有其他授权，必须由主管写守卫拦截。
+  if (name === "graph_delete_card" && args?.detach_only === true) return false;
+  return true;
+}
+
+/** 某写工具是否允许有 parentSession 的子代理在其角色契约内调用。 */
+export function isChildAccessibleWriteTool(name: string): boolean {
+  return CHILD_ACCESSIBLE_WRITE_TOOLS.includes(name);
+}
+
 /** 某层级**可见**的工具名（普通 = 普通层；主管 = 普通层 ∪ 日常管理层）。 */
 export function sessionVisibleTools(tier: SessionToolTier): string[] {
   return tier === "supervisor"

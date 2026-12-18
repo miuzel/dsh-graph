@@ -11,7 +11,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { init, createGoal, addCard, findGoalFile, loadGoal, bindCardChild, loadCard, saveGoal, addSharedCardRef, writeSupervisorSession, withLocalLock } from "../ops.ts";
@@ -22,6 +22,8 @@ import { apply } from "../../dist/index.js";
 function setup() {
   const root = mkdtempSync(join(tmpdir(), "dsh-graph-bind-"));
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记父会话为当前主管。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: session-gui\n", "utf8");
   const identity = (id: string, parentSession?: string) => ({ id, session: { id, header: { cwd: root, parentSession } }, status: "idle" });
   const parent = identity("session-gui");
   const children = [identity(child1, parent.id), identity(child2, parent.id)];
@@ -37,7 +39,7 @@ function setup() {
     },
   };
   apply(ctx, { root });
-  return { root, byName: new Map(registered.map((d) => [d.name, d])), ex: exec(parent), children };
+  return { root, byName: new Map(registered.map((d) => [d.name, d])), ex: exec(parent), children, agents };
 }
 
 const child1 = "d7390900-6059-45bb-9204-f55066929815";
@@ -150,7 +152,7 @@ test("g-119 ⑥ core bindCardChild 幂等（直调核心层）", () => {
 });
 
 test("g-641 历史短名双拒后只能显式修正；真实采集者随后回填", async () => {
-  const { root, byName, ex, children } = setup();
+  const { root, byName, ex, children, agents } = setup();
   const goal = createGoal(root, { title: "t", actor: "test" });
   const card = addCard(root, goal, { title: "c", actor: "test", scope: "shared" });
   const binding = { goal, card, child_id: child1, replace_legacy_child: "agent-1" };
@@ -164,7 +166,12 @@ test("g-641 历史短名双拒后只能显式修正；真实采集者随后回�
   await assert.rejects(async () => fill(ex), /只有绑定的收集者/);
   assert.equal(readEvents(root).filter((e) => e.event === "card.fill_mismatch").length, 2);
   assert.equal(loadCard(root, goal, card).doc.meta.status, "collecting");
-  await assert.rejects(bind, /live 主管/);
+  // g-702 返工：未登记主管时，写授权守卫拒绝（与「必须当前主管」口径一致）。
+  const yamlPath = join(root, "project.yaml");
+  const savedYaml = readFileSync(yamlPath, "utf8");
+  writeFileSync(yamlPath, "# no supervisor yet\n", "utf8");
+  await assert.rejects(async () => bind(), /仅限当前已登记的主管会话/);
+  writeFileSync(yamlPath, savedYaml, "utf8");
   writeSupervisorSession(root, "session-gui", "test");
   await assert.rejects(async () => fill(ex, true), /历史短名/);
   await bind();

@@ -275,7 +275,8 @@ function makeHarness() {
       emit("subagent/end", { id: childId, stopReason: "end_turn", lastAssistantMessage: [] });
     },
     exec: {
-      agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } },
+      // g-702 返工：写工具要求当前主管会话；夹具登记并注入与 project.yaml 一致的主管会话。
+      agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } },
       signal: new AbortController().signal,
     },
     cleanup: () => rmSync(ws, { recursive: true, force: true }),

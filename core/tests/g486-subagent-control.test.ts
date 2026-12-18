@@ -13,6 +13,8 @@ function setup() {
   const root = join(workspace, ".dsh-graph");
   init(root);
   const parent = { id: "parent-agent", session: { id: randomUUID(), header: { cwd: workspace } } };
+  // g-702 返工：graph_message_subagent 是主管写工具；夹具登记父会话为当前主管。
+  writeFileSync(join(root, "project.yaml"), `supervisor:\n  session: ${parent.session.id}\n`, "utf8");
   const child = randomUUID();
   const other = randomUUID();
   const rows = [{ id: child, name: "agent-1", label: "fixture", mode: "continuable", createdAt: 42 },
@@ -63,7 +65,11 @@ test("g486: pages direct catalog, records identity, delegates once as the origin
 test("g486: rejects non-direct, one-shot, detached, and missing host capabilities without sending", async () => {
   const h = setup();
   const send = (child_id: string, agent?: any) => h.call("graph_message_subagent", { child_id, message: "wake" }, agent);
-  await assert.rejects(() => send(h.child, { session: { id: randomUUID() } }), /直接子代理/);
+  // g-702 返工：让该调用者成为当前主管会话，写授权放行后仍由「直接子代理」目录校验拒绝。
+  const otherAgent = { session: { id: randomUUID() } };
+  writeFileSync(join(h.root, "project.yaml"), `supervisor:\n  session: ${otherAgent.session.id}\n`, "utf8");
+  await assert.rejects(() => send(h.child, otherAgent), /直接子代理/);
+  writeFileSync(join(h.root, "project.yaml"), `supervisor:\n  session: ${h.parent.session.id}\n`, "utf8");
   await assert.rejects(() => send("agent-1"), /完整 ID/);
   await assert.rejects(() => send(h.other), /不可继续/);
   const goal = createGoal(h.root, { title: "execution fixture", actor: "fixture" });

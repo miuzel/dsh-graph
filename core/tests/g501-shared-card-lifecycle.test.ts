@@ -343,6 +343,9 @@ test("g-501 判据2（负向）：不带 detach_only 时删除被引用的共享
   const h = makeHostMock(off.ws);
   apply(h.ctx, {});
   const sessionId = "session-owner";
+  // g-702 返工：普通删除写工具要求当前主管会话；本用例被测的是引用计数门禁，
+  // 故把调用会话登记为当前主管，让请求通过授权后到达原门禁。
+  writeFileSync(join(root, "project.yaml"), `supervisor:\n  session: ${sessionId}\n`, "utf8");
   const goal = createGoal(root, { title: "G", version: "v-t", actor: `agent:${sessionId}` });
   const sid = createSharedCard(root, { title: "仍被引用", kind: "text", actor: "test" });
   addSharedCardRef(root, goal, sid, "test");

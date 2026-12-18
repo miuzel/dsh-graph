@@ -87,6 +87,8 @@ function createHarness({ gitRepo = false, providers = ["spawn"], providerHasPrep
   }
   const root = join(ws, ".dsh-graph");
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记 exec 的会话为当前主管。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
 
   const spawnedAt: Array<{ label: string; trees: string[] }> = [];
   const registeredTools: any[] = [];
@@ -127,7 +129,7 @@ function createHarness({ gitRepo = false, providers = ["spawn"], providerHasPrep
     routes,
     dispatch: (args: any) =>
       new Map(registeredTools.map((t) => [t.name, t])).get("graph_start_attempt").execute(args, {
-        agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } },
+        agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } },
         signal: new AbortController().signal,
       }),
   };
