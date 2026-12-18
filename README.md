@@ -15,7 +15,7 @@
   <a href="https://github.com/miuzel/dsh-graph/blob/main/dsh-graph-host/package.json"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.3.1--0-2f6feb?style=flat-square" alt="DSH host range"></a>
 </p>
 
-**当前版本 v1.3.1** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 61 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
+**当前版本 v1.6.0** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 61 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
 
 **本版做了什么**、**各平台实测到哪一版**，各只有一个真源，本文不复制：
 
