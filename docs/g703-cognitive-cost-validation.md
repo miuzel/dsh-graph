@@ -2,9 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 产品源基线 | `989aae3630e14297545d6ae5e0533d4554d3cad9`（v1.6.0-test 在 g-703 之前的 HEAD） |
-| 本次候选基线 | `v1.6.0-test` HEAD `3b5690ac1c2a155714a3eb96405b749b17d8cf84`（att-002 返工起点；产品源与 `989aae3` 无 diff） |
-| 产品源绑定 | `git diff --name-only 989aae3 -- core dsh-graph-host prompts scripts/build.sh package.json` 为空（脚本首断言；本 Goal 只新增本报告与测量脚本，未改产品代码） |
+| 产品源基线 | `7487d44d4d130294a265f3c426e6c8678c888432`（v1.6.0-test 最终集成 SHA，含 g-693/g-699/g-702/g-723 返工） |
+| 本次候选基线 | `v1.6.0-test` HEAD `7487d44d4d130294a265f3c426e6c8678c888432`（本次复跑；产品源即最终集成 SHA） |
+| 产品源绑定 | `git diff --name-only 7487d44 -- core dsh-graph-host prompts scripts/build.sh package.json` 为空（脚本首断言；本 Goal 只新增本报告与测量脚本，未改产品代码） |
 | `dist/prompts` 摘要 | `98630757aec77db51c40ced9cfdbd6c10a6557f51b7e02a3958c3802a7b8215d`（与 `measure-execution-prompt` 的 promptsDigest 逐字一致） |
 | 可复跑脚本 | `scripts/g703-cognitive-cost-validation.mjs`（本次实测 `1056/1056` 断言通过、`exit=0`） |
 | 真实宿主 harness | `apply(ctx)` 真实插件 + 确定性 provider stub（`subagents.startActivation` 捕获请求，不调真实 LLM）+ 真实工具入口 + 真实宿主 `subagent/start|end` 回调 + 真实 Git 提交/隔离树 |
@@ -215,18 +215,18 @@ Roadmap 的成功标准是：**随着版本中 Goal 数量增加，主管和用�
 - 30 目标：**30/30（100%）** 目标完成 `graph_set_criteria` 的判据在交付后 `allCriteriaVerified=true`；
   且独立核对候选提交内容：`git show <candidate>:goal-NN.txt` 逐目标等于判据要求的 `token-NN`（不是只看标记）。
 - 5 目标：5/5；评审记录 `conclusion=PASS` 30/30；最终状态 `delivered` 30/30。
-- 未改变判据完整性门禁（产品源与 `989aae3` 无 diff，全量测试覆盖既有判据门禁）。
+- 未改变判据完整性门禁（产品源与 `7487d44` 无 diff，全量测试覆盖既有判据门禁）。
 
 ### 4.2 测试可靠性
 
-- 产品源未改（`core/`、`dsh-graph-host/`、`prompts/`、`scripts/build.sh`、`package.json` 与 `989aae3` 逐字一致）；未删改/削弱任何既有测试。
+- 产品源未改（`core/`、`dsh-graph-host/`、`prompts/`、`scripts/build.sh`、`package.json` 与 `7487d44` 逐字一致）；未删改/削弱任何既有测试。
 - 全量测试（本工作树，`node scripts/run-tests.mjs`）：
 
 ```
-evidence: suite=full passed=4358 failed=0 skipped=0 cancelled=0 todo=0 exit=0 ms=127837
+evidence: suite=full passed=4374 failed=0 skipped=0 cancelled=0 todo=0 exit=0 ms=107770
 ```
 
-- 命令：`node scripts/run-tests.mjs`；`[run-tests] ✔ 自证通过：tests=4358 (>0) skipped=0 fail=0 cancelled=0 todo=0 pass=4358 exit=0 ms=127837 glob=core/tests/*.test.ts`。
+- 命令：`node scripts/run-tests.mjs`；`[run-tests] ✔ 自证通过：tests=4374 (>0) skipped=0 fail=0 cancelled=0 todo=0 pass=4374 exit=0 ms=107770 glob=core/tests/*.test.ts`。
 - 验证脚本自身断言：`1056/1056 passed`（`node scripts/g703-cognitive-cost-validation.mjs --json --out ...`，`exit=0`）。
 
 ### 4.3 交付证据完整性

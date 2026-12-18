@@ -62,7 +62,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const BASELINE_COMMIT = "989aae3630e14297545d6ae5e0533d4554d3cad9";
+const BASELINE_COMMIT = "7487d44d4d130294a265f3c426e6c8678c888432";
 const PRODUCT_SOURCE_PATHS = ["core", "dsh-graph-host", "prompts", "scripts/build.sh", "package.json"];
 const G688_FROZEN = {
   S1: 10671, S2: 13519, S3: 13517, S4: 13671, S5: 14167, S6: 14566, S7: 13626,
@@ -1274,7 +1274,7 @@ async function main() {
       product_source_paths: PRODUCT_SOURCE_PATHS,
       dist_prompts_digest: promptsDigest,
       dist_prompts_digest_scope: promptsDigestScope,
-      note: "脚本以 989aae3 为产品源基线；只允许新增验证文档/脚本，核心源/提示词/宿主变更即断言失败。",
+      note: "脚本以 7487d44（v1.6.0-test 最终集成 SHA，含 g-693/g-699/g-702/g-723 返工）为产品源基线；只允许新增验证文档/脚本，核心源/提示词/宿主变更即断言失败。",
     },
     prompt_bytes: promptBytes,
     scenarios: { "5": scenario5, "30": scenario30 },
