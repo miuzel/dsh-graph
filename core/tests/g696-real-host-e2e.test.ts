@@ -75,6 +75,7 @@ import {
 } from "../ops.ts";
 import { parseArchiveBlock } from "../domain/archive.ts";
 import { parseLifecycleBlock } from "../domain/lifecycle.ts";
+import { parseEvidenceBlock } from "../domain/evidence.ts";
 import { readEvents } from "../events.ts";
 import { webGraphRoute } from "../service/web-routes.ts";
 import { apply } from "../../dist/index.js";
@@ -798,7 +799,7 @@ function withFrozenClock<T>(epochMsRef: { now: number }, fn: () => Promise<T> | 
  * / 宿主 `subagent/start|end` 回调 / `graph_start_review` / `POST /api/dsh-graph/accept`。
  * R2 的两条同轮消息是 att-009 的「同 runId 不开新轮」回归保护（不得被误判成新一轮）。
  */
-async function runTwoRoundSameSecond(h: H, goal: string, r2OffsetMs: number) {
+async function runTwoRoundWithOffset(h: H, goal: string, r2OffsetMs: number) {
   const clock = { now: Date.parse("2026-12-17T22:08:22.000+08:00") };
   return await withFrozenClock(clock, async () => {
     // ── R1：派发 → 提交 A → 宿主收尾 ──────────────────────────────────────
@@ -879,7 +880,7 @@ async function runTwoRoundSameSecond(h: H, goal: string, r2OffsetMs: number) {
     return {
       d, meta, disk, commitA, commitB, recorded, verdictA, verdictB,
       reviewA, reviewB, acceptError, statusAfterAccept, finalTxt, liveArchive, view,
-      openCount: openEvents.length, sameSecond,
+      openCount: openEvents.length, sameSecond, openTs: evTs,
     };
   });
 }
@@ -888,7 +889,7 @@ test("g-693 att-010 P0 真实宿主：**同秒**两轮正常完成 ⇒ 候选绑
   const h = realHostHarness("g693-att010-same-second");
   try {
     const goal = makeGoal(h, "g693 att010 同秒两轮");
-    const r = await runTwoRoundSameSecond(h, goal, 100);
+    const r = await runTwoRoundWithOffset(h, goal, 100);
 
     // 前提：确实是「同秒」（这正是缺陷的触发条件；若夹具退化成跨秒，本用例就测不到东西）。
     assert.equal(r.sameSecond, true, "前提：两轮 open 必须落在同一秒（否则本用例测的不是同秒场景）");
@@ -924,7 +925,7 @@ test("g-693 att-010 P0 真实宿主：**跨秒**两轮正常完成 ⇒ 同样绑
   const h = realHostHarness("g693-att010-cross-second");
   try {
     const goal = makeGoal(h, "g693 att010 跨秒两轮");
-    const r = await runTwoRoundSameSecond(h, goal, 1100);
+    const r = await runTwoRoundWithOffset(h, goal, 1100);
 
     assert.equal(r.sameSecond, false, "前提：两轮 open 必须跨秒（本对照组与同秒组只差这一处）");
     assert.equal(r.openCount, 2, "跨秒组同样每次 activation 一条 open");
@@ -949,8 +950,8 @@ test("g-693 att-010 P0 真实宿主：同秒组与跨秒组**失去区分度**�
   try {
     const g1 = makeGoal(h1, "g693 att010 彻底性 同秒");
     const g2 = makeGoal(h2, "g693 att010 彻底性 跨秒");
-    const a = await runTwoRoundSameSecond(h1, g1, 100);
-    const b = await runTwoRoundSameSecond(h2, g2, 1100);
+    const a = await runTwoRoundWithOffset(h1, g1, 100);
+    const b = await runTwoRoundWithOffset(h2, g2, 1100);
 
     // 前提取证：两组确实只有时间这一处不同。
     assert.equal(a.sameSecond, true, "A 组是同秒");
@@ -974,6 +975,58 @@ test("g-693 att-010 P0 真实宿主：同秒组与跨秒组**失去区分度**�
   } finally {
     rmSync(h1.ws, { recursive: true, force: true });
     rmSync(h2.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * g-693 att-011 P0：**时钟回拨**（R2 的 ts 早于 R1）同样不得把候选冻结在旧轮
+ *
+ * 负责人复验（真实宿主链路）：只把 JS 时钟改成 −1100ms（模拟时钟回拨，真实 Git 提交
+ * 顺序完全不变），旧实现把轮次键按「ts 最大的胜出」选 ⇒ candidate_round=run:run-r1、
+ * 冻结/存证 A、评 B 显示 1f/mismatch、普通 accept 仍 delivered，最终证据仍是 A。
+ *
+ * 修复要求：键控档只看**事件流位置**（最后一条带 run_id 的 `attempt.execution_opened`），
+ * 收尾时写的 `attempt.execution_started` 属于迟到 end 侧，不得盖过当前 open。
+ * ========================================================================== */
+
+test("g-693 att-011 P0 真实宿主：**时钟回拨**两轮正常完成 ⇒ 仍绑定 R2（B），不回退 A", async () => {
+  const h = realHostHarness("g693-att011-clock-rollback");
+  try {
+    const goal = makeGoal(h, "g693 att011 时钟回拨两轮");
+    const r = await runTwoRoundWithOffset(h, goal, -1100);
+
+    // 前提：确实发生了时钟回拨（R2 的 open ts 早于 R1）且两轮各有一条 open。
+    assert.equal(r.openCount, 2, "每次 activation 一条 open（R1/R2）");
+    assert.equal(r.openTs.length, 2, "必须能读到两条 open 事件的时间戳");
+    assert.ok(
+      Date.parse(r.openTs[1]) < Date.parse(r.openTs[0]),
+      `前提：确实是时钟回拨（R2 ts 早于 R1；实测 ${r.openTs[0]} vs ${r.openTs[1]}）`,
+    );
+
+    // 缺陷核心：轮次键必须来自事件流里最后一个 keyed open（R2），不能按 ts 最大选 R1。
+    assert.equal(r.meta.candidate_round, "run:run-r2", "轮次键必须取事件流里最后的 keyed open（R2）");
+    assert.equal(r.meta.candidate_commit, r.commitB, "回拨两轮 ⇒ 候选必须绑定 R2 的 B");
+    assert.notEqual(r.meta.candidate_commit, r.commitA, "不得因回拨把候选冻结在 R1 的 A");
+
+    // 三处同源：meta / 存证（evidence.git.candidate_commit）/ 评审 diff。
+    const ev = parseEvidenceBlock(r.disk.txt);
+    const candidateFact = ev.record?.facts?.find((i) => i.key === "git.candidate_commit");
+    assert.ok(candidateFact, "存证必须记录 git.candidate_commit");
+    assert.equal(String(candidateFact?.value ?? ""), r.commitB, "evidence.git.candidate_commit 必须是 B");
+    assert.equal(r.recorded, r.commitB, "存证里的候选必须是 B");
+    assert.ok(r.disk.txt.includes(r.commitB), "存证必须记着 B");
+    assert.equal(r.reviewB.changed_paths.length, 2, "评审 diff 必须是 B 的规模（2f），不是 A 的 1f");
+    assert.equal(r.reviewA.changed_paths.length, 1, "负向对照：请求 A 时 diff 才是 1f");
+    assert.equal(r.verdictB, "match", "评审候选 B 与存证候选逐字比对必须 match");
+    assert.equal(r.verdictA, "mismatch", "负向对照：请求 A ⇒ 与存证 B 比对必须 mismatch");
+
+    // 交付：普通 accept 成功，最终交付证据是 B（不是 A）。
+    assert.equal(r.acceptError, null, `普通 accept 必须在候选正确时成功（实测错误：${r.acceptError}）`);
+    assert.equal(r.statusAfterAccept, "delivered", "普通 accept 成功后状态必须是 delivered");
+    assert.ok(r.finalTxt.includes(r.commitB), "最终交付证据必须是 B");
+    assert.ok(!r.finalTxt.includes(r.commitA), "最终交付证据不得指向 A（回拨旧轮的候选）");
+  } finally {
+    rmSync(h.ws, { recursive: true, force: true });
   }
 });
 
