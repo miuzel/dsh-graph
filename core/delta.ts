@@ -24,6 +24,7 @@ import {
   type AttemptObservation,
   type BoardGoal,
 } from "./ops.ts";
+import { goalReviewFacts } from "./review-facts.ts";
 
 /** 游标版本前缀（格式 `dg1:<position>:<digest16>`）。 */
 export const DELTA_CURSOR_VERSION = "dg1";
@@ -90,6 +91,13 @@ export interface DeltaOk {
     digest: string;
   };
   completed: DeltaItem[];
+  /**
+   * 状态为 `review` 但**可审事实不成立**（当前轮未收尾/异常收尾/阻断等）的目标。
+   *
+   * 不冒充「已完成，等待评审」，也不静默消失：带 lifecycle phase / archive state /
+   * 阻断缺项等证据如实列出，供主管干预（等收尾或处理异常）。
+   */
+  unreviewable: DeltaItem[];
   blocked: DeltaItem[];
   decision: DeltaItem[];
   dispatchable: DeltaItem[];
@@ -363,6 +371,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
   };
 
   const completed: DeltaItem[] = [];
+  const unreviewable: DeltaItem[] = [];
   const blocked: DeltaItem[] = [];
   const decision: DeltaItem[] = [];
   const dispatchable: DeltaItem[] = [];
@@ -373,9 +382,57 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
     const ownWindowRefs = refsFor(id, { windowOnly: true });
     const baselineEvidence = () => refsFor(id, { windowOnly: false, limit: 10 });
 
-    // 1) 需要决策：当前 review 且未决异议（优先于「等待评审」，避免异议被已完成掩盖）。
+    // 1) review 目标先看**可审事实**（与 resolveAccept 交付门禁同口径），再区分需要决策/新完成：
+    //    不可审的 review 不进 completed（不把意图当完成），也不静默消失，统一进 unreviewable。
     if (g.status === "review") {
+      const facts = goalReviewFacts(root, id);
       const obj = unresolvedObjection(id);
+      if (!facts.reviewable) {
+        if (baseline || ownWindowRefs.length > 0) {
+          const objection = obj && typeof obj.ev.details?.objection === "string" ? obj.ev.details.objection : null;
+          const reasons: DeltaReason[] = [{ code: facts.reason, detail: facts.summary }];
+          if (facts.lifecycle_phase) {
+            reasons.push({
+              code: `lifecycle_${facts.lifecycle_phase}`,
+              detail: facts.lifecycle_summary ?? facts.summary,
+            });
+          }
+          for (const gap of facts.archive_blocking_gaps) {
+            reasons.push({ code: `archive_${gap.code}`, detail: gap.detail });
+          }
+          unreviewable.push({
+            goal: id,
+            title: g.title,
+            status: g.status,
+            kind: null,
+            reason: objection
+              ? `${facts.summary}（另有未决评审异议${objection ? `：${objection}` : ""}）`
+              : facts.summary,
+            reasons,
+            status_line: g.status_line ?? null,
+            blocked_reason: null,
+            observation: observationFor(g),
+            basis: {
+              status: g.status,
+              reviewable: false,
+              review_reason: facts.reason,
+              attempt: facts.attempt,
+              lifecycle_phase: facts.lifecycle_phase,
+              lifecycle_turn_end: facts.lifecycle_turn_end,
+              lifecycle_can_enter_review: facts.lifecycle_can_enter_review,
+              archive_state: facts.archive_state,
+              archive_blocking_gaps: facts.archive_blocking_gaps.map((gap) => gap.code),
+              delivery_gaps: facts.delivery_gaps,
+              objection_pending: objection !== null,
+              summary: facts.summary,
+            },
+            evidence: baseline ? baselineEvidence() : ownWindowRefs,
+          });
+          listed.add(id);
+        }
+        continue;
+      }
+      // 1a) 需要决策：当前 review 且未决异议（优先于「等待评审」，避免异议被已完成掩盖）。
       if (obj && (baseline || obj.index >= startPos)) {
         const objection = typeof obj.ev.details?.objection === "string" ? obj.ev.details.objection : "";
         decision.push({
@@ -393,9 +450,33 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
         listed.add(id);
         continue;
       }
+      // 1b) 新完成（review 且可审）：只有可审事实成立才标「已完成，等待评审」。
+      if (baseline || transitionedInWindow(id, "review")) {
+        completed.push({
+          goal: id,
+          title: g.title,
+          status: g.status,
+          kind: "review",
+          reason: "已完成，等待评审",
+          status_line: g.status_line ?? null,
+          blocked_reason: null,
+          observation: observationFor(g),
+          basis: {
+            status: g.status,
+            reviewable: true,
+            review_reason: facts.reason,
+            attempt: facts.attempt,
+            lifecycle_phase: facts.lifecycle_phase,
+            archive_state: facts.archive_state,
+          },
+          evidence: baseline ? baselineEvidence() : ownWindowRefs,
+        });
+        listed.add(id);
+      }
+      continue;
     }
 
-    // 2) 新完成：delivered（证据齐全）/ review（等待评审）。
+    // 2) 新完成：delivered（证据齐全）。
     if (g.status === "delivered" && (baseline || transitionedInWindow(id, "delivered"))) {
       completed.push({
         goal: id,
@@ -403,22 +484,6 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
         status: g.status,
         kind: "delivered",
         reason: "已完成，证据齐全",
-        status_line: g.status_line ?? null,
-        blocked_reason: null,
-        observation: observationFor(g),
-        basis: { status: g.status },
-        evidence: baseline ? baselineEvidence() : ownWindowRefs,
-      });
-      listed.add(id);
-      continue;
-    }
-    if (g.status === "review" && (baseline || transitionedInWindow(id, "review"))) {
-      completed.push({
-        goal: id,
-        title: g.title,
-        status: g.status,
-        kind: "review",
-        reason: "已完成，等待评审",
         status_line: g.status_line ?? null,
         blocked_reason: null,
         observation: observationFor(g),
@@ -548,6 +613,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
       digest: fullDigest,
     },
     completed,
+    unreviewable,
     blocked,
     decision,
     dispatchable,

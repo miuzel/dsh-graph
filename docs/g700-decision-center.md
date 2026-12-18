@@ -32,8 +32,8 @@
 
 | kind | 中文 | 进入条件（可核对事实） | 依据/证据 |
 | --- | --- | --- | --- |
-| `review_objection` | 评审异议 | 目标状态 `review` 且该目标最近一条决定流事件是 `review.objected`（同 `graph_delta` 的未决异议口径） | 异议文本、提出人/时间、`review.objected` 事件下标、最近 `review.requested` 与进入 review 的迁移 |
-| `goal_acceptance` | 目标验收 | 目标状态 `review` 且无未决异议（等待负责人 accept/object） | `review.requested`（若有）、最近进入 review 的迁移、attempt / 判据数 / rules_snapshot |
+| `review_objection` | 评审异议 | 目标状态 `review` **且可审事实成立**且该目标最近一条决定流事件是 `review.objected`（同 `graph_delta` 的未决异议口径） | 异议文本、提出人/时间、`review.objected` 事件下标、最近 `review.requested` 与进入 review 的迁移 |
+| `goal_acceptance` | 目标验收 | 目标状态 `review` **且可审事实成立**且无未决异议（等待负责人 accept/object） | `review.requested`（若有）、最近进入 review 的迁移、attempt / 判据数 / rules_snapshot |
 | `execution_blocked` | 执行阻塞 | 目标状态 `blocked` | `blocked_reason`、`blocked_from`、进入 blocked 的事件下标/actor/ts |
 | `care_escalation` | 关照升级 | 最新 `care.*` 事件 `details.care_state` 快照（version=1、root 一致）中 `humanLocked=true` 的任务/休眠任务；目标仍非 delivered、非 draft 且在看板上 | 快照事件下标/事件/actor/ts，任务列表（child/attempt/human_reason/stagnant_rounds/reminders_sent） |
 
@@ -45,6 +45,28 @@
 **范围变更/建议**：当前数据模型没有可核对的「未决范围变更/建议」事实（没有对应的 pending 状态或事件），
 故不凭自由文本猜测；范围/判据分歧若导致执行阻塞，会以 `execution_blocked` 的原因文本如实呈现。
 若将来引入可核对的 pending 事实，再在此表补充来源（届时同一模块添加）。
+
+### 1.1 「可审事实」与不可审 review 的选型（g-699 att-002）
+
+`status === "review"` 只是位置，不是可验收事实。`goal_acceptance` / `review_objection`
+要求与 `resolveAccept` 交付门禁**同口径**的可审事实（唯一派生源
+`core/review-facts.ts` 的 `goalReviewFacts`，见 `docs/g699-delta-view.md` §3.0）：
+
+- 当前 attempt 无收尾（`running` / `dispatched`）、异常收尾（`aborted`）、子代理报告阻塞
+  （`blocked`）、归档交付阻断缺项、或 R2 新一轮运行中（当前轮未收尾）⇒ **不可审**；
+- 只有归档无交付阻断缺项且 `attemptLifecycle.canEnterReview`（`awaiting_review`）才可审；
+- 当前 attempt 只认 `currentAttemptOf`（与门禁同一函数）；`observation.attempt` /
+  `attempt_binding.attempt` 是展示投影，不参与判定；无 attempt 的存量/状态准备 review 按门禁
+  同口径视为可审（`reason=no_attempt`）。
+
+**不可审目标的选择：从决策队列省略（不呈报 `goal_acceptance` / `review_objection`，不给 accept
+选项）**。理由：本队列闭集只收「必须由用户授权/裁决」的事项；不可审的 review 当前没有有效的
+验收裁决可做（accept 会被门禁拒绝，object/rework 也不是针对一份有效交付的裁决），把它列成
+`goal_acceptance` 或给出 accept 选项就是把「意图」当「可裁决事实」。它不会被静默抹掉：
+目标仍在看板，`graph_delta` 的 `unreviewable` 类目带 lifecycle phase / archive state /
+阻断缺项等证据列出；待它真正可审（当前轮正常收尾且交付完整）后，下一次 `decisionCenter`
+刷新会自然恢复 `goal_acceptance` / `review_objection`（不落持久清单，无第二真源）。不可审目标
+不计入 `items`，只计入 `normal.goals`（无需用户当下裁决）。
 
 ## 2. 排序 / 编号 / 去重
 

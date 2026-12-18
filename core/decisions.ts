@@ -25,6 +25,7 @@
 import { readEvents, readEventsSkipped, type GraphEvent } from "./events.ts";
 import { STATUSES } from "./machine.ts";
 import { boardProjection, type BoardGoal } from "./ops.ts";
+import { goalReviewFacts } from "./review-facts.ts";
 
 export const DECISION_CENTER_VERSION = 1;
 
@@ -280,6 +281,12 @@ export function decisionCenter(root: string): DecisionQueueResult {
     const id = g.id;
     const list = eventsByGoal.get(id) ?? [];
     if (g.status === "review") {
+      // g-699 att-002：可审事实不成立（当前轮未收尾 / 异常收尾 / 阻断 / 归档阻断等）时，
+      // 这不是用户可裁决事项：不呈报 goal_acceptance / review_objection，也不给 accept 选项。
+      // 省略（而非列成异常项）：决策队列的闭集只收「必须由用户授权/裁决」的事项，目标仍留在
+      // 看板上，并在 graph_delta.unreviewable 里带证据可见。仅对真实 review 状态应用。
+      const reviewFacts = String(g.status) === "review" ? goalReviewFacts(root, id) : null;
+      if (reviewFacts && !reviewFacts.reviewable) continue;
       const flow = latestFlowEvent(list);
       const reqInfo = reviewRequestInfo(list);
       const lastReviewTrans = lastEventOf(list, "goal.transition", (ev) => String(ev.details?.to ?? "") === "review");
