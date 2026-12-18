@@ -1793,13 +1793,18 @@
       // 强制展开（默认折叠态在该档等于「只有计数没有卡片」）、标题与内容各占整行（单列网格里
       // "2 / -1" 会退化为 0 跨度），并把卡片改为全宽。其余分支与宽档逐字共用同一份实现。
       const backlogRow = (label, goals, key, vertical = false) => {
+        // 标签筛选：backlog 与版本/独立泳道同一口径（lane() 内已有 goals.filter(matchesTag)，
+        // 这条渲染路径此前漏接，导致筛选后 backlog 仍显示全部目标）。折叠时用筛选后计数；
+        // 明细尚未加载（懒加载）时无从判定，保持既有 backlog_count 回落。
+        const tagFiltered = !!tagFilter.length;
+        goals = (goals ?? []).filter(matchesTag);
         // g-162: backlog 泳道折叠状态（g-258: 默认折叠，显式展开为 false）
         const isCollapsed = vertical ? false : collapsedLanes[key] !== false;
         // 单列网格（纵向档）里没有第 2 条网格线，内容/标题必须占满整行
         const rowSpan = vertical ? "1 / -1" : "2 / -1";
         const backlogBg = "rgba(0,0,0,.12)";
         // g-258: 优先使用实际已加载条数，未展开懒加载时回退 backlog_count 计数
-        const count = (goals && goals.length > 0) ? goals.length : (b?.backlog_count ?? 0);
+        const count = (goals && goals.length > 0) ? goals.length : (tagFiltered && goals && goals.length === 0 ? 0 : (b?.backlog_count ?? 0));
         // g-162: 折叠态——显示摘要行（g-288: 支持拖放到折叠泳道）
         if (isCollapsed) {
           // g-288: 判断拖放目标——仅高亮不同泳道
