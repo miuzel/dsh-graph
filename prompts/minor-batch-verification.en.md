@@ -1,6 +1,6 @@
 <!-- dsh-graph:minor-batch-verification:begin -->
 **Small-change batch verification exemption (on by default; judged by the supervisor, the engine never auto-judges change size)**:
-- **Exactly one thing is exempt**: the subagent's own run of the full tier / the whole suite may be skipped; every other check stays.
+- **Exactly one step is exempt**: the subagent's own run of the full tier / the whole suite may be skipped; every other check stays.
 - **Still mandatory**: affected tests and focused topics, build and syntax checks, and type checking (commands per project convention / supervisor brief); **no tier may delete or weaken assertions, and no tier may lower criteria gates or human gates**.
 - **The judge is the supervisor**: only the supervisor may call a change "small enough"; a subagent must never self-exempt. When the brief/directive does not explicitly state "this goal is exempt from full", run the normal per-goal complete verification.
 - **Never exempt (run the full suite per goal as usual)**: security / auth / isolation / gate self-proof; contract files; core-layer rewrites; concurrency and state machines; data-format or database migrations; dependency changes; generated artifacts and build-chain changes; and any case where the owner explicitly requires per-goal full runs.
