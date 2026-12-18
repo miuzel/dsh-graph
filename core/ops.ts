@@ -6893,7 +6893,7 @@ function reviewDeliveryBlock(
  * 现在的口径：**序号是主序**。只有最新序号那个 attempt 没有任何收尾事实时，才向下找
  * 最近一个已收尾的 —— 那描述的是同一份「最近交付」事实（更旧的轮次不会越过更新的轮次）。
  */
-function currentAttemptOf(root: string, goalId: string): string | null {
+export function currentAttemptOf(root: string, goalId: string): string | null {
   try {
     const goalFile = findGoalFile(root, goalId);
     if (basename(goalFile) !== "goal.md") return null;

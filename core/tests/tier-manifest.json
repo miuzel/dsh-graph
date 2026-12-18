@@ -348,6 +348,7 @@
         "g667-plugin-archive-http.test.ts",
         "g667-plugin-revoke-http.test.ts",
         "g696-real-host-e2e.test.ts",
+        "g699-review-facts.test.ts",
         "g697-observation-ui.test.ts"
       ]
     },
