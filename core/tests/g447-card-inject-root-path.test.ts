@@ -241,6 +241,8 @@ test("g-447：自定义图根不扩大读取面（越界 context_cards 与附件
  *  两者合起来同时钉住「路径指向实际图根」与「内联内容来自实际图根」。 */
 function makePromptBoard(root: string, tag: string): { goal: string; own: string; shared: string } {
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记 exec 的会话为当前主管。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-exec\n", "utf8");
   const goal = createGoal(root, { title: `p ${tag}`, version: "v-t", actor: "test", description: `描述 ${tag}` });
   setCriteria(root, goal, [`判据 ${tag}`], "test");
   const own = addCard(root, goal, { title: "own", kind: "text", actor: "test", scope: "goal" });

@@ -239,7 +239,7 @@ function makeHarness() {
   writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
   return {
     ws, root, captured, registered, lang,
-    exec: { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } }, signal: new AbortController().signal },
+    exec: { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } }, signal: new AbortController().signal },
   };
 }
 

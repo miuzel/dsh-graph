@@ -77,7 +77,12 @@ function setup() {
   };
   apply(ctx, { root });
   const byName = new Map(registered.map((d: any) => [d.name, d]));
-  const exec = { agent: undefined, signal: new AbortController().signal };
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: g404-sup\n", "utf8");
+  const exec = {
+    agent: { id: "g404-sup", session: { id: "g404-sup", header: { cwd: root } } },
+    signal: new AbortController().signal,
+  };
   const call = async (name: string, args: Record<string, unknown>) => {
     const t = byName.get(name);
     assert.ok(t, `工具 ${name} 已注册`);

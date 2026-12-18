@@ -53,7 +53,7 @@ function routeOf(h: Harness, path: string) {
 
 /** 判据 2/3 的公共 fixture：越过 planning、尚未开始执行的 `ready` 目标（默认无描述）。 */
 function readyGoal(h: Harness, opts: { description?: string } = {}): string {
-  writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+  writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-exec\n", "utf8");
   const goal = createGoal(h.root, {
     title: "g-378 目标",
     version: "v1.0",

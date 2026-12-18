@@ -162,7 +162,8 @@ function createHarness(opts: { policy?: string; regions?: string[]; childQueue?:
 
   const toolsByName = new Map<string, any>(registeredTools.map((t: any) => [t.name, t]));
   const execContext = {
-    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } },
+    // g-702 返工：写工具要求当前主管会话；默认调用身份即当前主管会话。
+    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } },
     signal: new AbortController().signal,
   };
   const authExec = {
@@ -309,7 +310,7 @@ test("g-436 判据1：工具入口派发独立评审、绑定完整候选 SHA，
   assert.equal(dispatched[0].details.candidate_sha, h.head);
   assert.equal(dispatched[0].details.review_id, res.review_id);
   assert.equal(dispatched[0].details.source_attempt, fx.attempt);
-  assert.equal(dispatched[0].details.requested_by, "agent:sess-exec", "requested_by = 真实执行身份（会话 id）");
+  assert.equal(dispatched[0].details.requested_by, "agent:sess-super", "requested_by = 真实执行身份（会话 id）");
   assert.equal(dispatched[0].details.self_requested, false, "作者之外的身份 ⇒ 非自派");
   const bound = h.reviewEvs(fx.goal).filter((e) => e.event === "review.bound");
   assert.equal(bound.length, 1);
@@ -446,7 +447,7 @@ test("g-436 判据2：reviewer 身份不得裁决接受（含 force/fast_track�
   const res = await callTool(h, "graph_start_review", { goal: fx.goal, attempt: fx.attempt, candidate_commit: h.head });
 
   // reviewer 的真实身份 = execute 上下文中的耗子身份（childId === 会话 id）
-  const reviewerExec = { agent: { id: res.reviewer_child_id, session: { header: { cwd: h.ws }, id: res.reviewer_child_id } }, signal: new AbortController().signal };
+  const reviewerExec = { agent: { id: res.reviewer_child_id, session: { header: { cwd: h.ws, parentSession: "sess-super" }, id: res.reviewer_child_id } }, signal: new AbortController().signal };
   assert.match(await toolError(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept" }, reviewerExec), /复核子代理身份不得执行/);
   assert.match(await toolError(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept", force: true, reason: "x" }, reviewerExec), /graph_resolve_accept\(force\)/);
   assert.match(await toolError(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept", fast_track: true }, reviewerExec), /graph_resolve_accept\(fast_track\)/);
@@ -471,6 +472,9 @@ test("g-436 判据2：作者不得把自己的输出登记为独立评审（self
   const h = createHarness({ policy: "strict" });
   const fx = await prepareDispatched(h);
   // 用**作者自己的真实身份**请求评审 ⇒ requested_by === agent:<作者 child_id>
+  // g-702 返工：graph_start_review 是主管写工具；把作者会话登记为当前主管以走通请求，
+  // 保持「作者自派」的可判定归因前提。
+  writeFileSync(join(h.root, "project.yaml"), `supervisor:\n  session: ${fx.authorChild}\n`, "utf8");
   const authorExec = { agent: { id: fx.authorChild, session: { header: { cwd: h.ws }, id: fx.authorChild } }, signal: new AbortController().signal };
   const res = await callTool(h, "graph_start_review", { goal: fx.goal, attempt: fx.attempt, candidate_commit: h.head }, authorExec);
   const dispatched = h.reviewEvs(fx.goal).filter((e) => e.event === "review.dispatched")[0];

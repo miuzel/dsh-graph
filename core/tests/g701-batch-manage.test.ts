@@ -54,6 +54,13 @@ const DIST = join(repoRoot, "dist");
 const TMP_ROOT = join(repoRoot, "tmp");
 const ACTOR = "human:test";
 
+/** g-702 返工：批量写入口要求当前主管会话；夹具登记 execContext 的会话为真实主管。 */
+function makeSupervisorHarness(): ReturnType<typeof createHarness> {
+  const h = createHarness();
+  writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-exec\n", "utf8");
+  return h;
+}
+
 function tempRoot(): string {
   mkdirSync(tmpdir(), { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), "dsh-graph-g701-"));
@@ -259,7 +266,7 @@ async function toolError(h: ReturnType<typeof createHarness>, name: string, args
  * ========================================================================== */
 
 test("g-701 ① 真实入口批量验收：部分成功逐目标返回结果，失败目标零改动，每目标独立授权记录", async () => {
-  const h = createHarness();
+  const h = makeSupervisorHarness();
   try {
     const gReview = mkGoal(h.root, "待验收目标 A");
     toReview(h.root, gReview);
@@ -373,7 +380,7 @@ test("g-701 ① 真实入口批量验收：部分成功逐目标返回结果，�
  * ========================================================================== */
 
 test("g-701 ② 批次记录可追溯：授权者/目标清单/时间/逐目标结果与独立授权记录可按批次回查", async () => {
-  const h = createHarness();
+  const h = makeSupervisorHarness();
   try {
     const g1 = mkGoal(h.root, "批次目标 1");
     toReview(h.root, g1);
@@ -456,7 +463,7 @@ test("g-701 ② 批次记录可追溯：授权者/目标清单/时间/逐目标�
  * ========================================================================== */
 
 test("g-701 ③ 全部失败：门禁拒绝逐目标回报，目标零改动、无授权记录，批次仍有明确记录", async () => {
-  const h = createHarness();
+  const h = makeSupervisorHarness();
   try {
     const gPlanning = mkGoal(h.root, "状态不对目标 1");
     setCriteria(h.root, gPlanning, ["判据一"], ACTOR);
@@ -514,7 +521,7 @@ test("g-701 ③ 全部失败：门禁拒绝逐目标回报，目标零改动、�
 });
 
 test("g-701 ③ 门禁与身份：参数面不暴露 actor/force/fast_track/statePrep；reviewer 身份被拒且零副作用", async () => {
-  const h = createHarness();
+  const h = makeSupervisorHarness();
   try {
     const tool = h.toolsByName.get("graph_batch_manage");
     assert.ok(tool, "graph_batch_manage 必须注册");
@@ -542,7 +549,7 @@ test("g-701 ③ 门禁与身份：参数面不暴露 actor/force/fast_track/stat
     });
     const before = snapshotMany(h.root, [g]);
     const reviewerExec = {
-      agent: { id: "rev-child-1", session: { id: "rev-child-1", header: { cwd: h.ws } } },
+      agent: { id: "rev-child-1", session: { id: "rev-child-1", header: { cwd: h.ws, parentSession: "sess-exec" } } },
       signal: new AbortController().signal,
     };
     const msg = await toolError(h, "graph_batch_manage", { action: "accept", goals: [g] }, reviewerExec);
@@ -574,7 +581,7 @@ test("g-701 ③ 门禁与身份：参数面不暴露 actor/force/fast_track/stat
  * ========================================================================== */
 
 test("g-701 ④ 全部成功 + 版本推导：省略 version 时同版本目标全部交付；混版本/独立目标/Backlog 整体拒绝零副作用", async () => {
-  const h = createHarness();
+  const h = makeSupervisorHarness();
   try {
     const g1 = mkGoal(h.root, "同版本成功 1");
     toReview(h.root, g1);

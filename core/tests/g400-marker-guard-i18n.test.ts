@@ -199,7 +199,7 @@ function makeHarness() {
     captured,
     registered,
     lang,
-    exec: { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } }, signal: new AbortController().signal },
+    exec: { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } }, signal: new AbortController().signal },
   };
 }
 

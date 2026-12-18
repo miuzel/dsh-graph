@@ -63,6 +63,8 @@ function createHarness({
   execFileSync("git", ["branch", "v1.0-test"], { cwd: ws });
   const root = join(ws, ".dsh-graph");
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记 exec 的会话为当前主管。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
 
   const capturedRequests: any[] = [];
   const interruptCalls: any[] = [];
@@ -109,7 +111,7 @@ function createHarness({
   apply(ctx, { root });
   const toolsByName = new Map(registeredTools.map((t) => [t.name, t]));
   const execContext = {
-    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } },
+    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } },
     signal: new AbortController().signal,
   };
 

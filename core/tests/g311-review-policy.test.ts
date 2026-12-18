@@ -19,7 +19,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -628,7 +628,16 @@ function hostHarness(root: string) {
   };
   apply(ctx, { root });
   const byName = new Map(registered.map((d) => [d.name, d]));
-  const exec = { agent: undefined, signal: new AbortController().signal };
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  const projectPath = join(root, "project.yaml");
+  const existing = existsSync(projectPath) ? readFileSync(projectPath, "utf8") : "";
+  if (!/^\s*supervisor:/m.test(existing)) {
+    writeFileSync(projectPath, existing + (existing && !existing.endsWith("\n") ? "\n" : "") + "supervisor:\n  session: sess-exec\n", "utf8");
+  }
+  const exec = {
+    agent: { id: "sess-exec", session: { id: "sess-exec", header: { cwd: root } } },
+    signal: new AbortController().signal,
+  };
   const callTool = (name: string, args: Record<string, unknown>) => byName.get(name)!.execute(args, exec);
   return { byName, routes: routeDefs, callTool };
 }

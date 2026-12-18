@@ -71,7 +71,7 @@ function createHarness() {
   apply(ctx, { root });
   const toolsByName = new Map(registeredTools.map((t: any) => [t.name, t]));
   const execContext = {
-    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } },
+    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } },
     signal: new AbortController().signal,
   };
   const call = (name: string, args: any) => {

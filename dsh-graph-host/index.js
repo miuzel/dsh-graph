@@ -256,6 +256,7 @@ import {
   reviewRecordViews,
   goalReviewState,
   assertNotReviewerIdentity,
+  reviewerBindingForIdentity,
   formatSummaryPrompt,
   formatAttemptReportSkeleton,
   goalResultsDigest,
@@ -370,7 +371,11 @@ import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revo
 import { RequestAuthority, RequestError } from "./core/requests.js";
 import { createRequestPoller, checkRequestWriteGate } from "./core/request-poller.js";
 // g-702：会话身份分层工具面（唯一分类真源在 core/tool-surface.ts）。
-import { sessionDeniedTools } from "./core/tool-surface.js";
+import {
+  sessionDeniedTools,
+  needsSupervisorWriteAuth,
+  isChildAccessibleWriteTool,
+} from "./core/tool-surface.js";
 // g-699（v1.6.0-C）：主管增量视图（事件流 + 看板只读投影，游标恢复/重放/核对）。
 import { goalDelta } from "./core/delta.js";
 // g-700（v1.6.0-D）：统一用户决策中心（只读投影；需要用户授权/裁决的事项集中成一个队列）。
@@ -11346,6 +11351,40 @@ export function apply(ctx, config) {
       return !(meta === undefined || meta === null || meta === "");
     } catch { return false; }
   };
+  // ==== g-702 返工：隐藏写工具的主管授权（身份分层必须同时是授权边界）====
+  // 分类真源在 core/tool-surface.ts（SUPERVISOR_WRITE_TOOLS / needsSupervisorWriteAuth）。
+  // 硬约束：
+  //   · 只影响写工具执行，不改读工具、不改可见面、不改既有显式授权工具的拒绝形状；
+  //   · 调用者会话 id 必须 === readSupervisorSession(root)：旧主管/普通会话一律拒绝且零副作用
+  //     （在 handler 之前拦截；根解析不调用 init()，不写事件/不写 goal.md/不写 batch.authorized）；
+  //   · 子代理（有 parentSession）仅对其角色契约内的写工具免守卫（executor: report_status/transition；
+  //     collector: fill_card/store_attachment；summarizer: refresh_results），其余照常被拒；
+  //   · reviewer 被既有 assertNotReviewerIdentity 拒绝的工具（resolve_accept / batch_manage(accept)
+  //     / transition→delivered）不抢占其既有错误形状，交由 handler 抛既有错误（仍零副作用）。
+  const assertSupervisorWriteAuthorization = (toolName, args, exec) => {
+    if (!needsSupervisorWriteAuth(toolName, args ?? null)) return;
+    const agent = exec?.agent;
+    if (isChildAccessibleWriteTool(toolName) && isChildSession(agent)) return;
+    // 只读解析 root，不 init（拒绝路径零副作用）
+    const ws = requireWorkspace(exec);
+    const root = resolveCanonicalRoot(config, ws).root;
+    const ids = [agent?.id, agent?.session?.id];
+    if (toolName === "graph_resolve_accept"
+      || (toolName === "graph_batch_manage" && args?.action === "accept")
+      || (toolName === "graph_transition" && String(args?.to) === "delivered")) {
+      let reviewerHit = null;
+      try { reviewerHit = reviewerBindingForIdentity(root, ids); } catch { reviewerHit = null; }
+      if (reviewerHit) return; // 交给 handler 的 assertNotReviewerIdentity 抛既有错误
+    }
+    const sid = agent?.session?.id;
+    let configured = null;
+    try { configured = readSupervisorSession(root); } catch { configured = null; }
+    if (sid && configured && sid === configured) return;
+    throw new GraphError(
+      `工具「${toolName}」仅限当前已登记的主管会话调用（调用者会话=${sid ? String(sid) : "无"}，`
+      + `supervisor.session=${configured ? String(configured) : "未登记"}）：已拒绝且零副作用`,
+    );
+  };
   /**
    * 给一个会话应用/更新身份分层限制。
    * @returns {{tier: "normal"|"supervisor", root: string, deny: string[], dispose: Function|null}|null}
@@ -15204,7 +15243,10 @@ export function apply(ctx, config) {
         ...t.def,
         description: sT(`tool.${t.def.name}`, toolLanguage),
         output: objOut,
-        execute: (args, exec) => t.run(args, exec),
+        execute: (args, exec) => {
+          assertSupervisorWriteAuthorization(t.def.name, args, exec);
+          return t.run(args, exec);
+        },
       }),
     );
 

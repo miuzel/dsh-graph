@@ -60,6 +60,8 @@ function boardDir(ws: string, name: string): string {
   const dir = name === "default" ? join(ws, ".dsh-graph") : join(ws, "boards", name, ".dsh-graph");
   mkdirSync(dirname(dir), { recursive: true });
   init(dir);
+  // g-702 返工：写工具要求当前主管会话；夹具登记 exec 的会话为当前主管。
+  writeFileSync(join(dir, "project.yaml"), "supervisor:\n  session: sess-exec\n", "utf8");
   return dir;
 }
 function boardOwnerMarkerPath(worktreePath: string): string | null {

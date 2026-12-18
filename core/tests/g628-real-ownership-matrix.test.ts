@@ -61,9 +61,12 @@ test('g628 real rc3 resident ancestry and cross-tree identity', async () => {
       const catalogsBefore = await Promise.all([getCatalog(h.parent.id), getCatalog(directAgent.id), getCatalog(nestedAgent.id), getCatalog(other.id), getCatalog(fork.id)]);
       const worktreesBefore = execFileSync('git', ['worktree', 'list', '--porcelain'], {cwd: h.ws, encoding: 'utf8'});
       const sendsBefore = sends;
+      // g-702 返工：非当前主管（跨树 other）先被主管写授权拒绝；当前主管（h.parent）继续
+      // 走核心归属校验。两类拒绝都必须零副作用。
+      const expectedReject = caller === h.parent ? /不属于当前主管/ : /仅限当前已登记的主管会话/;
       await assert.rejects(async () => h.tools.get('graph_start_attempt').execute(
         {goal, attempt_brief: label, worktree: false, child_id: childId},
-        {agent: caller, signal: new AbortController().signal}), /不属于当前主管/);
+        {agent: caller, signal: new AbortController().signal}), expectedReject);
       assert.equal(sends, sendsBefore, `${label}: no message`);
       assert.equal(h.attempts(goal).length, 0, `${label}: no attempt`);
       assert.equal(readEvents(h.root).length, eventsBefore, `${label}: no event`);

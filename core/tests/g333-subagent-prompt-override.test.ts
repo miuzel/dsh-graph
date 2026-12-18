@@ -125,7 +125,7 @@ function makeHostCtx(captured: { prompt?: string }, workspace: string) {
 }
 
 function execCtx(ws: string) {
-  return { agent: { session: { id: "sess-exec", header: { cwd: ws } } }, signal: new AbortController().signal };
+  return { agent: { session: { id: "sess-super", header: { cwd: ws } } }, signal: new AbortController().signal };
 }
 
 function fakeReq(method: string, url: string, body: any) {

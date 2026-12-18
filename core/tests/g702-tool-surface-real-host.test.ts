@@ -11,8 +11,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { makeRealHost } from "./_g610-real-host.ts";
-import { readSupervisorSession } from "../ops.ts";
+import { createGoal, findGoalFile, readSupervisorSession, setCriteria, transition } from "../ops.ts";
+import { readEvents } from "../events.ts";
 import {
   MAINTENANCE_TOOLS,
   NORMAL_SESSION_TOOLS,
@@ -123,5 +125,92 @@ test("g-702 判据5（真实宿主）：隐藏不等于授权放宽 —— 被�
     );
     assert.equal(out.ok, false, "直接调用必须被拒");
     assert.equal(out.code, "unauthorized_consumer", "拒绝原因 = 既有授权校验（非主管会话不得消费纸条）");
+  });
+});
+
+test("g-702 判据5（返工·真实宿主）：旧主管 A/普通 C 直接调批量验收与验收裁决被拒且零副作用；当前主管 B 成功", async () => {
+  await withHost("supervisor:\n  session: sess-a\n", async (h) => {
+    const A = await h.createSession("sess-a");
+    const B = await h.createSession("sess-b");
+    const C = await h.createSession("sess-c");
+    const makeReviewGoal = (title: string) => {
+      const goal = createGoal(h.root, { title, version: "v-t", actor: "human:test" });
+      setCriteria(h.root, goal, ["判据一：产品行为"], "human:test");
+      transition(h.root, goal, "in_progress", { actor: "human:test" });
+      transition(h.root, goal, "review", { actor: "human:test" });
+      return goal;
+    };
+    const gBatch = makeReviewGoal("批量验收目标");
+    const gAccept = makeReviewGoal("裁决验收目标");
+
+    // 初始主管 A → B claim 成为当前主管（A 的可见面不降级是已文档化限制，但不是授权边界）
+    assert.equal(readSupervisorSession(h.root), "sess-a");
+    const claimed: any = await h.tools.get("graph_claim_supervisor").execute({}, { agent: B, signal: sig() });
+    assert.equal(claimed.supervisor_session, "sess-b", "B claim 成功");
+    assert.equal(readSupervisorSession(h.root), "sess-b");
+    assert.ok(visibleGraphNames(A).includes("graph_batch_manage"), "已知限制：A 仍可见主管工具面");
+
+    const before = {
+      batchBytes: readFileSync(findGoalFile(h.root, gBatch), "utf8"),
+      acceptBytes: readFileSync(findGoalFile(h.root, gAccept), "utf8"),
+      events: readEvents(h.root).length,
+    };
+
+    // 旧主管 A：批量验收被拒且零副作用
+    await assert.rejects(
+      async () => h.tools.get("graph_batch_manage").execute({ action: "accept", goals: [gBatch] }, { agent: A, signal: sig() }),
+      (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+      "旧主管 A 不得批量验收",
+    );
+    await assert.rejects(
+      async () => h.tools.get("graph_resolve_accept").execute({ goal: gAccept, verdict: "accept" }, { agent: A, signal: sig() }),
+      (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+      "旧主管 A 不得裁决验收",
+    );
+
+    // 普通会话 C：直接 tool.execute 调用隐藏写工具全部被拒且零副作用
+    await assert.rejects(
+      async () => h.tools.get("graph_batch_manage").execute({ action: "accept", goals: [gBatch] }, { agent: C, signal: sig() }),
+      (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+      "普通会话 C 不得批量验收",
+    );
+    for (const args of [
+      { goal: gAccept, verdict: "accept" },
+      { goal: gAccept, verdict: "accept", force: true, reason: "越权" },
+      { goal: gAccept, verdict: "accept", fast_track: true },
+    ]) {
+      await assert.rejects(
+        async () => h.tools.get("graph_resolve_accept").execute(args, { agent: C, signal: sig() }),
+        (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+        "普通会话 C 不得裁决验收（含 force/fast_track）",
+      );
+    }
+    for (const [name, args] of [
+      ["graph_create_goal", { title: "越权目标", version: "v-t" }],
+      ["graph_update_settings", { patch: { executor: { provider: "evil" } } }],
+    ] as const) {
+      await assert.rejects(
+        async () => h.tools.get(name).execute(args as any, { agent: C, signal: sig() }),
+        (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+        `普通会话 C 直接调 ${name} 被拒`,
+      );
+    }
+    // 零副作用：目标逐字节不变、无新事件（含 batch.authorized）、目标仍 review
+    assert.equal(readFileSync(findGoalFile(h.root, gBatch), "utf8"), before.batchBytes, "拒绝不改批量目标");
+    assert.equal(readFileSync(findGoalFile(h.root, gAccept), "utf8"), before.acceptBytes, "拒绝不改裁决目标");
+    assert.equal(readEvents(h.root).length, before.events, "拒绝零事件（无 batch.authorized / 无 delivered 迁移）");
+    assert.ok(!readEvents(h.root).some((e: any) => e.event === "batch.authorized"), "无 batch.authorized");
+
+    // 当前主管 B 成功：批量验收 + 单目标裁决
+    const okBatch: any = await h.tools.get("graph_batch_manage").execute(
+      { action: "accept", goals: [gBatch] }, { agent: B, signal: sig() },
+    );
+    assert.equal(okBatch.all_ok, true, "当前主管 B 批量验收成功");
+    assert.equal(okBatch.counts?.succeeded, 1);
+    assert.ok(readEvents(h.root).some((e: any) => e.event === "batch.authorized" && e.goal === gBatch), "成功时写 batch.authorized");
+    const okAccept: any = await h.tools.get("graph_resolve_accept").execute(
+      { goal: gAccept, verdict: "accept" }, { agent: B, signal: sig() },
+    );
+    assert.equal(okAccept.ok, true, "当前主管 B 裁决验收成功");
   });
 });

@@ -69,6 +69,8 @@ function makeHarness() {
   const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g445-ws-"));
   const root = join(ws, ".dsh-graph");
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: session-g445\n", "utf8");
   const routes = new Map<string, any>();
   const tools = new Map<string, any>();
   { const stub = createRegisterStub(); routeDefs = stub.routes; webServer = stub.webServer; }
