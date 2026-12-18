@@ -13,7 +13,7 @@ Fixed the goal title wrapping issue, related regressions pass, no known residual
 ```
 (Any section you did not write is recorded as "not provided".)
 
-### Do not write these (the system generates them; repeating them is reconciled with collection)
+### Do not write these (the system generates them; repeating them is reconciled and shown as a conflict)
 - baseline / candidate commit / worktree path / number of changed files / change scale (added and deleted lines);
 - restatements of git commands, mechanical file-by-file descriptions;
 - machine-verified numbers (suite pass counts come from collection).
