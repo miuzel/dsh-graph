@@ -522,6 +522,110 @@ test("g-693 att-010 P0① 一条有 run_id、一条没有 ⇒ 只用有键的那
   }
 });
 
+/* ============================================================================
+ * g-693 att-011 P0：**轮次键按事件流顺序**（不按 ts 最大）—— 时钟回拨不得回退旧轮
+ *
+ * 负责人复验（真实宿主链路复现）：只把时钟设在回拨方向，R2 的 ts 早于 R1，旧实现按
+ * 「ts 更大的胜出」把 R1 判成最新 ⇒ candidate_round=run:run-r1、冻结 A。事件流位置里
+ * R2 的 open 始终在 R1 之后，因此键必须来自事件流顺序；收尾侧迟到的 started 不得盖过。
+ * ========================================================================== */
+
+test("g-693 att-011 P0① 时钟回拨（R2 ts 早于 R1）⇒ 轮次键仍取事件流里最后的 keyed open", () => {
+  const s = setup("round-key-clock-rollback");
+  try {
+    const T = "2026-12-17T22:08:22.000+08:00";
+    openEvent(s, "run-r1", T);
+    const first = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(first.commit, s.cand, "R1 首轮候选 A");
+    assert.equal(first.frozen_now, true);
+
+    // 执行树推进到 B + R2 的 open（时钟回拨 1100ms：ts 早于 R1）。
+    const repoDir = s.repo.repo;
+    writeFileSync(join(repoDir, "b.txt"), "rollback r2\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-qm", "rollback-r2"]);
+    const r2 = git(repoDir, ["rev-parse", "HEAD"]).trim();
+    openEvent(s, "run-r2", "2026-12-17T22:08:20.900+08:00");
+
+    const second = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(second.frozen_now, true, "回拨下的新 open 仍必须算新一轮（负向对照：按 ts 最大时此处为 false）");
+    assert.equal(second.commit, r2, "回拨下必须换绑到 R2 的 B，不得停在 A");
+    assert.equal((loadGoal(s.attFile).meta as any).candidate_round, "run:run-r2", "轮次键必须是 R2 的 runId");
+    // 与 attemptActivityFacts 同源：当前轮 runId 必须就是 roundKey 用的那个。
+    assert.equal(attemptActivityFacts(s.root, s.goal, s.attempt).round_run_id, "run-r2",
+      "attemptActivityFacts.round_run_id 必须与轮次键同源");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-011 P0① 历史迟到 end（execution_started）不得盖过当前 open 的 runId", () => {
+  const s = setup("round-key-late-end");
+  try {
+    const T = "2026-12-17T22:08:22.000+08:00";
+    openEvent(s, "run-r1", T);
+    const first = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(first.commit, s.cand);
+
+    const repoDir = s.repo.repo;
+    writeFileSync(join(repoDir, "b.txt"), "late-end r2\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-qm", "late-end-r2"]);
+    const r2 = git(repoDir, ["rev-parse", "HEAD"]).trim();
+    // R2 已 open（ts 更早，模拟回拨）；随后旧轮 R1 的收尾事件迟到且 ts 很大。
+    openEvent(s, "run-r2", "2026-12-17T22:08:20.900+08:00");
+    appendEvent(s.root, {
+      actor: "system:subagent/end", event: "attempt.execution_started", goal: s.goal,
+      ts: "2026-12-17T22:09:22.000+08:00",
+      details: {
+        attempt: s.attempt, child_id: "child-x", run_id: "run-r1",
+        started_at: "2026-12-17T22:08:22.000+08:00", ended_at: "2026-12-17T22:09:22.000+08:00",
+      },
+    });
+    const second = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(second.frozen_now, true);
+    assert.equal(second.commit, r2, "迟到的旧轮 end 不得改变当前轮候选");
+    assert.equal((loadGoal(s.attFile).meta as any).candidate_round, "run:run-r2",
+      "存在 keyed open 时，execution_started（收尾侧）不得盖过当前 open 的 runId");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-693 att-011 P0① 无 keyed open 的旧数据：keyed started 也按事件流顺序（回拨仍换轮）", () => {
+  const s = setup("round-key-started-fallback");
+  try {
+    const T = "2026-12-17T22:08:22.000+08:00";
+    appendEvent(s.root, {
+      actor: "system:subagent/end", event: "attempt.execution_started", goal: s.goal,
+      ts: T,
+      details: { attempt: s.attempt, child_id: "child-old", run_id: "run-old-1" },
+    });
+    const first = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(first.commit, s.cand);
+    assert.equal((loadGoal(s.attFile).meta as any).candidate_round, "run:run-old-1");
+
+    const repoDir = s.repo.repo;
+    writeFileSync(join(repoDir, "b.txt"), "started rollback r2\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-qm", "started-rollback-r2"]);
+    const r2 = git(repoDir, ["rev-parse", "HEAD"]).trim();
+    // 没有 execution_opened，只有带 run_id 的 started；事件流靠后但 ts 更早（回拨）。
+    appendEvent(s.root, {
+      actor: "system:subagent/end", event: "attempt.execution_started", goal: s.goal,
+      ts: "2026-12-17T22:08:20.900+08:00",
+      details: { attempt: s.attempt, child_id: "child-old", run_id: "run-old-2" },
+    });
+    const second = freezeAttemptCandidate(s.root, s.goal, s.attempt);
+    assert.equal(second.frozen_now, true, "无 open 时 keyed started 必须按事件流位置换轮");
+    assert.equal(second.commit, r2);
+    assert.equal((loadGoal(s.attFile).meta as any).candidate_round, "run:run-old-2",
+      "keyed started 兜底不得按 ts 最大判最新（负向对照：按 ts 最大会停在 run-old-1）");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
 test("g-693 P0① worktree=false 路径：候选仍取自真实执行树，不回退锚点", () => {
   const s = setup("nonisolated");
   try {

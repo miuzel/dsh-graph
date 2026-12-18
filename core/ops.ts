@@ -15251,6 +15251,46 @@ export interface AttemptActivityFacts {
  *    `detach` 是**异常/管理**占位，不是「子代理结束」）；
  *  - `stop_reason` 逐字来自落盘事件；**缺失 ⇒ null**（`indeterminate`），绝不默认成 `completed`。
  */
+/** run_id 统一归一：非空字符串才是一个有效键，其余一律 null。 */
+function normalizedRoundRunId(v: unknown): string | null {
+  const s = typeof v === "string" ? v.trim() : "";
+  return s ? s : null;
+}
+
+/**
+ * 事件流里的「当前轮 open」事实 —— `attemptActivityFacts` 与 `attemptRoundKey` **共用同一份推导**
+ * （g-693 att-011：两处口径必须同源，避免一套按 open、一套按时间最大）。
+ *
+ * - **只认 `attempt.execution_opened`**，按 `readEvents` 返回的**事件流位置**取最后一条；
+ * - **不看 `ts` 大小**：秒级时间戳在时钟回拨下会把旧轮排成「最新」；
+ * - `lastOpenRunId`：最后一条 open 的 runId（可为 null）—— 供 `attemptActivityFacts.round_run_id`；
+ * - `lastKeyedOpenRunId`：最后一条**带非空 run_id** 的 open —— 供 `attemptRoundKey` 键控档。
+ *
+ * `attempt.execution_started` 是收尾侧事件，不参与这里（见 `attemptRoundKey` 的兼容档）。
+ */
+function deriveOpenedRoundFacts(
+  events: readonly any[],
+  goalId: string,
+  attempt: string,
+): { seen: boolean; lastOpenRunId: string | null; lastKeyedOpenRunId: string | null; openedAt: string | null } {
+  let seen = false;
+  let lastOpenRunId: string | null = null;
+  let lastKeyedOpenRunId: string | null = null;
+  let openedAt: string | null = null;
+  for (const ev of events) {
+    if (ev.goal !== goalId) continue;
+    const details = (ev.details ?? {}) as any;
+    if (String(details.attempt ?? "") !== String(attempt)) continue;
+    if (ev.event !== "attempt.execution_opened") continue;
+    const rid = normalizedRoundRunId(details.run_id);
+    seen = true;
+    lastOpenRunId = rid;
+    if (rid !== null) lastKeyedOpenRunId = rid;
+    openedAt = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
+  }
+  return { seen, lastOpenRunId, lastKeyedOpenRunId, openedAt };
+}
+
 export function attemptActivityFacts(root: string, goalId: string, attempt: string): AttemptActivityFacts {
   const out: AttemptActivityFacts = {
     dispatched_at: null, started: false, child_bound: false, last_activity_at: null,
@@ -15269,10 +15309,13 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
   } catch {
     return out;
   }
-  const runIdOf = (v: unknown): string | null => {
-    const s = typeof v === "string" ? v.trim() : "";
-    return s ? s : null;
-  };
+  // 当前轮 open 事实：与 attemptRoundKey 共用同一份推导（只认 execution_opened、按事件流位置）。
+  const opened = deriveOpenedRoundFacts(events, goalId, attempt);
+  roundSeen = opened.seen;
+  roundKeyed = opened.lastOpenRunId;
+  roundUnkeyed = opened.seen && opened.lastOpenRunId === null;
+  out.round_run_id = opened.lastOpenRunId;
+  out.round_opened_at = opened.openedAt;
   const bump = (ts: string | null): void => {
     if (!ts) return;
     // 时间戳是 ISO 8601 且**带时区偏移**（事件流实测为 `+08:00`），字符串字典序在
@@ -15305,14 +15348,9 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
     // g-693 att-009：**当前轮的盘上事实**。宿主 `subagent/start`（每次 activation 一条，含冷恢复）
     // 由 host 落一条 `attempt.execution_opened`；runId 变化才代表「新的一轮」。
     // 同 runId 的追加消息不会产生新的 start ⇒ 不会凭空开新轮（不误伤正常多轮对话）。
-    if (ev.event === "attempt.execution_opened") {
-      roundSeen = true;
-      const rid = runIdOf(details.run_id);
-      out.round_run_id = rid;
-      out.round_opened_at = ts;
-      roundKeyed = rid;
-      roundUnkeyed = rid === null;
-    }
+    // 轮次状态（roundSeen/roundKeyed/roundUnkeyed/round_run_id/round_opened_at）已由
+    // deriveOpenedRoundFacts 在循环前统一推导；这里只让 open 事件继续参与下面的
+    // started / child_bound 事实（open 带 child_id）。
     if (details.child_id || ev.event === "attempt.child_bound") out.started = true;
     // g-693 att-008：**是否绑定子代理**（区别于「是否派发/开始」——主管自做同样有 attempt.started）。
     if (details.child_id || ev.event === "attempt.bound" || ev.event === "attempt.child_bound") {
@@ -15321,7 +15359,7 @@ export function attemptActivityFacts(root: string, goalId: string, attempt: stri
     if (ev.event === "attempt.results_written") {
       if (String(details.source ?? "") === "subagent/end") {
         endedSeen = true;
-        const rid = runIdOf(details.run_id);
+        const rid = normalizedRoundRunId(details.run_id);
         endedKeyed = rid;
         out.turn_ended_run_id = rid;
         // 同一 attempt 可能多次落盘（复用 child）；以**最后一次**结束原因为准。
@@ -15512,52 +15550,51 @@ function candidateBaseMatches(meta: Record<string, any> | null | undefined): boo
  * 偏移 1100ms（跨秒）⇒ 冻结 B ✅ —— 缺陷只在「键用了秒级 ts」，不是宿主契约。
  * **加毫秒不是修复**：只是把碰撞概率调低，同一毫秒两次 activation 仍会撞；run_id 才消除它。
  *
- * ## 取值优先级
+ * ## 取值优先级（g-693 att-011：键控档只按**事件流顺序**，绝不按 ts 最大）
  *
- *  1. **`run_id`**（非空字符串）—— 取**最新一条**带键事件（`attempt.execution_opened` 优先/
- *     `attempt.execution_started`）的 runId，一轮一个值；键是 `run:` 前缀的 runId，与时间无关。
- *  2. **缺 `run_id` 的旧数据**（g-693 att-009 之前的事件流、夹具）才退回时间戳兼容：
- *     取最新 `attempt.execution_started.started_at`，再退到最近一次 `attempt.results_written`
+ *  1. **键控档①：`attempt.execution_opened`**（与 `attemptActivityFacts` 同源推导，见
+ *     {@link deriveOpenedRoundFacts}）—— 取**最后一个带非空 run_id 的 open** 的 runId，
+ *     键为 `run:<runId>`。谁更新只看**事件流位置**（`readEvents` 的落盘顺序）。
+ *     时钟回拨让 R2 的 ts 早于 R1 时，R2 仍是更靠后的 open ⇒ 键仍是 R2，不会被旧轮抢走。
+ *  2. **键控档②：`attempt.execution_started` 的 run_id**（只有该 attempt **没有任何带
+ *     run_id 的 open** 才启用）—— 这是收尾时写的「迟到 end 侧」事件（带 started_at/ended_at）；
+ *     取事件流里**最后一条**带键 started（按位置，不按 ts 最大，故后到的旧轮也不会盖过）。
+ *     **只要存在键控 open，started 绝不参与**：历史/迟到的 end 不得覆盖当前 open 的轮次。
+ *  3. **缺 `run_id` 的旧数据**（g-693 att-009 之前的事件流、夹具）才退回既有时间戳兼容：
+ *     取最新 `attempt.execution_started` 事件的 `ts`，再退到最近一次 `attempt.results_written`
  *     的 `ts`。这是**兼容路径**，只为让存量 attempt 仍能换轮；新事件一律有 run_id。
- *  3. 都没有 ⇒ `null`（无轮次可锚 ⇒ 不做「同轮跳过」，见 freezeAttemptCandidate）。
+ *  4. 都没有 ⇒ `null`（无轮次可锚 ⇒ 不做「同轮跳过」，见 freezeAttemptCandidate）。
  *
- * **两档绝不混用**：只要存在一条带非空 run_id 的事件，就只用 runId 档（哪怕同时存在无键的
- * 旧事件）—— 混用会让「有键的那一轮」与「无键的那一轮」比较出错的相等/不等。
+ * **两档绝不混用**：只要存在一条带非空 run_id 的 open 或 started，就只用 runId 档（哪怕同时
+ * 存在无键的旧事件）—— 混用会让「有键的那一轮」与「无键的那一轮」比较出错的相等/不等。
  *
  * 纯读事件流、不猜：取不到就是取不到。
  */
 function attemptRoundKey(root: string, goalId: string, attempt: string): string | null {
   try {
     const events = readEvents(root);
-    // 首选档：run_id（与时刻无关的唯一标识）。
-    // 「谁更新」只看**事件流里的位置**（readEvents 按落盘顺序返回）：时间戳是秒级的、同秒内
-    // 无法区分先后（那正是本缺陷的形态），所以时间戳相同或不可解析时，**位置更靠后的胜出**。
-    let latestRunKeyed: { at: number; index: number; key: string } | null = null;
-    // 兼容档：只有缺 run_id 的旧数据才落到这里。
+    // 键控档①：当前轮 open —— 与 attemptActivityFacts 共用同一份推导（只认 execution_opened、
+    // 取事件流里最后一个带非空 run_id 的），不看 ts 大小，也不让收尾侧的 execution_started 覆写。
+    const opened = deriveOpenedRoundFacts(events, goalId, attempt);
+    if (opened.lastKeyedOpenRunId !== null) return `run:${opened.lastKeyedOpenRunId}`;
+
+    // 兼容档（事件流里没有任何带 run_id 的 open）：旧数据/旧宿主的 execution_started 可能
+    // 带 run_id，或完全没有 run_id。
+    let keyedStarted: string | null = null;
     let execStart: string | null = null;
     let lastWrite: string | null = null;
-    for (let index = 0; index < events.length; index++) {
-      const ev = events[index];
+    for (const ev of events) {
       if (ev.goal !== goalId) continue;
       const details = (ev.details ?? {}) as any;
       if (String(details.attempt ?? "") !== String(attempt)) continue;
       const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
-      // 可比较的时刻：解析失败 ⇒ NaN（只按位置判先后，不丢键）。
-      const at = ts ? Date.parse(ts) : NaN;
-      if (ev.event === "attempt.execution_opened" || ev.event === "attempt.execution_started") {
-        const rid = typeof details.run_id === "string" ? details.run_id.trim() : "";
-        // open 事件比 started 事件更早给出同一轮的 runId；同轮两条都带同一个 rid（幂等）。
-        // 两档互斥地收集：带键进首选档，不带键才进兼容档。
+      if (ev.event === "attempt.execution_started") {
+        const rid = normalizedRoundRunId(details.run_id);
         if (rid) {
-          const key = `run:${rid}`;
-          const better = latestRunKeyed === null
-            || (Number.isFinite(at) && (!Number.isFinite(latestRunKeyed.at) || at > latestRunKeyed.at))
-            || (Number.isFinite(at) && Number.isFinite(latestRunKeyed.at) && at === latestRunKeyed.at
-              && index > latestRunKeyed.index)
-            || (!Number.isFinite(at) && index > latestRunKeyed.index);
-          if (better) latestRunKeyed = { at, index, key };
-        } else if (ev.event === "attempt.execution_started" && ts) {
-          // 兼容路径：旧事件（att-009 之前）没有 run_id，只能靠时间戳分轮。
+          // 键控档②：按事件流位置取最后一条带键 started（不按 ts 最大）。
+          keyedStarted = `run:${rid}`;
+        } else if (ts) {
+          // 兼容路径：旧事件（att-009 之前）没有 run_id，只能靠时间戳分轮（既有口径保留）。
           if (execStart === null || ts > execStart) execStart = ts;
         }
       } else if (ev.event === "attempt.results_written") {
@@ -15565,7 +15602,7 @@ function attemptRoundKey(root: string, goalId: string, attempt: string): string 
       }
     }
     // 有键就用键；键存在时**绝不**与时间戳档混用。
-    if (latestRunKeyed !== null) return latestRunKeyed.key;
+    if (keyedStarted !== null) return keyedStarted;
     return execStart ?? lastWrite;
   } catch {
     return null;
@@ -15728,8 +15765,9 @@ export function freezeAttemptCandidate(
     // 为什么不能一律覆盖：同一轮里再读一次 HEAD 会拿到「收尾后又被别人推进的」候选，
     // 把这一轮的交付事实偷换成别的轮次 —— 那正是「偷换候选」。
     //
-    // 轮次标识取宿主 `attempt.execution_started` 的 `started_at`（真实执行区间起点）；
-    // 没有区间记录时退到「本 attempt 最近一次收尾时刻」，同样是一轮一个值。
+    // 轮次标识由 {@link attemptRoundKey} 统一推导：键控档取事件流里最后一个带 run_id 的
+    // `attempt.execution_opened`（按位置，不按 ts 最大；g-693 att-011）；无 keyed open 时才看
+    // 收尾侧 keyed `attempt.execution_started`，缺键旧数据退到既有时间戳兼容路径。
     //
     // **轮次取不到（`null`）时按「同一轮」处理**：没有新的执行事实，就没理由改写已有候选 ——
     // 「说不清是不是新一轮」时保守沿用首次采集值，绝不用一个来路不明的 HEAD 偷换它。
@@ -15740,8 +15778,8 @@ export function freezeAttemptCandidate(
     // g-693 att-006 P0②：**补录不得改绑**。
     //
     // 口径：manual 从来不是「一轮新执行」。冻结快照只按**轮次键**换绑，而轮次键
-    //（{@link attemptRoundKey}）只由 `attempt.execution_started` / `attempt.results_written`
-    // 产生 —— 两者都是**执行侧**事件，手填补录不会仅凭自己制造一个新轮次。
+    //（{@link attemptRoundKey}）只由 `attempt.execution_opened` / `attempt.execution_started` /
+    // `attempt.results_written` 产生 —— 都是**执行侧**事件，手填补录不会仅凭自己制造一个新轮次。
     // 实测复核（att-006）：`writeAttemptResults` 在候选已冻结时**根本不调用本函数**
     //（见写入器的 `resolveAttemptCandidate` 短路），因此这里再钉一层「只认真实执行轮次」
     // 是死代码；真正的「补录改绑」缺陷在**证据段**（它读了现场执行树 HEAD），
