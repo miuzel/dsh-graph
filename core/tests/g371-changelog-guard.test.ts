@@ -36,6 +36,7 @@ const CHANGELOG_PATH = join(repoRoot, "CHANGELOG.md");
  * 这是「删整节 / 删某节一条」必红的唯一可靠手段（M3 复盘：弱规则接不住多条节内的删除）。
  */
 const EXPECTED_SECTIONS: Array<{ version: string; bullets: number }> = [
+  { version: "v1.6.0-alpha.2", bullets: 3 },
   { version: "v1.6.0", bullets: 5 },
   { version: "v1.3.1", bullets: 3 },
   { version: "v1.3.0", bullets: 5 },
@@ -63,7 +64,7 @@ const EXPECTED_SECTIONS: Array<{ version: string; bullets: number }> = [
 
 const MAX_BULLETS_PER_SECTION = 5;
 
-const SECTION_HEADING = /^##\s+v(\d+)\.(\d+)\.(\d+)\s*[—–-]\s*(\d{4}-\d{2}-\d{2})\s*$/;
+const SECTION_HEADING = /^##\s+v(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?\s*[—–-]\s*(\d{4}-\d{2}-\d{2})\s*$/;
 
 /** 面向用户的 CHANGELOG 不得承载的过程痕迹（标签 → 正则）。 */
 const FORBIDDEN_TRACES: Array<[string, RegExp]> = [
@@ -83,6 +84,7 @@ const FORBIDDEN_TRACES: Array<[string, RegExp]> = [
 type Section = {
   version: string;
   parts: [number, number, number];
+  prerelease: string | null;
   date: string;
   lineNo: number;
   bullets: number;
@@ -98,9 +100,10 @@ function parseSections(text: string): { sections: Section[]; problems: string[] 
     if (m) {
       if (cur) sections.push(cur);
       cur = {
-        version: `v${m[1]}.${m[2]}.${m[3]}`,
+        version: `v${m[1]}.${m[2]}.${m[3]}${m[4] ?? ""}`,
         parts: [Number(m[1]), Number(m[2]), Number(m[3])],
-        date: m[4],
+        prerelease: m[4] ?? null,
+        date: m[5],
         lineNo: i + 1,
         bullets: 0,
       };
@@ -120,10 +123,23 @@ function parseSections(text: string): { sections: Section[]; problems: string[] 
   return { sections, problems };
 }
 
-/** >0 表示 a 比 b 新（倒序时 a 应排在 b 前）。 */
+/** >0 表示 a 比 b 新（倒序时 a 应排在 b 前）。预发布（-alpha.N）排在同版本正式版之前。 */
 function newerFirst(a: Section, b: Section): number {
   for (let i = 0; i < 3; i++) {
     if (a.parts[i] !== b.parts[i]) return a.parts[i] - b.parts[i];
+  }
+  if (a.prerelease === b.prerelease) return 0;
+  if (a.prerelease === null) return -1;
+  if (b.prerelease === null) return 1;
+  const pa = a.prerelease.slice(1).split(".");
+  const pb = b.prerelease.slice(1).split(".");
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if (pa[i] === pb[i]) continue;
+    if (pa[i] === undefined) return -1;
+    if (pb[i] === undefined) return 1;
+    const na = Number(pa[i]), nb = Number(pb[i]);
+    if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+    return pa[i] < pb[i] ? -1 : 1;
   }
   return 0;
 }
