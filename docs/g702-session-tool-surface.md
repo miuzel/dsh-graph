@@ -30,6 +30,9 @@
    - 兼容差异：`0.2.2-rc.5` 对 `deny` 名单也校验 restrictable names（未知名抛
      `unknown global tool`），`0.3.0-rc.4` 允许 `deny` 先于注册点名。本实现仍按旧口径对候选做
      `tools.get(name)` / `tools.get(name, agent)` 双确认（与既有模块裁剪同一保护）。
+   - **模块裁剪与角色层独立（g-723 返工）**：模块监听器对「已被身份层自身 deny」的候选改按
+     全局存在性判定（不再被身份层先造成的 agent 视图隐藏污染），模块 deny 成为独立限制层，
+     跨 claim/升级持续生效；claim 后不得重新露出被模块禁用的工具。
 2. **会话身份可取得**：
    - `agent/created` 事件由 `AgentRegistry.announce()` 以串行监听发出，载荷为 `{ agent, source }`
      （`0.3.0-rc.4` `dsh-agent/lib/index.js:758`；0.2.x 同形状，既有 g-480/g-661 已依赖）。
@@ -98,6 +101,9 @@ claim-after: graph_visible=54 has_help=true has_claim=true has_create_goal=true 
    - 对候选名做 `tools.get(name)` 全局视图 + `tools.get(name, agent)` 作用域视图双确认，再
      `agent.ctx.tools.restrict({ deny })`；disposer 挂到 `agent.ctx.effect` 随会话销毁。
 3. `agent/created` 监听器（在模块裁剪监听器之前注册，互不覆盖；限制层求交）为每个新会话应用一次。
+   模块监听器的 `scoped` 对身份层已 deny 的名字（状态来自 `sessionSurfaceStates`）只校验全局
+   存在性，使模块开关的 deny 独立于角色层并完整包含全部禁用工具；claim 撤销/重算身份层时不
+   撤销模块层，关闭的模块工具不会重新露出。
 4. `graph_claim_supervisor` 成功后调用 `applySessionToolSurface(ex.agent, { root, supervisor: true })`：
    撤销旧普通层限制并追加主管层限制（同层同 root 幂等，不重复叠加）。
 5. **注册面无条件**：61 个 `graph_*` 工具照常全部注册（与 g-480 模块裁剪叠加时同理）。

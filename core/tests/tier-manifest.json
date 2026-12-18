@@ -345,6 +345,7 @@
         "g651-care-panel-config.test.ts",
         "requests-g661-real-host.test.ts",
         "g702-tool-surface-real-host.test.ts",
+        "g723-request-notes-claim-surface-real-host.test.ts",
         "g667-plugin-archive-http.test.ts",
         "g667-plugin-revoke-http.test.ts",
         "g696-real-host-e2e.test.ts",

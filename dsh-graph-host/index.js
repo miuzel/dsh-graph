@@ -15380,9 +15380,19 @@ export function apply(ctx, config) {
                 return !(meta === undefined || meta === null || meta === "");
               } catch { return false; }
             })();
+            // g-723 返工：模块 deny 必须独立于角色层。身份分层监听器先 apply 时会把其 deny 的
+            // 工具从 agent 视图隐藏（at.get(name, agent) 读不到），若用 agent 视图过滤模块候选，
+            // 被角色层先隐藏的模块工具就会被滤掉而躲过模块 deny，claim 升级后重新可见。
+            // 因此：全局存在（可点名、防 unknown global tool）+（仍可见 或 已被身份层 deny）。
+            // 已被身份层 deny 的名字只可能来自本进程的身份裁剪（状态来自 sessionSurfaceStates），
+            // 不会把祖先层遮蔽的名字误放进 deny。
+            const identityDenied = new Set(agent ? (sessionSurfaceStates.get(agent)?.deny ?? []) : []);
             const scoped = (name) => {
-              try { return typeof at.get === "function" && at.get(name) !== undefined && at.get(name, agent) !== undefined; }
-              catch { return false; }
+              try {
+                if (typeof at.get !== "function") return false;
+                if (identityDenied.has(name)) return at.get(name) !== undefined;
+                return at.get(name) !== undefined && at.get(name, agent) !== undefined;
+              } catch { return false; }
             };
             const requestDeny = isChild ? [CLAIM_REQUEST_TOOL, ACK_REQUEST_TOOL].filter(scoped) : [];
             // ── 以下只影响**模块开关**裁剪；任何失败都只跳过它，绝不影响上面的子代理裁剪 ──
