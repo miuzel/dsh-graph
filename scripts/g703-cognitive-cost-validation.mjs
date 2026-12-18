@@ -28,7 +28,8 @@
  * 1. 固定管理提示词字节：调用既有 `scripts/measure-execution-prompt.mjs --no-variant --json`，
  *    并与 `docs/execution-prompt-cost-baseline.md`（g-688）冻结数字对比。
  * 2. 主管工具调用次数：按角色（supervisor / executor）与阶段统计真实 `tool.execute` 调用。
- * 3. 用户被打断次数：口径 = 向用户**呈报非空决策队列**的次数（一个队列一次呈报），
+ * 3. 用户呈报（协议口径，**不是**真人被打断实测）：口径 = 主管把一次非空决策队列呈报给用户计 1 次，
+ *    空队列不计；计数由真实 `graph_decision_center` 读取日志 + harness 呈报记录点核算（非写死常量），
  *    对比「逐项呈报」基线的待决项数（由 `graph_decision_center` 实测 `count`）。
  * 4. 交付报文长度：每个 attempt 的 `results-att-*.md` 机器事实字节/行数，以及执行者自述段字节。
  *
@@ -253,7 +254,11 @@ function realHostHarness(sb) {
   const execContextFor = (role, id) => ({
     agent: {
       id: role === "supervisor" ? "supervisor-agent" : id,
-      session: { header: { cwd: ws }, id: role === "supervisor" ? SUP : id },
+      session: {
+        // 真实子代理 session 的 header 带 parentSession（当前主管会话）；supervisor 身份保持 id === SUP。
+        header: role === "supervisor" ? { cwd: ws } : { cwd: ws, parentSession: SUP },
+        id: role === "supervisor" ? SUP : id,
+      },
     },
     signal: new AbortController().signal,
   });
@@ -261,6 +266,9 @@ function realHostHarness(sb) {
   const childCtxFor = (id) => execContextFor("child", id);
 
   const calls = { supervisor: {}, executor: {}, unknown: {} };
+  const decisionCenterReads = [];
+  const userPresentationRecords = [];
+  let decisionReadSeq = 0;
   const record = (bucket, name) => {
     calls[bucket][name] = (calls[bucket][name] ?? 0) + 1;
   };
@@ -269,7 +277,35 @@ function realHostHarness(sb) {
     if (!t) throw new Error(`工具未注册：${name}`);
     record(role, name);
     const ex = ctxOverride ?? (role === "supervisor" ? supervisorCtx : childCtxFor(args?.__childId ?? "child"));
-    return await t.execute(args, ex);
+    const result = await t.execute(args, ex);
+    if (name === "graph_decision_center") {
+      decisionCenterReads.push({
+        seq: ++decisionReadSeq,
+        stage: null,
+        caller: role,
+        count: Number(result?.count),
+        empty: result?.empty === true,
+      });
+    }
+    return result;
+  };
+  const callDecisionCenter = async (stage) => {
+    const result = await call("supervisor", "graph_decision_center", {});
+    const read = decisionCenterReads[decisionCenterReads.length - 1];
+    read.stage = stage;
+    return { result, read };
+  };
+  /** 协议呈报记录点：主管把非空决策队列呈报给用户时调用；空队列不呈报、不记录。 */
+  const presentDecisionQueue = (read) => {
+    if (!(Number(read?.count) > 0)) return null;
+    const rec = {
+      seq: userPresentationRecords.length + 1,
+      stage: read.stage,
+      read_seq: read.seq,
+      count: Number(read.count),
+    };
+    userPresentationRecords.push(rec);
+    return rec;
   };
   const callChild = async (childId, name, args) => {
     const t = registered.get(name);
@@ -283,7 +319,22 @@ function realHostHarness(sb) {
     for (const fn of fns) fn(info);
   };
 
-  return { ...sb, registered, calls, call, callChild, emit, supervisorCtx, childCtxFor, activations, startedChildren };
+  return {
+    ...sb,
+    registered,
+    calls,
+    call,
+    callChild,
+    callDecisionCenter,
+    presentDecisionQueue,
+    decisionCenterReads,
+    userPresentationRecords,
+    emit,
+    supervisorCtx,
+    childCtxFor,
+    activations,
+    startedChildren,
+  };
 }
 
 let runSeq = 0;
@@ -298,6 +349,65 @@ function commitGoalFile(wtPath, name, content, message) {
 
 function sumCalls(calls) {
   return Object.values(calls).reduce((a, b) => a + b, 0);
+}
+
+/* ============================================================================
+ * 协议口径「用户呈报」核算（唯一真源 = 实际运行记录）
+ * ========================================================================== */
+
+/**
+ * 协议定义下向用户呈报非空决策队列的计数（**不是**真人被打断实测）：
+ * - reads：实际发生的每次主管 `graph_decision_center` 调用及其返回 count（真实工具入口自动记录）；
+ * - records：每次协议呈报非空决策队列的真实记录（harness `presentDecisionQueue` 记录点）；
+ * - reportedTotal：报告声称的总数（应来自本核算；传入常量或漏计会被判红）。
+ *
+ * 核算成立条件：每条非空读取恰有一条呈报记录；空队列读取不得被呈报；呈报记录 count 与读取一致；
+ * 记录数 === 非空读取数 === 报告总数。违反任一条件 `ok=false`。
+ */
+function accountPresentations(reads, records, reportedTotal) {
+  const errors = [];
+  const nonEmptyReads = reads.filter((r) => Number(r.count) > 0);
+  const emptyReads = reads.filter((r) => !(Number(r.count) > 0));
+  const readBySeq = new Map(reads.map((r) => [r.seq, r]));
+  const presentedSeqs = new Set();
+  for (const rec of records) {
+    const read = readBySeq.get(rec.read_seq);
+    if (!read) {
+      errors.push(`presentation record ${rec.seq} references unknown read ${rec.read_seq}`);
+      continue;
+    }
+    if (!(Number(read.count) > 0)) {
+      errors.push(`presentation record ${rec.seq} presents empty/non-positive read ${read.seq}`);
+    }
+    if (presentedSeqs.has(rec.read_seq)) {
+      errors.push(`read ${rec.read_seq} presented more than once`);
+    }
+    presentedSeqs.add(rec.read_seq);
+    if (Number(rec.count) !== Number(read.count)) {
+      errors.push(`presentation record ${rec.seq} count ${rec.count} != read count ${read.count}`);
+    }
+  }
+  for (const read of nonEmptyReads) {
+    if (!presentedSeqs.has(read.seq)) {
+      errors.push(`non-empty read ${read.seq} (count=${read.count}) was not presented`);
+    }
+  }
+  const measured = records.length;
+  if (nonEmptyReads.length !== measured) {
+    errors.push(`non-empty reads ${nonEmptyReads.length} != presentation records ${measured}`);
+  }
+  if (reportedTotal !== undefined && reportedTotal !== measured) {
+    errors.push(`reported total ${reportedTotal} != measured presentations ${measured}`);
+  }
+  return {
+    ok: errors.length === 0,
+    errors,
+    measured,
+    read_count: reads.length,
+    non_empty_read_count: nonEmptyReads.length,
+    empty_read_count: emptyReads.length,
+    presented_read_count: presentedSeqs.size,
+  };
 }
 
 /* ============================================================================
@@ -388,7 +498,9 @@ async function runScaleScenario(n, statusRounds = 3) {
       check(dlt.normal.count === n, `${version}.round${r}.delta.normal`, String(dlt.normal.count));
       check(dlt.events.pending >= n, `${version}.round${r}.delta.pending`, String(dlt.events.pending));
 
-      const dc = await h.call("supervisor", "graph_decision_center", {});
+      const dcRead = await h.callDecisionCenter(`round-${r}`);
+      const dc = dcRead.result;
+      h.presentDecisionQueue(dcRead.read);
       check(dc.ok === true && dc.count === 0 && dc.empty === true, `${version}.round${r}.decision.empty`, JSON.stringify({ count: dc.count, empty: dc.empty }));
       check(dc.normal.goals === n, `${version}.round${r}.decision.normal`, String(dc.normal.goals));
       roundStats.push({
@@ -398,7 +510,7 @@ async function runScaleScenario(n, statusRounds = 3) {
         delta_items: 0,
         delta_normal: dlt.normal.count,
         decision_items: dc.count,
-        user_presentations: 0,
+        user_presentations: h.userPresentationRecords.filter((p) => p.stage === `round-${r}`).length,
       });
     }
 
@@ -458,7 +570,8 @@ async function runScaleScenario(n, statusRounds = 3) {
 
     // ⑧ 决策中心：一次集中队列；先证明它是只读的（目录快照不变、状态不变）
     const beforeDcSnapshot = snapshotDir(root);
-    const dcFinal = await h.call("supervisor", "graph_decision_center", {});
+    const dcFinalRead = await h.callDecisionCenter("decision-wave");
+    const dcFinal = dcFinalRead.result;
     const afterDcSnapshot = snapshotDir(root);
     check(sha256(JSON.stringify(beforeDcSnapshot)) === sha256(JSON.stringify(afterDcSnapshot)), `${version}.decision_center.read_only`, "graph root unchanged");
     check(dcFinal.ok === true && dcFinal.count === n, `${version}.decision_center.count`, `count=${dcFinal.count}/${n}`);
@@ -468,8 +581,29 @@ async function runScaleScenario(n, statusRounds = 3) {
       `${version}.decision_center.requires_human`,
       "all items require human confirmation",
     );
-    // 用户呈报：非空队列集中呈现一次（协议口径 = 用户被打断次数）
-    const userPresentations = 1;
+    // 用户呈报（协议口径，不是真人打断实测）：由 decision_center 读取日志 + 呈报记录点核算；
+    // 空队列不呈报、非空队列每次呈报计 1（非写死常量）。
+    h.presentDecisionQueue(dcFinalRead.read);
+    const presentationAccounting = accountPresentations(h.decisionCenterReads, h.userPresentationRecords);
+    check(presentationAccounting.ok, `${version}.presentation.accounting_valid`, JSON.stringify(presentationAccounting.errors));
+    check(
+      presentationAccounting.read_count === statusRounds + 1 && presentationAccounting.empty_read_count === statusRounds,
+      `${version}.presentation.read_log`,
+      JSON.stringify({ reads: presentationAccounting.read_count, empty: presentationAccounting.empty_read_count }),
+    );
+    const userPresentations = presentationAccounting.measured;
+    check(
+      userPresentations === presentationAccounting.non_empty_read_count,
+      `${version}.presentation.non_empty_match`,
+      `${userPresentations} vs ${presentationAccounting.non_empty_read_count}`,
+    );
+    const runtimeRoundPresentations = h.userPresentationRecords.filter((p) => String(p.stage).startsWith("round-")).length;
+    const decisionWavePresentations = h.userPresentationRecords.filter((p) => p.stage === "decision-wave").length;
+    check(
+      userPresentations === runtimeRoundPresentations + decisionWavePresentations,
+      `${version}.presentation.stage_breakdown`,
+      JSON.stringify({ total: userPresentations, rounds: runtimeRoundPresentations, decision_wave: decisionWavePresentations }),
+    );
     const pendingDecisionItems = dcFinal.count;
 
     // 验收前：全部目标仍为 review（没有被自动交付）
@@ -625,10 +759,20 @@ async function runScaleScenario(n, statusRounds = 3) {
       },
       rounds: roundStats,
       user_interruptions: {
-        protocol: "每次呈报非空决策队列算一次用户被打断；逐项呈报基线=待决项数",
-        runtime_rounds_interruptions: 0,
-        decision_wave_presentations: userPresentations,
+        protocol:
+          "协议口径的用户呈报计数：主管每把一次非空决策队列呈报给用户计 1 次，空队列不计；"
+          + "由真实 graph_decision_center 读取日志 + harness presentDecisionQueue 呈报记录点核算；"
+          + "这是协议定义下的呈报计数，不是真人被打断实测。逐项呈报基线=同一时刻待决项数。",
+        is_human_interruption_measurement: false,
+        measured_from: "graph_decision_center read log + harness presentDecisionQueue records",
+        runtime_rounds_interruptions: runtimeRoundPresentations,
+        decision_wave_presentations: decisionWavePresentations,
         total: userPresentations,
+        decision_center_reads: presentationAccounting.read_count,
+        non_empty_decision_center_reads: presentationAccounting.non_empty_read_count,
+        empty_decision_center_reads: presentationAccounting.empty_read_count,
+        presentation_records: h.userPresentationRecords.length,
+        presentation_accounting: presentationAccounting,
         pending_decision_items: pendingDecisionItems,
         per_item_baseline: pendingDecisionItems,
         per_goal_total: Number((userPresentations / n).toFixed(3)),
@@ -745,10 +889,12 @@ async function runAuthorizationProbes() {
 
     // 决策队列只读：快照图根全部文件，调用前后逐文件哈希一致
     const snapBefore = snapshotDir(root);
-    const dc = await h.call("supervisor", "graph_decision_center", {});
+    const dcRead = await h.callDecisionCenter("auth-probe");
+    const dc = dcRead.result;
     const snapAfter = snapshotDir(root);
     check(sha256(JSON.stringify(snapBefore)) === sha256(JSON.stringify(snapAfter)), "auth-probe.decision_center.read_only", "graph root unchanged");
     check(dc.count === 1 && dc.items[0].goal === valid.goal && dc.items[0].kind === "goal_acceptance", "auth-probe.decision_center.item", JSON.stringify({ count: dc.count }));
+    h.presentDecisionQueue(dcRead.read);
     check(ops.loadGoal(ops.findGoalFile(root, valid.goal)).meta.status === "review", "auth-probe.decision_center.no_auto_accept", "still review");
 
     // 负向 1：reviewer 身份不得调用验收（真实工具入口）
@@ -808,6 +954,163 @@ async function runAuthorizationProbes() {
       batch_partial: { counts: batch.counts, valid: resValid, pending: resPending },
       pending_zero_side_effects: true,
       independent_batch_authorization: authEvents.length,
+    };
+  } finally {
+    if (!KEEP) {
+      try {
+        rmSync(ws, { recursive: true, force: true });
+      } catch { /* 清理尽力而为 */ }
+    } else {
+      console.error(`[g703] 保留沙箱：${ws}`);
+    }
+  }
+}
+
+/* ============================================================================
+ * 用户呈报计数口径探针（全空队列 = 0；多波非空队列 = 实测递增；负向对照）
+ * ========================================================================== */
+
+async function runPresentationAccountingProbes() {
+  const version = "v160-presentation-probe";
+  const sb = makeSandbox("presentation-probe");
+  const h = realHostHarness(sb);
+  const { root, ws, base } = h;
+  ensureVersionBranch(ws, base, version);
+  try {
+    const goals = [];
+    for (let i = 1; i <= 2; i += 1) {
+      const nn = String(i).padStart(2, "0");
+      const goal = (await h.call("supervisor", "graph_create_goal", {
+        title: `${version} 呈报探针 ${nn}`,
+        version,
+        type: "task",
+      })).goal;
+      await h.call("supervisor", "graph_set_criteria", {
+        goal,
+        criteria: [`候选提交新增 pres-${nn}.txt 且内容为 pres-${nn} ✅已验`],
+      });
+      goals.push({ goal, nn, fileName: `pres-${nn}.txt`, token: `pres-${nn}` });
+    }
+
+    // ① 全空队列：目标尚未进入 review，决策中心返回 count=0 ⇒ 呈报计数实测为 0
+    const empty0 = await h.callDecisionCenter("probe-empty-0");
+    check(
+      empty0.result.ok === true && empty0.result.count === 0 && empty0.result.empty === true,
+      "presentation-probe.empty.count",
+      JSON.stringify({ count: empty0.result.count, empty: empty0.result.empty }),
+    );
+    h.presentDecisionQueue(empty0.read);
+    const emptyOnly = accountPresentations(h.decisionCenterReads, h.userPresentationRecords);
+    check(emptyOnly.ok === true, "presentation-probe.empty.accounting_valid", JSON.stringify(emptyOnly.errors));
+    check(
+      emptyOnly.measured === 0 && emptyOnly.non_empty_read_count === 0 && emptyOnly.empty_read_count === 1,
+      "presentation-probe.empty.measured_zero",
+      JSON.stringify(emptyOnly),
+    );
+
+    // ② 多波非空队列：两个目标先后进入 review，各自读取决策中心并呈报 ⇒ 实测累计 2 次（非常量 1）
+    for (const [idx, g] of goals.entries()) {
+      const d = await h.call("supervisor", "graph_start_attempt", {
+        goal: g.goal,
+        attempt_brief: `新增 ${g.fileName}`,
+        worktree: true,
+      });
+      check(
+        d.attempt && d.child_id && d.isolated === true,
+        `presentation-probe.dispatch.${g.nn}`,
+        JSON.stringify({ attempt: d.attempt, isolated: d.isolated }),
+      );
+      const runId = nextRunId();
+      h.emit("subagent/start", { id: d.child_id, runId, local: true });
+      const candidate = commitGoalFile(d.worktree.path, g.fileName, `${g.token}\n`, `${version} ${g.nn}`);
+      await h.callChild(d.child_id, "graph_transition", { goal: g.goal, to: "review" });
+      h.emit("subagent/end", {
+        id: d.child_id,
+        runId,
+        local: true,
+        stopReason: "completed",
+        lastAssistantMessage: [{ type: "text", text: `已新增 ${g.fileName}，验证通过，无残余风险。` }],
+      });
+      const rv = await h.call("supervisor", "graph_start_review", {
+        goal: g.goal,
+        attempt: d.attempt,
+        candidate_commit: candidate,
+        baseline_commit: base,
+      });
+      const rRun = nextRunId();
+      h.emit("subagent/start", { id: rv.reviewer_child_id, runId: rRun, local: true });
+      h.emit("subagent/end", {
+        id: rv.reviewer_child_id,
+        runId: rRun,
+        local: true,
+        stopReason: "completed",
+        lastAssistantMessage: [{ type: "text", text: "结论：PASS\n验证一致，无阻断。" }],
+      });
+      const waveSeq = idx + 1;
+      const wave = await h.callDecisionCenter(`probe-wave-${waveSeq}`);
+      check(
+        wave.result.ok === true && wave.result.count === waveSeq && wave.result.empty === false,
+        `presentation-probe.wave${waveSeq}.count`,
+        JSON.stringify({ count: wave.result.count }),
+      );
+      const rec = h.presentDecisionQueue(wave.read);
+      check(
+        rec !== null && rec.read_seq === wave.read.seq && rec.count === waveSeq,
+        `presentation-probe.wave${waveSeq}.record`,
+        JSON.stringify(rec),
+      );
+    }
+    const multiWave = accountPresentations(h.decisionCenterReads, h.userPresentationRecords);
+    check(multiWave.ok === true, "presentation-probe.multi.accounting_valid", JSON.stringify(multiWave.errors));
+    check(multiWave.measured === 2, "presentation-probe.multi.measured_two", JSON.stringify(multiWave));
+    check(
+      multiWave.non_empty_read_count === 2 && multiWave.empty_read_count === 1,
+      "presentation-probe.multi.read_breakdown",
+      JSON.stringify(multiWave),
+    );
+
+    // ③ 负向对照（基于实际记录的可控篡改）：漏计 / 写回常量 / 全空队列报 1 / 空队列被呈报，核算必须判红
+    const reads = h.decisionCenterReads;
+    const records = h.userPresentationRecords;
+    const emptyReads = reads.filter((r) => !(Number(r.count) > 0));
+    const negative = {
+      missed_record: accountPresentations(reads, records.slice(0, records.length - 1)),
+      constant_writeback: accountPresentations(reads, records, 1),
+      empty_queue_reported_as_one: accountPresentations(emptyReads, [], 1),
+      empty_read_presented: accountPresentations(emptyReads, [
+        { seq: 1, stage: "tamper", read_seq: emptyReads[0].seq, count: 0 },
+      ]),
+    };
+    check(
+      negative.missed_record.ok === false,
+      "presentation-probe.negative.missed_record_red",
+      JSON.stringify(negative.missed_record.errors),
+    );
+    check(
+      negative.constant_writeback.ok === false,
+      "presentation-probe.negative.constant_writeback_red",
+      JSON.stringify(negative.constant_writeback.errors),
+    );
+    check(
+      negative.empty_queue_reported_as_one.ok === false,
+      "presentation-probe.negative.empty_queue_constant_red",
+      JSON.stringify(negative.empty_queue_reported_as_one.errors),
+    );
+    check(
+      negative.empty_read_presented.ok === false,
+      "presentation-probe.negative.empty_read_presented_red",
+      JSON.stringify(negative.empty_read_presented.errors),
+    );
+
+    return {
+      all_empty_measured: emptyOnly.measured,
+      multi_wave_measured: multiWave.measured,
+      accounting: multiWave,
+      records,
+      negative_controls: Object.fromEntries(
+        Object.entries(negative).map(([k, v]) => [k, { ok: v.ok, errors: v.errors }]),
+      ),
+      all_negative_controls_red: Object.values(negative).every((v) => v.ok === false),
     };
   } finally {
     if (!KEEP) {
@@ -907,6 +1210,7 @@ async function main() {
   const scenario5 = await runScaleScenario(5);
   const scenario30 = await runScaleScenario(30);
   const authProbes = await runAuthorizationProbes();
+  const presentationProbes = await runPresentationAccountingProbes();
 
   // 规模对比结论与断言
   const goalsRatio = 30 / 5;
@@ -920,6 +1224,39 @@ async function main() {
   check(scenario30.supervisor_calls.attention.per_activity_event < scenario5.supervisor_calls.attention.per_activity_event, "scaling.per_activity_decreases", "30-goal per-activity lower than 5-goal");
   check(scenario30.supervisor_calls.attention.per_goal < scenario5.supervisor_calls.attention.per_goal, "scaling.per_goal_decreases", "30-goal per-goal attention lower than 5-goal");
   check(scenario30.user_interruptions.total === scenario5.user_interruptions.total, "scaling.user_interruptions_constant", `${scenario5.user_interruptions.total} -> ${scenario30.user_interruptions.total}`);
+  check(
+    scenario5.user_interruptions.presentation_accounting.ok === true
+      && scenario30.user_interruptions.presentation_accounting.ok === true,
+    "scaling.presentation_accounting_valid",
+    "5 and 30 goal presentation logs consistent",
+  );
+  check(
+    scenario5.user_interruptions.total === scenario5.user_interruptions.presentation_accounting.measured
+      && scenario30.user_interruptions.total === scenario30.user_interruptions.presentation_accounting.measured,
+    "scaling.user_interruptions_from_records",
+    `${scenario5.user_interruptions.total} / ${scenario30.user_interruptions.total}`,
+  );
+  check(
+    scenario5.user_interruptions.total === scenario5.user_interruptions.non_empty_decision_center_reads
+      && scenario30.user_interruptions.total === scenario30.user_interruptions.non_empty_decision_center_reads,
+    "scaling.user_interruptions_from_reads",
+    `${scenario5.user_interruptions.total} / ${scenario30.user_interruptions.total}`,
+  );
+  check(
+    presentationProbes.all_empty_measured === 0,
+    "scaling.presentation_probe_empty_zero",
+    String(presentationProbes.all_empty_measured),
+  );
+  check(
+    presentationProbes.multi_wave_measured === 2,
+    "scaling.presentation_probe_multi_two",
+    String(presentationProbes.multi_wave_measured),
+  );
+  check(
+    presentationProbes.all_negative_controls_red === true,
+    "scaling.presentation_probe_negative_controls_red",
+    JSON.stringify(presentationProbes.negative_controls),
+  );
   check(scenario30.user_interruptions.pending_decision_items === 30, "scaling.decision_items_30", String(scenario30.user_interruptions.pending_decision_items));
   check(scenario5.user_interruptions.pending_decision_items === 5, "scaling.decision_items_5", String(scenario5.user_interruptions.pending_decision_items));
   check(scenario30.quality.criteria_satisfied === 30, "quality.criteria_30", String(scenario30.quality.criteria_satisfied));
@@ -965,6 +1302,7 @@ async function main() {
         "30": scenario30.supervisor_calls.per_goal_total,
       },
       user_interruptions: { "5": scenario5.user_interruptions.total, "30": scenario30.user_interruptions.total },
+      user_interruptions_protocol: "协议定义下的非空决策队列呈报计数（非真人打断实测）；由 graph_decision_center 读取日志 + 呈报记录点核算，不是常量。",
       pending_decision_items_per_item_baseline: {
         "5": scenario5.user_interruptions.per_item_baseline,
         "30": scenario30.user_interruptions.per_item_baseline,
@@ -973,10 +1311,11 @@ async function main() {
         `执行活动 5→30 目标线性放大 ${goalsRatio} 倍，主管注意力工具调用（delta/decision_center/batch_manage）两档同为 `
         + `${scenario5.supervisor_calls.attention.total}→${scenario30.supervisor_calls.attention.total} 次（比例 ${attentionRatio}）；`
         + `运行时主管总调用比例 ${runtimeRatio}（=${scenario5.supervisor_calls.runtime}→${scenario30.supervisor_calls.runtime}，含每目标必需的派发 1 + 评审 1 = 2 次/目标），`
-        + `每目标/每活动注意力成本随规模下降；用户被打断次数两档同为 ${scenario5.user_interruptions.total}→${scenario30.user_interruptions.total} 次（决策队列集中呈报），`
+        + `每目标/每活动注意力成本随规模下降；协议口径用户呈报次数（非真人打断实测）两档同为 ${scenario5.user_interruptions.total}→${scenario30.user_interruptions.total} 次（决策队列集中呈报，由实际记录核算），`
         + `逐项呈报基线为 ${scenario5.user_interruptions.pending_decision_items}→${scenario30.user_interruptions.pending_decision_items} 项。`,
     },
     authorization_probes: authProbes,
+    presentation_probes: presentationProbes,
     assertions: {
       total: checks.length,
       passed: checks.filter((c) => c.ok).length,
@@ -1018,10 +1357,11 @@ function printSummary(out) {
     lines.push(`    by_tool=${JSON.stringify(s.supervisor_calls.by_tool)}`);
   }
   lines.push("");
-  lines.push("③ 用户被打断次数");
+  lines.push("③ 用户呈报次数（协议口径：非空决策队列呈报，不是真人打断实测；由读取日志+呈报记录核算）");
   for (const [label, s] of [["5 目标", s5], ["30 目标", s30]]) {
-    lines.push(`  ${label}: interruptions=${s.user_interruptions.total}（执行轮 0 + 决策队列集中呈报 ${s.user_interruptions.decision_wave_presentations}），待决项=${s.user_interruptions.pending_decision_items}，逐项呈报基线=${s.user_interruptions.per_item_baseline}`);
+    lines.push(`  ${label}: presentations=${s.user_interruptions.total}（执行轮 ${s.user_interruptions.runtime_rounds_interruptions} + 决策队列集中呈报 ${s.user_interruptions.decision_wave_presentations}；决策中心读取 ${s.user_interruptions.decision_center_reads} 次，非空 ${s.user_interruptions.non_empty_decision_center_reads} 次/空 ${s.user_interruptions.empty_decision_center_reads} 次），待决项=${s.user_interruptions.pending_decision_items}，逐项呈报基线=${s.user_interruptions.per_item_baseline}`);
   }
+  lines.push(`  负向对照：全空队列实测=${out.presentation_probes.all_empty_measured}，多波非空实测=${out.presentation_probes.multi_wave_measured}，漏计/写回常量/空队列报 1 全判红=${out.presentation_probes.all_negative_controls_red}`);
   lines.push("");
   lines.push("④ 交付报文长度（results-att-*.md）");
   for (const [label, s] of [["5 目标", s5], ["30 目标", s30]]) {
@@ -1034,7 +1374,7 @@ function printSummary(out) {
   lines.push(`  执行活动工具调用比例=${sc.executor_activity_calls_ratio}（6×）`);
   lines.push(`  主管注意力调用=${sc.attention_calls["5"]}→${sc.attention_calls["30"]}（比例 ${sc.supervisor_attention_calls_ratio}）`);
   lines.push(`  主管运行时总调用比例=${sc.supervisor_runtime_calls_ratio}；每目标注意力 ${sc.attention_per_goal["5"]}→${sc.attention_per_goal["30"]}；每活动注意力 ${sc.attention_per_activity_event["5"]}→${sc.attention_per_activity_event["30"]}`);
-  lines.push(`  用户打断 ${sc.user_interruptions["5"]}→${sc.user_interruptions["30"]}（逐项基线 ${sc.pending_decision_items_per_item_baseline["5"]}→${sc.pending_decision_items_per_item_baseline["30"]}）`);
+  lines.push(`  协议口径用户呈报 ${sc.user_interruptions["5"]}→${sc.user_interruptions["30"]}（逐项基线 ${sc.pending_decision_items_per_item_baseline["5"]}→${sc.pending_decision_items_per_item_baseline["30"]}）`);
   lines.push("");
   lines.push("质量约束");
   lines.push(`  判据满足率：30 目标 ${s30.quality.criteria_satisfied}/30（${s30.quality.criteria_rate}%）；5 目标 ${s5.quality.criteria_satisfied}/5`);

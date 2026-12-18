@@ -2,10 +2,11 @@
 
 | 项 | 值 |
 |---|---|
-| 版本基线 | `v1.6.0-test` HEAD `989aae3630e14297545d6ae5e0533d4554d3cad9` |
+| 产品源基线 | `989aae3630e14297545d6ae5e0533d4554d3cad9`（v1.6.0-test 在 g-703 之前的 HEAD） |
+| 本次候选基线 | `v1.6.0-test` HEAD `3b5690ac1c2a155714a3eb96405b749b17d8cf84`（att-002 返工起点；产品源与 `989aae3` 无 diff） |
 | 产品源绑定 | `git diff --name-only 989aae3 -- core dsh-graph-host prompts scripts/build.sh package.json` 为空（脚本首断言；本 Goal 只新增本报告与测量脚本，未改产品代码） |
 | `dist/prompts` 摘要 | `98630757aec77db51c40ced9cfdbd6c10a6557f51b7e02a3958c3802a7b8215d`（与 `measure-execution-prompt` 的 promptsDigest 逐字一致） |
-| 可复跑脚本 | `scripts/g703-cognitive-cost-validation.mjs`（本次实测 `1026/1026` 断言通过、`exit=0`） |
+| 可复跑脚本 | `scripts/g703-cognitive-cost-validation.mjs`（本次实测 `1056/1056` 断言通过、`exit=0`） |
 | 真实宿主 harness | `apply(ctx)` 真实插件 + 确定性 provider stub（`subagents.startActivation` 捕获请求，不调真实 LLM）+ 真实工具入口 + 真实宿主 `subagent/start|end` 回调 + 真实 Git 提交/隔离树 |
 | 测量沙箱 | `<repo>/tmp/g703-validation-*`（每场景独立临时 git 仓库 + 独立看板根，`finally` 清理；不触碰真实 `.dsh-graph`） |
 
@@ -111,23 +112,35 @@ g-688 冻结值取自 `docs/execution-prompt-cost-baseline.md` §7.1（该基线
 - **g-688 基线对比**：g-688 只冻结了执行提示词字节，**没有主管工具调用次数的历史测量**；v1.3.0 也无该工具面测量记录。
   本报告不编造历史降幅，改用同版本 5 vs 30 目标的受控对照（§3）证明注意力不随活动线性增长。
 
-### 2.3 用户被打断次数
+### 2.3 用户呈报次数（协议口径，非真人打断实测）
 
-**协议口径（可复核）**：每次向用户**呈报非空决策队列**计 1 次打断；空队列、普通执行活动、状态汇报、正常等待**不呈报、不打断**。
-「逐项呈报基线」= 同一时刻待用户裁决的队列项数（由 `graph_decision_center` 实测 `count`）——即若按逐项零散呈报需要打断的次数。
+**口径声明**：本项是「**协议定义下的用户呈报计数**」，**不是真人被打断次数实测**。协议规定：主管每把一次
+**非空决策队列**呈报给用户计 1 次；空队列、普通执行活动、状态汇报、正常等待**不呈报、不计**。
+「逐项呈报基线」= 同一时刻待用户裁决的队列项数（由 `graph_decision_center` 实测 `count`）——即按逐项零散呈报的协议次数。
+
+**数据来源（非写死常量）**：脚本在真实工具入口自动记录每次主管 `graph_decision_center` 调用的返回 `count`
+（`decisionCenterReads` 读取日志），并在 harness 的 `presentDecisionQueue` 呈报记录点记录每次对非空队列的呈报
+（`userPresentationRecords`）。两者由 `accountPresentations` 核算：每条非空读取恰有一条呈报记录；空队列不得被呈报；
+呈报记录 count 与读取 count 一致；记录数 === 非空读取数 === 上报总数。违反任一条件即断言判红。
 
 | 指标 | 5 目标 | 30 目标 |
 |---|---:|---:|
-| 执行轮（3 轮）内的打断/呈报 | 0 | 0 |
-| 决策波集中呈报 | 1 | 1 |
-| **用户被打断总数** | **1** | **1** |
+| 决策中心读取总次数 | 4 | 4 |
+| └ 执行轮读取（3 轮，均 `count=0/empty=true`） | 3（非空 0） | 3（非空 0） |
+| └ 决策波读取（非空队列） | 1 | 1 |
+| 呈报记录数（对非空队列的呈报） | 1 | 1 |
+| **协议口径用户呈报总数（由记录核算）** | **1** | **1** |
 | 待用户裁决队列项数（`graph_decision_center.count`） | 5 | **30** |
-| 逐项呈报基线（需要打断次数） | 5 | 30 |
-| 每目标打断 | 0.2 | 0.033 |
+| 逐项呈报基线（若逐项呈报的协议次数） | 5 | 30 |
+| 每目标呈报（协议计数） | 0.2 | 0.033 |
 
-- 3 轮执行中每轮 `graph_decision_center.count=0/empty=true`，`graph_delta` 零行动项；**0 次用户打断**。
-- 全部目标进入 review 后，30 个待裁决项被集中成一个队列，**1 次呈报**（对比逐项 30 次）。
-- **g-688 基线对比**：g-688 未测用户打断次数；本报告的对照基线是 brief 允许的「一次决策队列 vs 逐项」协议实测。
+- 3 轮执行中每轮 `graph_decision_center.count=0/empty=true`，不产生任何呈报记录（`rounds[].user_presentations=0` 由记录算得）；
+  `graph_delta` 零行动项。
+- 全部目标进入 review 后，30 个待裁决项被集中成一个队列，主管读取 1 次非空队列并产生 1 条呈报记录 → 实测 1 次（对比逐项 30 次）。
+- **负向对照**（独立沙箱 `v160-presentation-probe` 实测）：全空队列时计数实测为 **0**；两波非空队列（count=1、count=2）
+  连续呈报时实测累计为 **2**（非常量 1）；基于实际记录构造的篡改——漏掉一条呈报记录、把总数写回常量 1（实际为 2）、
+  全空队列却上报 1、空队列被记为呈报——`accountPresentations` 均返回 `ok=false`，对应断言判红（脚本以 `ok===false` 断言自证防线有效）。
+- **g-688 基线对比**：g-688 未测用户呈报/打断次数；本报告的对照基线是「一次集中决策队列 vs 逐项」的协议实测。
 
 ### 2.4 交付报文长度（`results-att-*.md` 机器事实）
 
@@ -161,7 +174,7 @@ Roadmap 的成功标准是：**随着版本中 Goal 数量增加，主管和用�
   同时事件流里还有对应的宿主执行事件。它是「所有执行活动」的代理量。
 - **管理注意力量**：主管为**变化/决策/协调**而发生的工具调用 = `graph_delta`（游标增量）+ `graph_decision_center`（决策队列）+
   `graph_batch_manage(accept)`（批量验收）。逐目标的建目标/判据/派发/评审是**每目标必需的交付动作**，单列不混入注意力。
-- **用户注意力量**：向用户呈报非空决策队列的次数（一次集中队列只算 1 次）。
+- **用户注意力量**：协议口径下主管把非空决策队列呈报给用户的次数（一次集中队列计 1 次；由实际读取/呈报记录核算，**不是**真人打断实测）。
 
 若注意力与所有执行活动同步线性增长，上述「每活动/每目标注意力」应保持常数且注意力总量随 N 同比增长。
 实测（5 → 30 目标，目标数放大 **6×**）：
@@ -175,12 +188,12 @@ Roadmap 的成功标准是：**随着版本中 Goal 数量增加，主管和用�
 | 主管总调用（含编写） | 30 | 130 | **4.33×** |
 | 每执行活动注意力调用 | 0.6667 | 0.1111 | **0.167×（降 6×）** |
 | 每目标注意力调用 | 2 | 0.333 | **0.167×（降 6×）** |
-| 用户被打断次数 | 1 | 1 | **1.0×（常数）** |
+| 协议口径用户呈报次数（非真人打断实测） | 1 | 1 | **1.0×（常数）** |
 | 待用户裁决队列项数（逐项基线） | 5 | 30 | **6.0×** |
 
 **结论**：
 1. 执行活动线性放大 6× 时，主管注意力工具调用保持 **10 次不变**——增量游标只读变化、决策队列只读待裁决项、批量验收一次提交。
-2. 每活动/每目标的管理注意力成本随规模下降 6×；用户打断次数保持 1 次，尽管待裁决项从 5 增至 30（决策队列把线性项数压缩成一次呈报）。
+2. 每活动/每目标的管理注意力成本随规模下降 6×；协议口径用户呈报次数保持 1 次，尽管待裁决项从 5 增至 30（决策队列把线性项数压缩成一次呈报）。
 3. 主管**运行时总调用**从 20 增至 70（3.5× < 6×），因为每目标必需的派发 1 次 + 评审 1 次（共 2 次/目标）仍在，
    但固定协调开销（10 次）不随目标数增长。这部分每目标必要动作如实保留、不计入「注意力膨胀」。
 4. 按 g-698 契约，正常执行/正常等待不依赖周期唤醒：本实测不假设任何预算到期唤醒；3 轮执行中每轮只有 1 次 `graph_delta`
@@ -189,8 +202,9 @@ Roadmap 的成功标准是：**随着版本中 Goal 数量增加，主管和用�
 ### 3.2 可复核
 
 上述所有计数由 `scripts/g703-cognitive-cost-validation.mjs` 在真实工具入口处角色化累加并写入 JSON
-（`scenarios.*.supervisor_calls` / `executor_activity` / `user_interruptions` / `scaling`），
-每个计数的累计断言（`assertions` 1026/1026）在失败时 `exit=1`。
+（`scenarios.*.supervisor_calls` / `executor_activity` / `user_interruptions` / `scaling` / `presentation_probes`）；
+用户呈报计数另由读取日志 + 呈报记录核算（`user_interruptions.presentation_accounting`），
+每个计数的累计断言（`assertions` 1056/1056）在失败时 `exit=1`。
 
 ---
 
@@ -209,11 +223,11 @@ Roadmap 的成功标准是：**随着版本中 Goal 数量增加，主管和用�
 - 全量测试（本工作树，`node scripts/run-tests.mjs`）：
 
 ```
-evidence: suite=full passed=4358 failed=0 skipped=0 cancelled=0 todo=0 exit=0 ms=116087
+evidence: suite=full passed=4358 failed=0 skipped=0 cancelled=0 todo=0 exit=0 ms=127837
 ```
 
-- 命令：`node scripts/run-tests.mjs`；`[run-tests] ✔ 自证通过：tests=4358 (>0) skipped=0 fail=0 cancelled=0 todo=0 pass=4358 exit=0 ms=116087 glob=core/tests/*.test.ts`。
-- 验证脚本自身断言：`1026/1026 passed`（`node scripts/g703-cognitive-cost-validation.mjs`，`exit=0`）。
+- 命令：`node scripts/run-tests.mjs`；`[run-tests] ✔ 自证通过：tests=4358 (>0) skipped=0 fail=0 cancelled=0 todo=0 pass=4358 exit=0 ms=127837 glob=core/tests/*.test.ts`。
+- 验证脚本自身断言：`1056/1056 passed`（`node scripts/g703-cognitive-cost-validation.mjs --json --out ...`，`exit=0`）。
 
 ### 4.3 交付证据完整性
 
@@ -251,7 +265,7 @@ evidence: suite=full passed=4358 failed=0 skipped=0 cancelled=0 todo=0 exit=0 ms
 | 1 | 固定管理提示词字节相对 g-688 七样本全部上涨（+6.23%～+13.70%），roadmap 「降低 35%–50%」未达成；框架固定占比中位数仍 97.21% | v1.4.0 骨架/分区/守卫与 v1.6.0 追加内容的既有累计成本；`docs/execution-prompt-cost-baseline.md` §7.9.8 已登记 | 如实报告；**不在本收口 Goal 改提示词** |
 | 2 | 交付报文要求段 1970→2021 B（+51 B）；实际 results 文件 7478 B/132 行（机器事实为主，执行者自述仅 84 B） | 交付证据采集/归档/生命周期段落成本（g-691 一带引入），及骨架措辞调整（g-718 等） | 如实报告；证据完整性收益与此成本并列呈现 |
 | 3 | 主管每目标必需的派发（`graph_start_attempt`）+ 评审（`graph_start_review`）仍是逐目标 2 次，30 目标共 60 次；`graph_batch_manage` 只覆盖 candidates/accept/record | `g-701` 批量协作范围仅到验收；派发/评审无批量面板 | 如实登记为残余限制；**不是 P0**，注意力/活动口径已证明非同步增长 |
-| 4 | g-688（及 v1.3.0）没有主管工具调用次数、用户打断次数、实际 results 文件长度基线；只有提示词字节与固定报文段 1970 B | `g-688` 范围仅执行提示词成本基线；v1.3.0 无测量记录（§7.9.8） | 不编造历史数字；用同版本 5 vs 30 受控对照 + 协议基线（逐项呈报）补证；若需历史对照，应另立 v1.3.0 测量工程 |
+| 4 | g-688（及 v1.3.0）没有主管工具调用次数、用户呈报/打断次数、实际 results 文件长度基线；只有提示词字节与固定报文段 1970 B | `g-688` 范围仅执行提示词成本基线；v1.3.0 无测量记录（§7.9.8） | 不编造历史数字；用同版本 5 vs 30 受控对照 + 协议基线（逐项呈报）补证；若需历史对照，应另立 v1.3.0 测量工程 |
 
 未发现 P0 级缺陷；验证方案成立（30 目标真实版本完整跑通正式链路）。
 
