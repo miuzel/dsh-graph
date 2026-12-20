@@ -123,18 +123,39 @@ export function loadGoal(file: string): GoalDoc {
   return parseDoc(readFileSync(file, "utf8"));
 }
 
+const findGoalFileCache = new Map<string, string>();
+
 /** 按 id 定位目标文件（先非归档、再归档；解析失败的条目跳过，与 ops 同语义）。 */
 export function findGoalFile(root: string, id: string): string {
+  // g-730：高频读取路径（attemptObservation/goalCards/care 投影）反复按 id 定位同一个目标，
+  // 每次都全量扫描全部版本目录会随目标数线性放大。命中缓存后仍校验文件存在且 id 一致，
+  // 文件搬移/归档/删除/改写后自动回退到全量扫描（不改变找不到时抛错的口径）。
+  const cacheKey = `${root}\u0000${id}`;
+  const cached = findGoalFileCache.get(cacheKey);
+  if (cached) {
+    try {
+      if (existsSync(cached) && loadGoal(cached).meta.id === id) return cached;
+    } catch {
+      /* 缓存失效：回退全量扫描 */
+    }
+    findGoalFileCache.delete(cacheKey);
+  }
   for (const f of listGoalFiles(root)) {
     try {
-      if (loadGoal(f).meta.id === id) return f;
+      if (loadGoal(f).meta.id === id) {
+        findGoalFileCache.set(cacheKey, f);
+        return f;
+      }
     } catch {
       // 解析失败的文件由 validate 报告，这里跳过
     }
   }
   for (const f of listGoalFiles(root, { includeArchived: true })) {
     try {
-      if (loadGoal(f).meta.id === id) return f;
+      if (loadGoal(f).meta.id === id) {
+        findGoalFileCache.set(cacheKey, f);
+        return f;
+      }
     } catch {
       // 同上
     }

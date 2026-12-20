@@ -362,7 +362,7 @@ import {
   CARE_COALESCE_WINDOW_MS,
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
-import { readEvents, readEventsCorrupted, appendEvent } from "./core/events.js";
+import { readEvents, readEventsSkipped, appendEvent } from "./core/events.js";
 import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revokeBoardNotes } from "./core/board-notes.js";
 // g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
 //   · `RequestAuthority` 来自 `core/requests.ts` 编译产物 —— 与独立服务（g-660）**同一模块**，
@@ -3390,8 +3390,9 @@ export function createCareRuntime(options = {}) {
     let events;
     // g-667：`readEvents` 改为坏行跳过（不抛错）⇒ 此处必须显式判脏。损坏仍 fail-closed：
     // 不投递巡检、不重建锁/暂停（绝不半信状态）。
-    if (readEventsCorrupted(entry.root)) { entry.persistenceError = "events_unreadable"; return; }
     try { events = readEvents(entry.root); } catch { entry.persistenceError = "events_unreadable"; return; }
+    // g-730：一次 readEvents 后直接看同一份解析的跳过计数（不再二次全量解析）。
+    if (readEventsSkipped(entry.root) > 0) { entry.persistenceError = "events_unreadable"; return; }
     let state = null;
     for (let i = events.length - 1; i >= 0; i -= 1) {
       const ev = events[i];

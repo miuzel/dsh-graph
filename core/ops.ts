@@ -501,6 +501,8 @@ import {
   collectAttemptGitTruth,
   // g-437 P1：派发端读取引擎侧区间锚点（非隔离 attempt 无 worktree.head 时用）
   readRepoHead,
+  // g-730：候选读取反复派生 attempt 观测时按 HEAD 元数据指纹复用 git rev-parse 结果
+  readRepoHeadCached,
   // g-691：采集事实与门禁③共用同一 git runner（判据 1：采集结果与实际 git 命令一致）
   gitRaw,
 } from "./worktree.ts";
@@ -982,6 +984,11 @@ export function saveGoal(file: string, doc: GoalDoc): void {
 export function findGoalFile(root: string, id: string): string {
   // g-630：实现下沉到 `core/cli/goal-files.ts`（唯一一份），本处转调。
   return findGoalFileImpl(root, id);
+}
+
+/** g-730：调用方已定位 goalFile 时直接复用，避免读取路径按目标/attempt 重复全目录扫描。 */
+function resolveKnownGoalFile(root: string, goalId: string, goalFile?: string): string {
+  return typeof goalFile === "string" && goalFile.trim() ? goalFile : findGoalFile(root, goalId);
 }
 
 /** 初始化图根目录骨架（幂等，g-112）：重复调用不重复建、不重复记 project.initialized。
@@ -6356,8 +6363,8 @@ export function updateCriteria(
 
 /** 读取目标的「最近指令」：从 goal.md body 的 `## 最近指令` 小节提取纯文本。
  *  小节不存在或为空（仅含 HTML 注释/空白）返回 null。 */
-export function readGoalDirective(root: string, goalId: string): string | null {
-  const file = findGoalFile(root, goalId);
+export function readGoalDirective(root: string, goalId: string, goalFile?: string): string | null {
+  const file = resolveKnownGoalFile(root, goalId, goalFile);
   const doc = loadGoal(file);
   const raw = sectionText(doc.body, "最近指令");
   if (raw === null) return null;
@@ -6482,8 +6489,8 @@ export function setGoalDescription(
 /** 读取目标的「评论」历史：从 goal.md body 的 `## 评论` 小节解析结构化评论列表。
  *  评论以 `### <时间> | <作者>` 开头分隔，正文到下一个 ### 或小节末尾。
  *  无评论或小节不存在返回空数组。 */
-export function readGoalComments(root: string, goalId: string): Array<{ ts: string; author: string; text: string }> {
-  const file = findGoalFile(root, goalId);
+export function readGoalComments(root: string, goalId: string, goalFile?: string): Array<{ ts: string; author: string; text: string }> {
+  const file = resolveKnownGoalFile(root, goalId, goalFile);
   const doc = loadGoal(file);
   const raw = sectionText(doc.body, "评论");
   if (raw === null) return [];
@@ -10261,8 +10268,8 @@ export function recordAttemptHandoff(
 /** 读取目标的当前有效 attempt handoff（g-150，单文件简化）。
  *  优先读 <goal>/handoff.md；若不存在则兼容读取遗留 handoffs/ 目录中最新 confirmed。
  *  malformed 数据安全降级，不崩溃。 */
-export function harvestReviewedAttemptHandoffs(root: string, goalId: string): AttemptHandoff[] {
-  const picked = harvestReviewedHandoffWithSource(root, goalId);
+export function harvestReviewedAttemptHandoffs(root: string, goalId: string, goalFile?: string): AttemptHandoff[] {
+  const picked = harvestReviewedHandoffWithSource(root, goalId, goalFile);
   return picked ? [picked.handoff] : [];
 }
 
@@ -10275,11 +10282,12 @@ export function harvestReviewedAttemptHandoffs(root: string, goalId: string): At
 function harvestReviewedHandoffWithSource(
   root: string,
   goalId: string,
+  goalFile?: string,
 ): { handoff: AttemptHandoff; file: string } | null {
-  const goalFile = findGoalFile(root, goalId);
+  const resolvedGoalFile = resolveKnownGoalFile(root, goalId, goalFile);
   // backlog 目标没有目录结构，无法存储 handoff 文件
-  if (basename(goalFile) !== "goal.md") return null;
-  const dir = goalDirOf(goalFile);
+  if (basename(resolvedGoalFile) !== "goal.md") return null;
+  const dir = goalDirOf(resolvedGoalFile);
 
   // 优先：单文件 handoff.md
   const singleFile = join(dir, "handoff.md");
@@ -15790,7 +15798,7 @@ function captureTreeHead(root: string, attemptMeta: Record<string, any> | null |
   const dir = attemptTreeDir(root, attemptMeta);
   if (!dir) return null;
   try {
-    const h = readRepoHead(dir);
+    const h = readRepoHeadCached(dir);
     return h;
   } catch {
     return null;
@@ -16110,6 +16118,8 @@ export function attemptObservation(
     silenceThresholdMs?: number;
     activity?: AttemptActivityFacts;
     events?: ReturnType<typeof readEvents>;
+    /** g-730：调用方已定位的 goal.md 路径（看板/详情/版本读路径透传，避免重复全目录扫描）。 */
+    goalFile?: string;
   } = {},
 ): AttemptObservation {
   const now = opts.now ?? Date.now();
@@ -16142,7 +16152,7 @@ export function attemptObservation(
       stop_reason: null, generated_at: null,
     };
     try {
-      const goalFile = findGoalFile(root, goalId);
+      const goalFile = resolveKnownGoalFile(root, goalId, opts.goalFile);
       if (basename(goalFile) === "goal.md") {
         const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
         if (existsSync(attFile)) meta = loadGoal(attFile).meta as Record<string, any>;
@@ -16162,9 +16172,18 @@ export function attemptObservation(
     } catch {
       /* 读盘失败 ⇒ 保持「未采集」口径，不猜 */
     }
+    // g-730：本次观测只解析一次事件流，活动事实与执行观测共用同一份快照。
+    let events = Array.isArray(opts.events) ? opts.events : undefined;
+    if (!events) {
+      try {
+        events = readEvents(root);
+      } catch {
+        events = undefined;
+      }
+    }
     const activity = opts.activity ?? attemptActivityFacts(
       root, goalId, attempt,
-      Array.isArray(opts.events) ? { events: opts.events } : {},
+      events ? { events } : {},
     );
     const baseline = typeof meta?.baseline_commit === "string" && meta.baseline_commit.trim()
       ? meta.baseline_commit.trim()
@@ -16175,7 +16194,7 @@ export function attemptObservation(
       const frozen = resolveAttemptCandidate(meta);
       const choice = selectAttemptCandidate({
         root, goalId, attempt, meta, frozen,
-        liveHeadAllowed: attemptExecutionObserved(root, goalId, attempt, false, opts.events),
+        liveHeadAllowed: attemptExecutionObserved(root, goalId, attempt, false, events),
       });
       candidateCommit = choice.commit;
       candidateSource = choice.source;
@@ -16884,6 +16903,7 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
 export function goalResults(
   root: string,
   goalId: string,
+  goalFile?: string,
 ): { summary: AttemptResultsView | null; attempts: AttemptResultsView[]; omitted: number; archives: string[] } {
   const empty = {
     summary: null as AttemptResultsView | null, attempts: [] as AttemptResultsView[],
@@ -16891,7 +16911,7 @@ export function goalResults(
   };
   try {
     if (!root || !goalId) return empty;
-    const file = findGoalFile(root, goalId);
+    const file = resolveKnownGoalFile(root, goalId, goalFile);
     if (basename(file) !== "goal.md") return empty;
     const dir = dirname(file);
     if (!existsSync(dir)) return empty;
@@ -16954,7 +16974,7 @@ export interface GoalProofView {
  * - 只返回**引用名**（`proof/g-643/a.png` 这类相对名），绝不返回 attachments 根/目标文件路径；
  *   宿主绝对路径连解析阶段都进不来（越界引用在解析时就被判 unsafe 并丢弃）。
  */
-export function goalProof(root: string, goalId: string): GoalProofView {
+export function goalProof(root: string, goalId: string, goalFile?: string): GoalProofView {
   const empty: GoalProofView = {
     present: false, entries: [], attachments: [], problems: [],
     module_enabled: true,
@@ -16964,7 +16984,7 @@ export function goalProof(root: string, goalId: string): GoalProofView {
     moduleEnabled = isModuleEnabled(readProjectConfig(root), "attachments");
   } catch { /* 配置不可读：fail-safe 视为开启（与客户端 moduleEnabled 同口径） */ }
   try {
-    const file = findGoalFile(root, goalId);
+    const file = resolveKnownGoalFile(root, goalId, goalFile);
     const body = loadGoal(file).body;
     const raw = sectionText(body, PROOF_SECTION);
     if (raw === null) return { ...empty, module_enabled: moduleEnabled };
@@ -19206,6 +19226,7 @@ function buildBoardGoalItem(
         try {
           observation = attemptObservation(root, String(meta.id), atts[i], {
             ...(Array.isArray(events) ? { events } : {}),
+            goalFile: file,
           });
         } catch { /* 读不出观测不阻塞看板 */ }
         break;
@@ -19213,7 +19234,7 @@ function buildBoardGoalItem(
     }
   }
   // 上下文卡片摘要（自有卡 + 该 goal 引用的共享卡；g-183 scope 区分）
-  const cards = goalCards(root, String(meta.id));
+  const cards = goalCards(root, String(meta.id), file);
   return {
     id: String(meta.id),
     title: String(meta.title ?? meta.id),
@@ -19334,13 +19355,15 @@ export function versionGoals(root: string, slug: string, opts?: { includeArchive
   const goals: BoardGoal[] = [];
   // g-379：关系视图索引构建一次，供本版本全部目标复用
   const relationIndex = buildGoalIndex(root);
+  // g-730：事件流一次读取，供本版本全部目标/attempt 观测复用
+  const events = readEvents(root);
   const gdir = join(vdir, "goals");
   if (existsSync(gdir)) {
     for (const g of readdirSync(gdir).sort()) {
       const gf = join(gdir, g, "goal.md");
       if (!existsSync(gf)) continue;
       try {
-        goals.push(buildBoardGoalItem(root, gf, relationIndex));
+        goals.push(buildBoardGoalItem(root, gf, relationIndex, events));
       } catch {
         /* 坏目标文件跳过 */
       }
@@ -19353,7 +19376,7 @@ export function versionGoals(root: string, slug: string, opts?: { includeArchive
         const gf = join(archivedDir, g, "goal.md");
         if (!existsSync(gf)) continue;
         try {
-          goals.push(buildBoardGoalItem(root, gf, relationIndex));
+          goals.push(buildBoardGoalItem(root, gf, relationIndex, events));
         } catch {
           /* 坏目标文件跳过 */
         }
@@ -19370,6 +19393,8 @@ export function backlogGoals(root: string, opts?: { includeArchived?: boolean })
   // g-379：关系视图索引构建一次，供全部 backlog 项复用（同 versionGoals/boardProjection；
   // 逐项重建会在真实 253 目标根下把本函数拖慢数倍——B2 回归点）
   const relationIndex = buildGoalIndex(root);
+  // g-730：事件流一次读取，供本 backlog 全部目标/attempt 观测复用
+  const events = readEvents(root);
   const bdir = join(root, "backlog");
   if (existsSync(bdir)) {
     for (const f of readdirSync(bdir).sort()) {
@@ -19379,14 +19404,14 @@ export function backlogGoals(root: string, opts?: { includeArchived?: boolean })
           for (const af of readdirSync(archivedDir).sort()) {
             if (af.endsWith(".md")) {
               try {
-                backlog.push(buildBoardGoalItem(root, join(archivedDir, af), relationIndex));
+                backlog.push(buildBoardGoalItem(root, join(archivedDir, af), relationIndex, events));
               } catch {}
               continue;
             }
             const nested = join(archivedDir, af, "goal.md");
             if (!existsSync(nested)) continue;
             try {
-              backlog.push(buildBoardGoalItem(root, nested, relationIndex));
+              backlog.push(buildBoardGoalItem(root, nested, relationIndex, events));
             } catch {}
           }
         }
@@ -19394,14 +19419,14 @@ export function backlogGoals(root: string, opts?: { includeArchived?: boolean })
       }
       if (f.endsWith(".md")) {
         try {
-          backlog.push(buildBoardGoalItem(root, join(bdir, f), relationIndex));
+          backlog.push(buildBoardGoalItem(root, join(bdir, f), relationIndex, events));
         } catch {}
         continue;
       }
       const nested = join(bdir, f, "goal.md");
       if (!existsSync(nested)) continue;
       try {
-        backlog.push(buildBoardGoalItem(root, nested, relationIndex));
+        backlog.push(buildBoardGoalItem(root, nested, relationIndex, events));
       } catch {}
     }
   }
@@ -19757,8 +19782,8 @@ export function moduleSwitchPayload(root: string): Record<string, boolean> {
 
 /** 目标的上下文卡片摘要列表（看板子卡片）。
  *  g-183：自有卡（goal 目录扫描）+ 该 goal 引用的共享卡（共享池权威内容，scope=shared），同处展示。 */
-export function goalCards(root: string, goalId: string): Array<Record<string, any>> {
-  const file = findGoalFile(root, goalId);
+export function goalCards(root: string, goalId: string, goalFile?: string): Array<Record<string, any>> {
+  const file = resolveKnownGoalFile(root, goalId, goalFile);
   const dir = basename(file) === "goal.md" ? dirname(file) : null;
   const out: Array<Record<string, any>> = [];
   const seen = new Set<string>();
@@ -19802,11 +19827,13 @@ export function goalCards(root: string, goalId: string): Array<Record<string, an
 export function goalDetail(root: string, goalId: string): Record<string, any> {
   const file = findGoalFile(root, goalId);
   const doc = loadGoal(file);
-  const events = readEvents(root)
+  // g-730：事件流只读一次；详情事件与每个 attempt 的观测共用同一份快照
+  const allEvents = readEvents(root);
+  const events = allEvents
     .filter((e) => e.goal === goalId)
     .slice(-50)
     .map((e) => ({ ts: e.ts, actor: e.actor, event: e.event, details: e.details }));
-  const cards = goalCards(root, goalId).map((c) => {
+  const cards = goalCards(root, goalId, file).map((c) => {
     // 附全文（抽屉展示）；cardFile 由 goalCards 提供
     let content = "";
     if (c.cardFile) {
@@ -19876,17 +19903,17 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
             context_version: m.context_version ?? null,
             // g-697：attempt 状态读取面直接呈现 Activity / Progress / Health（各自带事实来源）。
             // 纯派生（读完不写盘），不要求智能体手工维护新的综合状态字段。
-            observation: attemptObservation(root, goalId, a),
+            observation: attemptObservation(root, goalId, a, { events: allEvents, goalFile: file }),
           });
         } catch { /* 跳过 */ }
       }
     }
   }
   // g-150：读取最近指令和评论历史
-  const directive = readGoalDirective(root, goalId);
-  const comments = readGoalComments(root, goalId);
+  const directive = readGoalDirective(root, goalId, file);
+  const comments = readGoalComments(root, goalId, file);
   // g-150：读取当前有效 handoff
-  const handoffs = harvestReviewedAttemptHandoffs(root, goalId);
+  const handoffs = harvestReviewedAttemptHandoffs(root, goalId, file);
   const handoff = handoffs.length > 0 ? handoffs[0] : null;
   return {
     meta: doc.meta,
@@ -19907,10 +19934,10 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
     handoff,
     // g-374 F1：完成摘要只读投影（<goalDir>/results.md + results-att-*.md）。
     // 只在此处新增字段——不得改 getCachedBoardPayload（会牵连缓存签名与既有 fixture）。
-    results: goalResults(root, goalId),
+    results: goalResults(root, goalId, file),
     // g-643：`## 完成证明` 只读投影（固定机读表格 + 附件安全元数据）。
     // 与 results 同理只在此处新增字段、不碰看板缓存签名；永不抛错（缺节/脏表格 ⇒ 空态）。
-    proof: goalProof(root, goalId),
+    proof: goalProof(root, goalId, file),
     // g-436：独立评审可见状态（只读投影）。strict 且当前候选无可审计独立评审 PASS ⇒
     // independent_missing=true，GUI 在 accept 交互处如实标注「未独立评审」，**不阻断** accept。
     // 由事件流重放（R-02），不额外读盘；评审详情（含 stale 历史记录）随 reviews 一并下发。

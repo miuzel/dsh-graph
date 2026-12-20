@@ -887,7 +887,8 @@ test("g-379 B2：全部 buildBoardGoalItem 调用点必须显式传 relationInde
   const body = opsSrc.slice(i, end);
   assert.match(body, /const relationIndex = buildGoalIndex\(root\)/, "backlogGoals 必须构建一次索引");
   assert.equal(callLines(body).length, 4, "backlogGoals 内应有 4 个 buildBoardGoalItem 调用点");
-  const regressed = body.replace(/, relationIndex\)/g, ")");
+  // g-730：buildBoardGoalItem 末尾新增了 events 可选参数，负向对照需容忍 relationIndex 后的参数
+  const regressed = body.replace(/, relationIndex(?:, [^)]*)?\)/g, ")");
   assert.ok(
     callLines(regressed).some((l) => !/relationIndex/.test(l)),
     "负向对照失败：去掉 relationIndex 后本守卫必须能报红",
