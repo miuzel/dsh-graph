@@ -137,7 +137,7 @@ test("g-668 criterion 5/6（真实接线·插件侧）：无已登记主管 ⇒ 
   const gateway = getRequestGateway()!;
 
   // 抹掉主管登记 ⇒ 不再是拒绝条件，而是「无接收方」提示口径。
-  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: null\n");
+  fs.writeFileSync(join(h.root, "project.yaml"), "modules:\n  request_notes: true\nsupervisor:\n  session: null\n");
   const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "无主管时也要存下", expected_root_fingerprint: gateway.snapshot(h.ws).rootFingerprint });
   assert.equal(written.ok, true, `无主管不得再拒绝写入：${JSON.stringify(written)}`);
   assert.equal(written.status, 201);
@@ -233,7 +233,7 @@ test("BLOCK#3 / g-668：陈旧主管（登记在册但 Agent 不活跃）⇒ 照
   const gateway = getRequestGateway()!;
   const fp = gateway.snapshot(h.ws).rootFingerprint;
   // 主管会话改成 registry 里不存在的 id ⇒ 静态 project.yaml 有值但无 live Agent。
-  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-stale-supervisor\n");
+  fs.writeFileSync(join(h.root, "project.yaml"), "modules:\n  request_notes: true\nsupervisor:\n  session: sess-stale-supervisor\n");
   const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "陈旧主管下也要存下", expected_root_fingerprint: fp });
   assert.equal(written.ok, true, `陈旧主管不得再拒绝写入：${JSON.stringify(written)}`);
   assert.equal(written.supervisorBound, false, "陈旧主管绝不能被当成在线接收方（不能只读 project.yaml 静态字符串）");
@@ -312,7 +312,7 @@ test("BLOCK#1：relativeRoot（生产默认配置）下 写入 → graph_claim_r
   assert.ok(fs.existsSync(join(h.root, "requests", "done", `${requestId}.md`)), "done/ 必须留下回执");
 });
 
-test("BLOCK#1：未初始化工作区调用消费工具 ⇒ 零目录副作用（todo/ 与 .authorities/ 都不创建）", async (t) => {
+test("BLOCK#1：未初始化/未配置工作区调用消费工具 ⇒ 纸条默认关闭拒绝且零目录副作用（todo/ 与 .authorities/ 都不创建）", async (t) => {
   const h = await makeRealHost({ relativeRoot: true });
   t.after(() => h.shutdown());
   // 构造一个**未初始化**的相对根 workspace（没有任何 events.jsonl / .dsh-graph）
@@ -323,7 +323,7 @@ test("BLOCK#1：未初始化工作区调用消费工具 ⇒ 零目录副作用�
   const exec = { agent: fakeAgent, signal: new AbortController().signal };
   const out = await h.tools.get("graph_claim_request").execute({ id: "202612140400.0000000000000000" }, exec);
   assert.equal(out.ok, false, "未初始化必须如实拒绝");
-  assert.equal(out.reason, "request_authority_unavailable", "必须是 E_NOT_INITIALIZED 语义");
+  assert.equal(out.reason, "request_notes_disabled", "未配置工作区按默认关闭纸条（绝不自动 init 或静默放行）");
   assert.equal(fs.existsSync(graphDir), false, "读路径不得创建 .dsh-graph（零 init 副作用）");
   assert.equal(fs.existsSync(join(graphDir, "requests", "todo")), false, "不得创建 todo/");
   assert.equal(fs.existsSync(join(graphDir, "requests", ".authorities")), false, "不得创建 .authorities/");
@@ -421,7 +421,7 @@ test("g-668 BLOCKER#1（插件侧 HTTP GET）：无主管登记 ⇒ GET 与 POST
   const cookie = await h.http.mintOwnerCookie();
   // 真实指纹先取到，再抹掉登记（GET 本身不依赖主管，仅用来拿指纹）。
   const fp = (await getRequestStatus(h, cookie)).body.rootFingerprint;
-  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: null\n");
+  fs.writeFileSync(join(h.root, "project.yaml"), "modules:\n  request_notes: true\nsupervisor:\n  session: null\n");
 
   const get2 = await getRequestStatus(h, cookie);
   assert.equal(get2.status, 200);
@@ -440,7 +440,7 @@ test("g-668 BLOCKER#1（插件侧 HTTP GET）：陈旧主管（登记在册但 A
   t.after(() => h.shutdown());
   const cookie = await h.http.mintOwnerCookie();
   const fp = (await getRequestStatus(h, cookie)).body.rootFingerprint;
-  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-stale-supervisor\n");
+  fs.writeFileSync(join(h.root, "project.yaml"), "modules:\n  request_notes: true\nsupervisor:\n  session: sess-stale-supervisor\n");
 
   const get3 = await getRequestStatus(h, cookie);
   assert.equal(get3.status, 200);

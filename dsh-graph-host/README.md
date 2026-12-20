@@ -176,7 +176,7 @@ attempt 与结果面、独立复核与留痕真源、版本泳道与发布红线
 - **模块开关（`modules.request_notes`）**：纸条是一个可关闭的工作区模块切片（见下方「模块开关」）。
   关闭后看板不显示纸条 chip/面板（含「无在线接收方」提示）、`graph_claim_request` / `graph_ack_request`
   对该会话不可见、轮询/投递/注入与纸条 HTTP/待办端点均停下；**已有 `requests/` 数据不删除**，重新开启即恢复。
-  未配置/缺省 = 开启，行为与当前一致。
+  未配置/缺省 = 按模块默认值（`request_notes` 默认关闭，其余五个模块默认开启；显式 `true` 才开启纸条）。
 - **宿主面依赖清单**（升级 DSH 时逐项核对）：
 
   | 依赖 | 用途 | 缺失/改名后果 |
@@ -193,8 +193,8 @@ attempt 与结果面、独立复核与留痕真源、版本泳道与发布红线
 
 ### 模块开关（`project.yaml` 的 `modules`）
 
-工作区级单层开关（`project.yaml` 的 `modules` 段，只允许真布尔或 `null`；未配置 / `null` / 畸形值一律按**开启**，
-非法值不猜「关闭」）。设置弹窗「模块」页签可切换；也可用 `graph_update_settings` / `POST /api/dsh-graph/settings`。
+工作区级单层开关（`project.yaml` 的 `modules` 段，只允许真布尔或 `null`；未配置 / `null` / 畸形值按**各模块默认值**：
+`request_notes` 默认关闭，其余五个模块默认开启；显式 `true` 才开启纸条）。设置弹窗「模块」页签可切换；也可用 `graph_update_settings` / `POST /api/dsh-graph/settings`。
 
 | 模块 id | 关闭后的影响面 | 受管工具 |
 | --- | --- | --- |

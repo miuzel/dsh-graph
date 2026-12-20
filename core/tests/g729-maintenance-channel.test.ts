@@ -54,7 +54,8 @@ function makeWorkspace(projectYaml: string): { ws: string; root: string } {
   const root = join(ws, ".dsh-graph");
   mkdirSync(root, { recursive: true });
   init(root);
-  writeFileSync(join(root, "project.yaml"), projectYaml);
+  // g-723 起纸条默认关闭；本套件只验证维护通道显隐，显式开启纸条以保持既有主管/维护工具计数。
+  writeFileSync(join(root, "project.yaml"), projectYaml + "modules:\n  request_notes: true\n");
   return { ws, root };
 }
 

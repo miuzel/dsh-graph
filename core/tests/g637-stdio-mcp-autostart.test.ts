@@ -4,8 +4,8 @@
  * 覆盖面（源码入口 `bin/goal-graph.mjs` + 发布入口 `dist/bin/goal-graph.mjs` 真子进程）：
  *  1. 参数解析与防误判（`--root` / `--graph-dir-name` / `--state-dir` / `--read-only` / `--no-web` / `--root mcp info`）；
  *  2. stdio 协议完整性：`initialize`、`notifications/initialized`（无响应）、stdout 纯净仅输出合法 JSON-RPC、stderr 不泄露 token 明文；
- *  3. 工具注册表真源：默认自启内嵌 Web（共享权威）为 45 工具（11 只读 + 32 写 + 2 纸条工具），
- *     `--no-web` 保持 42 工具；`--read-only --no-web` 切回 11 只读工具；
+ *  3. 工具注册表真源：默认自启内嵌 Web（共享权威）为 43 工具（11 只读 + 32 写；纸条默认关闭，
+ *     显式开启后另加 2 个纸条工具），`--no-web` 保持 43 工具；`--read-only --no-web` 切回 11 只读工具；
  *  4. 写工具真实落盘与非 human actor（`mcp:local-service`）；
  *  5. Human Gate 3 类 fail-closed（`graph_resolve_accept` / `graph_start_attempt` ⇒ -32601；`transition → delivered` ⇒ E_FORBIDDEN）；
  *  6. 保留参数注入拒绝（`actor/owner/human/approval/allowWrite/writeMode/mode` ⇒ -32602 / E_FORBIDDEN，`--read-only` 无法提权）；
@@ -207,14 +207,14 @@ test("g-637 ① 参数解析与防误判（parseMcpArgs + parseArgs）", () => {
   assert.deepEqual(isMcp.args?.mcpArgv, ["--root", "/tmp/proj", "--read-only"]);
 });
 
-test("g-637 ② 真实子进程（源码 + dist）：initialize / notifications 无响应 / 默认 45 工具 / --read-only 11 工具 / 写落盘", async () => {
+test("g-637 ② 真实子进程（源码 + dist）：initialize / notifications 无响应 / 默认 43 工具（纸条默认关闭）/ --read-only 11 工具 / 写落盘", async () => {
   const bins: Array<[string, string]> = [["source bin", SRC_BIN]];
   if (existsSync(DIST_BIN)) bins.push(["dist bin", DIST_BIN]);
 
   for (const [label, binPath] of bins) {
     const fx = makeTempBoard(label.replace(/\s+/g, "-"));
     try {
-      // A. 默认模式（写模式 45 工具 = 11 只读 + 32 写 + 2 纸条工具 + 自启内嵌 Web）
+      // A. 默认模式（写模式 43 工具 = 11 只读 + 32 写 + 自启内嵌 Web；纸条默认关闭）
       const client = spawnMcp(binPath, ["--state-dir", fx.stateBase], { cwd: fx.projectDir });
       try {
         await client.waitStderr(/\[goal-graph mcp\] web=http:\/\/127\.0\.0\.1:\d+\//);
@@ -232,12 +232,12 @@ test("g-637 ② 真实子进程（源码 + dist）：initialize / notifications 
 
         const listResp = await client.request({ id: 3, method: "tools/list" });
         const names: string[] = listResp.result.tools.map((t: any) => t.name);
-        assert.equal(names.length, 45, `${label}: 默认自启内嵌 Web 必须注册 45 个工具（11 只读 + 32 写 + 2 纸条）`);
+        assert.equal(names.length, 43, `${label}: 默认自启内嵌 Web 必须注册 43 个工具（11 只读 + 32 写；纸条默认关闭）`);
         for (const n of [...READ_ONLY_COMMAND_NAMES, ...WRITE_MODE_COMMAND_NAMES]) {
           assert.ok(names.includes(n), `${label}: 缺少工具 ${n}`);
         }
         for (const n of ["graph_pending_requests", "graph_request_action"]) {
-          assert.ok(names.includes(n), `${label}: 自启内嵌 Web 共享权威必须注册纸条工具 ${n}`);
+          assert.ok(!names.includes(n), `${label}: 纸条默认关闭 ⇒ 自启内嵌 Web 共享权威也不注册 ${n}`);
         }
 
         // 写工具真实落盘 + 非 human actor 留痕

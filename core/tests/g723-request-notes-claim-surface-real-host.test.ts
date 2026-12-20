@@ -98,7 +98,7 @@ test("g-723 返工（真实宿主）：request_notes 关 —— 初始主管 A=5
 });
 
 test("g-723 返工（真实宿主）对照：request_notes 开 —— 普通 B claim 后=55，纸条工具正常可见", async () => {
-  await withHost("supervisor:\n  session: sess-a\n", async (h, createSession) => {
+  await withHost("modules:\n  request_notes: true\nsupervisor:\n  session: sess-a\n", async (h, createSession) => {
     const A = await createSession("sess-a");
     const B = await createSession("sess-b");
     assert.equal(visibleGraphNames(A).length, 55, "开启 ⇒ 初始主管 A=55");
@@ -118,7 +118,7 @@ test("g-723 返工（真实宿主）跨模块：tags/memory/shared_cards/automat
     if (id === "request_notes") continue; // 上方主用例已覆盖
     const disabled = [...MODULE_TOOL_NAMES[id]];
     const expectedSupervisor = 55 - disabled.length;
-    await withHost(`modules:\n  ${id}: false\nsupervisor:\n  session: sess-a\n`, async (h, createSession) => {
+    await withHost(`modules:\n  ${id}: false\n  request_notes: true\nsupervisor:\n  session: sess-a\n`, async (h, createSession) => {
       const A = await createSession("sess-a");
       const B = await createSession("sess-b");
       assert.equal(h.registered.length, 62, `${id}: 注册面恒 62`);

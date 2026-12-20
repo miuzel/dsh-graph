@@ -9,9 +9,9 @@
 | Shared cards | Context reused across goals: pool attach, ref counting, owned↔shared conversion | {shared_cards} |
 | Automation prompts | Six-key automation guidance; **no dedicated tools**, affects prompts only | {automation_prompts} |
 | Attachments | Files referenced from card bodies (text / binary) | {attachments} |
-| Request notes | Board request notes: chip/panel, two consumption tools, polling delivery and injection; when off the whole slice stays quiet and **no data is deleted** | {request_notes} |
+| Request notes | Board request notes (advanced, off by default): chip/panel, two consumption tools, polling delivery and injection; when off the whole slice stays quiet and **no data is deleted** | {request_notes} |
 
-A module is a tool group the host trims per the `modules` section of `<board root>/project.yaml`; tools of a disabled module are **not exposed** (no data is deleted). Unconfigured or unreadable config means **all enabled**. The Status column shows the value in effect for this session.
+A module is a tool group the host trims per the `modules` section of `<board root>/project.yaml`; tools of a disabled module are **not exposed** (no data is deleted). Unconfigured or unreadable config uses module defaults (request notes off; the rest on). The Status column shows the value in effect for this session.
 
 Tool names, parameters and purposes are defined by the harness-injected tool definitions; they are not repeated here. For operational detail (signatures, required/optional marks, evidence layering), read the usage guide: `graph_help(topic="usage")`.
 

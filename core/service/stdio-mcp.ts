@@ -4,10 +4,11 @@
  * 设计约束（单一真源，绝不另立第二套工具表或安全门禁）：
  * - 直接复用 `core/service/mcp.ts` 的 `handleMcpJsonRpcText` / `dispatchRpc`：与 HTTP `/mcp`
  *   共用 100% 同一工具注册表、参数校验、保留参数拒绝与 Human Gate fail-closed 拦截。
- * - **默认写模式**：stdio 属本机当前工作区直连，默认 `writeMode = { enabled: true }`（自启内嵌 Web
- *   且共享权威成立时 44 工具：11 只读 + 31 执行类写工具 + 2 个纸条工具，actor 固定
- *   `mcp:local-service`；复用他人进程 Web 或 `--no-web` 时无共享权威，保持 fail-closed 为 42 工具）。
- *   传 `--read-only` 时只读面为 12 工具（含 `graph_pending_requests`），无共享权威时仍为 11 只读工具。
+ * - **默认写模式**：stdio 属本机当前工作区直连，默认 `writeMode = { enabled: true }`（默认 43 工具：
+ *   11 只读 + 32 执行类写工具，actor 固定 `mcp:local-service`；纸条默认关闭，工作区显式开启
+ *   `modules.request_notes` 且自启内嵌 Web 共享权威成立时另加 2 个纸条工具 = 45 工具；复用他人进程 Web
+ *   或 `--no-web` 时无共享权威、纸条通道不可用，仍为 43 工具）。
+ *   传 `--read-only` 时只读面为 11 工具；显式开启纸条且共享权威成立时为 12 工具（含 `graph_pending_requests`）。
  * - **Human Gate 严格 fail-closed**：`graph_resolve_accept` /
  *   `graph_start_attempt` 永不注册（`-32601`）；`graph_transition → delivered` 永远 `E_FORBIDDEN`；
  *   客户端传入保留参数（`actor/owner/human/approval/allowWrite/writeMode/mode` 等）永远被拒。
@@ -452,7 +453,7 @@ export async function runMcpCommand(argv: readonly string[], io: RunMcpIo = {}):
     graphRoot: resolved.graphRoot,
     executionWorkspace: execWorkspace,
     authenticate: () => true,
-    // 默认开启执行类写工具（自启内嵌 Web 共享权威时 44 工具，否则 42）；--read-only 切只读（12 / 11 工具）。
+    // 默认开启执行类写工具（默认 43 工具 = 11 只读 + 32 写；显式开启纸条且共享权威成立时 +2）；--read-only 切只读（默认 11；共享权威 + 纸条 12）。
     writeMode: Object.freeze({ enabled: !args.readOnly }),
     webOrigin: webHandle?.runtime.origin,
     // g-660 / g-670：纯 stdio 形态没有与独立看板共享的内存权威（设计 §5.2 形态 ③）时显式表达

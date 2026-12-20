@@ -19,7 +19,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { init } from "../ops.ts";
+import { init, writeProjectConfig } from "../ops.ts";
 import { requestRootFingerprint } from "../requests.ts";
 import { startService } from "../service/server.ts";
 import { receiverAvailability } from "../service/requests.ts";
@@ -44,6 +44,8 @@ async function service<T>(fn: (m: {
 }) => Promise<T>): Promise<T> {
   const ws = makePrivateWorkspace("g668");
   init(ws.graphRoot);
+  // g-723 起纸条默认关闭；本套件验证无接收方照写口径，显式开启。
+  writeProjectConfig(ws.graphRoot, { modules: { request_notes: true } }, "test");
   const svc = await startService({
     graphRoot: ws.graphRoot, executionWorkspace: ws.executionWorkspace,
     stateDir: ws.stateDir, port: 0, allowWrite: true,

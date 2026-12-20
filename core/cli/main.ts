@@ -119,7 +119,7 @@ mcp（g-637）：
   面向 Claude Code / Codex / OpenCode 等外部宿主的零配置 JSON-RPC over stdio 入口：
   goal-graph mcp [--root <path>] [--graph-dir-name <name>] [--state-dir <abs>] [--read-only] [--no-web]
   · 基于当前工作区自动定位看板，与 serve 100% 复用同一 MCP 工具注册表与安全门禁；
-  · 默认开启执行类写工具（自启内嵌 Web 共享权威时 44 工具 = 11 只读 + 31 写 + 2 纸条，复用他人 Web 或 --no-web 时 42 工具 = 11 只读 + 31 写，固定 actor=mcp:local-service）；传 --read-only 切回只读（共享权威 12 / 无共享权威 11 工具）；
+  · 默认开启执行类写工具（默认 43 工具 = 11 只读 + 32 写，固定 actor=mcp:local-service）；传 --read-only 切回只读（11 工具）；工作区显式开启 modules.request_notes 后，自启内嵌 Web 共享权威时另加 2 个纸条工具（写 45 / 只读 12），复用他人 Web 或 --no-web 时仍为 43 / 11；
   · Human Gate（graph_resolve_accept / transition→delivered / graph_claim_supervisor / graph_start_attempt）
     与保留参数拒绝（actor/owner/human/approval/allowWrite/writeMode/mode）始终 fail-closed；
   · 未传 --no-web 时按工作区自动检查/复用或以 127.0.0.1:0 自动分配空闲端口启动本地 Web 看板（多工作区零端口冲突），

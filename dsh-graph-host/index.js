@@ -187,6 +187,7 @@ import {
   writeProjectConfig,
   // g-480：harness 模块可选开关（唯一映射表 + 纯判定函数都在 core，宿主不另抄一份字面量）
   HARNESS_MODULE_IDS,
+  HARNESS_MODULE_DEFAULT_ON,
   MODULE_TOOL_NAMES,
   moduleToolNames,
   resolveModuleSwitches,
@@ -7103,7 +7104,7 @@ function helpModuleTopicText(src, moduleId) {
  *
  *  - 资产里每个受管模块一行，行内以 `{<moduleId>}` 标记该行的状态列 ⇒ **资产与模块表同源**，
  *    引擎加模块而资产漏行时 `renderHelpModules` 会留下未替换的占位符（守卫据此判红）。
- *  - `switches` 为 null / 缺该模块 ⇒ 按**开启**（fail-safe，与 `resolveModuleSwitches` 同口径）。
+ *  - `switches` 为 null / 缺该模块 ⇒ 按该模块默认值（纸条默认关闭，其余默认开启）。
  *  - 渲染结果只是文本；**不**改配置、**不**改注册面，也不删除任何数据。
  *  - 状态词按语言取（`language`）：zh 用「开启 / 关闭」，en 用「enabled / disabled」——
  *    与资产语言一致，避免英文资产里混入 CJK（prompt-i18n-parity 守卫会判红）。 */
@@ -7115,7 +7116,7 @@ function renderHelpModules(text, switches, language = "zh") {
   let out = text;
   for (const id of HARNESS_MODULE_IDS) {
     const decision = switches?.switches?.[id];
-    const on = decision ? decision.on !== false : true;
+    const on = decision ? decision.on !== false : HARNESS_MODULE_DEFAULT_ON[id] !== false;
     out = out.split(`{${id}}`).join(on ? onWord : offWord);
   }
   return out;
@@ -8846,12 +8847,12 @@ export function apply(ctx, config) {
   //     如实显示一行提示）；插件绝不因此抛错、也不改注册面（51 个工具照常注册可见）。
   const moduleTrimSupported = typeof ctx?.on === "function" && typeof ctx?.tools?.restrict === "function";
   // g-480：派发路径（能力自检 / 工具过滤 / collector 提示词）读模块开关的入口 —— 与工具面监听器、
-  // 三个 section **读同一份** `<board root>/project.yaml`；读失败一律按「全开」
-  // （`resolveModuleSwitches(null)`），绝不因配置读取异常静默砍掉能力或提示词。
+  // 三个 section **读同一份** `<board root>/project.yaml`；读失败一律按模块默认值
+  // （`resolveModuleSwitches(null)`，纸条默认关闭），绝不因配置读取异常静默砍掉默认开启的能力或提示词。
   const readModuleSwitchesForRoot = (rootForRead) => {
     try { return resolveModuleSwitches(readProjectConfig(rootForRead)); } catch { return resolveModuleSwitches(null); }
   };
-  // g-723：纸条模块开关（按 board root 现读；读失败/畸形按开启，与 resolveModuleSwitches 同口径）。
+  // g-723：纸条模块开关（按 board root 现读；读失败/畸形按默认关闭，与 resolveModuleSwitches 同口径）。
   const requestNotesEnabledForRoot = (rootForRead) =>
     readModuleSwitchesForRoot(rootForRead)?.switches?.request_notes?.on !== false;
   // g-133 起 profile 级全局默认由宿主 settings 服务承载；g-351 起改为**能力探测分流**
@@ -12046,7 +12047,7 @@ export function apply(ctx, config) {
       //     `topic` 只认 `usage` / `graph_engineering` / **模块名**；未知名（含工具名）⇒ 全文 + `found=false`；
       //   · 「当前开启哪些模块」取**既有只读投影** `readModuleSwitchesForRoot`（g-480 的
       //     `resolveModuleSwitches` 单一真源），**不**另接 GUI 用的 `moduleSwitchPayload`；
-      //     读失败一律按**全开**（fail-safe，与 g-480 同口径）。
+      //     读失败一律按模块默认值（fail-safe，与 g-480 同口径；纸条默认关闭）。
       // 本工具仍是**只读**：开关状态只影响渲染文本，不写配置、不改注册面（51 个工具照常注册）。
       def: {
         name: "graph_help",
@@ -12057,8 +12058,8 @@ export function apply(ctx, config) {
         const language = resolvePromptLanguage(readGraphSettings().promptLanguage, ctx);
         const raw = localizedPrompt("help", language);
         // g-495：把资产里的 `{moduleId}` 占位符渲染成当前生效开关（开 / 关）。
-        // root 解析与其它工具同源（`rootFor`）；解析/读取失败一律按**全开** —— 与
-        // `readModuleSwitchesForRoot` 的 fail-safe 同口径，绝不因读配置异常谎报「关闭」。
+        // root 解析与其它工具同源（`rootFor`）；解析/读取失败一律按模块默认值 —— 与
+        // `readModuleSwitchesForRoot` 同口径（纸条默认关闭，其余默认开启）。
         let switches = null;
         try { switches = readModuleSwitchesForRoot(rootFor(ex)); } catch { switches = null; }
         const topic = typeof a?.topic === "string" ? a.topic.trim() : "";
@@ -12995,7 +12996,8 @@ export function apply(ctx, config) {
             "prompt_overrides.subagent": {
               states: ["default", "override", "disable"],
             },
-            // g-480：harness 模块可选开关（workspace 级单层）。未配置/null = **开启**（与改造前一致）；
+            // g-480：harness 模块可选开关（workspace 级单层）。未配置/null = 按模块默认值
+            // （纸条默认关闭，其余五个默认开启；见 defaults）；
             // `tools` 与该模块绑定的受管工具名同源下发（MODULE_TOOL_NAMES 是唯一映射表，宿主不另抄）。
             // `scope` = "workspace"，`prompt_face` 说明该模块在提示词面的裁剪位置。
             // `roles` = 该模块关闭时**档案会自适应**的子代理角色（由 `rolesAdaptedByModule` 从真实
@@ -13003,7 +13005,8 @@ export function apply(ctx, config) {
             "modules": {
               type: "boolean",
               scope: "workspace",
-              default: true,
+              default: "per_module",
+              defaults: Object.fromEntries(HARNESS_MODULE_IDS.map((id) => [id, HARNESS_MODULE_DEFAULT_ON[id]])),
               values: [true, false, null],
               keys: [...HARNESS_MODULE_IDS],
               per_module: Object.fromEntries(
@@ -15526,12 +15529,13 @@ export function apply(ctx, config) {
               try {
                 switches = resolveModuleSwitches(readProjectConfig(resolveCanonicalRoot(config, cwd).root));
               } catch {
-                switches = null; // 配置不可读 ⇒ 不裁模块（fail-safe：与未配置全开一致），但子代理裁剪照做
+                // 配置不可读 ⇒ 按模块默认值（纸条默认关闭），但子代理裁剪照做
+                switches = resolveModuleSwitches(null);
               }
             }
             const moduleDeny = switches ? switches.disabledTools : [];
-            // 模块全开（或无 cwd 无配置）且本会话不是子代理 ⇒ 一次 restrict 都不调（行为与改造前逐字节一致）。
-            // ⚠️ 本行是 g-480 结构守卫的锚点（语义：全开提前返回），改动前先改守卫。
+            // 无模块裁剪（或无 cwd）且本会话不是子代理 ⇒ 一次 restrict 都不调。
+            // ⚠️ 本行是 g-480 结构守卫的锚点（语义：无 deny 提前返回），改动前先改守卫。
             if (!moduleDeny.length && !requestDeny.length) return;
             // 作用域过滤（约束①）：只保留「全局存在 且 对该 agent 可见」的名字
             const deny = [...new Set([...requestDeny, ...moduleDeny])].filter(scoped);
@@ -16149,8 +16153,8 @@ export function apply(ctx, config) {
           try { return readProjectConfig(canonicalRoot)?.supervisor?.timeline !== false; } catch { return true; }
         };
         // g-480：按**当前会话 workspace** 读模块开关（纯读；按 project.yaml 指纹失效缓存 ⇒ 关/开即时
-        // 生效、跨 workspace 不串）。读失败一律按「全开」（`resolveModuleSwitches(null)`）——
-        // 绝不因配置读取异常静默砍掉能力或提示词。
+        // 生效、跨 workspace 不串）。读失败一律按模块默认值（`resolveModuleSwitches(null)`，纸条默认关闭）——
+        // 绝不因配置读取异常静默砍掉默认开启的能力或提示词。
         const readModuleSwitchesFor = (canonicalRoot) => cachedRender(
           `mod:${canonicalRoot}`, canonicalRoot, ["project.yaml"],
           () => {

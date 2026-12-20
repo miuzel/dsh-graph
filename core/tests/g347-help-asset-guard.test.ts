@@ -702,12 +702,14 @@ test("D graph_help run() 渲染模块开关后返回，且 dist 副本与源逐�
   assert.ok(helpDef, "graph_help 未注册");
   const rendered = helpDef.execute().help as string;
   // g-495（A）：help 的模块状态位从 `{moduleId}` 占位渲染为**当前生效值**；
-  // 未配置 = 全部开启（fail-safe）。渲染后不得残留任何占位符。
+  // 未配置 = 模块默认值（纸条默认关闭，其余开启）。渲染后不得残留任何占位符。
   assert.doesNotMatch(rendered, /\{[a-z_]+\}/, "graph_help 返回文本残留未渲染的 {moduleId} 占位");
+  const renderDefault = (t: string) => t.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments|request_notes)\}/g,
+    (_m, id) => (id === "request_notes" ? "关闭" : "开启"));
   assert.equal(
     rendered,
-    help.zh.text.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments|request_notes)\}/g, "开启"),
-    "graph_help execute() 渲染结果与「源资产 + 全开启」不一致",
+    renderDefault(help.zh.text),
+    "graph_help execute() 渲染结果与「源资产 + 默认开关」不一致",
   );
   // 除占位渲染外，其余正文必须与源资产**逐字一致**（章节/表格/散文都不可能被 run() 改写）。
   // 只在**模块表行**上做归一（散文里本就出现「开启」字样，全局 replace 会误伤）。
@@ -724,7 +726,7 @@ test("D graph_help run() 渲染模块开关后返回，且 dist 副本与源逐�
   // 占位渲染是「数据投影」而非「文本替换」的负向对照：把源资产的一个占位改坏 ⇒ 渲染结果必变。
   const mutated = help.zh.text.replace("{memory}", "{memry}");
   assert.notEqual(
-    mutated.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments|request_notes)\}/g, "开启"),
+    renderDefault(mutated),
     rendered,
     "占位符改名后渲染结果未变 ⇒ 渲染判据未真正绑定占位符",
   );

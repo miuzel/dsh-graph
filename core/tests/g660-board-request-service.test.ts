@@ -43,7 +43,7 @@ import { test } from "node:test";
 
 import { appendEvent, readEvents } from "../events.ts";
 import { RequestAuthority, requestRootFingerprint } from "../requests.ts";
-import { init } from "../ops.ts";
+import { init, writeProjectConfig } from "../ops.ts";
 import {
   CONSUME_DENIED_WINDOW_MS,
   HTTP_MCP_LEASE_TTL_MS,
@@ -81,6 +81,8 @@ import { HOOK_EXIT } from "../cli/request-hook.ts";
 function workspace(tag: string) {
   const ws = makePrivateWorkspace(tag);
   init(ws.graphRoot);
+  // g-723 起纸条默认关闭；本套件验证纸条服务/工具面，显式开启。
+  writeProjectConfig(ws.graphRoot, { modules: { request_notes: true } }, "human:fixture");
   return ws;
 }
 
@@ -185,6 +187,9 @@ test("g-660 ① 启动期接线：指纹与 core 同算法、固化不变、init
 
 test("g-660 ① 未初始化看板：服务仍能启动，但纸条入口一律返回 E_NOT_INITIALIZED（绝不自动 init）", async () => {
   const ws = makePrivateWorkspace("g660-uninit");
+  // 纸条显式开启（否则默认关闭会让入口先被模块门控拦下，测不到未初始化通道）；只写配置，不 init 看板。
+  mkdirSync(ws.graphRoot, { recursive: true });
+  writeFileSync(join(ws.graphRoot, "project.yaml"), "modules:\n  request_notes: true\n");
   const before = snapshotTree(ws.graphRoot);
   const svc = await startService({ graphRoot: ws.graphRoot, executionWorkspace: ws.executionWorkspace, stateDir: ws.stateDir, port: 0 });
   try {

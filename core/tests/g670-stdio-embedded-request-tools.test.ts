@@ -22,7 +22,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { init } from "../ops.ts";
+import { init, writeProjectConfig } from "../ops.ts";
 import { RequestAuthority, requestRootFingerprint } from "../requests.ts";
 import { REQUEST_TOOL_NAMES, REQUEST_READONLY_TOOL_NAMES, REQUEST_WRITE_TOOL_NAMES } from "../service/request-tools.ts";
 import { READ_ONLY_COMMAND_NAMES } from "../service/queries.ts";
@@ -127,6 +127,8 @@ function makeBoard(tag: string) {
   mkdirSync(projectDir, { recursive: true });
   mkdirSync(stateBase, { recursive: true });
   init(graphRoot, { project: tag, owner: "human:fixture" });
+  // g-723 起纸条默认关闭；本套件验证 stdio 共享权威纸条工具面，显式开启。
+  writeProjectConfig(graphRoot, { modules: { request_notes: true } }, "human:fixture");
   return { root, projectDir, graphRoot, stateBase, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 

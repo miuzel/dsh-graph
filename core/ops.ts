@@ -3994,10 +3994,10 @@ export function moduleAwareRoleProfile(
 ): RoleProfile {
   const base = getRoleProfile(role);
   const disabled = switches?.disabledTools ?? [];
-  if (!disabled.length) return base; // 全开 / 未配置 / 读失败（resolveModuleSwitches(null)）⇒ 原对象
+  if (!disabled.length) return base; // 全开 ⇒ 原对象
   const keep = (list?: readonly string[]): readonly string[] | undefined =>
     (list === undefined ? undefined : list.filter((n) => !disabled.includes(n)));
-  return {
+  const adapted = {
     ...base,
     description: stripModuleToolMentions(base.description, disabled),
     disciplineTitle: stripModuleToolMentions(base.disciplineTitle, disabled),
@@ -4007,6 +4007,15 @@ export function moduleAwareRoleProfile(
     requiredTools: keep(base.requiredTools) ?? [],
     allowedTools: { standard: keep(base.allowedTools.standard), minimal: keep(base.allowedTools.minimal) ?? [] },
   };
+  // 关闭的模块与本角色档案无关（例如只关纸条，任何角色档案都不提纸条工具）⇒ 仍返回原对象（零拷贝）。
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  return adapted.description === base.description
+    && adapted.disciplineTitle === base.disciplineTitle
+    && adapted.bashPermissionNote === base.bashPermissionNote
+    && same(adapted.requiredTools, base.requiredTools)
+    && same(adapted.allowedTools.standard, base.allowedTools.standard)
+    && same(adapted.allowedTools.minimal, base.allowedTools.minimal)
+    ? base : adapted;
 }
 
 /** g-480：某模块关闭时**档案会随之自适应**的角色清单（按 `SUBAGENT_ROLES` 顺序）。
@@ -4185,11 +4194,22 @@ export type ReviewListRawValue =
   | Record<string, unknown>
   | unknown[];
 
-// ===== g-480：harness 模块可选开关（workspace 级单层；未配置 = 全开）=====
+// ===== g-480：harness 模块可选开关（workspace 级单层；未配置 = 各模块默认值）=====
 // 范围（负责人钦定，本期固定）：`project.yaml` 的 `modules` 段，**不**做 profile 默认 + workspace 覆盖两层。
-// 六个模块、默认全开；**未配置时与改造前行为逐字节一致**（提示词段 diff=0、工具面注册数不变）。
+// 六个模块中 `request_notes`（纸条，阶段高级功能）默认关闭，其余默认开启；
+// 显式 true 才开启纸条，显式 false 才关闭其余模块。
 export const HARNESS_MODULE_IDS = ["tags", "memory", "shared_cards", "automation_prompts", "attachments", "request_notes"] as const;
 export type HarnessModuleId = (typeof HARNESS_MODULE_IDS)[number];
+
+/** 模块未配置（或配置畸形）时的默认生效值：纸条默认关闭，其余五个模块默认开启。 */
+export const HARNESS_MODULE_DEFAULT_ON: Record<HarnessModuleId, boolean> = {
+  tags: true,
+  memory: true,
+  shared_cards: true,
+  automation_prompts: true,
+  attachments: true,
+  request_notes: false,
+};
 
 /**
  * 模块 → 受管 `graph_*` 工具名（**唯一映射表**，全仓只此一份；宿主不得另抄一份字面量）。
@@ -4218,7 +4238,7 @@ export const MODULE_TOOL_NAMES: Record<HarnessModuleId, readonly string[]> = {
 };
 
 /** 模块开关的判定原因（闭集，供机读）。未配置/畸形都**不抛错**。 */
-export type ModuleSwitchReason = "explicit_on" | "explicit_off" | "default_on" | "invalid_value";
+export type ModuleSwitchReason = "explicit_on" | "explicit_off" | "default_on" | "default_off" | "invalid_value";
 
 export interface ModuleSwitchDecision {
   module: HarnessModuleId;
@@ -4252,9 +4272,10 @@ export function moduleToolNames(module?: HarnessModuleId): string[] {
  * 纯函数：由项目配置计算五个模块的生效开关。
  *
  * 不变量（fail-safe、绝不抛错）：
- * - 只有**真布尔** `true`/`false` 算显式配置；`null`/缺失 ⇒ 未配置 ⇒ **默认开启**（与改造前一致）；
- * - 其它任何取值（字符串 `"true"`、数字、映射……）⇒ `invalid_value`，且**按默认开启**处理 ——
- *   绝不从畸形值里猜出「关闭」（也就不会因手写 YAML 的手滑把整块能力静默关掉）；
+ * - 只有**真布尔** `true`/`false` 算显式配置；`null`/缺失 ⇒ 未配置 ⇒ 按模块默认值
+ *   （纸条默认关闭，其余五个默认开启）；
+ * - 其它任何取值（字符串 `"true"`、数字、映射……）⇒ `invalid_value`，且**按该模块默认值**处理 ——
+ *   绝不从畸形值里猜出与默认相反的取值；
  * - 关闭值只用于**隐藏能力**，从不删除任何数据（判据 5）。
  */
 export function resolveModuleSwitches(config: unknown): ModuleSwitches {
@@ -4264,12 +4285,13 @@ export function resolveModuleSwitches(config: unknown): ModuleSwitches {
   const disabledTools: string[] = [];
   for (const id of HARNESS_MODULE_IDS) {
     const raw = modules && typeof modules === "object" ? (modules as any)[id] : undefined;
-    let on = true;
+    const defaultOn = HARNESS_MODULE_DEFAULT_ON[id];
+    let on = defaultOn;
     let configured = false;
-    let reason: ModuleSwitchReason = "default_on";
+    let reason: ModuleSwitchReason = defaultOn ? "default_on" : "default_off";
     if (raw === true) { on = true; configured = true; reason = "explicit_on"; }
     else if (raw === false) { on = false; configured = true; reason = "explicit_off"; }
-    else if (raw !== undefined && raw !== null) { on = true; configured = false; reason = "invalid_value"; }
+    else if (raw !== undefined && raw !== null) { on = defaultOn; configured = false; reason = "invalid_value"; }
     switches[id] = { module: id, on, configured, reason };
     if (!on) {
       disabled.push(id);
@@ -4284,18 +4306,18 @@ export function disabledModuleTools(config: unknown): string[] {
   return resolveModuleSwitches(config).disabledTools;
 }
 
-/** 便捷入口：单模块是否生效（默认开启）。 */
+/** 便捷入口：单模块是否生效（按模块默认值）。 */
 export function isModuleEnabled(config: unknown, module: HarnessModuleId): boolean {
   return resolveModuleSwitches(config).switches[module]?.on !== false;
 }
 
 /**
  * 读侧安全口径：按 board root 读 `project.yaml` 并解析单模块开关。
- * 读失败 / 配置畸形一律按**开启**（与 `resolveModuleSwitches(null)` 同口径）。
+ * 读失败 / 配置畸形一律按模块默认值（与 `resolveModuleSwitches(null)` 同口径）。
  * 宿主与独立服务的运行时门控统一走本函数（不另造判定）。
  */
 export function isModuleEnabledForRoot(root: string, module: HarnessModuleId): boolean {
-  try { return isModuleEnabled(readProjectConfig(root), module); } catch { return true; }
+  try { return isModuleEnabled(readProjectConfig(root), module); } catch { return isModuleEnabled(null, module); }
 }
 
 /**
@@ -4716,7 +4738,7 @@ export function readProjectConfig(root: string): ProjectConfig {
       defaults: { review: { reviewer: null, prompt: null }, pk: { lanes: null, sandbox: null } },
       supervisor: { automation: Object.fromEntries(AUTOMATION_KEYS.map((k) => [k, null])), agent_teams: null, timeline: null, minor_batch_verification: null, keep_alive: null, keep_alive_ttl: null, keep_alive_ttl_malformed: false, care: null, care_malformed: false, care_threshold_seconds: null, care_recheck_seconds: null, care_threshold_seconds_malformed: false, care_recheck_seconds_malformed: false, care_wake_compact: null },
       prompt_overrides: { subagent: { state: "default", value: null } },
-      // g-480：文件缺省 ⇒ 五个模块全部 null（未配置 = 全开），无旧键可迁移。
+      // g-480：文件缺省 ⇒ 六个模块全部 null（未配置 = 各模块默认值，纸条默认关闭），无旧键可迁移。
       modules: Object.fromEntries(HARNESS_MODULE_IDS.map((k) => [k, null])) as Record<HarnessModuleId, boolean | null>,
       review: {
         policy: null,
@@ -19750,7 +19772,7 @@ export function boardPayload(root: string, opts?: { includeArchived?: boolean; l
     // g-494：**模块开关的界面呈现裁剪**所需的下发字段 —— 与「服务端真裁剪」读**同一份**
     // `project.yaml` 的 `modules` 段、经**同一个** `resolveModuleSwitches` 纯函数解析（单一真源）。
     // 客户端据此隐藏已关闭模块的界面入口（隐藏 ≠ 置灰）。只下发「生效开关」这一最小面：
-    // 未配置/畸形一律 fail-safe 为开启（与 `resolveModuleSwitches` 同口径），绝不让界面比能力更严。
+    // 未配置/畸形按模块默认值（纸条默认关闭）；`resolveModuleSwitches` 是唯一判定。
     modules: moduleSwitchPayload(root),
     // g-667：纸条三态投影（排队 / 已被领用 / 已结单 + 被拒），供看板 statusline 的纸条 chip
     // 与面板渲染。只读：验签与事件折叠都在 core（`core/board-notes.ts`），客户端不另解析。
@@ -19764,8 +19786,8 @@ export function boardPayload(root: string, opts?: { includeArchived?: boolean; l
  * g-494：看板载荷里的模块开关投影（**与真裁剪同源**，供客户端呈现层裁剪用）。
  *
  * - 真源：`<root>/project.yaml` 的 `modules` 段 ⇒ `resolveModuleSwitches`（全仓唯一判定）；
- * - 读失败/异常 ⇒ `resolveModuleSwitches(null)`（全开）——与宿主 `readModuleSwitchesForRoot`
- *   的降级口径**逐字一致**，绝不因配置读取异常把界面入口静默砍掉；
+ * - 读失败/异常 ⇒ `resolveModuleSwitches(null)`（各模块默认值）——与宿主 `readModuleSwitchesForRoot`
+ *   的降级口径**逐字一致**，绝不因配置读取异常砍掉默认开启的界面入口；
  * - `enabled` = 五模块「是否可用」的布尔映射（true=可用）；形状极简，客户端零解析负担。
  */
 export function moduleSwitchPayload(root: string): Record<string, boolean> {

@@ -65,14 +65,23 @@
       if (!baseline || !form) return false;
       return JSON.stringify(normalizeSettingsDraft(form, refreshIntervalInput)) !== JSON.stringify(baseline);
     }
-    // ===== g-480：harness 模块开关（workspace 级，五个模块默认全开）=====
+    // ===== g-480：harness 模块开关（workspace 级；纸条默认关闭，其余默认开启）=====
     // 与 core `HARNESS_MODULE_IDS` 同源同序（客户端是独立打包的浏览器 bundle，无法 import core 常量，
     // 故此处是**副本**；两边一致性由 core/tests/g480-modules.test.ts 的前后端对账断言钉住，
     // 改一边不改另一边必红）。
     // 位置要求：本段必须落在 `function normalizeSettingsDraft(` 之后 —— 既有 vm 渲染测试从该函数起
     // 截取源码求值（g479-settings-tabs.test.ts 的 sandbox 切片），声明放在切片之前会 ReferenceError。
     const MODULE_SWITCH_KEYS = ["tags", "memory", "shared_cards", "automation_prompts", "attachments", "request_notes"];
-    // 三态归一（与 core 同口径）：只有**真布尔**算显式；未配置/缺失/畸形一律归一为 null（＝开启）。
+    // 模块默认值（与 core `HARNESS_MODULE_DEFAULT_ON` 同源）：纸条默认关闭，其余默认开启。
+    const MODULE_DEFAULT_ON = {
+      tags: true,
+      memory: true,
+      shared_cards: true,
+      automation_prompts: true,
+      attachments: true,
+      request_notes: false,
+    };
+    // 三态归一（与 core 同口径）：只有**真布尔**算显式；未配置/缺失/畸形一律归一为 null（＝按模块默认值）。
     // 归一后同态不产生假脏，也绝不会把畸形值回填成「关闭」。
     const normalizeModuleSwitchDraft = (v) => (v === true ? true : v === false ? false : null);
     /** g-480：模块开关的展示文案键（标签 + 一句话说明）。与 MODULE_SWITCH_KEYS 同序、同长，由
@@ -443,7 +452,7 @@
       executor: ["executor.provider", "executor.model", "executor.reasoning_effort", "executor.mode", "supervisor.agent_teams", "supervisor.minor_batch_verification"],
       review: ["review.policy", "review.regions", "review.contract_paths", "review.non_product_prefixes"],
       ui: ["local.refresh_interval", "local.live_display"],
-      // g-480：harness 模块开关（workspace 级）——五个模块默认全开，关闭 = 真裁剪（工具从模型可选集
+      // g-480：harness 模块开关（workspace 级）——纸条默认关闭、其余默认开启，关闭 = 真裁剪（工具从模型可选集
       // 移除 + 相关 systemPrompt 段不再注入），只隐藏能力、**不删除任何数据**。
       modules: [
         "modules.tags",
@@ -1354,9 +1363,9 @@
           // g-480：harness 模块开关（**workspace 级**：写 project.yaml 的 `modules` 段，随项目配置共享）。
           // 关闭 = **真裁剪**：该模块的 `graph_*` 工具从模型可见的工具清单里移除，且相关 systemPrompt
           // 段不再注入；只隐藏能力、**不删除任何数据**（记忆/卡片/附件一律原样保留，重新开启即恢复）。
-          // 五个模块**默认全开**：未配置时与改造前逐字节一致。
+          // 纸条为阶段高级功能，未配置默认关闭（显式 true 才开启）；其余模块未配置默认开启。
           tabPanel("modules", [
-            // g-488：两条页级说明（本页写 project.yaml / 作用范围与默认全开）合并挂到页首标题的 `(?)`，
+            // g-488：两条页级说明（本页写 project.yaml / 作用范围与默认值）合并挂到页首标题的 `(?)`，
             // 文案逐字保留（`settings.modulesNote` + `settings.modulesScopeNote`，顺序与改造前一致）。
             h("div", { style: { display: "flex", alignItems: "center", gap: 4, marginBottom: 6 } },
               h("div", { style: { fontWeight: 700 } }, dgT(SETTINGS_TAB_LABEL_KEYS.modules)),
@@ -1367,8 +1376,8 @@
                   h("input", {
                     id: `dg-module-${k}`,
                     type: "checkbox",
-                    // 未配置/null ⇒ 勾选（默认开启）；只有显式 false 才取消勾选
-                    checked: form.modules?.[k] !== false,
+                    // 未配置/null ⇒ 按模块默认值（纸条默认关闭，其余默认开启）；显式值优先
+                    checked: (form.modules?.[k] ?? MODULE_DEFAULT_ON[k]) !== false,
                     onChange: (e) => set(["modules", k], e.target.checked),
                     style: { flexShrink: 0, marginTop: 2 },
                   }),

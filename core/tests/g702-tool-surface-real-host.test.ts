@@ -38,7 +38,8 @@ async function withHost(
   projectYaml: string,
   fn: (h: any) => Promise<void>,
 ): Promise<void> {
-  const h = await makeRealHost({ projectYaml });
+  // g-723 起纸条默认关闭；本套件只验证身份分层可见面，显式开启纸条以保持既有身份层计数。
+  const h = await makeRealHost({ projectYaml: projectYaml + "modules:\n  request_notes: true\n" });
   const handles: any[] = [];
   try {
     await fn(Object.assign(h, {

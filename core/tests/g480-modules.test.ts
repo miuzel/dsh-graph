@@ -1,12 +1,12 @@
 /**
- * g-480：harness 模块可选开关（workspace 级 `project.yaml` 的 `modules` 段，五个模块默认全开）。
+ * g-480：harness 模块可选开关（workspace 级 `project.yaml` 的 `modules` 段，纸条默认关闭、其余五个默认开启）。
  *
  * 面积与判据（验收项 1–8 的机器可验部分）：
- *  · ① schema + 读写 + 三态纯函数双态：未配置 ⇒ 全 `null`/全开，**提示词投影与工具面与改造前逐字节一致**；
- *    显式 true/false 生效；畸形值（字符串/数字）⇒ `invalid_value` 且**按开启**处理（fail-safe，绝不猜「关」）。
+ *  · ① schema + 读写 + 三态纯函数双态：未配置 ⇒ 全 `null`，按模块默认值（纸条关闭、其余开启）；
+ *    显式 true/false 生效；畸形值（字符串/数字）⇒ `invalid_value` 且按该模块默认值处理。
  *  · ② 真裁剪：`agent/created` → `agent.ctx.tools.restrict({deny})`，受管工具**从模型可见清单消失**
  *    （量测口 = `tools.schemas(agent)`）；跨会话（子代理链）逐个生效；deny 名单**作用域过滤**；
- *    能力缺失（旧宿主/测试夹具无 `ctx.on` / `tools.restrict`）⇒ 静默降级、零报错、55 个工具照常可见。
+ *    能力缺失（旧宿主/测试夹具无 `ctx.on` / `tools.restrict`）⇒ 静默降级、零报错、62 个工具照常可见。
  *  · ③ 提示词面裁剪：`memory` 关 ⇒ 常驻记忆段不注入；`automation_prompts` 关 ⇒ 六键指导段不追加；
  *    三个自有 section 的工具名提及按行剔除；**全开时逐字节相同**（`stripModuleToolMentions` 返回同一字符串）。
  *  · ④ 55 红线：apply 期注册**无条件**、不因配置跳过（任何配置下注册数恒为 55）。
@@ -30,6 +30,7 @@ import { execFileSync } from "node:child_process";
 import vm from "node:vm";
 import {
   HARNESS_MODULE_IDS,
+  HARNESS_MODULE_DEFAULT_ON,
   MODULE_TOOL_NAMES,
   moduleToolNames,
   resolveModuleSwitches,
@@ -115,19 +116,25 @@ function registeredToolNames(): string[] {
 // ① 纯函数双态 / 三态 / schema
 // ---------------------------------------------------------------------------
 
-test("g-480 ①：未配置 ⇒ 五模块全 null 且全开，工具面/提示词面与改造前逐字节一致", () => {
+test("g-480 ①：未配置 ⇒ 六模块全 null，纸条默认关闭、其余默认开启", () => {
   const { root } = makeWorkspace("executor:\n  mode: minimal\n");
   const cfg = readProjectConfig(root);
   assert.deepEqual(cfg.modules, { tags: null, memory: null, shared_cards: null, automation_prompts: null, attachments: null, request_notes: null }, "未配置 ⇒ 全 null");
   assert.equal(cfg.modules_legacy_keys, undefined, "无旧键时不产生迁移元数据");
   const sw = resolveModuleSwitches(cfg);
   for (const id of MODULES) {
-    assert.deepEqual(sw.switches[id], { module: id, on: true, configured: false, reason: "default_on" }, `${id} 默认开启`);
+    const wantOn = HARNESS_MODULE_DEFAULT_ON[id];
+    assert.deepEqual(sw.switches[id], {
+      module: id,
+      on: wantOn,
+      configured: false,
+      reason: wantOn ? "default_on" : "default_off",
+    }, `${id} 按默认值生效`);
   }
-  assert.deepEqual(sw.disabled, [], "无模块被关闭");
-  assert.deepEqual(sw.disabledTools, [], "关闭工具集为空");
-  assert.deepEqual(disabledModuleTools(cfg), []);
-  for (const id of MODULES) assert.equal(isModuleEnabled(cfg, id), true);
+  assert.deepEqual(sw.disabled, ["request_notes"], "纸条默认关闭");
+  assert.deepEqual(sw.disabledTools, ["graph_claim_request", "graph_ack_request"], "默认裁剪两个纸条工具");
+  assert.deepEqual(disabledModuleTools(cfg), ["graph_claim_request", "graph_ack_request"]);
+  for (const id of MODULES) assert.equal(isModuleEnabled(cfg, id), HARNESS_MODULE_DEFAULT_ON[id]);
 
   // 「未配置」不被实体化：读一遍配置不得往 project.yaml 写任何东西
   assert.equal(readYaml(root), "executor:\n  mode: minimal\n", "纯读绝不改写 project.yaml（未配置保持未配置）");
@@ -139,7 +146,7 @@ test("g-480 ①：未配置 ⇒ 五模块全 null 且全开，工具面/提示�
   assert.equal(stripModuleToolMentions("", ["graph_set_goal_tags"]), "", "空文本原样");
 });
 
-test("g-480 ①：显式 true/false/null 三态 + 畸形值 fail-safe 为开启（invalid_value）", () => {
+test("g-480 ①：显式 true/false/null 三态 + 畸形值按模块默认值处理（invalid_value）", () => {
   const { root } = makeWorkspace();
   writeProjectConfig(root, { modules: { tags: false, memory: true, attachments: null } }, "t");
   const cfg = readProjectConfig(root);
@@ -147,15 +154,16 @@ test("g-480 ①：显式 true/false/null 三态 + 畸形值 fail-safe 为开启�
   assert.equal(cfg.modules.memory, true);
   assert.equal(cfg.modules.attachments, null);
   const sw = resolveModuleSwitches(cfg);
-  assert.deepEqual(sw.disabled, ["tags"]);
-  assert.deepEqual(sw.disabledTools, ["graph_set_goal_tags"]);
+  assert.deepEqual(sw.disabled, ["tags", "request_notes"]);
+  assert.deepEqual(sw.disabledTools, ["graph_set_goal_tags", "graph_claim_request", "graph_ack_request"]);
   assert.equal(sw.switches.tags.reason, "explicit_off");
   assert.equal(sw.switches.memory.reason, "explicit_on");
   assert.equal(sw.switches.shared_cards.reason, "default_on");
+  assert.equal(sw.switches.request_notes.reason, "default_off");
   assert.equal(isModuleEnabled(cfg, "tags"), false);
   assert.equal(isModuleEnabled(cfg, "memory"), true);
 
-  // 畸形值（手写 YAML 才可能出现的非布尔）：不抛错、按开启。
+  // 畸形值（手写 YAML 才可能出现的非布尔）：不抛错、按该模块默认值（tags 默认开启）。
   // 口径说明：`readProjectConfig` 对所有布尔字段统一走 `boolScalar`（非布尔 ⇒ null），因此畸形值在**读侧**
   // 与「未配置」归一到同一形态（`default_on`）—— 这正是 fail-safe 要的结果：畸形绝不产生 deny 名单，
   // 也绝不因手滑把整块能力静默关掉。`invalid_value` 是**纯函数**对原始对象求值时的可区分原因（下方直接调）。
@@ -165,8 +173,8 @@ test("g-480 ①：显式 true/false/null 三态 + 畸形值 fail-safe 为开启�
     const s = resolveModuleSwitches(c);
     assert.equal(s.switches.tags.on, true, `畸形值 ${bad} 必须按开启处理（绝不猜「关」）`);
     assert.equal(s.switches.tags.configured, false, `畸形值 ${bad} 不算显式配置`);
-    assert.deepEqual(s.disabledTools, [], "畸形值不产生任何 deny 名单");
-    assert.deepEqual(disabledModuleTools(c), []);
+    assert.deepEqual(s.disabledTools, ["graph_claim_request", "graph_ack_request"], "畸形值只影响该模块自身，纸条仍默认关闭");
+    assert.deepEqual(disabledModuleTools(c), ["graph_claim_request", "graph_ack_request"]);
   }
   // 纯函数对**原始**（未归一）对象求值：畸形值的原因可区分（invalid_value）且仍为开启
   for (const raw of ["false", 0, {}, ["tags"]]) {
@@ -174,11 +182,11 @@ test("g-480 ①：显式 true/false/null 三态 + 畸形值 fail-safe 为开启�
     assert.equal(s.switches.tags.on, true, `原始畸形值 ${JSON.stringify(raw)} 按开启`);
     assert.equal(s.switches.tags.reason, "invalid_value", `原始畸形值 ${JSON.stringify(raw)} ⇒ invalid_value`);
   }
-  // 整段畸形（modules 是标量/数组）同样 fail-safe
+  // 整段畸形（modules 是标量/数组）同样按模块默认值
   for (const yaml of ["modules: false\n", "modules: [tags]\n", "modules: nope\n"]) {
     writeYaml(root, yaml);
     const s = resolveModuleSwitches(readProjectConfig(root));
-    for (const id of MODULES) assert.equal(s.switches[id].on, true, `${JSON.stringify(yaml)} ⇒ 全开`);
+    for (const id of MODULES) assert.equal(s.switches[id].on, HARNESS_MODULE_DEFAULT_ON[id], `${JSON.stringify(yaml)} ⇒ 按模块默认值`);
   }
 });
 
@@ -449,14 +457,18 @@ const OFF_TAGS_ATTACH = "modules:\n  tags: false\n  attachments: false\n";
 const OFF_ALL = "modules:\n  tags: false\n  memory: false\n  shared_cards: false\n  automation_prompts: false\n  attachments: false\n  request_notes: false\n";
 
 test("g-480 ②：真裁剪 —— 关闭模块的工具从模型可见清单消失（量测口 tools.schemas；含子代理链）", () => {
-  // 全开基线（主管会话）：只剩身份层的维护类 deny（g-702），模块开关全开不额外裁剪
+  // 默认基线（主管会话）：纸条默认关闭 ⇒ 身份层维护类 deny + 模块层纸条工具 deny
   const on = makeWorkspace("");
   const ho = makeHostMock(on.ws);
   applyHost(ho);
   assert.equal(ho.registered.length, 62, "apply 期注册 62 个工具");
   const aOn = createAgent(ho, { id: "s-on" });
-  assert.equal(schemaNames(aOn).length, 62 - MAINTENANCE_TOOLS.length, "全开 ⇒ 主管可见 62 − 7 维护类");
-  assert.deepEqual(ho.restrictCalls, [{ agentId: "s-on", deny: [...MAINTENANCE_TOOLS] }], "模块全开 ⇒ 只裁身份层维护类（g-702）");
+  const NOTE_TOOLS = [...MODULE_TOOL_NAMES.request_notes];
+  assert.equal(schemaNames(aOn).length, 62 - MAINTENANCE_TOOLS.length - NOTE_TOOLS.length, "默认 ⇒ 主管可见 62 − 7 维护类 − 2 纸条工具");
+  assert.deepEqual(ho.restrictCalls, [
+    { agentId: "s-on", deny: [...MAINTENANCE_TOOLS] },
+    { agentId: "s-on", deny: NOTE_TOOLS },
+  ], "默认 ⇒ 身份层裁维护类（g-702）+ 模块层裁纸条工具");
 
   // 关闭 tags + attachments
   const off = makeWorkspace(OFF_TAGS_ATTACH);
@@ -465,14 +477,14 @@ test("g-480 ②：真裁剪 —— 关闭模块的工具从模型可见清单消
   assert.equal(h.registered.length, 62, "关闭模块**不改变**注册面（判据 4：不做 apply 期条件跳过）");
   const a = createAgent(h, { id: "s-1" });
   const names = schemaNames(a);
-  assert.equal(names.length, 52, "52 = 62 − 7 维护类 − 3 模块（tags 1 + attachments 2）");
+  assert.equal(names.length, 50, "50 = 62 − 7 维护类 − 3 模块（tags 1 + attachments 2） − 2 纸条");
   for (const n of ["graph_set_goal_tags", "graph_store_attachment", "graph_delete_attachment"]) {
     assert.ok(!names.includes(n), `${n} 必须从模型可见清单消失（真裁剪，非 UI 隐藏）`);
   }
   assert.ok(names.includes("graph_add_card"), "目标自有卡片工具不受 shared_cards 关闭影响");
   assert.deepEqual(h.restrictCalls, [
     { agentId: "s-1", deny: [...MAINTENANCE_TOOLS] },
-    { agentId: "s-1", deny: ["graph_set_goal_tags", "graph_store_attachment", "graph_delete_attachment"] },
+    { agentId: "s-1", deny: ["graph_set_goal_tags", "graph_store_attachment", "graph_delete_attachment", ...NOTE_TOOLS] },
   ]);
 
   // 子代理链：restrict 不沿 scope 链继承 ⇒ 每个新建会话各自 wire（全局监听覆盖宿主派发的每个子代理）
@@ -482,7 +494,7 @@ test("g-480 ②：真裁剪 —— 关闭模块的工具从模型可见清单消
   assert.equal(schemaNames(b).length, 62 - 3 - 2 - 1 - MAINTENANCE_TOOLS.length, "子代理会话看不到被关模块的工具，且另被 deny 两个纸条消费工具、维护通道开关与 7 个维护工具");
   assert.ok(!schemaNames(b).includes("graph_claim_request"), "子代理不持有纸条领用工具（判据 6 真裁剪）");
   assert.ok(!schemaNames(b).includes("graph_ack_request"), "子代理不持有纸条结单工具（判据 6 真裁剪）");
-  assert.equal(schemaNames(a).length, 52, "先建会话的可见面不被后建会话影响（各自独立作用域；主会话无纸条 deny）");
+  assert.equal(schemaNames(a).length, 50, "先建会话的可见面不被后建会话影响（各自独立作用域）");
 
   // 无 cwd：不裁剪、不抛错（避免错 workspace 误判）
   const c = createAgent(h, { id: "s-nocwd", cwd: null });
@@ -493,6 +505,7 @@ test("g-480 ②：真裁剪 —— 关闭模块的工具从模型可见清单消
 test("g-480 ②：deny 名单**作用域过滤**（硬约束②）—— 不可点名 / 不可解析候选名永不进 deny", () => {
   const { ws } = makeWorkspace("modules:\n  memory: false\n");
   const MEM = [...MODULE_TOOL_NAMES.memory];
+  const NOTE_TOOLS = [...MODULE_TOOL_NAMES.request_notes];
   assert.equal(MEM.length, 4, "memory 受管工具 4 个（本用例的算术前提）");
 
   // (a) 宿主漂移 / agent 平面：该工具**不在全局视图**（注册被挪到会话层），但对该 agent 可见。
@@ -504,22 +517,22 @@ test("g-480 ②：deny 名单**作用域过滤**（硬约束②）—— 不可�
   const a = createAgent(h, { id: "s-drift", own: ["graph_memory_remove"] });
   assert.equal(h.restrictCalls.length, 2, "身份层 1 次 + 漂移候选被剔除后仍有 3 个候选的模块层 1 次");
   assert.deepEqual(h.restrictCalls[0].deny, [...MAINTENANCE_TOOLS], "身份层只裁维护类");
-  assert.deepEqual(h.restrictCalls[1].deny, MEM.filter((n) => n !== "graph_memory_remove"), "漂移候选不进 deny");
-  assert.equal(schemaNames(a).length, 62 - MAINTENANCE_TOOLS.length - 3, "可见面 = 62 − 7 − 3；own 层那个名字不在 deny 内 ⇒ 仍可见");
+  assert.deepEqual(h.restrictCalls[1].deny, [...MEM.filter((n) => n !== "graph_memory_remove"), ...NOTE_TOOLS], "漂移候选不进 deny");
+  assert.equal(schemaNames(a).length, 62 - MAINTENANCE_TOOLS.length - 3 - NOTE_TOOLS.length, "可见面 = 62 − 7 − 3 − 2；own 层那个名字不在 deny 内 ⇒ 仍可见");
   assert.ok(schemaNames(a).includes("graph_memory_remove"), "own 层注册不受 restriction 影响（不误删会话自有工具）");
   // 反证：本夹具**不宽松** —— 直接点名该名字确实抛 `unknown global tool`，
   // ⇒ 上面的绿灯来自我们的作用域过滤（`tools.get(name)` 全局视图判定），而不是夹具对未知名的宽容。
   assert.throws(() => a.ctx.tools.restrict({ deny: ["graph_memory_remove"] }), /unknown global tool/);
-  assert.equal(schemaNames(a).length, 62 - MAINTENANCE_TOOLS.length - 3, "抛错零副作用（真源校验先于落地，不留半截限制）");
+  assert.equal(schemaNames(a).length, 62 - MAINTENANCE_TOOLS.length - 3 - NOTE_TOOLS.length, "抛错零副作用（真源校验先于落地，不留半截限制）");
 
   // (b) 该名字在任何平面都解析不到（宿主版本已移除）⇒ 两个条件都不过 ⇒ 同样被过滤，不抛错
   const h2 = makeHostMock(ws, { hideGlobal: ["graph_memory_recall"] });
   applyHost(h2);
   const b = createAgent(h2, { id: "s-gone" });
   assert.deepEqual(h2.restrictCalls[0].deny, [...MAINTENANCE_TOOLS], "身份层只裁维护类");
-  assert.deepEqual(h2.restrictCalls[1].deny, MEM.filter((n) => n !== "graph_memory_recall"));
+  assert.deepEqual(h2.restrictCalls[1].deny, [...MEM.filter((n) => n !== "graph_memory_recall"), ...NOTE_TOOLS]);
   // 本夹具额外隐藏一个全局工具（hideGlobal: graph_memory_recall）⇒ 基线 62 − 1 = 61，再减被 deny 的 3
-  assert.equal(schemaNames(b).length, 61 - MAINTENANCE_TOOLS.length - 3, "可见面 = (62 − 1 隐藏) − 7 − 3");
+  assert.equal(schemaNames(b).length, 61 - MAINTENANCE_TOOLS.length - 3 - NOTE_TOOLS.length, "可见面 = (62 − 1 隐藏) − 7 − 3 − 2");
 
   // (c) own 层同名遮蔽全局同名：**全局同名仍在** ⇒ 仍可点名（restrictableNames 含它），
   //     且 deny 只作用于继承面 ⇒ 不误删会话自有工具。
@@ -528,17 +541,20 @@ test("g-480 ②：deny 名单**作用域过滤**（硬约束②）—— 不可�
   const c = createAgent(h3, { id: "s-own", own: ["graph_memory_add"] });
   assert.equal(h3.restrictCalls.length, 2);
   assert.deepEqual(h3.restrictCalls[0].deny, [...MAINTENANCE_TOOLS], "身份层只裁维护类");
-  assert.deepEqual(h3.restrictCalls[1].deny, MEM, "全局同名仍进 deny（known 集含全局名）");
+  assert.deepEqual(h3.restrictCalls[1].deny, [...MEM, ...NOTE_TOOLS], "全局同名仍进 deny（known 集含全局名）");
   assert.ok(schemaNames(c).includes("graph_memory_add"), "own 层注册不受 restriction 影响");
-  assert.equal(schemaNames(c).length, 62 - MAINTENANCE_TOOLS.length - 3, "另外 3 个受管工具照常从可见面消失");
+  assert.equal(schemaNames(c).length, 62 - MAINTENANCE_TOOLS.length - 3 - NOTE_TOOLS.length, "另外 3 个受管工具照常从可见面消失");
 
   // (d) 候选全部被祖先层遮蔽（可见面里已无）⇒ 过滤后名单为空 ⇒ 一次 restrict 都不调（不做空调用）
   const h4 = makeHostMock(ws);
   applyHost(h4);
   const d = createAgent(h4, { id: "s-hidden", hidden: MEM });
-  assert.deepEqual(h4.restrictCalls, [{ agentId: "s-hidden", deny: [...MAINTENANCE_TOOLS] }], "模块层过滤后名单为空 ⇒ 不做空调用；只剩身份层一次");
+  assert.deepEqual(h4.restrictCalls, [
+    { agentId: "s-hidden", deny: [...MAINTENANCE_TOOLS] },
+    { agentId: "s-hidden", deny: NOTE_TOOLS },
+  ], "memory 候选被祖先层遮蔽后不进 deny；纸条工具仍按默认关闭裁剪");
   assert.ok(!h4.restrictCalls.some((c) => c.deny.some((n) => MEM.includes(n))), "被祖先层遮蔽的模块候选不进任何 deny");
-  assert.equal(schemaNames(d).length, 62 - MEM.length - MAINTENANCE_TOOLS.length, "候选本就被祖先层遮蔽（可见面已少 4）⇒ 不再重复 deny");
+  assert.equal(schemaNames(d).length, 62 - MEM.length - MAINTENANCE_TOOLS.length - NOTE_TOOLS.length, "候选本就被祖先层遮蔽（可见面已少 4）⇒ 只再减维护类与默认关闭的纸条工具");
 });
 
 test("g-480 ②：监听器的 workspace 口径**与工具侧/提示面同源**（header.cwd，无兜底）+ 监听器结构不变式", () => {
@@ -641,7 +657,7 @@ test("g-480 ②：接线永不抛错（硬约束①）—— restrict 抛错被�
 
   // 接线无残留状态：一次抛错不得毒化后续会话
   const b = createAgent(h, { id: "s-after" });
-  assert.equal(schemaNames(b).length, 62 - MAINTENANCE_TOOLS.length - 3, "前一会话抛错不影响后一会话的裁剪（52 = 62 − 7 − 3）");
+  assert.equal(schemaNames(b).length, 62 - MAINTENANCE_TOOLS.length - 3 - 2, "前一会话抛错不影响后一会话的裁剪（50 = 62 − 7 − 3 − 2 纸条）");
   assert.deepEqual(h.restrictCalls.map((c) => c.agentId), ["s-after", "s-after"]);
 
   // 事件注册本身抛错（旧宿主 / 事件名不支持）⇒ 特性探测静默降级，注册面不漂移
@@ -677,7 +693,7 @@ test("g-480 ②：与 dsh-subagent 自身 setup 的 toolFilter 叠加（硬约�
   assert.deepEqual(h.restrictCalls, [
     { agentId: "sub-1", deny: [], allow },
     { agentId: "sub-1", deny: [...MAINTENANCE_TOOLS] },
-    { agentId: "sub-1", deny: [...MODULE_TOOL_NAMES.memory] },
+    { agentId: "sub-1", deny: [...MODULE_TOOL_NAMES.memory, ...MODULE_TOOL_NAMES.request_notes] },
   ], "两层各自独立记账：本插件只下 deny，绝不改写子代理的 allow");
 });
 
@@ -770,7 +786,8 @@ test("g-480 ①：graph_get_settings 端到端 —— modules 段 + schema_hints
   const m = res.schema_hints.modules;
   assert.ok(m, "schema_hints 必须含 modules（调用方据此渲染模块开关）");
   assert.equal(m.scope, "workspace", "只允许工作区级一层（负责人已定）");
-  assert.equal(m.default, true, "未配置 = 开启");
+  assert.equal(m.default, "per_module", "未配置 = 按模块默认值");
+  assert.deepEqual(m.defaults, { ...HARNESS_MODULE_DEFAULT_ON }, "schema_hints 如实下发给定的每模块默认值");
   assert.deepEqual(m.values, [true, false, null]);
   assert.deepEqual(m.keys, [...HARNESS_MODULE_IDS], "五模块键序与 core 同源");
   const real = new Set(registeredToolNames());
@@ -1036,7 +1053,7 @@ test("g-480 ⑧：负向对照 —— 四条变异（漏工具 / 去作用域过
   applyHost(hOn);
   assert.deepEqual(registrationProblems(hOn.registered, MODULE_TOOL_NAMES), []);
   const good = driftTrim((ctx, cfg) => apply(ctx, cfg), ws);
-  assert.deepEqual([good.trimmed, good.moduleDeny.length, good.notes], [MAINTENANCE_TOOLS.length + 3, 3, ""], "真 dist：漂移候选被过滤、3 个模块工具真被裁掉（另有 7 个身份层维护类）、零错误留痕");
+  assert.deepEqual([good.trimmed, good.moduleDeny.length, good.notes], [MAINTENANCE_TOOLS.length + 5, 5, ""], "真 dist：漂移候选被过滤、3 个 memory 工具 + 2 个默认关闭的纸条工具真被裁掉（另有 7 个身份层维护类）、零错误留痕");
   assert.equal(good.registered, 62, "漂移不影响注册面");
 
   // —— 变异 ①：映射表漏一个受管工具（模拟「漏 deny 映射」）——
@@ -1384,7 +1401,7 @@ test("g-480 ⑩：真裁剪不可用时，GUI「模块」页签**只**多渲染�
   const boxes = renderModulesTab(false, zh).nodes
     .map((n) => n?.props?.id)
     .filter((id: any) => typeof id === "string" && id.startsWith("dg-module-"));
-  assert.deepEqual([...boxes].sort(), switchKeys.map((k) => `dg-module-${k}`).sort(), "五个模块开关仍在（提示行只追加一行）");
+  assert.deepEqual([...boxes].sort(), switchKeys.map((k) => `dg-module-${k}`).sort(), "六个模块开关仍在（提示行只追加一行）");
 });
 
 test("g-480 ② / g-661 BLOCK#4：**无 cwd** 的子代理仍必须被纸条工具裁剪（无条件）", () => {

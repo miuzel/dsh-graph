@@ -28,7 +28,7 @@ import { appendEvent, readEvents, readEventsSkipped } from "../events.ts";
 import { RequestAuthority } from "../requests.ts";
 import {
   init, createGoal, setCriteria, reportSupervisorStatus, writeSupervisorSession,
-  boardPayload, readSupervisorStatus, readSupervisorStatusAt,
+  writeProjectConfig, boardPayload, readSupervisorStatus, readSupervisorStatusAt,
 } from "../ops.ts";
 import { adoptChannelAuthority, closeBoardNotes, readBoardNotes } from "../board-notes.ts";
 import { diffTrees, makePrivateWorkspace, snapshotTree } from "./fixtures/g623-service.ts";
@@ -51,6 +51,8 @@ function workspace(tag: string) {
   mkdirSync(TMP, { recursive: true });
   const ws = makePrivateWorkspace(`g667-${tag}`);
   init(ws.graphRoot);
+  // g-723 起纸条默认关闭；本套件验证纸条投影/事件流，显式开启。
+  writeProjectConfig(ws.graphRoot, { modules: { request_notes: true } }, "test");
   writeSupervisorSession(ws.graphRoot, "session-supervisor-1", "test");
   const goalId = createGoal(ws.graphRoot, { title: "纸条目标", version: "v-t", actor: "test" });
   setCriteria(ws.graphRoot, goalId, ["判据一"], "test");

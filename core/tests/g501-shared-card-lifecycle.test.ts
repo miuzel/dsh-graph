@@ -242,7 +242,7 @@ test("g-501 判据1：共享卡 collecting 时 deleteCard 仍拒绝（收集守�
 // ---------------------------------------------------------------------------
 
 test("g-501 判据2：shared_cards 关闭 ⇒ 共享池工具被裁掉，但 graph_delete_card 仍在可见面内", () => {
-  const off = makeWorkspace("modules:\n  shared_cards: false\n");
+  const off = makeWorkspace("modules:\n  shared_cards: false\n  request_notes: true\n");
   const h = makeHostMock(off.ws);
   apply(h.ctx, {});
   // g-702：把本会话登记为主管（身份层会裁剪普通会话的管理工具），临时写入、调用后还原，
@@ -270,7 +270,7 @@ test("g-501 判据2：shared_cards 关闭 ⇒ 共享池工具被裁掉，但 gra
 });
 
 test("g-501 判据2：模块关闭时用 graph_delete_card detach_only 完成解除引用（卡本体保留、事件同口径）", () => {
-  const off = makeWorkspace("modules:\n  shared_cards: false\n");
+  const off = makeWorkspace("modules:\n  shared_cards: false\n  request_notes: true\n");
   const root = off.root;
   const h = makeHostMock(off.ws);
   apply(h.ctx, {});
@@ -338,7 +338,7 @@ test("g-501 判据2：detach_only 沿用同一鉴权口径——非 owner/非主
 });
 
 test("g-501 判据2（负向）：不带 detach_only 时删除被引用的共享卡仍严格拒绝（保底通道不放宽删除门禁）", () => {
-  const off = makeWorkspace("modules:\n  shared_cards: false\n");
+  const off = makeWorkspace("modules:\n  shared_cards: false\n  request_notes: true\n");
   const root = off.root;
   const h = makeHostMock(off.ws);
   apply(h.ctx, {});
@@ -396,7 +396,7 @@ test("g-501 判据3：注册面不新增工具名（55 红线）——保底通�
 });
 
 test("g-501 判据3：模块开关解析未受影响（shared_cards: false 的 deniedTools 仍是五项，保底入口不在其中）", () => {
-  const off = makeWorkspace("modules:\n  shared_cards: false\n");
+  const off = makeWorkspace("modules:\n  shared_cards: false\n  request_notes: true\n");
   const sw = resolveModuleSwitches(readProjectConfig(off.root));
   assert.deepEqual(sw.disabled, ["shared_cards"]);
   assert.deepEqual([...sw.disabledTools].sort(), [...MODULE_TOOL_NAMES.shared_cards].sort());

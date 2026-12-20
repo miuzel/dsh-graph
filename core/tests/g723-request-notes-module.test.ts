@@ -2,7 +2,7 @@
  * g-723：看板纸条（request notes）成为工作区配置 `modules.request_notes` 的**整块功能切片**。
  *
  * 覆盖（对齐质量判据）：
- *  ① 配置面：schema/settings/读写/缺省默认开启/畸形值按开启（复用 resolveModuleSwitches，单一真源）。
+ *  ① 配置面：schema/settings/读写/缺省默认关闭、显式 true 开启/畸形值按默认关闭（复用 resolveModuleSwitches，单一真源）。
  *  ② 关闭后整块安静：看板 payload 不下发纸条投影；UI 入口（chip/面板）不渲染；两个消费工具对该会话不可见；
  *     提示词注入停、动态记忆里工具名提及被剔；宿主轮询/投递/唤醒停止；独立服务纸条路由/待办端点/MCP 纸条工具停。
  *  ③ 数据不删除：关闭不删 `requests/` 文件；重新开启后投影与功能恢复。
@@ -175,7 +175,7 @@ function sectionText(h: HostMock, name: string, cwd: string, sessionId = "s-1"):
 // ① 配置面：schema / 读写 / 默认开启 / 畸形 fail-safe
 // ---------------------------------------------------------------------------
 
-test("g-723 ①：module id 与工具映射 —— request_notes 纳入既有模块闭集（未配置默认开启）", () => {
+test("g-723 ①：module id 与工具映射 —— request_notes 纳入既有模块闭集（未配置默认关闭）", () => {
   assert.deepEqual([...HARNESS_MODULE_IDS], ["tags", "memory", "shared_cards", "automation_prompts", "attachments", "request_notes"],
     "新增 request_notes 追加在既有 5 个模块之后（既有顺序不变）");
   assert.deepEqual([...MODULE_TOOL_NAMES.request_notes], REQUEST_TOOLS, "纸条受管工具恰为两个消费工具");
@@ -187,13 +187,13 @@ test("g-723 ①：module id 与工具映射 —— request_notes 纳入既有模
   const cfg = readProjectConfig(root);
   assert.equal(cfg.modules.request_notes, null, "未配置 ⇒ null（不实体化）");
   assert.deepEqual(resolveModuleSwitches(cfg).switches.request_notes,
-    { module: "request_notes", on: true, configured: false, reason: "default_on" }, "未配置 ⇒ 默认开启");
-  assert.equal(isModuleEnabled(cfg, "request_notes"), true);
-  assert.equal(isModuleEnabledForRoot(root, "request_notes"), true);
-  assert.equal(moduleSwitchPayload(root).request_notes, true, "看板下发默认 true（开态零回退）");
+    { module: "request_notes", on: false, configured: false, reason: "default_off" }, "未配置 ⇒ 默认关闭");
+  assert.equal(isModuleEnabled(cfg, "request_notes"), false);
+  assert.equal(isModuleEnabledForRoot(root, "request_notes"), false);
+  assert.equal(moduleSwitchPayload(root).request_notes, false, "看板下发默认 false（纸条功能整块安静）");
 });
 
-test("g-723 ①：configuration/schema —— 只收真布尔或 null；关闭写入可追溯且非法值按开启", () => {
+test("g-723 ①：configuration/schema —— 只收真布尔或 null；关闭写入可追溯且非法值按默认关闭", () => {
   const { root } = makeWorkspace("executor:\n  mode: minimal\n");
   writeProjectConfig(root, { modules: { request_notes: false } }, "human:gui");
   const yaml = readFileSync(join(root, "project.yaml"), "utf8");
@@ -218,13 +218,13 @@ test("g-723 ①：configuration/schema —— 只收真布尔或 null；关闭�
   assert.throws(() => writeProjectConfig(root, { modules: { request_notes: "false" } }, "t"), /modules/i);
   assert.equal(readFileSync(join(root, "project.yaml"), "utf8"), before, "被拒后零写入");
 
-  // 畸形手写 YAML ⇒ 读侧归一到未配置 ⇒ 开启（绝不猜「关」）
+  // 畸形手写 YAML ⇒ 读侧归一到未配置 ⇒ 按默认关闭（不因畸形值误开高级功能）
   writeFileSync(join(root, "project.yaml"), 'modules:\n  request_notes: "false"\n');
   const malformed = readProjectConfig(root);
   assert.equal(malformed.modules.request_notes, null, "畸形值读侧归一 null");
-  assert.equal(isModuleEnabledForRoot(root, "request_notes"), true, "畸形值按默认开启");
+  assert.equal(isModuleEnabledForRoot(root, "request_notes"), false, "畸形值按默认关闭");
   assert.equal(resolveModuleSwitches({ modules: { request_notes: "false" } }).switches.request_notes.reason, "invalid_value");
-  assert.equal(resolveModuleSwitches({ modules: { request_notes: "false" } }).switches.request_notes.on, true);
+  assert.equal(resolveModuleSwitches({ modules: { request_notes: "false" } }).switches.request_notes.on, false);
 });
 
 // ---------------------------------------------------------------------------
@@ -232,7 +232,7 @@ test("g-723 ①：configuration/schema —— 只收真布尔或 null；关闭�
 // ---------------------------------------------------------------------------
 
 test("g-723 ②/③：关闭 ⇒ payload.modules=false 且不下发纸条投影；requests/ 原样保留；重新开启恢复", () => {
-  const { root } = makeWorkspace("");
+  const { root } = makeWorkspace("modules:\n  request_notes: true\n");
   const noteId = seedNote(root);
   const todoDir = join(root, "requests", "todo");
   const filesBefore = readdirSync(todoDir).sort();
@@ -244,8 +244,8 @@ test("g-723 ②/③：关闭 ⇒ payload.modules=false 且不下发纸条投影�
   const requestEventsBefore = JSON.stringify(requestEvents());
 
   const on = boardPayload(root);
-  assert.equal(on.modules.request_notes, true, "默认开启：payload.modules.request_notes=true");
-  assert.ok(on.notes && on.notes.counts.todo === 1, "默认开启：payload.notes 正常投影");
+  assert.equal(on.modules.request_notes, true, "显式开启：payload.modules.request_notes=true");
+  assert.ok(on.notes && on.notes.counts.todo === 1, "显式开启：payload.notes 正常投影");
   assert.equal(on.notes.todo[0].id, noteId);
 
   writeProjectConfig(root, { modules: { request_notes: false } }, "human:gui");
@@ -267,9 +267,9 @@ test("g-723 ②/③：关闭 ⇒ payload.modules=false 且不下发纸条投影�
 // ③ 工具面真裁剪（同既有机制）+ 提示词/注入
 // ---------------------------------------------------------------------------
 
-test("g-723 ②：关闭 ⇒ 两个纸条工具对会话不可见；注册面恒 62；未配置不因模块开关 deny", (t) => {
-  // 全开基线（以主管会话为参照：g-702 身份分层对普通会话另有 deny，本用例只对纸条模块的 deny 断言）
-  const on = makeWorkspace("");
+test("g-723 ②：显式开启 ⇒ 纸条工具可见；未配置/关闭 ⇒ 不可见；注册面恒 62", (t) => {
+  // 显式开启基线（以主管会话为参照：g-702 身份分层对普通会话另有 deny，本用例只对纸条模块的 deny 断言）
+  const on = makeWorkspace("modules:\n  request_notes: true\n");
   writeSupervisorSession(on.root, "s-on", "t");
   const hOn = makeHostMock(on.ws, on.root);
   applyPlugin(t, hOn);
@@ -277,13 +277,13 @@ test("g-723 ②：关闭 ⇒ 两个纸条工具对会话不可见；注册面恒
   const aOn = makeAgent(hOn, { id: "s-on" });
   emit(hOn, "agent/created", { agent: aOn });
   for (const c of hOn.restrictCalls) {
-    for (const n of REQUEST_TOOLS) assert.ok(!c.deny.includes(n), `未配置纸条模块 ⇒ 不得因模块开关 deny ${n}`);
+    for (const n of REQUEST_TOOLS) assert.ok(!c.deny.includes(n), `显式开启纸条模块 ⇒ 不得因模块开关 deny ${n}`);
   }
   const onVisible = schemaNames(aOn);
   for (const n of REQUEST_TOOLS) assert.ok(onVisible.includes(n), `全开 ⇒ ${n} 可见`);
 
-  // 显式关闭
-  const off = makeWorkspace("modules:\n  request_notes: false\n");
+  // 未配置（默认关闭）
+  const off = makeWorkspace("");
   writeSupervisorSession(off.root, "s-off", "t");
   const hOff = makeHostMock(off.ws, off.root);
   applyPlugin(t, hOff);
@@ -292,7 +292,7 @@ test("g-723 ②：关闭 ⇒ 两个纸条工具对会话不可见；注册面恒
   const aOff = makeAgent(hOff, { id: "s-off" });
   emit(hOff, "agent/created", { agent: aOff });
   const denyUnion = new Set(hOff.restrictCalls.flatMap((c) => c.deny));
-  for (const n of REQUEST_TOOLS) assert.ok(denyUnion.has(n), `关闭 ⇒ ${n} 被 deny`);
+  for (const n of REQUEST_TOOLS) assert.ok(denyUnion.has(n), `未配置默认关闭 ⇒ ${n} 被 deny`);
   assert.equal(
     [...denyUnion].filter((n) => REQUEST_TOOLS.includes(n)).sort().join(","),
     [...REQUEST_TOOLS].sort().join(","),
@@ -306,7 +306,7 @@ test("g-723 ②：关闭 ⇒ 两个纸条工具对会话不可见；注册面恒
 });
 
 test("g-723 ②：提示词/注入 —— 动态记忆里的纸条工具名按行剔除；注入资产不含纸条；轮询注入停", (t) => {
-  const { ws, root } = makeWorkspace("");
+  const { ws, root } = makeWorkspace("modules:\n  request_notes: true\n");
   addMemory(root, { kind: "project", scope: "standing", text: "KEEP-G723-LINE 保留行", actor: "human:gui" });
   addMemory(root, { kind: "project", scope: "standing", text: "需要处理纸条时调用 graph_claim_request 与 graph_ack_request", actor: "human:gui" });
   const h = makeHostMock(ws, root);
@@ -563,7 +563,7 @@ test("g-723 ②：UI —— module-gate 登记 request_notes 入口；Supervisor
 // ---------------------------------------------------------------------------
 
 test("g-723 ②：独立服务门控 —— request-tools 描述符与执行在关闭后整体隐藏/拒绝", async () => {
-  const { root } = makeWorkspace("");
+  const { root } = makeWorkspace("modules:\n  request_notes: true\n");
   // 直接构造 shared channel 形态所需的道具（描述符/执行门控只看 canonicalGraphRoot 的配置）
   const mod = await import("../service/request-tools.ts");
   const fakeChannel: any = { shape: "shared", canonicalGraphRoot: root, rootFingerprint: "0123456789abcdef", authorityId: "auth-x", authority: {}, receivers: {} };

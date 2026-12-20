@@ -529,7 +529,7 @@ test("g-493 D1（g-495 改判）：graph_help 省略 topic 返回渲染后全文
   const full = String(runHelp({}).help ?? "");
   // g-495 A：全文不再与源资产逐字相等 —— 模块状态位由 `{moduleId}` 渲染为当前生效值。
   // 其余正文仍须逐字一致（用占位归一后比对；负向对照见 g-347 D）。
-  const norm = (t: string) => t.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments|request_notes)\}/g, "{M}").replace(/(\|\s*)开启(\s*\|)/g, "$1{M}$2");
+  const norm = (t: string) => t.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments|request_notes)\}/g, "{M}").replace(/(\|\s*)(?:开启|关闭)(\s*\|)/g, "$1{M}$2");
   assert.equal(norm(full), norm(raw), "省略 topic 必须返回「源资产 + 状态位渲染」的全文");
   assert.doesNotMatch(full, /\{[a-z_]+\}/, "全文不得残留未渲染占位");
 

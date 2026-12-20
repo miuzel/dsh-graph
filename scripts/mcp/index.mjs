@@ -4,8 +4,9 @@
  * 两种传输形态：
  *   1. **默认零配置 `stdio`（g-637）**：三宿主直接拉起当前工作区的 `goal-graph mcp`
  *      （无需手动起 `serve`、无需固定端口 7788、无需 `export GOAL_GRAPH_MCP_TOKEN`；
- *      默认自启内嵌 Web 共享权威 44 个读写工具（复用他人 Web 或 --no-web 为 42），`--read-only` 切回 12 / 11
- *      只读工具；同时按工作区自动起/复用随机端口本地 Web 看板）。
+ *      默认 43 个读写工具 = 11 只读 + 32 写（复用他人 Web 或 --no-web 同样 43；纸条默认关闭），
+ *      显式开启 modules.request_notes 且自启内嵌 Web 共享权威时另加 2 个纸条工具（写 45 / 只读 12）；
+ *      `--read-only` 默认 11 个只读工具；同时按工作区自动起/复用随机端口本地 Web 看板）。
  *   2. **显式 `http`（`--transport http [--port <p>]`）**：连接显式 `goal-graph serve` 端点，
  *      三宿主共用 `baseUrl()` 推导的单一 endpoint，**token 绝不写进配置文件**：
  *        · Claude Code（`.mcp.json` / `~/.claude.json`）：`${VAR}` 展开 ⇒ `Authorization: Bearer ${VAR}`

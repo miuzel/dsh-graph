@@ -25,6 +25,7 @@ import { join } from "node:path";
 import vm from "node:vm";
 import {
   HARNESS_MODULE_IDS,
+  HARNESS_MODULE_DEFAULT_ON,
   boardPayload,
   moduleSwitchPayload,
   readProjectConfig,
@@ -236,6 +237,7 @@ test("g-494 ②：服务端在**同一份看板载荷**里下发模块开关，�
   }
   assert.equal(payload.modules.memory, false, "显式关闭 ⇒ 下发 false");
   assert.equal(payload.modules.tags, true, "显式开启 ⇒ 下发 true");
+  assert.equal(payload.modules.request_notes, false, "纸条未配置 ⇒ 下发 false（默认关闭）");
 
   // 真源是 project.yaml ⇒ 改一个叶子即改变下发（不存在第二真源/缓存陈旧）
   writeFileSync(join(root, "project.yaml"), "modules:\n  memory: true\n");
@@ -245,11 +247,11 @@ test("g-494 ②：服务端在**同一份看板载荷**里下发模块开关，�
   const gate = loadModuleGate();
   assert.deepEqual(sameSourceProblems({ modules: payload.modules }, gate), [], "界面判定必须与下发值一致（无「一侧裁剪另一侧留入口」）");
 
-  // 服务端异常 ⇒ fail-safe 全开（与宿主 readModuleSwitchesForRoot 的降级口径一致）
+  // 无配置 ⇒ 按模块默认值（与宿主 readModuleSwitchesForRoot 的降级口径一致）
   const missing = join(tmpDir("noyaml"), ".dsh-graph");
   mkdirSync(missing, { recursive: true });
   const mp = moduleSwitchPayload(missing);
-  for (const id of MODULES) assert.equal(mp[id], true, `${id}：无 project.yaml ⇒ 下发 true（fail-safe 全开）`);
+  for (const id of MODULES) assert.equal(mp[id], HARNESS_MODULE_DEFAULT_ON[id], `${id}：无 project.yaml ⇒ 下发模块默认值`);
 });
 
 test("g-494 ②：客户端**不自备**开关副本 —— 不读 project.yaml、不解析 YAML（只消费下发字段）", () => {
@@ -314,16 +316,16 @@ test("g-494 ④：模块关闭时**正打开**的面板被安全关闭（不留�
 // ③ 开态零回退：未配置/全开 ⇒ 渲染路径逐字不变
 // ===========================================================================
 
-test("g-494 ③：开态零回退 —— 未配置/全开时判定恒真，既有入口渲染字面量未被改写", () => {
+test("g-494 ③：开态零回退 —— 全开时判定恒真，既有入口渲染字面量未被改写", () => {
   const gate = loadModuleGate();
   for (const id of MODULES) {
     assert.equal(gate.moduleEnabled(undefined, id), true, `${id}：载荷缺失 ⇒ 可见（零回退）`);
     assert.equal(gate.moduleEnabled({ [id]: true }, id), true, `${id}：开启 ⇒ 可见`);
   }
-  // 未配置 workspace：下发全 true ⇒ 与改造前界面一致
-  const { root } = makeWorkspace("");
+  // 显式全开 workspace：下发全 true ⇒ 与改造前界面一致
+  const { root } = makeWorkspace("modules:\n  tags: true\n  memory: true\n  shared_cards: true\n  automation_prompts: true\n  attachments: true\n  request_notes: true\n");
   const payload = boardPayload(root);
-  for (const id of MODULES) assert.equal(payload.modules[id], true, `${id}：未配置 ⇒ 下发 true（开态零回退）`);
+  for (const id of MODULES) assert.equal(payload.modules[id], true, `${id}：显式开启 ⇒ 下发 true（开态零回退）`);
 
   // 既有入口的字面量渲染（文案键 / 图标）未被本次改动改写
   const kanban = readKanban();
@@ -427,11 +429,17 @@ test("g-494 边界：不新增依赖、不改开关语义与默认值、不改�
   const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
   assert.deepEqual(pkg.dependencies ?? {}, {}, "不得新增依赖（客户端裁剪是零依赖纯函数）");
 
-  // 开关语义/默认值未改：未配置 ⇒ 五模块全开（g-480 语义）
+  // 默认值：纸条默认关闭，其余五个默认开启（g-480 / g-723 语义）
   const { root } = makeWorkspace("");
   const sw = resolveModuleSwitches(readProjectConfig(root));
   for (const id of MODULES) {
-    assert.deepEqual(sw.switches[id], { module: id, on: true, configured: false, reason: "default_on" }, `${id} 默认语义不变`);
+    const wantOn = HARNESS_MODULE_DEFAULT_ON[id];
+    assert.deepEqual(sw.switches[id], {
+      module: id,
+      on: wantOn,
+      configured: false,
+      reason: wantOn ? "default_on" : "default_off",
+    }, `${id} 默认语义按模块区分`);
   }
   // 真裁剪判定仍是同一函数（未被界面裁剪改道）
   assert.match(readFileSync(join(repoRoot, "core/ops.ts"), "utf8"), /export function resolveModuleSwitches\(/,

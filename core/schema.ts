@@ -467,8 +467,8 @@ export const projectConfigPatchSchema: ObjectSchema = {
       additionalProperties: false,
     },
     // g-480：harness 模块可选开关（workspace 级单层，不做 profile 默认 + 覆盖两层）。
-    // 六个模块、默认全开：未配置/缺失 = null = **开启**，此时工具面（全部 graph_* 工具）与提示词段
-    // 与改造前逐字节一致。只允许真布尔或 null（拒绝 "true"/1 等隐式形态）；未知模块键一律拒绝。
+    // 六个模块中纸条默认关闭、其余默认开启：未配置/缺失 = null = 按模块默认值。
+    // 只允许真布尔或 null（拒绝 "true"/1 等隐式形态）；未知模块键一律拒绝。
     modules: {
       type: "object",
       properties: {
@@ -478,6 +478,7 @@ export const projectConfigPatchSchema: ObjectSchema = {
         automation_prompts: { type: "boolean", nullable: true },
         attachments: { type: "boolean", nullable: true },
         // g-723：看板纸条（request notes）整块功能切片（UI + 工具面 + 提示词/注入 + 运行时）。
+        // 阶段高级功能：未配置（null）默认关闭，显式 true 才开启。
         request_notes: { type: "boolean", nullable: true },
       },
       additionalProperties: false,
