@@ -31,6 +31,9 @@ PARTS=(
   "i18n"
   "constants"
   "helpers"
+  # g-732：右侧栏文件资源地址纯函数；必须在 helpers 之后（helpers.js 起点仍在 constants 打开的
+  # S 样式对象字面量内，放其前会把函数声明塞进对象字面量）。函数声明提升，运行时取用安全。
+  "file-address"
   "session-hooks"
   "live-panel"
   # g-667：看板纸条面板（主管 statusline 的 chip + 目标卡片快捷交互）。**必须排在 supervisor-bar 之前**：

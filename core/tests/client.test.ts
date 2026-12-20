@@ -317,16 +317,17 @@ test("g-132 源契约：gear 入口 + SettingsModal 渲染 + 三态提示词 + �
   assert.match(host, /configFile: join\(meta\.root, "project\.yaml"\)/);
   // att-002：说明区域配置文件操作入口——只消费服务端 configFile，不自行拼接 graphRoot
   assert.match(modal, /setConfigFile\(data\.configFile \?\? null\)/);
-  // g-222：统一走共享 openHostPath（0.1.2+ session.openWorkspacePath 优先），失败透出可理解错误
-  assert.match(modal, /openHostPath\(configFile\)/);
-  assert.match(modal, /dgT\("settings\.openedProjectYaml"\)/);
+  // g-732：打开入口改走 DSH 内置右侧栏文件预览（openInSidebar），不再交给外部程序
+  assert.match(modal, /openInSidebar\(configFile/);
+  assert.match(modal, /dgT\("tab\.sidebarOpened"\)/);
   assert.match(modal, /dgT\(["']tab\.openFailed["']\)/);
   assert.match(modal, /openErrorText\(r\.error\)/);
-  // open/copy/fallback 行为源契约：openHostPath 成功才 return；失败复制绝对路径并提示
-  const openIdx = modal.indexOf("openHostPath(configFile)");
+  assert.doesNotMatch(modal, /openHostPath|openWorkspacePath|host\.openPath/, "不得再走系统外部程序打开");
+  // open/copy/fallback 行为源契约：右侧栏打开成功才 return；失败复制绝对路径并提示
+  const openIdx = modal.indexOf("openInSidebar(configFile");
   const fallbackIdx = modal.indexOf('dgT("tab.pathCopiedNoOpen")');
   const copyIdx = modal.indexOf("await copyText(configFile);");
-  assert.ok(openIdx > 0 && fallbackIdx > openIdx && copyIdx > 0, "openHostPath 应先于 fallback 复制");
+  assert.ok(openIdx > 0 && fallbackIdx > openIdx && copyIdx > 0, "openInSidebar 应先于 fallback 复制");
   assert.ok((modal.match(/copyText\(configFile\)/g) || []).length >= 2, "打开回退 + 复制按钮均应复制绝对路径");
   assert.match(modal, /dgT\("settings\.projectYaml"\)/);
   assert.match(modal, /title: dgT\("settings\.openConfigTooltip"\)/);
@@ -1670,10 +1671,13 @@ test("g-154 生成 bundle 契约：card-drawer.js 含 cardFile 开放/复制逻�
   assert.ok(
     /card\.cardFile/.test(bundle),
     "生成 bundle: CardDrawer 引用 card.cardFile");
-  // 含 openPath 调用（复用 file-link 机制）
+  // g-732：打开改走右侧栏文件预览（openInSidebar），不再交给外部程序
   assert.ok(
-    /openPath.*card\.cardFile|card\.cardFile.*openPath/s.test(bundle),
-    "生成 bundle: CardDrawer 通过 openPath 打开卡片文件");
+    /openInSidebar\(card\.cardFile/.test(bundle),
+    "生成 bundle: CardDrawer 通过 openInSidebar 在右侧栏打开卡片文件");
+  assert.ok(
+    !/\bopenHostPath\s*\(|\bopenWorkspacePath\s*\(|host\s*\??\.\s*openPath\s*\(/.test(bundle),
+    "生成 bundle: 不得再残留系统外部程序打开入口（调用形态）");
   // 含复制路径逻辑
   assert.ok(
     /copyText\(card\.cardFile\)/.test(bundle),

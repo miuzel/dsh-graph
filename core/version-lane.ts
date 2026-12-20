@@ -10,7 +10,7 @@ import {
   rmdirSync,
   writeFileSync,
 } from "node:fs";
-import { join, basename } from "node:path";
+import { join, basename, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseDoc, serializeDoc, sectionText, type GoalDoc } from "./model.ts";
 import { appendEvent, readEvents, nowIso } from "./events.ts";
@@ -585,6 +585,8 @@ export function versionDetail(root: string, slug: string): {
   scope: string | null;
   goals_count: number;
   blocking: Array<{ id: string; title: string; status: string }>;
+  /** g-732：该版本 version.md 的真实绝对路径（供右侧栏预览/复制路径）。 */
+  versionFile: string;
 } {
   // g-404：只读入口同样守卫——非法 slug 会解析到 versions/ 之外（读错实体或“找不到”误导）
   assertVersionSlug(slug, "slug");
@@ -626,5 +628,6 @@ export function versionDetail(root: string, slug: string): {
     scope,
     goals_count: goalsCount,
     blocking,
+    versionFile: resolve(root, "versions", slug, "version.md"),
   };
 }

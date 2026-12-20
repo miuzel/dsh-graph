@@ -648,6 +648,10 @@ describe("versionDetail（g-135）", () => {
     assert.equal(detail.status, "planning");
     assert.ok(detail.summary?.includes("首个正式发布版本"), "应包含范围内容");
     assert.equal(detail.blocking.length, 0); // 空版本无阻塞
+    // g-732：返回该版本 version.md 的真实绝对路径（供右侧栏预览/复制路径）
+    assert.equal(detail.versionFile, join(root, "versions", "v1.0", "version.md"));
+    assert.ok(detail.versionFile.startsWith("/"), "versionFile 必须是绝对路径");
+    assert.ok(existsSync(detail.versionFile), "versionFile 必须指向真实存在的文件");
   });
 
   it("无范围小节时 summary 为 null（空态）", () => {

@@ -252,6 +252,12 @@
       'tab.pathCopied': '✅ 路径已复制',
       'tab.openFailed': '⚠️ 打开失败：',
       'tab.pathCopiedNoOpen': '✅ 路径已复制（打开不可用）',
+      'tab.sidebarOpened': '✅ 已在侧边栏打开',
+      'tab.openUnsupported': '当前宿主不支持侧边栏文件预览',
+      'tab.openNoSession': '无法确定当前会话，未在侧边栏打开',
+      'tab.openInvalidPath': '文件路径无效，未在侧边栏打开',
+      'tab.openFileMissing': '文件不存在',
+      'tab.openFileUnreadable': '文件不可读',
 
       // === g-374：完成摘要 tab（F1 展示 + F3-a 可直接点击的「更新摘要」动作）===
       'tab.results': '📝 完成摘要',
@@ -682,6 +688,8 @@
       'versionDetail.reactivateSuccess': '✅ 版本 {slug} 已恢复为活跃',
       'versionDetail.reactivateFail': '⚠️ 恢复失败：',
       'versionDetail.emptySummary': '（版本摘要为空——请在版本 version.md 的「范围」小节补充）',
+      'versionDetail.openVersionFile': '打开 version.md',
+      'versionDetail.copyVersionPath': '复制 version.md 路径',
       'versionDetail.blockedCount': '⛔ 阻塞目标（{count} 个未 delivered）',
       'versionDetail.releaseBlocked': '⛔ 无法发布：{count} 个目标未 delivered',
       'versionDetail.reactivateDescription': '恢复 {slug} 将撤销发布状态，使版本重新进入 active（进行中）。已交付的目标不受影响，再次发布仍需满足全部目标 delivered 等校验。',
@@ -2006,6 +2014,12 @@
       'tab.pathCopied': '✅ Path copied',
       'tab.openFailed': '⚠️ Failed to open: ',
       'tab.pathCopiedNoOpen': '✅ Path copied (open unavailable)',
+      'tab.sidebarOpened': '✅ Opened in sidebar',
+      'tab.openUnsupported': 'This host does not support sidebar file preview',
+      'tab.openNoSession': 'Cannot determine the current session; not opened in sidebar',
+      'tab.openInvalidPath': 'Invalid file path; not opened in sidebar',
+      'tab.openFileMissing': 'File not found',
+      'tab.openFileUnreadable': 'File is unreadable',
 
       // === g-374: Results tab (F1 display + F3-a clickable refresh action) ===
       'tab.results': '📝 Results',
@@ -2433,6 +2447,8 @@
       'versionDetail.reactivateSuccess': '✅ Version {slug} reactivated',
       'versionDetail.reactivateFail': '⚠️ Reactivation failed: ',
       'versionDetail.emptySummary': '(Version summary is empty—add a "Scope" section to version.md)',
+      'versionDetail.openVersionFile': 'Open version.md',
+      'versionDetail.copyVersionPath': 'Copy version.md path',
       'versionDetail.blockedCount': '⛔ Blocked goals ({count} undelivered)',
       'versionDetail.releaseBlocked': '⛔ Cannot release: {count} goals are not delivered',
       'versionDetail.reactivateDescription': 'Reactivating {slug} will revoke its released state and return it to active. Delivered goals are unaffected; releasing again still requires all goals to be delivered.',
