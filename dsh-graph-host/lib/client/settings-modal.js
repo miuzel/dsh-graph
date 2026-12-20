@@ -1159,9 +1159,9 @@
               title: dgT("settings.openConfigTooltip"),
               onClick: async (e) => {
                 e.stopPropagation();
-                // g-222：统一走共享 openHostPath，失败透出可理解错误（C3/C4）
-                const r = await openHostPath(configFile);
-                if (r.opened) { showToast(dgT("settings.openedProjectYaml")); return; }
+                // g-732：改走 DSH 内置右侧栏文件预览（不再交给系统外部程序）
+                const r = await openInSidebar(configFile, { sessionId: props.sessionId });
+                if (r.opened) { showToast(dgT("tab.sidebarOpened")); return; }
                 await copyText(configFile);
                 if (r.error) { showToast(dgT("tab.openFailed") + openErrorText(r.error)); }
                 else { showToast(dgT("tab.pathCopiedNoOpen")); }

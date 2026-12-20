@@ -2856,6 +2856,8 @@
               // 丢失内部 state/滚动/焦点；加 key 后 React 按 key 复用同一 fiber。
               key: "dg-goal-modal",
               id: modalGoal,
+              // g-732：右侧栏文件预览按当前视图会话构造 dsh-resource 地址
+              sessionId: props?.sessionId ?? null,
               title: modalGoalData?.title,
               onClose: () => { forceReplayRef.current = { goalId: modalGoal, openTs: modalGoalOpenTsRef.current }; modalGoalOpenTsRef.current = null; modalGoalRef.current = null; setModalGoal(null); load(); },
               onPmStarted: setPolishGoal,
@@ -2948,6 +2950,8 @@
         drawerCard
           ? ReactDOM.createPortal(h(CardDrawer, { // g-256：稳定 key，防 releasedRows 兄弟增删时按索引重建（同 g-243）
                             key: "dg-card-drawer",
+                            // g-732：右侧栏文件预览按当前视图会话构造 dsh-resource 地址
+                            sessionId: props?.sessionId ?? null,
                             goalId: drawerCard.goalId, cardId: drawerCard.cardId,
                             cardData: drawerCard.cardData,
                             onClose: () => setDrawerCard(null),
@@ -3134,6 +3138,35 @@
                   h("div", null, dgT("versionDetail.status") + (versionDetailTarget.status === "released" ? "🟢 released" : versionDetailTarget.status === "active" ? "🔵 " + dgT("versionDrawer.active") : `⚪ ${versionDetailTarget.status}`)),
                   h("div", null, dgT("versionDetail.goals") + versionDetailTarget.goals_count),
                 ),
+                // g-732：version.md 的「打开」（右侧栏预览）与「复制路径」
+                versionDetailData?.versionFile
+                  ? h("div", { style: { display: "flex", alignItems: "center", gap: 4, marginBottom: 12, flexWrap: "wrap" } },
+                      h("span", { style: { fontSize: 11, opacity: 0.7, whiteSpace: "nowrap" } }, "📄 version.md"),
+                      h("button", {
+                        style: { ...S.btn, fontSize: 11, padding: "1px 6px" },
+                        className: "dg-btn",
+                        title: dgT("versionDetail.openVersionFile"),
+                        onClick: async (e) => {
+                          e.stopPropagation();
+                          const target = versionDetailData?.versionFile;
+                          const r = await openInSidebar(target, { sessionId: props?.sessionId });
+                          if (r.opened) { showToast(dgT("tab.sidebarOpened")); return; }
+                          await copyText(target);
+                          if (r.error) { showToast(dgT("tab.openFailed") + openErrorText(r.error)); }
+                          else { showToast(dgT("tab.pathCopiedNoOpen")); }
+                        },
+                      }, dgT("tab.openFile")),
+                      h("button", {
+                        style: { ...S.btn, fontSize: 11, padding: "1px 6px" },
+                        className: "dg-btn",
+                        title: dgT("versionDetail.copyVersionPath"),
+                        onClick: async (e) => {
+                          e.stopPropagation();
+                          const ok = await copyText(versionDetailData?.versionFile);
+                          if (ok) showToast(dgT("tab.pathCopied"));
+                        },
+                      }, dgT("tab.copyPath")))
+                  : null,
                 // g-135: 版本摘要/范围（从 version.md 的「范围」小节读取）
                 h("div", { style: { marginBottom: 12 } },
                   h("div", { style: { fontWeight: 600, fontSize: 13, marginBottom: 4 } }, dgT("versionDetail.summary")),
@@ -3331,7 +3364,7 @@
           : null,
         // g-132: 看板设置弹窗（gear 入口）
         showSettings
-          ? h(SettingsModal, { key: "dg-settings-modal", onClose: () => setShowSettings(false), onSaved: () => load() })
+          ? h(SettingsModal, { key: "dg-settings-modal", sessionId: props?.sessionId ?? null, onClose: () => setShowSettings(false), onSaved: () => load() })
           : null,
         // g-183: 共享上下文管理面板（🔗 入口）
         showSharedPanel
