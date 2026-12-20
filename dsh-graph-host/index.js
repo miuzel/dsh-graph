@@ -375,6 +375,8 @@ import {
   sessionDeniedTools,
   needsSupervisorWriteAuth,
   isChildAccessibleWriteTool,
+  MAINTENANCE_TOOLS,
+  MAINTENANCE_MODE_TOOL,
 } from "./core/tool-surface.js";
 // g-699（v1.6.0-C）：主管增量视图（事件流 + 看板只读投影，游标恢复/重放/核对）。
 import { goalDelta } from "./core/delta.js";
@@ -11360,6 +11362,9 @@ export function apply(ctx, config) {
   //   · 身份口径与主管守则 section 同源：`agent.session.id === readSupervisorSession(root)`；
   //   · claim 成功后由 `graph_claim_supervisor` 调用本 helper 把该会话升级为主管层。
   const sessionSurfaceStates = new WeakMap();
+  // g-729：维护通道是每会话内存态。tracking 仅用于身份变化时真正撤去旧主管的维护可见面
+  // （sessionId -> agent；会话结束/关闭维护即移除）。
+  const maintenanceAgents = new Map();
   const isChildSession = (agent) => {
     try {
       const head = agent?.session?.header?.parentSession;
@@ -11403,8 +11408,22 @@ export function apply(ctx, config) {
     );
   };
   /**
+   * 撤销上一份身份层限制：优先经 effectDispose（同时解除会话生命周期挂载），
+   * 无挂载时退回 restrict 的 disposer。
+   */
+  const releaseSessionSurface = (prev) => {
+    let released = false;
+    if (typeof prev?.effectDispose === "function") {
+      try { prev.effectDispose(); released = true; } catch { /* 旧限制撤销失败不影响后续重算 */ }
+    }
+    if (!released && typeof prev?.dispose === "function") {
+      try { prev.dispose(); } catch { /* 旧限制撤销失败不影响后续重算 */ }
+    }
+  };
+  /**
    * 给一个会话应用/更新身份分层限制。
-   * @returns {{tier: "normal"|"supervisor", root: string, deny: string[], dispose: Function|null}|null}
+   * opts.supervisor / opts.maintenance 为显式覆盖；省略时保持该会话既有状态（同 root/tier）。
+   * @returns {{tier: "normal"|"supervisor", root: string, maintenance: boolean, deny: string[], dispose: Function|null, effectDispose: Function|null}|null}
    */
   const applySessionToolSurface = (agent, opts = {}) => {
     try {
@@ -11426,31 +11445,63 @@ export function apply(ctx, config) {
       }
       const tier = supervisor ? "supervisor" : "normal";
       const prev = sessionSurfaceStates.get(agent);
-      if (prev && prev.tier === tier && prev.root === root) return prev;
-      if (prev && typeof prev.dispose === "function") {
-        try { prev.dispose(); } catch { /* 旧限制撤销失败不影响后续重算 */ }
-      }
-      const deny = sessionDeniedTools(tier).filter((toolName) => {
+      const sameScope = !!prev && prev.tier === tier && prev.root === root;
+      // 维护通道默认关闭；省略 opts.maintenance 时同作用域沿用既有状态（显式 enable/disable 才改）。
+      const explicitMaintenance = typeof opts.maintenance === "boolean" ? opts.maintenance : null;
+      const maintenance = tier === "supervisor"
+        && (explicitMaintenance === null ? sameScope && prev.maintenance === true : explicitMaintenance === true);
+      if (sameScope && prev.maintenance === maintenance) return prev;
+      if (prev) releaseSessionSurface(prev);
+      const deny = sessionDeniedTools(tier, { maintenance }).filter((toolName) => {
         try {
           return at.get(toolName) !== undefined && at.get(toolName, agent) !== undefined;
         } catch { return false; }
       });
-      if (!deny.length) {
-        sessionSurfaceStates.delete(agent);
-        return { tier, root, deny: [], dispose: null };
+      let dispose = null;
+      if (deny.length) dispose = at.restrict({ deny });
+      const state = { tier, root, maintenance, deny, dispose, effectDispose: null };
+      if (sid) {
+        if (maintenance) maintenanceAgents.set(sid, agent);
+        else if (maintenanceAgents.get(sid) === agent) maintenanceAgents.delete(sid);
       }
-      const dispose = at.restrict({ deny });
-      const state = { tier, root, deny, dispose };
+      if (typeof agent.ctx?.effect === "function" && (typeof dispose === "function" || maintenance)) {
+        try {
+          // 会话结束即撤销限制并清 tracking；recompute 时先经 effectDispose 解除旧挂载。
+          const off = agent.ctx.effect(() => () => {
+            try { if (typeof dispose === "function") dispose(); } catch { /* 忽略 */ }
+            if (sid && maintenanceAgents.get(sid) === agent && sessionSurfaceStates.get(agent) === state) {
+              maintenanceAgents.delete(sid);
+            }
+          });
+          if (typeof off === "function") state.effectDispose = off;
+        } catch { /* 无法挂载 ⇒ 由会话销毁兜底 */ }
+      }
       sessionSurfaceStates.set(agent, state);
-      if (typeof dispose === "function" && typeof agent.ctx?.effect === "function") {
-        // 会话结束即撤销限制（restrict 的 disposer 精确还原）
-        try { agent.ctx.effect(() => dispose); } catch { /* 无法挂载 ⇒ 由会话销毁兜底 */ }
-      }
       return state;
     } catch (e) {
       // 裁剪失败绝不阻断会话创建（fail-open 到全部可见 = 等价降级），留痕可诊断
       try { process.stderr.write(`[dsh-graph-host] 会话工具面分层跳过: ${e?.message ?? e}\n`); } catch { /* 忽略 */ }
       return null;
+    }
+  };
+  /**
+   * g-729：撤去已失效主管会话的维护通道（supervisor.session 已改指别的会话时）。
+   * 只改维护可见面；旧主管的其他可见面维持既有已文档化限制（不在此降级）。
+   */
+  const revokeStaleMaintenance = () => {
+    for (const [sid, agent] of [...maintenanceAgents]) {
+      try {
+        const st = sessionSurfaceStates.get(agent);
+        if (!st || st.maintenance !== true) { maintenanceAgents.delete(sid); continue; }
+        let current = null;
+        try { current = readSupervisorSession(st.root); } catch { current = null; }
+        if (current === sid) continue;
+        applySessionToolSurface(agent, {
+          root: st.root,
+          supervisor: st.tier === "supervisor",
+          maintenance: false,
+        });
+      } catch { /* 撤去失败不阻断调用方 */ }
     }
   };
 
@@ -12210,6 +12261,8 @@ export function apply(ctx, config) {
         // g-702：接管成功后本会话立即获得主管工具面（普通层 → 主管层；维护类仍隐藏）。
         // 升级失败/无裁剪能力一律静默：claim 的成功语义不受可见面裁剪影响。
         try { applySessionToolSurface(ex?.agent, { root: r, supervisor: true }); } catch { /* 忽略 */ }
+        // g-729：身份改指本会话后，撤去旧会话残留的维护通道可见面（若曾开启）。
+        try { revokeStaleMaintenance(); } catch { /* 忽略 */ }
         // g-506 返工（3110 现场根因）：claim 只写 project.yaml，不产生 Cordis 事件。若关照运行时
         // 启动时的默认根不是本 root（或当时默认 workspace 还没就绪），无人布防 ⇒ 到阈值也永不投递。
         // 这里在**成功 claim 后**把 canonical root 显式交给运行时（内部重验 live 主管一致性，幂等），
@@ -12218,6 +12271,52 @@ export function apply(ctx, config) {
           if (careRuntime && typeof careRuntime.armForRoot === "function") careRuntime.armForRoot(r);
         } catch { /* 忽略 */ }
         return { supervisor_session: res.supervisor_session, handoff: res.handoff };
+      },
+    },
+    {
+      def: {
+        name: "graph_maintenance_mode",
+        description: sT("tool.graph_maintenance_mode"),
+        parameters: params({
+          action: { type: "string", enum: ["enable", "disable"], description: "enable=开启维护通道；disable=关闭并恢复隐藏" },
+          reason: str,
+        }, ["action"]),
+      },
+      run: (a, ex) => {
+        const sid = ex?.agent?.session?.id;
+        // 只读解析 root（不 init），拒绝路径零副作用；写守卫已在前，这里再做 handler 自校验。
+        const ws = requireWorkspace(ex);
+        const r = resolveCanonicalRoot(config, ws).root;
+        let configured = null;
+        try { configured = readSupervisorSession(r); } catch { configured = null; }
+        if (!sid || !configured || sid !== configured) {
+          throw new GraphError(
+            `工具「graph_maintenance_mode」仅限当前已登记的主管会话调用（调用者会话=${sid ? String(sid) : "无"}，`
+            + `supervisor.session=${configured ? String(configured) : "未登记"}）：已拒绝且零副作用`,
+          );
+        }
+        const action = a?.action;
+        if (action !== "enable" && action !== "disable") {
+          throw new GraphError(`graph_maintenance_mode 的 action 非法：${String(action)}（允许：enable / disable）`);
+        }
+        const maintenance = action === "enable";
+        if (!maintenance) {
+          // 关闭前先撤去其它已失效主管的残留维护面（身份变化收紧）。
+          try { revokeStaleMaintenance(); } catch { /* 忽略 */ }
+        }
+        const state = applySessionToolSurface(ex?.agent, { root: r, supervisor: true, maintenance });
+        if (maintenance && (!state || state.maintenance !== true)) {
+          throw new GraphError("维护通道开启失败：当前宿主不支持会话工具面裁剪（tools.restrict 不可用）");
+        }
+        if (maintenance) {
+          try { revokeStaleMaintenance(); } catch { /* 忽略 */ }
+        }
+        return {
+          ok: true,
+          action,
+          maintenance: state ? state.maintenance === true : false,
+          maintenance_tools: maintenance ? [...MAINTENANCE_TOOLS] : [],
+        };
       },
     },
     // ===== g-105：记忆管理工具（add / replace / remove / recall） =====
@@ -15371,6 +15470,8 @@ export function apply(ctx, config) {
             const agent = info?.agent ?? (info?.ctx?.tools ? info : null);
             if (!agent) return;
             applySessionToolSurface(agent);
+            // g-729：身份变化后（supervisor.session 改指别的会话）在新会话创建时顺带撤去旧维护面。
+            revokeStaleMaintenance();
           } catch { /* 绝不因可见面裁剪影响会话创建 */ }
         });
         if (typeof offSurface === "function") disposers.push(offSurface);
@@ -15411,7 +15512,11 @@ export function apply(ctx, config) {
                 return at.get(name) !== undefined && at.get(name, agent) !== undefined;
               } catch { return false; }
             };
-            const requestDeny = isChild ? [CLAIM_REQUEST_TOOL, ACK_REQUEST_TOOL].filter(scoped) : [];
+            // g-729：任何子代理（含 executor standard）默认不可见维护工具；与纸条裁剪同属
+            // 子代理基线 deny（独立于角色 allow，且先于 cwd/配置判定，无 cwd 也生效）。
+            const requestDeny = isChild
+              ? [CLAIM_REQUEST_TOOL, ACK_REQUEST_TOOL, MAINTENANCE_MODE_TOOL, ...MAINTENANCE_TOOLS].filter(scoped)
+              : [];
             // ── 以下只影响**模块开关**裁剪；任何失败都只跳过它，绝不影响上面的子代理裁剪 ──
             // 会话 workspace：优先 session.header.cwd（其它 section 同源口径）
             const cwd = agent?.session?.header?.cwd;

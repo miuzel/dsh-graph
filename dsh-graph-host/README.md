@@ -25,7 +25,7 @@
 
 本包是 DSH 插件本体（npm 包名 `dsh-graph`），单独安装即可获得完整的 DSH 看板能力；v1.0.0 起 CLI / 本地服务 / 技能包 / MCP 亦可按需单独安装（详见 [多包分发设计](https://github.com/miuzel/dsh-graph/blob/main/docs/multi-package-design.md)）。本包同时集成两大核心能力：
 
-- **Host 端**：向 DSH Agent 提供覆盖目标全生命周期的 61 个 `graph_*` 工具，并暴露 `/api/dsh-graph*` REST API（支持看板投影、目标详情查询与写操作）；
+- **Host 端**：向 DSH Agent 提供覆盖目标全生命周期的 62 个 `graph_*` 工具，并暴露 `/api/dsh-graph*` REST API（支持看板投影、目标详情查询与写操作）；
 - **Client 端**：无缝内嵌于 DSH Web 控制台（`conversation.view` 槽位）的浏览器二维泳道看板，提供直观的可视化交互与实时追踪。
 
 数据以本地纯文本与事件流形式存储于工作区的 `.dsh-graph/` 目录，Git 友好、天然支持协同对账与审计追踪。
@@ -122,7 +122,7 @@ curl -sL -b "" "<URL>" | grep -o '"@deepseek-ai/dsh-client-runtime"' | head -1
 
 ### 外部 MCP 与独立看板工具面
 
-`goal-graph mcp` 零配置 stdio 运行：同进程自启内嵌 Web 共享权威时写模式 45 项（只读 12 项）；复用他人进程 Web 或 `--no-web` 时为 43 / 11；显式 `goal-graph serve` 默认只读 12 项、`--allow-write` 为 45 项（11 只读 + 32 写 + 2 纸条）。DSH 插件宿主面为 61 个 `graph_*` 工具。
+`goal-graph mcp` 零配置 stdio 运行：同进程自启内嵌 Web 共享权威时写模式 45 项（只读 12 项）；复用他人进程 Web 或 `--no-web` 时为 43 / 11；显式 `goal-graph serve` 默认只读 12 项、`--allow-write` 为 45 项（11 只读 + 32 写 + 2 纸条）。DSH 插件宿主面为 62 个 `graph_*` 工具。
 
 ---
 
@@ -214,7 +214,7 @@ apply 期一次性注册的静态文档（skill 正文、help 资产）按既有
 
 ### Agent 工具速查表
 
-dsh-graph 为 Agent 提供了完善的工具链（共 61 个 `graph_*` 工具），按功能划分为以下分类：
+dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具），按功能划分为以下分类：
 
 | 分类 | 工具名称 | 核心说明 |
 |------|----------|----------|
@@ -258,6 +258,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 61 个 `graph_*` 工具）
 | | `graph_message_subagent` | 向可继续的直接子代理发消息（可唤醒空闲子代理） |
 | **配置管理** | `graph_get_settings` | 查询当前 workspace 项目配置及合法枚举元信息 |
 | | `graph_update_settings` | 结构化更新当前 workspace 项目配置（支持 patch） |
+| | `graph_maintenance_mode` | 维护通道开关（仅当前主管会话；默认关闭；enable 临时暴露 7 个维护工具，disable 恢复隐藏；纯内存态） |
 | **记忆管理** | `graph_memory_add` | 写入按需/常驻记忆条目 |
 | | `graph_memory_recall` | 按关键词检索记忆 |
 | | `graph_memory_remove` | 删除指定记忆条目 |
@@ -276,7 +277,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 61 个 `graph_*` 工具）
 | | `graph_claim_supervisor` | 新会话接管 Supervisor 并更新会话元数据 |
 | | `graph_claim_request` | 领用看板纸条（todo → doing）。身份取宿主注入的当前会话，核心强制等于本工作区已登记主管；子代理不可用。纸条**永不自动执行**，是否处理由主管自主决定 |
 | | `graph_ack_request` | 纸条结单（doing → done）。身份口径同上；`verdict`=accepted/deferred/rejected + `note`，`done/` 留人读回执 |
-| | `graph_help` | 输出插件功能说明与 61 个工具速查清单 |
+| | `graph_help` | 输出插件功能说明与 62 个工具速查清单 |
 | **数据与校验** | `graph_validate` | 执行全量不变式检查（状态、依赖环、卡片引用） |
 | | `graph_rebuild` | 从事件流完全重建目标状态并与元数据对账 |
 
@@ -382,7 +383,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 61 个 `graph_*` 工具）
 
 This package is the standalone DSH plugin (`dsh-graph`) providing complete kanban capabilities out-of-the-box; since v1.0.0, companion packages for CLI / local service / skills / MCP are also available separately (see [multi-package design](https://github.com/miuzel/dsh-graph/blob/main/docs/multi-package-design.md)). It provides both halves:
 
-- **Host Side**: Exposes 61 `graph_*` tools to DSH Agents covering the entire goal lifecycle, along with `/api/dsh-graph*` REST endpoints for board projections, goal details, and mutations;
+- **Host Side**: Exposes 62 `graph_*` tools to DSH Agents covering the entire goal lifecycle, along with `/api/dsh-graph*` REST endpoints for board projections, goal details, and mutations;
 - **Client Side**: A browser 2D swimlane kanban board integrated into DSH Web (the `conversation.view` slot) for intuitive visualization and real-time tracking.
 
 All data is stored locally as human-readable files and an append-only event log under `.dsh-graph/`, making it Git-friendly, easily auditable, and collaborative.
@@ -493,7 +494,7 @@ external report and host source code; this README does **not** claim the desktop
 
 ### External MCP and standalone board tool surface
 
-`goal-graph mcp` runs zero-config over stdio: when it starts an in-process embedded Web board with shared authority, write mode exposes 45 MCP tools (12 read-only); reusing another process's Web board or `--no-web` gives 43 / 11; explicit `goal-graph serve` exposes 12 read-only by default and 45 with `--allow-write` (11 read-only + 32 write + 2 request-note tools). The DSH plugin host surface has 61 `graph_*` tools.
+`goal-graph mcp` runs zero-config over stdio: when it starts an in-process embedded Web board with shared authority, write mode exposes 45 MCP tools (12 read-only); reusing another process's Web board or `--no-web` gives 43 / 11; explicit `goal-graph serve` exposes 12 read-only by default and 45 with `--allow-write` (11 read-only + 32 write + 2 request-note tools). The DSH plugin host surface has 62 `graph_*` tools.
 
 ---
 
@@ -511,7 +512,7 @@ split, with no file, function or internal artifact names inside the figures; the
 
 ### Agent Tools Reference
 
-dsh-graph equips Agents with a comprehensive set of `graph_*` tools (61 in total):
+dsh-graph equips Agents with a comprehensive set of `graph_*` tools (62 in total):
 
 | Category | Tool | Description |
 |----------|------|-------------|
@@ -555,6 +556,7 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (61 in total
 | | `graph_message_subagent` | Message a continuable direct child; wakes an idle child |
 | **Configuration** | `graph_get_settings` | Query workspace project configuration and enum metadata |
 | | `graph_update_settings` | Update workspace project configuration (supports partial patch) |
+| | `graph_maintenance_mode` | Maintenance channel switch (current supervisor session only; off by default; enable temporarily exposes the 7 maintenance tools, disable restores hiding; in-memory only) |
 | **Memory** | `graph_memory_add` | Write on-demand / standing memory entries |
 | | `graph_memory_recall` | Recall memory entries by keyword search |
 | | `graph_memory_remove` | Remove a specific memory entry |
@@ -573,7 +575,7 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (61 in total
 | | `graph_claim_supervisor` | Claim supervisor role in new session & update metadata |
 | | `graph_claim_request` | Claim a board request note (todo → doing). Identity is the host-injected session; the core layer enforces it equals this workspace's registered supervisor. Not available to subagents. Notes **never auto-execute** |
 | | `graph_ack_request` | Close out a claimed note (doing → done). Same identity rules; `verdict`=accepted/deferred/rejected + `note`, with a human-readable receipt in `done/` |
-| | `graph_help` | Display usage instructions and the 61-tool checklist |
+| | `graph_help` | Display usage instructions and the 62-tool checklist |
 | **Validation** | `graph_validate` | Validate full invariants (states, cycles, card refs) |
 | | `graph_rebuild` | Rebuild goal state from `events.jsonl` and reconcile |
 

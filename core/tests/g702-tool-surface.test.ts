@@ -9,7 +9,7 @@
  *  · 判据 3：主管会话加日常管理/派发/评审/验收，仍看不到低频维护类（rebuild/clean_worktree/
  *    unbind/abandon/update_settings/delete_goal/unarchive_goal）。
  *  · 判据 4：普通会话 claim 成功后可见面升级为主管层（同一会话，无需重启）。
- *  · 判据 7：全部 61 个 graph_* 工具在 apply 期照常注册；裁剪只影响 sessions 的可见面。
+ *  · 判据 7：全部 62 个 graph_* 工具在 apply 期照常注册；裁剪只影响 sessions 的可见面。
  *
  * 真实宿主（0.2.2-rc.5）端到端测量在 `g702-tool-surface-real-host.test.ts`（integration 层）。
  */
@@ -23,6 +23,7 @@ import {
   CHILD_ACCESSIBLE_WRITE_TOOLS,
   EXISTING_AUTH_WRITE_TOOLS,
   HIDDEN_READ_ONLY_TOOLS,
+  MAINTENANCE_MODE_TOOL,
   MAINTENANCE_TOOLS,
   NORMAL_SESSION_TOOLS,
   SUPERVISOR_DAILY_TOOLS,
@@ -53,12 +54,12 @@ function registeredToolNames(): string[] {
 // ① 分类真源：与注册面精确相等、互斥、覆盖三层
 // ---------------------------------------------------------------------------
 
-test("g-702 分类表与真实注册面精确相等（61 个 graph_* 工具三层全覆盖、无重叠、无残留）", () => {
+test("g-702 分类表与真实注册面精确相等（62 个 graph_* 工具三层全覆盖、无重叠、无残留）", () => {
   const real = registeredToolNames();
-  assert.equal(real.length, 61, `真实注册工具名应为 61 个（实得 ${real.length}）`);
+  assert.equal(real.length, 62, `真实注册工具名应为 62 个（实得 ${real.length}）`);
   const all = [...ALL_SESSION_SURFACE_TOOLS];
   assert.equal(new Set(all).size, all.length, "分层表内不得有重复工具名");
-  assert.equal(all.length, 61, "三层并集应恰为 61 个工具");
+  assert.equal(all.length, 62, "三层并集应恰为 62 个工具");
   assert.deepEqual([...all].sort(), real, "分层表必须与真实注册工具名集合精确相等（新增工具必须归类）");
 
   // 三层互斥
@@ -86,11 +87,11 @@ test("g-702 分类表与真实注册面精确相等（61 个 graph_* 工具三�
     assert.ok(!sessionVisibleTools("supervisor").includes(name), `${name} 对主管会话同样隐藏`);
   }
   // 纯函数：deny 候选 = 全部 − 可见层
-  assert.equal(sessionDeniedTools("normal").length, 61 - NORMAL_SESSION_TOOLS.length);
+  assert.equal(sessionDeniedTools("normal").length, 62 - NORMAL_SESSION_TOOLS.length);
   assert.equal(sessionDeniedTools("supervisor").length, MAINTENANCE_TOOLS.length);
   assert.deepEqual(sessionDeniedTools("supervisor"), [...MAINTENANCE_TOOLS]);
-  assert.equal(sessionDeniedTools("normal").length + sessionVisibleTools("normal").length, 61);
-  assert.equal(sessionDeniedTools("supervisor").length + sessionVisibleTools("supervisor").length, 61);
+  assert.equal(sessionDeniedTools("normal").length + sessionVisibleTools("normal").length, 62);
+  assert.equal(sessionDeniedTools("supervisor").length + sessionVisibleTools("supervisor").length, 62);
 });
 
 // ---------------------------------------------------------------------------
@@ -213,7 +214,7 @@ test("g-702 判据2：普通会话只见帮助/只读/显式接管 —— 管理
   const { ws } = makeWorkspace("supervisor:\n  session: sup-other\n");
   const h = makeHostMock(ws);
   apply(h.ctx, {});
-  assert.equal(h.registered.length, 61, "apply 期仍注册全部 61 个工具（判据 7）");
+  assert.equal(h.registered.length, 62, "apply 期仍注册全部 62 个工具（判据 7）");
   const agent = createAgent(h, { id: "normal-1" });
   const names = schemaNames(agent);
   assert.deepEqual(
@@ -253,11 +254,11 @@ test("g-702 判据2/6：子代理不接收身份层裁剪（既有角色 allow +
   apply(h.ctx, {});
   // 子代理：显式 parent → 身份层跳过（不应出现 identity 的 deny 调用）
   const child = createAgent(h, { id: "sub-1", parent: "sup-1" });
-  assert.equal(schemaNames(child).filter((n: string) => n.startsWith("graph_")).length, 59, "身份层不裁剪子代理；只被既有纸条裁剪去掉 2 个消费工具");
-  assert.deepEqual(h.restrictCalls, [{ agentId: "sub-1", deny: ["graph_claim_request", "graph_ack_request"] }], "子代理只触发既有纸条裁剪，无身份层 restrict");
+  assert.equal(schemaNames(child).filter((n: string) => n.startsWith("graph_")).length, 52, "身份层不裁剪子代理；子代理基线 deny 去掉 2 个纸条消费工具 + 维护通道开关 + 7 个维护工具");
+  assert.deepEqual(h.restrictCalls, [{ agentId: "sub-1", deny: ["graph_claim_request", "graph_ack_request", MAINTENANCE_MODE_TOOL, ...MAINTENANCE_TOOLS] }], "子代理触发基线 deny（纸条 + 维护通道开关 + 维护工具），无身份层 restrict");
   // 无 cwd：不猜 workspace ⇒ 不裁剪、不抛错（与模块裁剪同一 fail-safe 口径）
   const nocwd = createAgent(h, { id: "s-nocwd", cwd: null });
-  assert.equal(schemaNames(nocwd).filter((n: string) => n.startsWith("graph_")).length, 61, "无 cwd ⇒ 不裁剪");
+  assert.equal(schemaNames(nocwd).filter((n: string) => n.startsWith("graph_")).length, 62, "无 cwd ⇒ 不裁剪");
   assert.equal(h.restrictCalls.length, 1, "无 cwd ⇒ 不新增 restrict");
 });
 
@@ -266,10 +267,10 @@ test("g-702 判据6：宿主缺 ctx.on 或 tools.restrict ⇒ 静默降级，工
     const { ws } = makeWorkspace("supervisor:\n  session: sup-1\n");
     const h = makeHostMock(ws, opts);
     assert.doesNotThrow(() => apply(h.ctx, {}), `降级 ${JSON.stringify(opts)} 下 apply 不得抛错`);
-    assert.equal(h.registered.length, 61, "降级不改变注册面");
+    assert.equal(h.registered.length, 62, "降级不改变注册面");
     const normal = makeAgent(h, { id: "normal-x" });
-    assert.equal(schemaNames(normal).filter((n: string) => n.startsWith("graph_")).length, 61, "无裁剪能力 ⇒ 全部工具照常可见");
-    assert.equal(schemaNames(normal).length, 61 + 4, "含宿主 4 个工具也全部可见");
+    assert.equal(schemaNames(normal).filter((n: string) => n.startsWith("graph_")).length, 62, "无裁剪能力 ⇒ 全部工具照常可见");
+    assert.equal(schemaNames(normal).length, 62 + 4, "含宿主 4 个工具也全部可见");
     assert.deepEqual(h.restrictCalls, [], "无裁剪能力 ⇒ 零 restrict 调用");
   }
 });
@@ -319,7 +320,7 @@ test("g-702 判据7：裁剪只动可见面 —— 注册清单在普通/主管/
   const before = [...h.registered].sort();
   createAgent(h, { id: "normal-1" });
   createAgent(h, { id: "sup-1" });
-  assert.equal(h.registered.length, 61, "任何身份下注册数恒为 61");
+  assert.equal(h.registered.length, 62, "任何身份下注册数恒为 62");
   assert.deepEqual([...h.registered].sort(), before, "注册清单不随可见面裁剪变化");
 });
 
@@ -330,10 +331,10 @@ test("g-702 判据7：裁剪只动可见面 —— 注册清单在普通/主管/
 test("g-702 返工分类：主管写工具 = 隐藏写面扣除只读与既有授权项（单一真源，无遗漏无重叠）", () => {
   const hidden = [...SUPERVISOR_DAILY_TOOLS, ...MAINTENANCE_TOOLS];
   assert.equal(NORMAL_SESSION_TOOLS.length, 9, "普通层 9（帮助/只读/显式接管）");
-  assert.equal(SUPERVISOR_DAILY_TOOLS.length, 45, "主管日常层 45");
+  assert.equal(SUPERVISOR_DAILY_TOOLS.length, 46, "主管日常层 46（含维护通道开关）");
   assert.equal(MAINTENANCE_TOOLS.length, 7, "维护层 7");
-  assert.equal(ALL_SESSION_SURFACE_TOOLS.length, 61, "总注册面 61");
-  assert.equal(sessionVisibleTools("supervisor").length, 54, "主管可见 54（9 + 45）");
+  assert.equal(ALL_SESSION_SURFACE_TOOLS.length, 62, "总注册面 62");
+  assert.equal(sessionVisibleTools("supervisor").length, 55, "主管可见 55（9 + 46）");
   // 主管写集合与隐藏写面的补集关系：隐藏 = 只读 ∪ 既有授权 ∪ 主管写（互斥且穷尽）
   const groups = [
     [...HIDDEN_READ_ONLY_TOOLS],
@@ -343,7 +344,7 @@ test("g-702 返工分类：主管写工具 = 隐藏写面扣除只读与既有�
   const all = groups.flat();
   assert.equal(new Set(all).size, all.length, "三类互不重叠");
   assert.deepEqual([...all].sort(), [...hidden].sort(), "三类并集恰为隐藏面（daily + maintenance）");
-  assert.equal(SUPERVISOR_WRITE_TOOLS.length, 44, "主管写工具 44（52 隐藏 − 1 只读 − 7 既有授权）");
+  assert.equal(SUPERVISOR_WRITE_TOOLS.length, 45, "主管写工具 45（53 隐藏 − 1 只读 − 7 既有授权）");
   for (const name of ["graph_batch_manage", "graph_resolve_accept", "graph_create_goal", "graph_update_settings", "graph_delete_goal", "graph_rebuild", "graph_clean_worktree"]) {
     assert.ok(SUPERVISOR_WRITE_TOOLS.includes(name), `${name} 必须在主管写授权守卫集合`);
     assert.equal(needsSupervisorWriteAuth(name, {}), true, `${name} 需要当前主管授权`);

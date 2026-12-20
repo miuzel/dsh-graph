@@ -160,7 +160,7 @@ test("g-118/g-119：注入不影响 graph_* 工具注册（16 + bind + help + re
   writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: session-super-1\n");
   const { ctx, registered, sections } = makeMockCtx();
   apply(ctx, { root });
-  assert.equal(registered.length, 61, "全量 61 个 graph_* 工具（g-701 新增 graph_batch_manage）");
+  assert.equal(registered.length, 62, "全量 62 个 graph_* 工具（g-701 新增 graph_batch_manage）");
   assert.equal(sections.filter((s) => s.name === "dsh-graph-guide-hint").length, 1, "section 只注册一次");
 });
 
