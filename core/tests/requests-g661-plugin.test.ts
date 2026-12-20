@@ -59,12 +59,12 @@ function usePlugin(t: { after: (fn: () => void) => void }, f: ReturnType<typeof 
   return { lines, threw: threw as unknown, disposer: () => disposer };
 }
 
-test("criterion 8（方案 1）：注册面 55 → 61，只增不减", (t) => {
+test("criterion 8（方案 1）：注册面 55 → 62，只增不减", (t) => {
   const f = fixture();
   usePlugin(t, f);
-  assert.equal(f.registered.length, 61, "工具注册数 60 -> 61（判据 8：只增不减；g-701 新增 graph_batch_manage）");
+  assert.equal(f.registered.length, 62, "工具注册数 60 -> 62（判据 8：只增不减；g-701 新增 graph_batch_manage）");
   const names = f.registered.map((d) => d.name);
-  assert.equal(new Set(names).size, 61, "不得重复注册");
+  assert.equal(new Set(names).size, 62, "不得重复注册");
   // 方案 1（负责人裁决）：消费侧确实新增了两个工具——但只允许**这两个**，且仅限消费；
   // 写入/诊断仍走看板路由（见 requests-g661-real-host / g507 路由矩阵）。
   assert.deepEqual(
@@ -77,7 +77,7 @@ test("criterion 8（方案 1）：注册面 55 → 61，只增不减", (t) => {
 test("criterion 2: 纸条通道启用时也不改动消息流/会话状态（不伪造事件）", (t) => {
   const f = fixture();
   usePlugin(t, f);
-  assert.equal(f.registered.length, 61);
+  assert.equal(f.registered.length, 62);
   // 本插件只订阅宿主**既有**生命周期事件；纸条通道自己额外订阅的就是 agent/status 与 agent/created。
   assert.ok(f.listeners.has("agent/status"), "纸条轮询依赖 agent/status（回合结束信号）");
   assert.ok(f.listeners.has("agent/created"), "新会话创建时补布防");
@@ -89,7 +89,7 @@ test("criterion 7: 宿主缺 tools.restrict ⇒ 纸条通道不启用并给可�
   const f = fixture({ withRestrict: false });
   const run = usePlugin(t, f);
   assert.equal(run.threw, null, "缺能力绝不能让 apply 抛错（否则会话创建回滚）");
-  assert.equal(f.registered.length, 61, "61 个工具照常注册");
+  assert.equal(f.registered.length, 62, "62 个工具照常注册");
   const diagnostic = run.lines.join("");
   assert.match(diagnostic, /看板纸条通道未启用/, "必须有可读诊断");
   assert.match(diagnostic, /tools\.restrict/, "诊断必须点名缺失的接口");
@@ -104,7 +104,7 @@ test("criterion 7: 宿主缺 onEvent（无 ctx.on）⇒ 同样 fail-closed 且�
   const f = fixture({ withOn: false });
   const run = usePlugin(t, f);
   assert.equal(run.threw, null, "缺 onEvent 也不得抛错");
-  assert.equal(f.registered.length, 61);
+  assert.equal(f.registered.length, 62);
   const diagnostic = run.lines.join("");
   assert.match(diagnostic, /agent\/status/, "诊断必须点名 onEvent(\"agent/status\")");
   assert.equal(getRequestRuntime(), null);

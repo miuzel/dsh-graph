@@ -6,7 +6,8 @@
  *  · 项目主管（project.yaml 的 `supervisor.session` 等于本会话 id）：在普通层之上增加
  *    日常项目管理、派发、评审、验收工具；
  *  · 维护场景（本模块的 `MAINTENANCE_TOOLS`）：修复、特殊解绑、配置、历史管理 —— **不对
- *    任何会话默认暴露**（普通会话与主管会话都看不到；维护时由操作者自行走配置/CLI）。
+ *    任何会话默认暴露**（普通会话与主管会话都看不到）；主管可按需经 `graph_maintenance_mode`
+ *    临时开启维护通道（内存态、结束撤去），子代理始终不可见维护工具。
  *
  * 边界（本模块只做**分类**，不碰注册面与授权）：
  *  · 所有 `graph_*` 工具在 apply 期照常全部注册；分层只决定宿主 `tools.restrict({ deny })`
@@ -18,6 +19,18 @@
 
 /** 会话可见面层级：`normal` = 普通会话；`supervisor` = 已登记主管会话。 */
 export type SessionToolTier = "normal" | "supervisor";
+
+/**
+ * g-729：维护通道（仅当前主管会话可显式临时开启）。
+ *
+ * 维护状态是**内存态**（每会话），不是持久化真源：默认关闭；主管调用
+ * `graph_maintenance_mode { action: "enable" }` 后该会话的可见面临时包含 7 个维护工具，
+ * `action: "disable"` 后恢复隐藏。普通会话/子代理一律不能开启，且子代理默认不可见维护工具。
+ */
+export type SessionSurfaceOptions = { maintenance?: boolean };
+
+/** 维护通道开关工具名（仅当前主管会话可调用；子代理不可见）。 */
+export const MAINTENANCE_MODE_TOOL = "graph_maintenance_mode";
 
 /** 普通会话可见：帮助、只读查询、显式接管入口。 */
 export const NORMAL_SESSION_TOOLS: readonly string[] = Object.freeze([
@@ -85,6 +98,8 @@ export const SUPERVISOR_DAILY_TOOLS: readonly string[] = Object.freeze([
   // 执行/主管状态
   "graph_report_status",
   "graph_report_supervisor_status",
+  // 维护通道开关（g-729；仅当前主管会话可调用，维护工具动态显隐）
+  MAINTENANCE_MODE_TOOL,
 ]);
 
 /** 低频维护类：修复、特殊解绑、配置、历史管理（普通会话与主管会话都隐藏）。 */
@@ -186,16 +201,17 @@ export function isChildAccessibleWriteTool(name: string): boolean {
   return CHILD_ACCESSIBLE_WRITE_TOOLS.includes(name);
 }
 
-/** 某层级**可见**的工具名（普通 = 普通层；主管 = 普通层 ∪ 日常管理层）。 */
-export function sessionVisibleTools(tier: SessionToolTier): string[] {
-  return tier === "supervisor"
-    ? [...NORMAL_SESSION_TOOLS, ...SUPERVISOR_DAILY_TOOLS]
-    : [...NORMAL_SESSION_TOOLS];
+/** 某层级**可见**的工具名（普通 = 普通层；主管 = 普通层 ∪ 日常管理层；维护通道开启时再加维护层）。 */
+export function sessionVisibleTools(tier: SessionToolTier, opts: SessionSurfaceOptions = {}): string[] {
+  if (tier !== "supervisor") return [...NORMAL_SESSION_TOOLS];
+  return opts.maintenance === true
+    ? [...NORMAL_SESSION_TOOLS, ...SUPERVISOR_DAILY_TOOLS, ...MAINTENANCE_TOOLS]
+    : [...NORMAL_SESSION_TOOLS, ...SUPERVISOR_DAILY_TOOLS];
 }
 
 /** 某层级**需要隐藏**的工具名（restrict 的 deny 候选；运行时再按宿主可解析名过滤）。 */
-export function sessionDeniedTools(tier: SessionToolTier): string[] {
-  const visible = new Set(sessionVisibleTools(tier));
+export function sessionDeniedTools(tier: SessionToolTier, opts: SessionSurfaceOptions = {}): string[] {
+  const visible = new Set(sessionVisibleTools(tier, opts));
   return ALL_SESSION_SURFACE_TOOLS.filter((name) => !visible.has(name));
 }
 

@@ -4,7 +4,7 @@
  * 实测（不是 mock）：真实 `@deepseek-ai/dsh-tools` 的 `tools.restrict({deny})` +
  * `agent/created` 事件 + 真实 `AgentRegistry.create()` 创建的新会话。
  * 覆盖判据 2（普通会话隐藏管理/维护）、3（主管隐藏维护）、4（claim 后升级）、
- * 5（隐藏 ≠ 授权放宽：直接调用仍按既有授权被拒）、7（注册面恒 61）。
+ * 5（隐藏 ≠ 授权放宽：直接调用仍按既有授权被拒）、7（注册面恒 62）。
  *
  * 能力探测结论与宿主代码位置见 `docs/g702-session-tool-surface.md`。
  */
@@ -16,6 +16,7 @@ import { makeRealHost } from "./_g610-real-host.ts";
 import { createGoal, findGoalFile, readSupervisorSession, setCriteria, transition } from "../ops.ts";
 import { readEvents } from "../events.ts";
 import {
+  MAINTENANCE_MODE_TOOL,
   MAINTENANCE_TOOLS,
   NORMAL_SESSION_TOOLS,
   SUPERVISOR_DAILY_TOOLS,
@@ -59,7 +60,7 @@ async function withHost(
 
 test("g-702 判据2（真实宿主）：普通会话只见帮助/只读/显式接管；管理/维护类被真实裁剪，宿主工具不受影响", async () => {
   await withHost("supervisor:\n  session: sess-other\n", async (h) => {
-    assert.equal(h.registered.length, 61, "apply 期仍注册全部 61 个 graph 工具（判据 7）");
+    assert.equal(h.registered.length, 62, "apply 期仍注册全部 62 个 graph 工具（判据 7）");
     const agent = await h.createSession("sess-normal");
     const names = visibleToolNames(agent);
     const graph = visibleGraphNames(agent);
@@ -83,7 +84,7 @@ test("g-702 判据3（真实宿主）：主管会话可见日常管理/派发/�
     const agent = await h.createSession("sess-sup");
     const graph = visibleGraphNames(agent);
     assert.deepEqual(graph, [...sessionVisibleTools("supervisor")].sort(), "主管会话 graph_* 可见面 = 普通层 ∪ 日常层");
-    assert.equal(graph.length, NORMAL_SESSION_TOOLS.length + SUPERVISOR_DAILY_TOOLS.length, "54 个可见 graph 工具（61 − 7 维护类）");
+    assert.equal(graph.length, NORMAL_SESSION_TOOLS.length + SUPERVISOR_DAILY_TOOLS.length, "55 个可见 graph 工具（62 − 7 维护类）");
     for (const daily of ["graph_create_goal", "graph_start_attempt", "graph_start_review", "graph_resolve_accept", "graph_transition", "graph_fill_card"]) {
       assert.ok(graph.includes(daily), `日常工具 ${daily} 必须可见`);
     }
@@ -212,5 +213,48 @@ test("g-702 判据5（返工·真实宿主）：旧主管 A/普通 C 直接调�
       { goal: gAccept, verdict: "accept" }, { agent: B, signal: sig() },
     );
     assert.equal(okAccept.ok, true, "当前主管 B 裁决验收成功");
+  });
+});
+
+test("g-729 维护通道（真实宿主）：主管 enable/disable 动态显隐 7 个维护工具；非主管拒绝零副作用", async () => {
+  await withHost("supervisor:\n  session: sess-sup\n", async (h) => {
+    const A = await h.createSession("sess-sup");
+    const B = await h.createSession("sess-normal");
+    assert.equal(visibleGraphNames(A).length, 55, "主管默认 55 = 62 − 7");
+    const regTool = h.registered.find((t: any) => t.name === MAINTENANCE_MODE_TOOL);
+    assert.ok(regTool, "graph_maintenance_mode 已注册");
+    assert.equal(visibleGraphNames(B).length, NORMAL_SESSION_TOOLS.length, "普通会话默认 9");
+
+    const on: any = await regTool.execute({ action: "enable", reason: "真实宿主验证" }, { agent: A, signal: sig() });
+    assert.equal(on.ok, true, "主管 enable 成功");
+    const onGraph = visibleGraphNames(A);
+    assert.equal(onGraph.length, 62, "enable 后主管可见全部 62 个 graph 工具");
+    for (const name of MAINTENANCE_TOOLS) {
+      assert.ok(onGraph.includes(name), `${name} 开启后可见`);
+      assert.ok(A.ctx.tools.get(name, A), `${name} 在真实 tools.get(scope) 可解析`);
+    }
+
+    // 非主管调用被拒且零副作用（可见面/事件均不变）
+    const bSurface = visibleGraphNames(B);
+    const eventsBefore = readEvents(h.root).length;
+    await assert.rejects(
+      async () => regTool.execute({ action: "enable" }, { agent: B, signal: sig() }),
+      (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+    );
+    await assert.rejects(
+      async () => regTool.execute({ action: "disable" }, { agent: B, signal: sig() }),
+      (e: any) => e instanceof Error && /仅限当前已登记的主管会话/.test(e.message),
+    );
+    assert.deepEqual(visibleGraphNames(B), bSurface, "拒绝不改变普通会话可见面");
+    assert.equal(readEvents(h.root).length, eventsBefore, "拒绝零事件");
+
+    const off: any = await regTool.execute({ action: "disable" }, { agent: A, signal: sig() });
+    assert.equal(off.ok, true, "主管 disable 成功");
+    const offGraph = visibleGraphNames(A);
+    assert.equal(offGraph.length, 55, "disable 后恢复 55");
+    for (const name of MAINTENANCE_TOOLS) {
+      assert.ok(!offGraph.includes(name), `${name} 关闭后恢复隐藏`);
+      assert.equal(A.ctx.tools.get(name, A), undefined, `${name} 真实 tools.get(scope) 不可解析`);
+    }
   });
 });

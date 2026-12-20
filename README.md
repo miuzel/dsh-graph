@@ -15,7 +15,7 @@
   <a href="https://github.com/miuzel/dsh-graph/blob/main/dsh-graph-host/package.json"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.3.1--0-2f6feb?style=flat-square" alt="DSH host range"></a>
 </p>
 
-**当前版本 v1.6.0-alpha.2** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 61 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
+**当前版本 v1.6.0-alpha.2** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 62 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
 
 **本版做了什么**、**各平台实测到哪一版**，各只有一个真源，本文不复制：
 
@@ -84,7 +84,7 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 
 ## 提供的工具
 
-61 个 `graph_*` 工具，按功能分组（逐个说明见 [dsh-graph-host/README.md](dsh-graph-host/README.md) 或 `graph_help`）：
+62 个 `graph_*` 工具，按功能分组（逐个说明见 [dsh-graph-host/README.md](dsh-graph-host/README.md) 或 `graph_help`）：
 
 | 分组 | 工具 |
 |------|------|
@@ -96,7 +96,7 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 | 排期 | `graph_move_goal` |
 | 执行派发 | `graph_start_attempt` · `graph_start_review` · `graph_set_directive` · `graph_record_attempt_handoff` · `graph_unbind_goal_child` · `graph_abandon_attempt` · `graph_list_subagents` · `graph_message_subagent` |
 | 记忆 | `graph_memory_add` · `graph_memory_recall` · `graph_memory_remove` · `graph_memory_replace` |
-| 配置管理 | `graph_get_settings` · `graph_update_settings` |
+| 配置管理 | `graph_get_settings` · `graph_update_settings` · `graph_maintenance_mode`（维护通道开关，仅当前主管） |
 | 校验 / 对账 | `graph_validate` · `graph_rebuild` |
 | 状态汇报 | `graph_report_status` · `graph_report_supervisor_status` · `graph_care_outcome` |
 | 评审裁决 | `graph_resolve_accept` · `graph_batch_manage` |

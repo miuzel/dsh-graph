@@ -41,7 +41,7 @@ test("全部 graph_* 工具在 mock ctx 下可执行且输出无损 JSON", async
     },
   };
   apply(ctx as any, { root });
-  assert.equal(registered.length, 61); // 全量 61 个 graph_* 工具（g-701 新增 graph_batch_manage）
+  assert.equal(registered.length, 62); // 全量 62 个 graph_* 工具（g-701 新增 graph_batch_manage）
 
   const byName = new Map(registered.map((d) => [d.name, d]));
   const exec = {
