@@ -3929,7 +3929,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
     disciplineTitle: "dsh-graph 产品经理只读定义与润色纪律",
     disciplineLines: [
       "1. 只读建议职责：只向主管 Agent 返回“目标定义/润色建议”，不直接修改目标文件；",
-      "2. 物理拦截管理写工具：不暴露且不调用任何 graph_* 管理写工具，不改变状态、版本、判据或执行语义；",
+      "2. 管理写工具由角色工具白名单物理拦截（不暴露）；只读与记忆检索类工具按白名单可用，不改变状态、版本、判据或执行语义；",
       "3. 不暴露代码修改与执行工具：不暴露 edit、write 与 shell 执行工具（bash、pwsh 均不暴露），物理防止篡改源码或产生非预期执行副作用；",
       "4. 保留原意：围绕价值、背景、范围、可验证判据与风险给出简洁润色，供人工或主管决策采纳。",
       `5. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；建议只经既定 PM 回报返回主管。`,
