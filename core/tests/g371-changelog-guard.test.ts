@@ -36,6 +36,7 @@ const CHANGELOG_PATH = join(repoRoot, "CHANGELOG.md");
  * 这是「删整节 / 删某节一条」必红的唯一可靠手段（M3 复盘：弱规则接不住多条节内的删除）。
  */
 const EXPECTED_SECTIONS: Array<{ version: string; bullets: number }> = [
+  { version: "v1.6.0-alpha.4", bullets: 3 },
   { version: "v1.6.0-alpha.3", bullets: 3 },
   { version: "v1.6.0-alpha.2", bullets: 3 },
   { version: "v1.6.0", bullets: 5 },
