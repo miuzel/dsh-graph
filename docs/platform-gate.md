@@ -1519,13 +1519,11 @@ harness 组合矩阵 | 平台=win32 | H1=PASS H2=PASS H3=SKIP(需真机/实例) 
 - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
 - **Linux / WSL2**：本版平台门禁未单独重跑；构建/打包/类型检查与全集门禁数字见 `docs/release-checklist-v1.3.0.md`（本页只记平台门禁口径，不重复登记发布清单数字）。
 
-### 7.17 v1.6.0（2026-12-18，试用打包，负责人裁决）
+### 7.17 v1.6.0（2026-12-21，正式发布准备）
 
-> 本次为**试用包**（先给 Windows 侧试装），不是正式发布；正式发布需补齐 Windows 真机 T1–T5 后再回填本节。
-
-- **原生 Windows**：⚠️ **本版尚未实测**：本次只交付 Linux/WSL2 打包的 tarball 供 Windows 侧试装；安装结果由负责人在 Windows 实测后回填。
-- **原生 macOS**：⚠️ **本版未验证**。
-- **Linux / WSL2**：✅ 已实测（v1.6.0-test，worktree `.worktrees/v1.6.0-test`，HEAD `1bbba0e` + 版本对齐提交）：构建、类型检查、全部套件门禁通过（`node scripts/run-tests.mjs` 全绿），打包得到 `out/dsh-graph-1.6.0.tgz`。
+- **原生 Windows**：预发布包 `dsh-graph-1.6.0-alpha.5.tgz`（sha256 `4fe723175b374ebafb3848252f022611e0f4e0fa65e8d4c781482be29d599624`，2606749 B，120 文件）已由负责人实测 **PASS 21 / 失败 0 / 告警 1**（2026-12-21，原生 `win32/x64`，Node `v24.21.0`）：T3 生命周期 **32 步**，harness 组合 **5/6**（H3 显式跳过：需真机/实例）；唯一 T1 台账层告警由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 95 项 / 315 处，忽略 0 行）闭环。最终 `dsh-graph-1.6.0.tgz`（sha256 `b6a44e71e94dd28eaae7e2bc1a03f308e033f1d15dbaffd3fd9bf735b1493317`，2606720 B，120 文件）与实测包逐文件对账仅 `package.json` 的 version 与 `lib/client.js` 的 `PLUGIN_VERSION` 两处版本标识差异，**最终包尚未在原生 Windows 单独复跑**；详见 [windows-gate-v1.6.0.md](windows-gate-v1.6.0.md)。
+- **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
+- **Linux / WSL2**：✅ 已实测（v1.6.0-test，worktree `.worktrees/v1.6.0-test`，HEAD `b2eb5aa` + 发布文档提交）：构建、类型检查、打包与无参全集门禁通过；发布清单数字见 `docs/release-checklist-v1.6.0.md`（本页只记平台门禁口径，不重复登记发布清单数字）。
 
 ### 7.16 v1.3.1（2026-12-16，承自 g-684 / g-687 发布清单 → g-685 归位）
 
