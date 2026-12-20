@@ -276,7 +276,8 @@
         "g701-batch-manage.test.ts",
         "g721-evidence-source-binding.test.ts",
         "g723-request-notes-module.test.ts",
-        "g729-maintenance-channel.test.ts"
+        "g729-maintenance-channel.test.ts",
+        "g730-read-path-perf.test.ts"
       ]
     },
     "integration": {
