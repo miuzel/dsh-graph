@@ -344,7 +344,7 @@ export function manifestFor(name) {
               "@deepseek-ai/cordis": { optional: true },
               "@deepseek-ai/schemastery": { optional: true },
             },
-            dependencies: { yaml: "^2.9.0" },
+            dependencies: { yaml: "^2.9.1" },
             dsh: {
               bundle: { patch: "./cordis.patch.yml" },
               client: HOST_PKG.dsh.client,
@@ -365,7 +365,7 @@ export function manifestFor(name) {
           keywords: ["goal-graph", "cli", "goals", "kanban"],
           ...common,
           engines: { node: NODE_RANGE },
-          dependencies: { yaml: "^2.9.0" },
+          dependencies: { yaml: "^2.9.1" },
         },
       );
     case "goal-graph-service":
