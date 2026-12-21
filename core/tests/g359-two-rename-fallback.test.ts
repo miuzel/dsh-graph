@@ -95,7 +95,21 @@ const FALLBACK_RE = /退回两次 rename/;
 //        dist/core/service/request-tools.js + dist/core/cli/request-hook.js (+3) ⇒ 121 + 3 = 124.
 // g-661: DSH-side request polling policy compiles to dist/core/request-poller.js (+1) ⇒ 124.
 // g-667: board note projection compiles to dist/core/board-notes.js (+1) ⇒ 125 + 1 = 126.
-const DIST_FILE_COUNT = 126;
+// g-686: criteria purity rules compile to dist/core/domain/criteria-purity.js (+1) ⇒ 126 + 1 = 127.
+// g-689: 执行提示词三层结构新增三个提示词资产族（execution-profile-discipline /
+//        execution-conditional / execution-tier-headings，各 zh+en）(+6) ⇒ 127 + 6 = 133.
+// g-705: 返工四类分区新增提示词资产族 execution-rework-zones（zh+en）(+2) ⇒ 133 + 2 = 135.
+// g-690: 统一机器证据模型编译到 dist/core/domain/evidence.js（+1）⇒ 135 + 1 = 136.
+// g-677: 根 LICENSE 进入发布包 dist/LICENSE（+1）⇒ 136 + 1 = 137.
+// g-692: 执行结果报文重构编译到 dist/core/domain/report.js（+1）⇒ 137 + 1 = 138.
+// g-693: 执行生命周期模型编译到 dist/core/domain/lifecycle.js（+1）⇒ 138 + 1 = 139.
+// g-697: 活动/进展/健康三概念观测模型编译到 dist/core/domain/observation.js（+1）⇒ 140 + 1 = 141。
+// g-702: 会话身份分层工具面编译到 dist/core/tool-surface.js（+1）⇒ 141 + 1 = 142。
+// g-699: 主管增量视图编译到 dist/core/delta.js（+1）⇒ 142 + 1 = 143。
+// g-698: 关照机器信号分类（异常驱动关照）编译到 dist/core/domain/care-triage.js（+1）⇒ 143 + 1 = 144。
+// g-700: 统一用户决策中心编译到 dist/core/decisions.js（+1）⇒ 144 + 1 = 145。
+// g-699 att-002: 可审事实派生编译到 dist/core/review-facts.js（+1）⇒ 146 + 1 = 147（基线实测 146）。
+const DIST_FILE_COUNT = 147;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）

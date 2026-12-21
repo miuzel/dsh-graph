@@ -26,6 +26,12 @@
  */
 import { RequestError, type RequestIdentity } from "../requests.ts";
 import { ServiceError } from "./queries.ts";
+import { isModuleEnabledForRoot } from "../ops.ts";
+
+/** g-723：纸条模块是否开启（按 workspace graphRoot 现读；供 MCP 层与工具描述/执行共用同一判定）。 */
+export function requestNotesEnabledForRoot(root: string): boolean {
+  return isModuleEnabledForRoot(root, "request_notes");
+}
 import {
   REQUEST_AUTHORITY_UNAVAILABLE_MESSAGE,
   ROOT_FP_PATTERN,
@@ -111,6 +117,8 @@ export function requireSharedChannel(channel: RequestChannel): Extract<RequestCh
 export function requestToolDescriptors(opts: { allowWrite: boolean; channel: RequestChannel }): any[] {
   // 纯 stdio：纸条通道不可用 ⇒ 两个工具都不注册（能力裁剪优于运行时拦截）。
   if (opts.channel.shape !== "shared") return [];
+  // g-723：纸条模块关闭 ⇒ 两个纸条工具从工具表隐藏（整块安静；数据保留、重新开启即恢复）。
+  if (!requestNotesEnabledForRoot(opts.channel.canonicalGraphRoot)) return [];
   const readonly = {
     name: "graph_pending_requests",
     description: "列出已由权威进程校验的待办纸条（只读；需本地 X-Goal-Graph-Root-Fp）。",
@@ -190,6 +198,14 @@ export function executeRequestTool(
     throw new ServiceError("E_UNKNOWN_COMMAND", `未注册的纸条工具：${name}`);
   }
   const shared = requireSharedChannel(channel);
+  if (!requestNotesEnabledForRoot(shared.canonicalGraphRoot)) {
+    throw new ServiceError(
+      "E_FORBIDDEN",
+      "request_notes_disabled: 纸条功能已在工作区配置中关闭（modules.request_notes=false）；已有纸条数据保留",
+      503,
+      "request_notes_disabled",
+    );
+  }
   const callerFp = resolveCallerRootFp({ headerFp: null, args });
   try {
     return invoke(name, shared, callerFp, args);

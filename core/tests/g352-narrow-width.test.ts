@@ -2916,3 +2916,77 @@ test("g-367 负向对照（判据8）：把分组逻辑短路回 g-366 扁平列
   assert.notDeepEqual(bad.groupKeys, G367_GROUPS, "扁平列表下分组断言必然不成立（红）");
   assert.equal(bad.headers, 1, "旧行为下没有分区组头 ⇒ 组头断言必然不成立（红）");
 });
+
+
+// ============================================================================
+// 标签筛选：backlog 泳道与版本/独立目标泳道同口径（负责人 2026-18 报障：筛选后 backlog 仍显示全部目标）
+// 背景：lane() 内部已有 goals = goals.filter(matchesTag)，backlogRow 这条渲染路径此前漏接 ⇒
+// 选标签后 backlog 泳道照旧显示全量。修复：backlogRow 入口同样按 matchesTag 过滤（同一判定函数）。
+// ============================================================================
+test("标签筛选：backlog 泳道同样只显示命中标签的目标（与 lane() 同口径）", async () => {
+  const board = boardFixture({
+    lazy: false, backlog_loaded: true, backlog_count: 2,
+    backlog: [
+      { id: "g-101", title: "backlog 目标 alpha", status: "draft", tags: ["alpha"], criteria_count: 0, cards_count: 0 },
+      { id: "g-102", title: "backlog 目标 beta", status: "draft", tags: ["beta"], criteria_count: 0, cards_count: 0 },
+    ],
+    versions: [{ slug: "v1", name: "V1", status: "active", goals: [
+      { id: "g-001", title: "版本目标 alpha", status: "draft", tags: ["alpha"], criteria_count: 0, cards_count: 0 },
+      { id: "g-002", title: "版本目标 beta", status: "draft", tags: ["beta"], criteria_count: 0, cards_count: 0 },
+    ], goals_count: 2, lazy: false, loaded: true }],
+  });
+  const backlogGoals = [
+    { id: "g-101", title: "backlog 目标 alpha", status: "draft", tags: ["alpha"], criteria_count: 0, cards_count: 0 },
+    { id: "g-102", title: "backlog 目标 beta", status: "draft", tags: ["beta"], criteria_count: 0, cards_count: 0 },
+  ];
+  const countBacklogCards = (els: any[]) => cardEls(els).filter((e) => treeText(e).includes("backlog 目标")).length;
+  // ① 宽档（≥480）：backlog 默认折叠，点标题展开；再选标签 alpha
+  {
+    const h = createRenderHarness({ boardWidth: 900, payload: { board, backlogGoals } });
+    let els = (await h.settle({ sessionId: "s1", host: "sidebar" })).passElements();
+    const blSummary = els.filter((e) => elClass(e).includes("dg-backlog-lane") && typeof e.props?.onClick === "function").pop()
+      ?? els.filter((e) => e.props?.key === "backlog-label").pop();
+    assert.ok(blSummary, "宽档 backlog 泳道存在");
+    blSummary.props.onClick({ stopPropagation() {} });
+    els = (await h.settle({ sessionId: "s1", host: "sidebar" })).passElements();
+    assert.equal(countBacklogCards(els), 2, "未筛选时 backlog 展开后显示全部 2 张卡");
+    const tfBtn = els.filter((e) => isButtonEl(e) && treeText(e) === "🏷️ 标签筛选").pop();
+    assert.ok(tfBtn, "头部有标签筛选入口");
+    tfBtn.props.onClick({ stopPropagation() {} });
+    els = (await h.settle({ sessionId: "s1", host: "sidebar" })).passElements();
+    const alphaOpt = els.filter((e) => isButtonEl(e) && treeText(e) === "#alpha").pop();
+    assert.ok(alphaOpt, "标签弹层列出 #alpha");
+    alphaOpt.props.onClick({ stopPropagation() {} });
+    els = (await h.settle({ sessionId: "s1", host: "sidebar" })).passElements();
+    assert.equal(countBacklogCards(els), 1, "宽档：筛选 alpha 后 backlog 只渲染命中的 1 张卡（不得仍显示全部 2 张）");
+    assert.ok(cardEls(els).filter((e) => treeText(e).includes("backlog 目标")).every((e) => treeText(e).includes("alpha")), "宽档：命中的是 alpha 标签目标");
+  }
+  // ② 窄档（<480）单泳道选 backlog（纵向档强制展开）：同样只显示命中标签的卡
+  {
+    const h = createRenderHarness({ boardWidth: 250, payload: { board, backlogGoals } });
+    let r = await h.settle({ sessionId: "s1", host: "sidebar" });
+    let els = r.passElements();
+    withClass(els, "dg-version-picker-trigger").pop().props.onClick({ stopPropagation() {} });
+    r = await h.settle({ sessionId: "s1", host: "sidebar" });
+    els = r.passElements();
+    const opt = els.filter((e) => elClass(e) === "dg-schedule-version-item" && (e.props?.key === "vp-backlog")).pop();
+    assert.ok(opt, "视图选择器可选 backlog");
+    opt.props.onClick({ stopPropagation() {} });
+    els = (await h.settle({ sessionId: "s1", host: "sidebar" })).passElements();
+    assert.equal(countBacklogCards(els), 2, "窄档 backlog 唯一泳道强制展开显示 2 张卡");
+    // 窄档工具条折叠：标签筛选在「⋯」折叠弹层里（先点开折叠触发器）
+    const overflow = withClass(els, "dg-head-overflow-trigger").pop();
+    assert.ok(overflow, "窄档存在工具条折叠触发按钮");
+    overflow.props.onClick({ stopPropagation() {} });
+    els = (await h.settle({ sessionId: "s1", host: "sidebar" })).passElements();
+    const tfBtn = els.filter((e) => isButtonEl(e) && treeText(e) === "🏷️ 标签筛选").pop();
+    assert.ok(tfBtn, "窄档折叠弹层有标签筛选入口");
+    tfBtn.props.onClick({ stopPropagation() {} });
+    els = (await h.settle({ sessionId: "s1", host: "sidebar" })).passElements();
+    const alphaOpt = els.filter((e) => isButtonEl(e) && treeText(e) === "#alpha").pop();
+    assert.ok(alphaOpt, "窄档标签弹层列出 #alpha");
+    alphaOpt.props.onClick({ stopPropagation() {} });
+    els = (await h.settle({ sessionId: "s1", host: "sidebar" })).passElements();
+    assert.equal(countBacklogCards(els), 1, "窄档：筛选 alpha 后 backlog 只渲染命中的 1 张卡");
+  }
+});

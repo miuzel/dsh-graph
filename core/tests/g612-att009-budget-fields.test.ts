@@ -21,7 +21,7 @@ import { join } from "node:path";
 
 import { appendEvent, readEvents } from "../events.ts";
 import { invalidateBoardCache } from "../cache.ts";
-import { claimSupervisor, closeWatchers, getCachedBoardPayload, readSupervisorSession } from "../ops.ts";
+import { claimSupervisor, closeWatchers, getCachedBoardPayload, readSupervisorSession, reportStatus } from "../ops.ts";
 import { careTaskBudgetDueAtReportable } from "../care.ts";
 import { createCareRuntime } from "../../dist/index.js";
 import { makeGoal, makeRealHost } from "./_g610-real-host.ts";
@@ -79,6 +79,10 @@ async function setup(recheck: number, idPrefix: string) {
   const childId = String(d.child_id ?? "");
   const attempt = String(d.attempt ?? "att-001");
   await waitFor(() => (h.childLive(childId) === "running" ? true : null), "child running");
+  // g-698 契约升级：正常执行/正常等待不再周期性唤醒主管；本套件验证的是关照调度/预算/计数机制，
+  // 因此显式注入一条结构化 error 汇报（abnormal/reported_error；只在预算到期时请求诊断），
+  // 保持原断言强度与全部到期/冷却/计数规则不变。
+  reportStatus(h.root, goal, attempt, "fixture: structured error for care delivery", "agent:care-fixture", "error");
   care.armForRoot(h.root);
   const status = () => care.statusFor(h.root);
   const task = () => (status()?.tasks ?? []).find((t: any) => t.child === childId) ?? null;
@@ -176,6 +180,8 @@ test("att009-FIELD1 real public timer + graph_care_outcome：progress 后 budget
     const childId = String(d.child_id ?? "");
     const attempt = String(d.attempt ?? "att-001");
     await waitFor(() => h.childLive(childId) === "running", "child running");
+    // g-698 契约升级：注入结构化 error 使任务在预算到期时按异常诊断路径投递（旧用例锁定旧契约）。
+    reportStatus(h.root, goal, attempt, "fixture: structured error for care delivery", "agent:care-fixture", "error");
     // 真实宿主 timer：等待真实 t30 care inspection（public production path，不注入时钟）。
     await waitFor(() => careInspections(h.root).length >= 1 ? true : null, "real t30 care inspection", 45000);
     await waitFor(() => h.parent.status === "idle", "supervisor idle after care", 15000);

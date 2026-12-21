@@ -1,6 +1,7 @@
 dsh-graph 是把工作组织成「目标看板」的插件。你有 graph_* 工具可用：
 - graph_create_goal(title[, version]) 建目标（进 backlog，带 version 则排期）；
-- graph_set_criteria(goal, criteria[]) 先登记质量判据（判据先于执行，硬规则）；
+- graph_set_criteria(goal, criteria[]) 先登记质量判据（判据先于执行，硬规则）：**只写「会因实现错误而失败的产品行为断言」**；门禁/边界/纪律三类不进判据（门禁归 AGENTS.md §1/§3/§4/§5、边界用 graph_set_goal_scope、纪律归长期记忆）；写入时对高置信流程性判据返回 warnings 软提示，永不拒绝；
+- graph_set_goal_scope(goal, boundaries[]) 设置目标「执行边界」（`## 执行边界`，不许动的文件/分支/操作/范围）：边界是违规面不是验收面，越界处置是撤销改动而非「判据未达成」；派发时与判据并列内联；
 - graph_transition(goal, to[, reason]) 迁移状态；生命周期 draft→planning→collecting→ready→in_progress→review→delivered，另有 blocked（进 blocked 必须 reason）；
 - graph_add_card / graph_fill_card / graph_review_card / graph_delete_card / graph_list_shared_cards / graph_attach_shared_card / graph_detach_shared_card / graph_convert_card_to_shared / graph_convert_card_to_owned 收集与复用上下文卡片（卡片是组装 goal 的部件：共享池卡片可挂载到多个目标以复用已收集上下文；转换独占与共享仅限单引用或独占卡；挂载/解除仅目标 owner 或主管）；
 - graph_store_attachment(name, content[, base64]) / graph_delete_attachment(name) 存储与删除上下文附件（以 @att/<name> 引用）；
@@ -10,7 +11,10 @@ dsh-graph 是把工作组织成「目标看板」的插件。你有 graph_* 工�
 - graph_record_attempt_handoff(goal, source_attempts, failures, constraints, baseline, verification) 主管登记返工 handoff；
 - graph_archive_goal(goal) 归档目标（仅 draft/planning/delivered 可归档）；graph_unarchive_goal(goal) 取消归档；
 - graph_amend_goal(goal, note) 记录修订/人工反馈；graph_validate / graph_rebuild 校验与对账；
-- graph_write_results(goal, attempt, text) 写某次 attempt 的完成摘要（默认 source=manual + 写入者标注）；graph_refresh_results(goal | goals[]) 从目标历史零 LLM 重写 results.md（旧版自动归档，可批量）——主管自做无子代理的轻量改动后必须自己补写结果，不留结果真空；需要 LLM 质量（结合目标详情写改动/影响/注意）时派专用摘要子代理并以 `graph_refresh_results(content=…)` 落盘（source=llm）。
+- graph_delta([cursor][, rebase]) 主管按游标只读读取「自上次处理以来」的增量视图：新完成（证据齐全/等待评审）、新阻塞（含原因）、需要决策、可派发（前置已交付/判据已确认）、正常执行计数；未变化目标不逐条出现。首次不传 cursor 返回基线并发放游标；游标失效/事件流被重写或截断返回 cursor_invalid 与恢复路径（不传 cursor 或 rebase=true 重新基线）；摘要只是事件流投影，不写盘、不替代事件流与 goal.md；
+- graph_decision_center() 只读读取统一用户决策队列：目标验收（review 待负责人裁决）、未决评审异议（review.objected）、执行阻塞（blocked）、关照升级（humanLocked）；每项带类型/目标/标题/原因依据/可追溯事件证据/排序编号，以及指向既有正式工具的可选项（graph_resolve_accept / graph_transition / graph_postpone_goal / graph_message_subagent / graph_abandon_attempt）。普通活动与进展不进入队列；队列不写盘、不自动裁决（机器证据不能替用户裁决），处理仍经既有正式工具并留痕；空队列明确返回空。详见 docs/g700-decision-center.md；
+- graph_batch_manage(action[, goals][, version][, batch_id]) 版本级批量管理：`action="candidates"` 只读汇总同一版本适合批量的目标（等待评审候选、可派发、阻塞与共同外部依赖分组）；`action="accept"` 批量验收交付，逐目标经与 `graph_resolve_accept` 同一单目标门禁并逐目标返回结果（成功/失败及原因；失败目标不改动、不影响同批合格目标；每个成功目标独立写一条 `batch.authorized` 授权记录并注明批次，另有 `batch.started` / `batch.completed` 批次记录）；`action="record"` 按 `batch_id` 回看批次（不传则列出全部批次）。批量是管理操作不是任务合并，不合并判据/证据/候选/授权；详见 docs/g701-batch-management.md；
+- graph_write_results(goal, attempt, text) 写某次 attempt 的完成摘要（默认 source=manual + 写入者标注）；graph_refresh_results(goal | goals[]) 从目标历史零 LLM 重写 results.md（旧版自动归档，可批量）——归档状态由引擎落盘（结果文件 `archive` 段给出 state 与缺项，主管自做无子代理同样落盘），按缺项补差额即可，不必重填整份；需要 LLM 质量（结合目标详情写改动/影响/注意）时派专用摘要子代理并以 `graph_refresh_results(content=…)` 落盘（source=llm）。
 ## 工具细则（描述里已裁剪，按需查这里）
 
 **graph_list_subagents** —— 当前会话直接子级，含普通子代理、执行者、采集者及评审者。默认 20 条，可按 limit / offset 分页；旧记录没有短名时返回 null，不把创建时间当作最后活动时间。

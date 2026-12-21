@@ -232,7 +232,10 @@ export async function makeRealHost(opts: {
     });
   }
   const parent = await loop.create(opts.sessionId ?? "sess-super", { provider: "fake", model: "fake-model" }, { cwd: ws });
-  writeFileSync(join(root, "project.yaml"), opts.projectYaml ?? `supervisor:\n  session: ${parent.id}\n`, "utf8");
+  // g-723 起纸条默认关闭；真实宿主夹具默认显式开启，保持既有纸条测试的前置语义
+  // （需要关闭纸条或验证默认值的用例自行传入含 modules 的 projectYaml）。
+  const baseYaml = opts.projectYaml ?? `supervisor:\n  session: ${parent.id}\n`;
+  writeFileSync(join(root, "project.yaml"), /(^|\n)modules:/.test(baseYaml) ? baseYaml : `${baseYaml}modules:\n  request_notes: true\n`, "utf8");
 
   let webState: any = null;
   let webFiber: any = null;

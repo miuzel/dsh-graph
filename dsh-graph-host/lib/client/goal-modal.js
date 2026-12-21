@@ -1187,7 +1187,20 @@
         r?.truncated ? h("span", { key: "trunc", style: { ...S.meta, fontSize: 11 } }, dgT("results.truncatedBadge")) : null,
         r?.placeholder ? h("span", { key: "ph", style: { ...S.meta, fontSize: 11 } }, dgT("results.placeholderBadge")) : null,
         r?.degraded ? h("span", { key: "deg", style: { ...S.meta, fontSize: 11 } }, `${dgT("results.degradedBadge")} (${r.degraded})`) : null,
+        // g-692 判据 3：自述与自动采集不一致时，**冲突必须在读取方一眼可见** —— 读取方不该
+        // 翻完整篇 markdown 才发现「他说 3 个文件、git 说 5 个」。徽标只汇总条数，不裁决哪个对。
+        conflictBadge(r),
       ].filter(Boolean);
+      function conflictBadge(r) {
+        const rows = Array.isArray(r?.report_block?.reconciliation) ? r.report_block.reconciliation : [];
+        const n = rows.filter((x) => x?.state === "conflict").length;
+        if (n === 0) return null;
+        return h("span", {
+          key: "conflict",
+          title: dgT("results.conflictBadgeHint"),
+          style: { ...S.meta, fontSize: 11, color: "var(--dsw-alias-state-warning-primary, #c93)" },
+        }, dgT("results.conflictBadge", { n }));
+      }
       // g-643：每条正文默认折叠前 10 行（判据 6）。折叠**不回退渲染器**：正文仍交给仓库内
       // GoalMarkdown（下方 `h(GoalMarkdown, { text: r.body })` 原样一句），只是未展开时用**局部
       // 副本** r2 承载「前 10 个完整行」——渲染器不变，只换喂给它的正文长度。
@@ -1413,6 +1426,7 @@
       let content;
       let headMeta = null;   // 标题下 1-2 行：状态/泳道/版本/评审 + 等待/状态摘要
       let livePanel = null;  // 📡 会话实时：紧随摘要行
+      let observationPanel = null; // g-697：最新 attempt 的三概念观测（Activity / Progress / Health）
       if (state.loading) content = dgT("common.loading");
       else if (state.error) content = dgT("goal.requestFail") + state.error;
       else if (state.data.error) content = dgT("goal.requestFail") + state.data.error;
@@ -1427,6 +1441,9 @@
         const deps = (Array.isArray(meta.depends_on) ? meta.depends_on : []).map((x) => String(x?.goal ?? x));
         const lastAtt = (d.attempts ?? []).slice(-1)[0];
         const statusLine = lastAtt?.status_line ?? null;
+        observationPanel = lastAtt?.observation
+          ? h(ObservationPanel, { key: "observation", observation: lastAtt.observation })
+          : null;
         const isVersionHidden = meta.version && Array.isArray(props.hiddenVersionSlugs) && props.hiddenVersionSlugs.includes(meta.version);
         const bits = [
           props.id,
@@ -1772,10 +1789,9 @@
                     title: dgT("tab.openFile"),
                     onClick: async (e) => {
                       e.stopPropagation();
-                      // g-222：统一走共享 openHostPath（0.1.2+ session.openWorkspacePath 优先），
-                      // 失败透出可理解错误（C3/C4），不再静默回退为"路径已复制"
-                      const r = await openHostPath(d.goalFile);
-                      if (r.opened) { showToast(dgT("tab.fileOpened")); return; }
+                      // g-732：改走 DSH 内置右侧栏文件预览（不再交给系统外部程序）
+                      const r = await openInSidebar(d.goalFile, { sessionId: props.sessionId });
+                      if (r.opened) { showToast(dgT("tab.sidebarOpened")); return; }
                       await copyText(d.goalFile);
                       if (r.error) { showToast(dgT("tab.openFailed") + openErrorText(r.error)); }
                       else { showToast(dgT("tab.pathCopiedNoOpen")); }
@@ -2182,6 +2198,7 @@
             h("span", { style: S.close, onClick: props.onClose }, "✕"),
             titleEl,
             headMeta,
+            observationPanel,
             livePanel,
             content),
         ),

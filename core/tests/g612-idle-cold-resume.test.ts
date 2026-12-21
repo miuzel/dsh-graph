@@ -21,7 +21,7 @@ import { join } from "node:path";
 
 import { appendEvent, readEvents } from "../events.ts";
 import { invalidateBoardCache } from "../cache.ts";
-import { claimSupervisor, closeWatchers, getCachedBoardPayload, readSupervisorSession } from "../ops.ts";
+import { claimSupervisor, closeWatchers, getCachedBoardPayload, readSupervisorSession, reportStatus } from "../ops.ts";
 import { createCareRuntime } from "../../dist/index.js";
 import { makeGoal, makeRealHost } from "./_g610-real-host.ts";
 
@@ -132,6 +132,9 @@ async function setup(opts: {
   const attempt = String(d.attempt ?? "att-001");
   assert.ok(childId, "real child dispatched");
   await waitFor(() => (h.childLive(childId) === "running" ? true : null), "fake child running");
+  // g-698 契约升级：正常执行不再周期性唤醒；注入结构化 error（abnormal/reported_error，
+  // 仅在预算到期时投递），保持冻结冷却/恢复/锁/计数等既有断言强度不变。
+  reportStatus(h.root, goal, attempt, "fixture: structured error for care delivery", "agent:care-fixture", "error");
   care.armForRoot(h.root);
   const status = () => care.statusFor(h.root);
   const task = () => (status()?.tasks ?? []).find((t: any) => t.child === childId) ?? null;

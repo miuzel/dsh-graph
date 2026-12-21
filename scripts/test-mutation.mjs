@@ -179,6 +179,21 @@ function tierContaminationProblems(manifest, suites) {
 }
 
 /**
+ * 家族成员条目 → 文件名字符串（g-716 混合形态归一）。
+ *
+ * `manifest.families.<id>.files` 的成员可以是**字符串**，也可以是自带归属自证的
+ * `{ file, "g713-family" }` 对象（g-713 引入、g-716 起真实清单逐条使用）。
+ * 旧实现直接把条目丢给 `asPath(f)`（内部 `String(f)`）⇒ 对象会变成 `[object Object]`，
+ * 家族污染检查静默失效。故**所有**消费方必须先经这里取文件名。
+ * 缺 `file` 的畸形条目返回空串，由调用方当作「查不到」处理（不抛异常，判定交给守卫测试）。
+ */
+function familyMemberFile(entry) {
+  if (typeof entry === "string") return entry;
+  if (entry && typeof entry === "object" && typeof entry.file === "string") return entry.file;
+  return "";
+}
+
+/**
  * 分类硬约束（判据 1）：**安全/鉴权/隔离/门禁负向**用例**不**得被搬进一次性变异套件 —— 它们
  * 是日常层的常驻判别力，搬走就等于弱化日常回归。故变配套件里**不得**出现三大家族文件。
  */
@@ -188,7 +203,11 @@ function familyContaminationProblems(manifest, suites) {
   const familyOf = new Map();
   for (const [name, def] of Object.entries(manifest.families ?? {})) {
     if (!def || typeof def !== "object") continue;
-    for (const f of def.files ?? []) familyOf.set(asPath(f).replace(`${MUTATION_DIR}/`, ""), FAMILY_LABELS[name] ?? name);
+    // g-716：先归一化成员形态；空串（畸形条目）不入表，避免污染键。
+    for (const entry of def.files ?? []) {
+      const file = familyMemberFile(entry);
+      if (file) familyOf.set(asPath(file).replace(`${MUTATION_DIR}/`, ""), FAMILY_LABELS[name] ?? name);
+    }
   }
   for (const [id, def] of Object.entries(suites)) {
     const files = (def?.files ?? []).map(asPath);

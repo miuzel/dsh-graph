@@ -242,10 +242,16 @@ test("g-501 判据1：共享卡 collecting 时 deleteCard 仍拒绝（收集守�
 // ---------------------------------------------------------------------------
 
 test("g-501 判据2：shared_cards 关闭 ⇒ 共享池工具被裁掉，但 graph_delete_card 仍在可见面内", () => {
-  const off = makeWorkspace("modules:\n  shared_cards: false\n");
+  const off = makeWorkspace("modules:\n  shared_cards: false\n  request_notes: true\n");
   const h = makeHostMock(off.ws);
   apply(h.ctx, {});
+  // g-702：把本会话登记为主管（身份层会裁剪普通会话的管理工具），临时写入、调用后还原，
+  // 使本用例聚焦 g-501 的模块裁剪语义（与 g-480 夹具同口径）。
+  const yamlPath = join(off.root, "project.yaml");
+  const beforeYaml = readFileSync(yamlPath, "utf8");
+  writeFileSync(yamlPath, beforeYaml.trimEnd() + "\nsupervisor:\n  session: s-g501\n");
   const agent = createAgent(h, off.ws);
+  writeFileSync(yamlPath, beforeYaml);
   const names = new Set(schemaNames(agent));
 
   // ① 共享池专属工具确实被裁剪（真裁剪生效，不是「看起来关了」）
@@ -256,17 +262,23 @@ test("g-501 判据2：shared_cards 关闭 ⇒ 共享池工具被裁掉，但 gra
   assert.ok(names.has("graph_delete_card"), "graph_delete_card 不被模块开关裁剪（保底通道的前提）");
   const managed = new Set<string>(Object.values(MODULE_TOOL_NAMES).flat() as string[]);
   assert.ok(!managed.has("graph_delete_card"), "graph_delete_card 不被任何模块管理（单一真源断言）");
-  // ③ 裁剪真源：确实调了 restrict，且 deny 名单 = 该模块受管工具
-  assert.equal(h.restrictCalls.length, 1, "恰一次 restrict");
-  assert.deepEqual([...h.restrictCalls[0].deny].sort(), [...MODULE_TOOL_NAMES.shared_cards].sort());
+  // ③ 裁剪真源：模块层确实调了 restrict，且 deny 名单 = 该模块受管工具（另有身份层维护类 deny）
+  const moduleCall = h.restrictCalls.find((c) => c.deny.some((n) => MODULE_TOOL_NAMES.shared_cards.includes(n)));
+  assert.ok(moduleCall, "模块层必须调用一次 restrict");
+  assert.equal(moduleCall!.deny.length, MODULE_TOOL_NAMES.shared_cards.length, "模块层 deny 恰为 shared_cards 受管工具");
+  assert.deepEqual([...moduleCall!.deny].sort(), [...MODULE_TOOL_NAMES.shared_cards].sort());
 });
 
 test("g-501 判据2：模块关闭时用 graph_delete_card detach_only 完成解除引用（卡本体保留、事件同口径）", () => {
-  const off = makeWorkspace("modules:\n  shared_cards: false\n");
+  const off = makeWorkspace("modules:\n  shared_cards: false\n  request_notes: true\n");
   const root = off.root;
   const h = makeHostMock(off.ws);
   apply(h.ctx, {});
+  const yamlPath = join(off.root, "project.yaml");
+  const beforeYaml = readFileSync(yamlPath, "utf8");
+  writeFileSync(yamlPath, beforeYaml.trimEnd() + "\nsupervisor:\n  session: s-g501\n");
   const agent = createAgent(h, off.ws);
+  writeFileSync(yamlPath, beforeYaml);
   const sessionId = "session-owner";
   const goal = createGoal(root, { title: "G", version: "v-t", actor: `agent:${sessionId}` });
   const sid = createSharedCard(root, { title: "保底解除", kind: "text", actor: "test" });
@@ -326,11 +338,14 @@ test("g-501 判据2：detach_only 沿用同一鉴权口径——非 owner/非主
 });
 
 test("g-501 判据2（负向）：不带 detach_only 时删除被引用的共享卡仍严格拒绝（保底通道不放宽删除门禁）", () => {
-  const off = makeWorkspace("modules:\n  shared_cards: false\n");
+  const off = makeWorkspace("modules:\n  shared_cards: false\n  request_notes: true\n");
   const root = off.root;
   const h = makeHostMock(off.ws);
   apply(h.ctx, {});
   const sessionId = "session-owner";
+  // g-702 返工：普通删除写工具要求当前主管会话；本用例被测的是引用计数门禁，
+  // 故把调用会话登记为当前主管，让请求通过授权后到达原门禁。
+  writeFileSync(join(root, "project.yaml"), `supervisor:\n  session: ${sessionId}\n`, "utf8");
   const goal = createGoal(root, { title: "G", version: "v-t", actor: `agent:${sessionId}` });
   const sid = createSharedCard(root, { title: "仍被引用", kind: "text", actor: "test" });
   addSharedCardRef(root, goal, sid, "test");
@@ -372,7 +387,7 @@ test("g-501 判据3：注册面不新增工具名（55 红线）——保底通�
   const ws = makeWorkspace("");
   const h = makeHostMock(ws.ws);
   apply(h.ctx, {});
-  assert.equal(h.registered.length, 57, `注册数应为 57（g-661 扩至 57；实得 ${h.registered.length}）`);
+  assert.equal(h.registered.length, 62, `注册数应为 62（g-701 扩至 62；实得 ${h.registered.length}）`);
   assert.equal(new Set(h.registered).size, h.registered.length, "无重名工具");
   // 未新增共享池专属工具名：否则会被模块映射表的命名面前缀（/_shared_cards?$/）吞并 ⇒ 关模块时保底入口一并消失
   const sharedish = h.registered.filter((n) => /_shared_cards?$/.test(n)).sort();
@@ -381,7 +396,7 @@ test("g-501 判据3：注册面不新增工具名（55 红线）——保底通�
 });
 
 test("g-501 判据3：模块开关解析未受影响（shared_cards: false 的 deniedTools 仍是五项，保底入口不在其中）", () => {
-  const off = makeWorkspace("modules:\n  shared_cards: false\n");
+  const off = makeWorkspace("modules:\n  shared_cards: false\n  request_notes: true\n");
   const sw = resolveModuleSwitches(readProjectConfig(off.root));
   assert.deepEqual(sw.disabled, ["shared_cards"]);
   assert.deepEqual([...sw.disabledTools].sort(), [...MODULE_TOOL_NAMES.shared_cards].sort());

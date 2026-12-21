@@ -8,7 +8,7 @@
  *   --transport stdio|http  传输模式（默认 stdio：零配置拉起 goal-graph mcp；http：显式连接 goal-graph serve）
  *   --port N                HTTP 模式服务端口（默认 7788）
  *   --token-env VAR         HTTP 模式 token 所在环境变量名（默认 GOAL_GRAPH_MCP_TOKEN）
- *   --read-only             stdio 模式追加 --read-only（共享权威 12 只读 / 无共享权威 11；默认自启内嵌 Web 44 读写 / 无共享权威 42）
+ *   --read-only             stdio 模式追加 --read-only（默认 11 只读；显式开启纸条且共享权威时 12；读写默认 43，开启纸条且共享权威时 45）
  *   --write <dir>           额外落盘为对应宿主的文件名（claude-code → .mcp.json，opencode → opencode.json，
  *                           codex → mcp-codex.toml）。**绝不**写入真实宿主配置路径（那是用户的共享文件）。
  *   --check                 自检生成结果不含 token 字面量；未显式指定 --transport 时同时覆盖 stdio 与 http 两种模式。
@@ -125,7 +125,7 @@ export function run(argv) {
   }
   if (activeTransport === "stdio") {
     lines.push(`# 零配置 stdio 模式：三宿主直接拉起当前工作区的 goal-graph mcp（自动分配空闲端口起本地 Web 看板）`);
-    lines.push(`# 默认自启内嵌 Web 共享权威 44 个读写工具（复用他人 Web 或 --no-web 为 42；Human Gate 仍 fail-closed）；需要只读请加 --read-only（12 / 11 工具）`);
+    lines.push(`# 默认 43 个读写工具 = 11 只读 + 32 写（纸条默认关闭，复用他人 Web 或 --no-web 同样 43；Human Gate 仍 fail-closed）；需要只读请加 --read-only（11 工具）`);
     if (hosts.includes("claude-code")) lines.push(`# Claude Code 等价 CLI：${claudeCodeCommand(opts)}`);
   } else {
     lines.push(`# 显式 HTTP 模式（三宿主共用同一 endpoint）：${mcpEndpoint(opts)}`);
@@ -144,7 +144,7 @@ export function usage() {
     `  --transport MODE  传输模式：stdio（默认，零配置拉起 goal-graph mcp）或 http（显式连接 goal-graph serve）`,
     `  --port N          HTTP 模式服务端口（默认 ${DEFAULT_PORT}）`,
     `  --token-env VAR   HTTP 模式 token 所在环境变量名（默认 ${DEFAULT_TOKEN_ENV}）`,
-    "  --read-only       stdio 模式追加 --read-only（共享权威 12 只读 / 无共享权威 11；默认自启内嵌 Web 44 读写 / 无共享权威 42）",
+    "  --read-only       stdio 模式追加 --read-only（默认 11 只读；显式开启纸条且共享权威时 12；读写默认 43，开启纸条且共享权威时 45）",
     "  --write DIR       落盘为对应宿主文件名（不写真实宿主配置路径）",
     "  --check           自检：确认配置合规、不含 token 字面量（默认同时覆盖 stdio 与 http）",
     "",

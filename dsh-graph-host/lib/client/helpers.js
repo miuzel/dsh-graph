@@ -466,43 +466,82 @@
       return [hidden, setter];
     }
 
-    // g-222：跨版本打开 Host 工作区路径（优先 0.1.2+ session.openWorkspacePath，回退 0.1.1-rc host.openPath）。
-    // 依赖 plugin.inject 声明 "remote.session"：session 命名空间服务由 api-gateway 在兄弟 fiber 提供，
-    // 仅 inject "remote" 时 ctx.remote.session 属性访问走 fiber 向上遍历会在 root fiber 抛
-    // 'cannot get property "remote.session" without inject'（g-222 根因）；inject 后本 fiber store
-    // 才有实现，属性访问与调用均正常。
-    // 返回 { opened: boolean, error?: string }：opened=true 表示已交给系统打开；error 携带可理解失败原因。
-    async function openHostPath(path) {
-      if (!path) return { opened: false, error: dgT("common.pathEmpty") };
-      try {
-        // g-222: Access remote.session via ctx.get() for backward compatibility
-        // In 0.1.2+, remote.session is available; in 0.1.1-rc.2 it's not
-        const remoteSession = appCtx?.get?.("remote.session") ?? null;
-        // g-425：`appCtx?.remote` 裸回退在 remote 服务缺席时会撞注入门禁抛错（被本函数 catch 吞成
-        // 早退错误，掩盖下方 connection.api.host.openPath 兜底）；改受保护读取后兜底链恢复。
-        const remote = optionalService(appCtx, "remote");
-        const openFn = remoteSession?.openWorkspacePath ?? remote?.session?.openWorkspacePath ?? (typeof remote?.["session/openWorkspacePath"] === "function" ? remote["session/openWorkspacePath"].bind(remote) : null);
-        if (typeof openFn === "function") {
-          const res = await openFn({ path });
-          if (res && ("opened" in res ? res.opened : res.ok === true)) return { opened: true };
-          if (res && res.ok === false && res.error && res.error.message) {
-            return { opened: false, error: String(res.error.message) };
-          }
-        }
-      } catch (e) {
-        return { opened: false, error: String(e?.message ?? e) };
-      }
-      try {
-        const conn = connectionRt ?? appCtx?.get?.("connection");
-        if (typeof conn?.api?.host?.openPath === "function") {
-          const result = await conn.api.host.openPath({ path });
-          if (result?.opened) return { opened: true };
-        }
-      } catch (e) {
-        return { opened: false, error: String(e?.message ?? e) };
-      }
-      return { opened: false };
+    // ===== g-732：右侧栏文件预览打开（替换外部程序 openHostPath）=====
+    // 打开入口统一经 DSH 内置 sidebarRight.openResource 打开 dsh-resource://file/... 地址，
+    // 不再调用 session.openWorkspacePath / host.openPath（不跳出 DSH、不换外部编辑器）。
+    // 返回 { opened, error? }：opened=true 表示已交给右侧栏预览；error 是可读的失败原因。
+    // >>>G732-SIDE-OPEN-START>>>
+    function sidebarFileService() {
+      return optionalService(appCtx, "sidebarRight");
     }
+
+    function sidebarWorkspaceFiles() {
+      try {
+        const direct = optionalServicePath(appCtx, "remote.workspaceFiles");
+        if (direct) return direct;
+        const remote = optionalService(appCtx, "remote");
+        if (remote && typeof remote === "object") {
+          const wf = remote.workspaceFiles;
+          if (wf) return wf;
+        }
+      } catch { /* 预检是增强项：取不到就跳过，由右侧栏打开本身决定成败 */ }
+      return null;
+    }
+
+    // 打开前用 DSH 自己的只读文件接口预检（缺失/不可读时给出可理解提示，避免打开空白预览）。
+    // 预检不可用（精简 profile/旧宿主/接口形状不符）时静默跳过，不阻断 sidebarRight 打开。
+    async function sidebarFileProbe(sessionId, path) {
+      const wf = sidebarWorkspaceFiles();
+      if (!wf) return { ok: true };
+      try {
+        if (typeof wf.stat === "function") {
+          const st = await wf.stat(sessionId, path);
+          if (st && st.ok === false) return { ok: false, error: sidebarFileProbeError(st.error) };
+        }
+        if (typeof wf.read === "function") {
+          const rd = await wf.read(sessionId, path, { offset: 1, limit: 1 });
+          if (rd && rd.ok === false) return { ok: false, error: sidebarFileProbeError(rd.error) };
+        }
+      } catch { /* 预检异常不阻断：sidebarRight 打开本身会给出判定 */ }
+      return { ok: true };
+    }
+
+    function sidebarFileProbeError(err) {
+      const code = err && typeof err === "object" && "code" in err ? String(err.code) : "";
+      if (code === "workspace-file/not-found") return dgT("tab.openFileMissing");
+      return dgT("tab.openFileUnreadable");
+    }
+
+    async function openInSidebar(path, opts) {
+      const options = opts || {};
+      if (!path) return { opened: false, error: dgT("common.pathEmpty") };
+      const sessionId = options.sessionId || viewedSessionId || null;
+      if (!sessionId) return { opened: false, error: dgT("tab.openNoSession") };
+      if (!isAbsoluteSidebarFilePath(path)) return { opened: false, error: dgT("tab.openInvalidPath") };
+      const service = sidebarFileService();
+      if (!service || typeof service.openResource !== "function") {
+        return { opened: false, error: dgT("tab.openUnsupported") };
+      }
+      const probe = await sidebarFileProbe(sessionId, path);
+      if (!probe.ok) return { opened: false, error: probe.error };
+      const address = sidebarFileAddress(sessionId, path);
+      if (!address) return { opened: false, error: dgT("tab.openInvalidPath") };
+      try {
+        // destination:"sidebar" 固定落在右侧栏停靠区并展开，不弹浮动面板。
+        service.openResource(address, { destination: "sidebar" });
+        return { opened: true };
+      } catch (e) {
+        const message = String(e?.message ?? e);
+        if (/no session surface is mounted/i.test(message)) {
+          return { opened: false, error: dgT("tab.openNoSession") };
+        }
+        if (/no registered tab type claims|no tab type is registered/i.test(message)) {
+          return { opened: false, error: dgT("tab.openUnsupported") };
+        }
+        return { opened: false, error: message };
+      }
+    }
+    // <<<G732-SIDE-OPEN-END>>>
     // g-222：toast 展示用的错误文案（截断过长原始错误，保留首段）
     function openErrorText(err) {
       if (!err) return "";
@@ -1051,6 +1090,66 @@
     }
 
     // ===== g-107 会话内嵌实时：复用 DSH 客户端会话机制，不自建数据通道 =====    // Contract marker: 看板数据自动刷新
+
+    // ===== g-697：Activity / Progress / Health 三概念观测的只读渲染 =====
+    // 数据真源是 core/ops.attemptObservation()（随看板 / goalDetail / 关照状态下发）；
+    // 客户端不重新推导，只把三个维度分别显示（不合成综合结论）。
+    function observationKindLabel(dimension, kind) {
+      const key = `observation.${dimension}.${kind}`;
+      const label = dgT(key);
+      return label === key ? String(kind ?? "") : label;
+    }
+
+    function observationInlineText(o) {
+      if (!o || typeof o !== "object") return "";
+      return [
+        `${dgT("observation.activity")}：${observationKindLabel("activity", o.activity?.kind)}`,
+        `${dgT("observation.progress")}：${observationKindLabel("progress", o.progress?.kind)}`,
+        `${dgT("observation.health")}：${observationKindLabel("health", o.health?.kind)}`,
+      ].join(" ｜ ");
+    }
+
+    function observationEvidenceText(evidence) {
+      if (!Array.isArray(evidence)) return "";
+      return evidence
+        .filter((e) => e && typeof e.source === "string")
+        .slice(0, 2)
+        .map((e) => `${e.source}${e.at ? "@" + e.at : ""}`)
+        .join("；");
+    }
+
+    function ObservationLine(props) {
+      const text = observationInlineText(props?.observation);
+      if (!text) return null;
+      return h("div", {
+        className: "dg-observation-line",
+        style: { ...S.meta, fontSize: 11, marginTop: 2 },
+      }, text);
+    }
+
+    function ObservationPanel(props) {
+      const o = props?.observation;
+      if (!o || typeof o !== "object") return null;
+      const row = (dimension, titleKey) => {
+        const d = o[dimension] ?? {};
+        const label = observationKindLabel(dimension, d.kind);
+        const evidence = observationEvidenceText(d.evidence);
+        return h("div", { key: dimension, style: { ...S.meta, fontSize: 12, marginTop: 2 } },
+          h("span", { style: { fontWeight: 600 } }, `${dgT(titleKey)}：`),
+          h("span", null, `${label}${d.summary ? " — " + d.summary : ""}`),
+          evidence
+            ? h("span", { style: { opacity: 0.7 } }, `（${dgT("observation.source")}：${evidence}）`)
+            : null);
+      };
+      return h("div", {
+        className: "dg-observation-panel",
+        style: { marginTop: 6, padding: "4px 8px", border: "1px solid rgba(128,128,128,.3)", borderRadius: 5 },
+      },
+        h("div", { style: { fontSize: 12, fontWeight: 700 } }, dgT("observation.title")),
+        row("activity", "observation.activity"),
+        row("progress", "observation.progress"),
+        row("health", "observation.health"));
+    }
 
     // ===== g-650：关照弹窗的**唯一**一句能力提示（客户端镜像）=====
     // 判据 8（负责人裁定）：能力自检明细不进产品弹窗，改由设置页诊断区 + 帮助文档承载。

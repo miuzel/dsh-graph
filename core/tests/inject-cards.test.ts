@@ -196,6 +196,13 @@ function fakeResponse() {
 /** 构造带 subagents/agents/webServer stub 的 ctx：捕获两处派发实际送入子代理的 prompt。 */
 function makeHostCtx(captured: { prompt?: string }, workspace?: string) {
   if (workspace) initFixtureGit(workspace);
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  if (workspace) {
+    const gRoot = join(workspace, ".dsh-graph");
+    if (existsSync(gRoot) && !existsSync(join(gRoot, "project.yaml"))) {
+      writeFileSync(join(gRoot, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+    }
+  }
   const routes = new Map<string, any>();
   const registered: any[] = [];
   { const stub = createRegisterStub(); routeDefs = stub.routes; webServer = stub.webServer; }
@@ -224,7 +231,7 @@ function makeHostCtx(captured: { prompt?: string }, workspace?: string) {
 }
 
 function execCtx(ws: string) {
-  return { agent: { session: { id: "sess-exec", header: { cwd: ws } } }, signal: new AbortController().signal };
+  return { agent: { session: { id: "sess-super", header: { cwd: ws } } }, signal: new AbortController().signal };
 }
 
 /** 断言 prompt 含卡片成果段 + 隔离声明（g-283：task 目标默认不建树 → 「本次未启用 worktree 隔离」，无强制隔离/预建树）。 */

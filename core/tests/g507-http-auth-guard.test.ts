@@ -97,7 +97,7 @@ test("g-507 S4：业务路由集合来自**真实注册快照**，且与命名�
   bootPlugin();
   const registered = getRegisteredRoutes();
   assert.ok(registered, "必须能从真实注册获得路由快照");
-  assert.equal(registered!.length, 70, `真实业务路由必须恰为 70 条（实得 ${registered!.length}）`);
+  assert.equal(registered!.length, 71, `真实业务路由必须恰为 71 条（实得 ${registered!.length}）`);
   const prefixes = registered!.filter((r) => r.kind === "prefix").map((r) => r.path).sort();
   // g-667：纸条归档是第三条有意 prefix。它必须**独立**于 `REQUESTS_ROUTE`（后者是 exact），
   // 否则 `/requests/<任意子路径>` 会被 prefix 匹配进 gateway.write/snapshot。
@@ -203,6 +203,8 @@ const MIGRATED_SUITES = [
   "g462-board-design-modal.test.ts",
   "g481-help-modal.test.ts",
   "g505-keepalive.test.ts",
+  // g-682：进入执行中的门禁对称性/幂等放行/聚合文案——真实装配插件入口驱动 /start-execution。
+  "g682-execution-gate-symmetry.test.ts",
   "inject-cards.test.ts",
   "inject-handoffs.test.ts",
   "lazy-loading.test.ts",
@@ -210,6 +212,8 @@ const MIGRATED_SUITES = [
   "root.test.ts",
   "unbind-child.test.ts",
   "version-lane-rest.test.ts",
+  // g-700：统一用户决策中心只读 HTTP 入口（GET /api/dsh-graph/decisions）经唯一受保护入口驱动。
+  "g700-decision-center.test.ts",
 ];
 
 test("g-507 S5：迁移清单上的旧套件全部经唯一门禁入口驱动（逐条静态+行为双证）", () => {
@@ -267,6 +271,13 @@ test("g-507 S5：迁移清单上的旧套件全部经唯一门禁入口驱动（
     // g-651：关照弹窗就地开关/阈值——它断言「弹窗写入只走既有 /settings 唯一受保护入口」，
     // 并真实装配插件入口验证未鉴权 401 零触达。属于**新增合法项**，不是放宽匹配。
     "g651-care-panel-config.test.ts",
+    // v1.4.0-B：profile 通道③ 驱动 `POST /api/dsh-graph/start-execution` 断言
+    // 「请求带 execution_profile ⇒ 响应与实际生效一致」。同为经入口驱动的证据套件。
+    "execution-profile-g689.test.ts",
+    // g-696：真实宿主 e2e —— 补测「有 child 尚未收尾 + manual 补文本”时普通 `POST /accept`
+    // 不得交付（g-693 att-008 的 P0）。它真实装配插件入口并经 `webGraphRoute("POST", /accept)`
+    // 断言零副作用，属于**新增合法项**，不是放宽匹配。
+    "g696-real-host-e2e.test.ts",
   ]);
   // 清单不得漏（有端点引用 + 装配入口 + 已适配）的套件
   const missingFromList = outsideList.filter(

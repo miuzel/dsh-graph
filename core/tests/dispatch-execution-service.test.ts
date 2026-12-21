@@ -79,6 +79,8 @@ function createHarness({
   }
   const root = join(ws, ".dsh-graph");
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记 exec 的会话为当前主管。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
 
   let capturedRequests: any[] = [];
   const registeredTools: any[] = [];
@@ -127,7 +129,7 @@ function createHarness({
   apply(ctx, { root });
   const toolsByName = new Map(registeredTools.map((t) => [t.name, t]));
   const execContext = {
-    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } },
+    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } },
     signal: new AbortController().signal,
   };
 
@@ -183,7 +185,7 @@ test("g-241 判据 1：工具与 HTTP 均注入 targetContext 且语义等价，
 
   // 工具绑定的父会话来源为 execContext
   const toolAttemptDoc = loadGoal(join(root, "versions", "v1.0", "goals", goalId, "attempts", toolRes.attempt, "attempt.md"));
-  assert.equal(toolAttemptDoc.meta.parent_session_id, "sess-exec", "工具入口保留调用者会话作为 parent_session_id");
+  assert.equal(toolAttemptDoc.meta.parent_session_id, "sess-super", "工具入口保留调用者会话作为 parent_session_id");
 
   closePriorAttempts(root, goalId);
   // 2. HTTP 入口执行

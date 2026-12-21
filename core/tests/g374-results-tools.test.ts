@@ -71,7 +71,7 @@ function createHarness() {
   apply(ctx, { root });
   const toolsByName = new Map(registeredTools.map((t: any) => [t.name, t]));
   const execContext = {
-    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } },
+    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } },
     signal: new AbortController().signal,
   };
   const call = (name: string, args: any) => {
@@ -357,22 +357,61 @@ test("g-374 F3-b：四个提示面 + 文档镜像都告知两个新工具，且�
   // g-495 改判：help.zh/en 不再逐条列工具（改判为功能模块清单 + 当前开关状态），
   // 故这两个面从「必须含工具名 + 场景」改判为「必须声明承载该能力的**模块**归属」
   // （memory 模块，见 MODULE_TOOL_NAMES）；工具级告知由其余**四个**承载面 + schema 注入承担。
-  const faces = [
-    ["discipline.zh.md", promptPath("discipline.zh.md"), "无子代理"],
-    ["discipline.en.md", promptPath("discipline.en.md"), "no subagent"],
-    ["guide-hint.zh.md", promptPath("guide-hint.zh.md"), "主管自做无子代理"],
-    ["guide-hint.en.md", promptPath("guide-hint.en.md"), "no subagent"],
-    ["usage.zh.md", promptPath("usage.zh.md"), "无子代理"],
-    ["usage.en.md", promptPath("usage.en.md"), "subagent-less"],
-  ] as const;
-  for (const [label, path, scenarioNeedle] of faces) {
+  // g-718 判据四（**部分达成**，路线 B 如实登记）：场景原为单个字面子串
+  // （`"主管自做无子代理"` / `"no subagent"`），一句**语义等价**的合法改写就能让它判红 ——
+  // 那是锁措辞，不是锁产品行为。产品行为是「工具名与适用场景必须在同一行」
+  // （否则只是清单里的名字，agent 不知道何时用）。
+  // 本轮把它从「一个字面子串」放宽为「每面一组短语白名单，命中任一即通过」：
+  //   ✅ 原事故的等价改写已转绿（「主管亲手完成、未派子代理」等）；删掉场景概念仍判红。
+  //   ❌ 但它**仍然是锁措辞**，本轮**没有**做成语义锁，两个反例已被主管实测复现：
+  //      过窄：「主管独自完成、未委派子代理」⇒ 仍红（白名单补不完同义词）；
+  //      过宽：「主管自己迟到时…」（场景概念已删）⇒ 仍绿（短语在无关上下文命中）。
+  //   ⇒ 登记为「锁措辞·待语义化」，与 g340 / g614 同类；不得表述为「已整改 / 严格超集 /
+  //     锁语义的断言」。
+  const faces: ReadonlyArray<readonly [string, string, readonly RegExp[]]> = [
+    ["discipline.zh.md", promptPath("discipline.zh.md"), [/无子代理/, /未派子代理/, /主管(?:自己|亲手)/]],
+    ["discipline.en.md", promptPath("discipline.en.md"), [/no subagent/i, /without\s+(?:\w+\s+){0,2}subagent/i, /subagent-less/i]],
+    ["guide-hint.zh.md", promptPath("guide-hint.zh.md"), [/无子代理/, /未派子代理/, /主管(?:自己|亲手)/]],
+    ["guide-hint.en.md", promptPath("guide-hint.en.md"), [/no subagent/i, /without\s+(?:\w+\s+){0,2}subagent/i, /subagent-less/i]],
+    ["usage.zh.md", promptPath("usage.zh.md"), [/无子代理/, /未派子代理/, /主管(?:自己|亲手)/]],
+    ["usage.en.md", promptPath("usage.en.md"), [/no subagent/i, /without\s+(?:\w+\s+){0,2}subagent/i, /subagent-less/i]],
+  ];
+  for (const [label, path, scenarioForms] of faces) {
     const text = readFileSync(path, "utf8");
     assert.ok(text.includes("graph_write_results"), `${label} 必须告知 graph_write_results`);
     assert.ok(text.includes("graph_refresh_results"), `${label} 必须告知 graph_refresh_results`);
     // 场景必须与工具名**同一行**（否则只是清单里的名字，agent 不知道何时用）
     const line = text.split("\n").find((l) => l.includes("graph_write_results") || l.includes("graph_refresh_results"))!;
-    assert.ok(line.includes(scenarioNeedle), `${label} 的工具说明行必须点明场景「${scenarioNeedle}」：${line.slice(0, 80)}`);
+    // 负向对照（内存变异）：把**该面全部**白名单说法整段替换成无意义的「场景」二字，
+    // 再对该行跑同一组白名单谓词，必须全部不命中。
+    // ⚠️ 这只证明「同一组短语在它自己的定义下能失效」，**不证明**它守住了语义概念——
+    // 白名单的过窄/过宽两个反例见本段开头的登记（锁定措辞·待语义化）。
+    // （注意：必须一次替换掉所有说法；只删一种会留下另一种，前提就没被满足。）
+    const stripped = line
+      .replace(/主管自做无子代理|无子代理|未派子代理|主管亲手完成|主管亲手|主管自己/g, "场景")
+      .replace(/no subagent/gi, "scenario")
+      .replace(/without\s+(?:\w+\s+){0,2}subagent/gi, "scenario")
+      .replace(/subagent-less/gi, "scenario");
+    assert.ok(
+      !scenarioForms.some((re) => re.test(stripped)),
+      `${label} 负向对照失效：删掉白名单短语后同一行仍被判命中（「${stripped.slice(0, 60)}」）`,
+    );
+    assert.ok(
+      scenarioForms.some((re) => re.test(line)),
+      `${label} 的工具说明行必须点明「主管自做 / 无子代理」场景（白名单任一说法的现行措辞）：${line.slice(0, 80)}`,
+    );
   }
+  // 白名单的两个反例**固化在内存里**（不依赖改磁盘资产），防止有人日后把这两条当成「语义锁」：
+  //   过窄：「主管独自完成、未委派子代理」是完全合法的等价说法，但当前白名单不命中 ⇒ 断言会红；
+  //   过宽：「主管自己迟到时」已删掉场景概念，却因 /主管(?:自己|亲手)/ 命中 ⇒ 断言会绿。
+  // 两条都以 `assert.ok(现状成立)` 钉住 —— 一旦有人真的做成语义锁，这两条会红并提醒更新登记。
+  // ⚠️ **这是临时护栏，语义化时需同步修改**：这两条固定的是**当前白名单的缺陷现状**（并非产品行为），
+  //   语义化后「过窄」那条应转绿、「过宽」那条应转红；它们变红是**预期信号**（说明语义锁已到位），
+  //   不是回归 —— 届时必须连同本段登记与 docs/g718-guard-practices.md §1.3.1 一并更新，不得直接改回现状钉住。
+  const zhForms = [/无子代理/, /未派子代理/, /主管(?:自己|亲手)/];
+  const hits = (s: string) => zhForms.some((re) => re.test(s));
+  assert.ok(!hits("结果面：主管独自完成、未委派子代理的轻量改动"), "已登记的过窄反例发生变化：白名单现在命中「未委派」，请更新本段登记与文档");
+  assert.ok(hits("结果面：主管自己迟到时，用 graph_write_results 补写结果"), "已登记的过宽反例发生变化：白名单现在不再命中无关分句，请更新本段登记与文档");
   // help 面（agent 侧）改判：这两个结果工具**不属于任何可裁剪模块**（常驻工具，见
   // MODULE_TOOL_NAMES 中不存在它们）⇒ agent 面必须声明「模块只管被裁剪的工具组」这一前提，
   // 否则 agent 会误以为没在表里就等于不可用。
@@ -403,14 +442,17 @@ test("g-374 F3-b：四个提示面 + 文档镜像都告知两个新工具，且�
   for (const need of ["graph_write_results", "graph_refresh_results"]) {
     assert.ok(zhText.includes(need), `纪律真源必须包含 ${need}（承载面已从 docs 副本前移到真源）`);
   }
-  assert.ok(zhText.includes("无子代理"), "纪律真源必须点明「无子代理」场景（原 docs 副本的同一条语义）");
+  // 残余锁措辞点 ①（本轮只登记、不改）：下面这条是**字面子串**，等价写法（「未委派子代理」等）会判红。
+  assert.ok(zhText.includes("无子代理"), "纪律真源必须点明「无子代理」场景（原 docs 副本的同一条语义；锁措辞·待语义化）");
   // 引导真源同样必须承载结果面告知（原 docs GUIDE_HINT 副本里就有这两条；副本删了，义务前移）。
   const guideText = readFileSync(promptPath("guide-hint.zh.md"), "utf8");
   for (const need of ["graph_write_results", "graph_refresh_results"]) {
     assert.ok(guideText.includes(need), `引导真源必须包含 ${need}（原 docs GUIDE_HINT 副本的同一条语义）`);
   }
   assert.ok(guideText.includes("不要自动接管 supervisor"), "引导真源必须点明「不要自动接管 supervisor」（claim 限制）");
-  // 主管守则（skill 资产，主管显式加载后的主要依据）也必须指路
+  // 主管守则（skill 资产，主管显式加载后的主要依据）也必须指路。
+  // 残余锁措辞点 ②③（本轮只登记、不改）：`scenarioNeedle` 是 zh/en 各一条**字面子串**
+  // （「无子代理」/「subagent-less」），合法等价改写会判红；与上面 ① 同为「锁措辞·待语义化」。
   for (const [label, path, scenarioNeedle] of [
     ["supervisor-guide.zh.md", join(repoRoot, "prompts", "supervisor-guide.zh.md"), "无子代理"],
     ["supervisor-guide.en.md", join(repoRoot, "prompts", "supervisor-guide.en.md"), "subagent-less"],

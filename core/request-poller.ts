@@ -57,6 +57,8 @@ export type PollTimer = ReturnType<typeof setTimeout>;
 export type DeliveryOutcome = "delivered" | "suppressed_cooldown" | "no_supervisor" | "send_failed";
 
 export type RequestPollDeps = {
+  /** g-723：该 root 的纸条模块是否开启（未提供 ⇒ 按开启，保持既有行为）。关闭时不布防/不扫描/不投递。 */
+  isEnabled?: (root: string) => boolean;
   /** 当前 root 的权威实例（构造失败期返回 null ⇒ 本 root 不轮询）。 */
   authorityOf: (root: string) => { listVerifiedRequests: (fp: string) => { pending: RequestSummary[]; diagnostics: Record<string, number> }; rootFingerprint: string } | null;
   /** 该 root 的已登记主管会话 id（`readSupervisorSession`）；无主管 ⇒ 不轮询。 */
@@ -279,6 +281,9 @@ export function createRequestPoller(deps: RequestPollDeps) {
   const clearTimeoutFn = deps.clearTimeoutFn ?? ((h: PollTimer) => clearTimeout(h));
   const log = deps.log ?? ((line: string) => { try { process.stderr.write(`${line}\n`); } catch { /* 忽略 */ } });
   const langOf = deps.lang ?? (() => "zh" as const);
+  const enabledFor = (root: string): boolean => {
+    try { return deps.isEnabled ? deps.isEnabled(root) !== false : true; } catch { return false; }
+  };
   const states = new Map<string, RootState>();
   let disposed = false;
   const audit = { scans: 0, deliveries: 0, sendFailures: 0, capabilityErrors: 0 };
@@ -302,6 +307,7 @@ export function createRequestPoller(deps: RequestPollDeps) {
 
   const schedule = (s: RootState, delay: number) => {
     if (disposed) return;
+    if (!enabledFor(s.root)) { clearTimer(s); return; } // g-723：模块关闭 ⇒ 不装 timer
     clearTimer(s);
     const at = now() + Math.max(0, delay);
     s.timerDueAt = at;
@@ -393,6 +399,8 @@ export function createRequestPoller(deps: RequestPollDeps) {
 
   const runScan = (s: RootState) => {
     if (disposed) return;
+    // g-723：模块关闭 ⇒ 取消定时器、不扫描、不投递、不再排程（重新开启由 arm/noteStatus 恢复）。
+    if (!enabledFor(s.root)) { clearTimer(s); return; }
     // running 期间绝不扫描（即使 timer 因竞态触发也要再判一次）——判据 1「不打断进行中的回合」。
     if (statusNow(s) === "running") { clearTimer(s); return; }
     // 硬门禁：任何路径（含 dirty 唤醒与 timer 抖动）都不得突破防抖与冷却。
@@ -419,6 +427,7 @@ export function createRequestPoller(deps: RequestPollDeps) {
    * 投递一次摘要；返回**明确结果枚举**（见 `DeliveryOutcome`）。10 分钟防重入 + 条数/长度硬限在此集中实现。
    */
   const deliver = (s: RootState, pending: RequestSummary[]): DeliveryOutcome => {
+    if (!enabledFor(s.root)) return "no_supervisor";
     const sid = (() => { try { return deps.readSupervisorSession(s.root); } catch { return null; } })();
     if (!sid) return "no_supervisor"; // 无已登记主管 ⇒ 不投递（写入侧另有门禁）
     const t = now();
@@ -462,6 +471,7 @@ export function createRequestPoller(deps: RequestPollDeps) {
     /** 真实回合状态输入（宿主 `onEvent("agent/status")` 转发；含主管会话判定由宿主完成）。 */
     noteStatus(root: string, status: PollerStatus) {
       if (disposed || !root) return;
+      if (!enabledFor(root)) { if (states.has(root)) clearTimer(stateOf(root)); return; }
       const s = stateOf(root);
       const prev = s.status;
       s.status = status;
@@ -481,6 +491,7 @@ export function createRequestPoller(deps: RequestPollDeps) {
     /** 同进程写纸条后的零延迟唤醒（仍过防抖与冷却）。 */
     markDirty(root: string) {
       if (disposed || !root) return;
+      if (!enabledFor(root)) { if (states.has(root)) clearTimer(stateOf(root)); return; }
       const s = stateOf(root);
       s.dirty = true;
       s.backoffIndex = 0;
@@ -490,6 +501,7 @@ export function createRequestPoller(deps: RequestPollDeps) {
     /** 主管认领/切换后布防（幂等：一 root 单 timer）。running 期间只记录状态、不排程。 */
     arm(root: string, status: PollerStatus = "idle") {
       if (disposed || !root) return;
+      if (!enabledFor(root)) { if (states.has(root)) clearTimer(stateOf(root)); return; }
       const s = stateOf(root);
       s.status = status;
       if (status === "running") { clearTimer(s); s.debounceReadyAt = null; return; }

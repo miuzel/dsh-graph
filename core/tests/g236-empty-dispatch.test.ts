@@ -102,6 +102,8 @@ function initFixture(root: string) {
   execFileSync("git", ["-c", "user.name=test", "-c", "user.email=t@e", "commit", "-qm", "init"], { cwd: root });
   execFileSync("git", ["branch", "v-t-test"], { cwd: root });
   init(root);
+  // g-702 返工：写工具要求当前主管会话；夹具登记 exec 的会话为当前主管。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: s1\n", "utf8");
 }
 
 function setupCtx(root: string) {
@@ -218,4 +220,3 @@ test("g-236 工具路径：brief 和 directive 均有时 brief 优先", async ()
   // directive 也应出现在 prompt 中（作为背景）
   assert.match(prompt, /这是背景指令/);
 });
-

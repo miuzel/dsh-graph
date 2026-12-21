@@ -3,7 +3,7 @@
 把本地 goal-graph 目标看板接入 Codex CLI。本目录提供 Codex 可识别的插件清单、**零配置 stdio MCP** 配置与外部宿主版技能正文。
 
 > **零配置开箱即用**：装好 `goal-graph-cli` 与本插件后，在任意工作区启动 Codex 即可使用（无需手动跑 `goal-graph serve`、无需固定端口 `7788`、无需 `export GOAL_GRAPH_MCP_TOKEN`）。
-> Codex 直接读取 `.claude-plugin/marketplace.json` / `plugin.json` 与 `.mcp.json`，自动在当前工作区拉起 `goal-graph mcp`（默认自启内嵌 Web 共享权威时 44 个读写工具，含 2 个纸条工具；复用他人 Web 或 `--no-web` 时为 42 个，并按工作区以 `127.0.0.1:0` 自动分配空闲端口起/复用本地 Web 看板，退出自动回收）。
+> Codex 直接读取 `.claude-plugin/marketplace.json` / `plugin.json` 与 `.mcp.json`，自动在当前工作区拉起 `goal-graph mcp`（默认自启内嵌 Web 共享权威时 45 个读写工具，含 2 个纸条工具；复用他人 Web 或 `--no-web` 时为 43 个，并按工作区以 `127.0.0.1:0` 自动分配空闲端口起/复用本地 Web 看板，退出自动回收）。
 
 ## 打开已登录看板
 
@@ -54,7 +54,7 @@ codex mcp add goal-graph -- goal-graph mcp
 
 ## 3. 传输方式与工具模式
 
-- **默认零配置 stdio（`goal-graph mcp`）**：直连当前工作区，**无需 token 或固定端口**，自启内嵌 Web 共享权威时注册 **44 个工具**（11 只读 + 31 执行类写工具 + 2 个纸条工具，固定 actor `mcp:local-service`），并在后台自动按工作区以 `127.0.0.1:0` 分配空闲端口起/复用本地 Web 看板（多工作区零端口冲突）；复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 时无共享权威，保持 fail-closed 为 42 个工具且不注册纸条工具。
+- **默认零配置 stdio（`goal-graph mcp`）**：直连当前工作区，**无需 token 或固定端口**，自启内嵌 Web 共享权威时注册 **45 个工具**（11 只读 + 32 执行类写工具 + 2 个纸条工具，固定 actor `mcp:local-service`），并在后台自动按工作区以 `127.0.0.1:0` 分配空闲端口起/复用本地 Web 看板（多工作区零端口冲突）；复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 时无共享权威，保持 fail-closed 为 43 个工具且不注册纸条工具。
 - **只读模式**：将 `args` 改为 `["mcp", "--read-only"]` 即切回只读面：共享权威成立时 **12 个只读工具**（11 + `graph_pending_requests`），无共享权威时 **11 个只读工具**；不需本地 Web 时可加 `--no-web`。
 - **写模式只能由服务端参数决定**：客户端在请求中传入 `actor` / `owner` / `human` / `approval` / `allowWrite` / `writeMode` / `mode` 一律被拒。
 
@@ -101,14 +101,14 @@ goal-graph
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-web
 ```
 
-预期：stdout 输出合法 JSON-RPC 响应；`--no-web` 含 **42 个工具**（加 `--read-only` 为 **11 个**）。默认不带 `--no-web` 且本进程自启内嵌 Web 时为 **44 个工具**（`--read-only` 为 **12 个**）。
+预期：stdout 输出合法 JSON-RPC 响应；`--no-web` 含 **43 个工具**（加 `--read-only` 为 **11 个**）。默认不带 `--no-web` 且本进程自启内嵌 Web 时为 **45 个工具**（`--read-only` 为 **12 个**）。
 
 **5c. 在 Codex 会话中实测**：在含看板的项目目录里让 Codex 调用一次 `graph_list_goals`（最轻只读工具），确认拿到真实返回。
 
 ## 6. 能做什么 / 做不到什么
 
-与 Claude Code 版一致：零配置 stdio 自启内嵌 Web 共享权威 44 个读写工具（`--read-only` 为 12 个；复用他人 Web / `--no-web` 保持 fail-closed 为 42 / 11 个）；**显式 HTTP `goal-graph serve`
-默认只读为 12 个**（11 + `graph_pending_requests`），`--allow-write` 为 44 个（详见下文三面表）；
+与 Claude Code 版一致：零配置 stdio 自启内嵌 Web 共享权威 45 个读写工具（`--read-only` 为 12 个；复用他人 Web / `--no-web` 保持 fail-closed 为 43 / 11 个）；**显式 HTTP `goal-graph serve`
+默认只读为 12 个**（11 + `graph_pending_requests`），`--allow-write` 为 45 个（详见下文三面表）；
 `graph_resolve_accept` / `transition → delivered` / `graph_start_attempt`
 **在任何模式下都不可达**，必须回 DSH 看板或本地 GUI 裁决。详见 `skills/goal-graph/SKILL.md`。
 
@@ -116,11 +116,11 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | goal-graph mcp --no-
 >
 > | 工具面 | 入口 | 工具数 | 纸条工具 |
 > |---|---|---|---|
-> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **44**（11 只读 + 31 写 + 2 纸条）/ **12**（11 + 1）；复用他人 Web 或 `--no-web` 为 **42** / **11** | 自启同进程内嵌 Web（`started pid=<self>`）接入共享权威：`graph_pending_requests` + `graph_request_action`；复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 无共享权威 ⇒ **0 个**（fail-closed，调用返 `request_authority_unavailable`） |
-> | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **44**（42 + 2，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_request_action` |
+> | ① 外部 **零配置 stdio** | `goal-graph mcp`（默认写 / `--read-only`） | **45**（11 只读 + 32 写 + 2 纸条）/ **12**（11 + 1）；复用他人 Web 或 `--no-web` 为 **43** / **11** | 自启同进程内嵌 Web（`started pid=<self>`）接入共享权威：`graph_pending_requests` + `graph_request_action`；复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 无共享权威 ⇒ **0 个**（fail-closed，调用返 `request_authority_unavailable`） |
+> | ② 外部 **显式 HTTP serve**（g-660 共享权威） | `goal-graph serve` → `POST /mcp` | **12**（11 + 1）/ **45**（43 + 2，需 `--allow-write`） | 只读含 `graph_pending_requests`；`--allow-write` 另含 `graph_request_action` |
 > | ③ DSH **宿主插件内部面** | `dsh-graph-host/index.js` | **57** | `graph_claim_request`、`graph_ack_request` |
 >
-> 证据：真实 `tools/list` 逐项比对：① 自启内嵌 Web `44` / `12`（复用他人 Web / `--no-web` `42` / `11`）；② HTTP `serve` 只读 `12`、`--allow-write` `44`；
+> 证据：真实 `tools/list` 逐项比对：① 自启内嵌 Web `45` / `12`（复用他人 Web / `--no-web` `43` / `11`）；② HTTP `serve` 只读 `12`、`--allow-write` `45`；
 > ③ 宿主 `57`。宿主 57 包含 `graph_claim_request`/`graph_ack_request`/`graph_start_review`/`graph_set_relation`/`graph_start_attempt`/`graph_resolve_accept` 等 DSH 内部工具。
 >
 > **两条容易搞错的地方**：
@@ -212,7 +212,7 @@ codex plugin marketplace remove goal-graph
 > **对无 hooks 宿主的实际建议**：阶段一那个「绝不落盘」的门禁**已作废**（g-668）——现在纸条**照写**，无人查收时由看板 UI 提示需人工提醒主管提取，因此「纸条写进去就等于主管看到了」是错误预期；在阶段二 UI 落地前，
 > 无 hooks 宿主请**主动**在回合结束后调用一次 `graph_pending_requests`，**不要期待**看板会自动提醒你有待办。
 >
-> ⚠️ **前提**：`goal-graph mcp` 默认自启同进程内嵌 Web 共享权威时**可直接用** `graph_pending_requests`（只读 12 / 写模式 44 个工具）；**复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 时该工具不存在**（fail-closed，42 / 11 个工具）——见 §6 的三面表。或切到显式 HTTP `serve` 形态（`goal-graph serve` 默认即含 `graph_pending_requests`，共 12 个工具；`--allow-write` 为 44 个）。
+> ⚠️ **前提**：`goal-graph mcp` 默认自启同进程内嵌 Web 共享权威时**可直接用** `graph_pending_requests`（只读 12 / 写模式 45 个工具）；**复用他人进程 Web（`reused pid=<other>`）或 `--no-web` 时该工具不存在**（fail-closed，43 / 11 个工具）——见 §6 的三面表。或切到显式 HTTP `serve` 形态（`goal-graph serve` 默认即含 `graph_pending_requests`，共 12 个工具；`--allow-write` 为 45 个）。
 > 另一条路是配 hooks 跑 `request-hook-poll`，那条不依赖纸条工具。
 
 ## 5b. 子代理 MCP 工具裁剪：风险与缓解（g-662）
@@ -238,6 +238,6 @@ codex plugin marketplace remove goal-graph
 ## 显式主管模式
 
 本插件同时提供 `goal-graph` 与 `goal-graph-supervisor` 两份技能。只有用户明确要求接管主管时才加载后者并调用 `graph_claim_supervisor`；平常查询不要抢占。
-写模式新增 `graph_claim_supervisor` / `graph_handoff` / `graph_write_results` / `graph_refresh_results`，外部写模式共 44 个工具（11 只读 + 31 写工具 + 2 纸条工具；复用他人 Web 或 `--no-web` 为 42 个）。接管与交接记录外部 MCP 身份并更新 project.yaml / HANDOFF.md（旧交接归档），不会授予 human 权限。结果摘要只用零 LLM，禁止 `llm: true`。
+写模式新增 `graph_claim_supervisor` / `graph_handoff` / `graph_write_results` / `graph_refresh_results`，外部写模式共 45 个工具（11 只读 + 32 写工具 + 2 纸条工具；复用他人 Web 或 `--no-web` 为 43 个）。接管与交接记录外部 MCP 身份并更新 project.yaml / HANDOFF.md（旧交接归档），不会授予 human 权限。结果摘要只用零 LLM，禁止 `llm: true`。
 常规执行与只读评审由宿主原生子代理承担并隔离工作树；轻量 patch/chore 可主管自做。完成后写 results.md 并停在 review，等人在浏览器看板裁决。详见 [主管技能](./skills/goal-graph-supervisor/SKILL.md)。
 安装后确认两份技能均被发现；Codex / OpenCode 的技能自动发现仍按上文未验证边界处理，可手工加载正文，不把 MCP 握手成功当成主管 E2E 通过。

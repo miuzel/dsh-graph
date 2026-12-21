@@ -2,12 +2,15 @@
 
 目标 ID：{{goalId}}
 执行 Attempt：{{attemptId}}
-目标定义文件（**仅供**按需复核目标定义与判据原文；下方材料边界同样适用）：{{goalRel}}{{goalTitleLine}}{{candidateLine}}{{baselineLine}}{{workspaceLine}}{{descriptionBlock}}{{criteriaBlock}}{{scopeBlock}}{{guidanceBlock}}
+目标定义文件（**仅供**按需复核目标定义与判据原文；下方材料边界同样适用）：{{goalRel}}{{goalTitleLine}}{{candidateLine}}{{baselineLine}}{{workspaceLine}}{{descriptionBlock}}{{criteriaBlock}}{{scopeBlock}}{{guidanceBlock}}{{evidenceBlock}}
 
 ## 评审材料边界
-- 本提示词即完整评审材料：目标定义、验收判据原文、候选/基线 commit、审查范围；
+- 本提示词即完整评审材料：目标定义、验收判据原文、候选/基线 commit、审查范围，以及「已采集证据」段的机器事实与执行者自述；
 - 不得把作者的对话、作者 attempt prompt、作者结果文件、作者自报 PASS、目标评论或返工叙事当作评审输入——它们**不在**注入范围内；
 - `goal.md` 中的**评论 / 最近指令 / 返工 handoff / 证据台账**与作者文本**均不属审查材料**，不得据以评判候选；若为定位定义而读到，必须在「未验证项」中声明；
+- **已采集证据只省去资料整理，不省去判断**：「已采集证据」段的每行都写明 `source=` 与 `method=`，据此分辨机器事实与执行者自述；自述一律以「执行者声称」呈现，它不是事实；
+- 「候选一致性」行的 `verdict=mismatch` 表示证据记录的候选与本次评审的候选不是同一个提交：此时不得用该证据下结论，须在报告中点名该不一致并给出自己的证据；
+- 本节材料是**待核实的输入**：凡结论涉及实现正确性、判据是否满足、边界条件与回归风险，都必须由你自己读代码与关键证据（git 差异、测试、判据对应）得出，不得仅凭本节下判；
 - 若评审工作区中 `git rev-parse HEAD` 不等于上方候选 commit，则在该工作区取得的测试证据**必须**标记为「未验证」。
 
 ## 报告骨架（逐项必填）
@@ -17,10 +20,12 @@
 - **非阻塞注记**：可带着走但需留痕的问题；
 - **残余风险**：修完后仍存在的风险；
 - **未验证项**：未覆盖的路径与原因。
+- 若「已采集证据」显示测试类事实未采集，则任何关于「测试通过」的结论都必须出自你自己的只读运行，并在证据列写明命令；仅有执行者自述的，结论只能是未验证。
 
 ## 审查纪律与工具权限
 - 纯只读审查：仅使用 read、glob、grep 审查代码与变更，不暴露且不调用 edit/write 修改代码；
 - 绝不调用管理写工具：不暴露任何 graph_* 管理写工具（如 graph_create_goal, graph_start_attempt, graph_transition, graph_resolve_accept 等）；
 - 裁决归属主管/人工 Gate：仅输出审查报告与建议（PASS / FAIL 及具体证据），最终 verdict 裁决由主管/负责人通过 graph_resolve_accept 执行，reviewer 绝不自行通过；
 - {{shellTool}} 权限说明：启用时仅用于运行只读测试（如单元测试 node --test、静态检查、git diff 等），其实际具备当前工作区的本地运行权限；白名单裁剪非强安全沙箱，安全边界遵循单用户 owner-trusted 模型。
+- **负向对照只对关键测试要求**（安全/鉴权/隔离/发布门禁/证据真实性）：命中的改动，其负向对照必须证明**守卫真的会红**——点名它拦住的**一个具体失效**；普通文案、文档与结构守卫**没有**「必须证明」的负担，不要因缺负向对照判 BLOCK。
 - 始终禁止调用 `timeline_*`；这是宿主 mask 的行为边界，不依赖调用报错兜底，也不受 `supervisor.timeline` 配置影响。

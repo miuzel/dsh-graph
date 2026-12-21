@@ -31,6 +31,125 @@
  * 绝不以静默无效代替功能完成。
  */
 
+import {
+  CARE_SIGNAL_KINDS,
+  CARE_ANOMALY_KINDS,
+  CARE_SIGNAL_LABELS_ZH,
+  CARE_SIGNAL_LABELS_EN,
+  CARE_ANOMALY_LABELS_ZH,
+  CARE_ANOMALY_LABELS_EN,
+  careSignalKey,
+  signalLabelEn,
+  classifyCareSignal,
+  type CareSignalKind,
+  type CareAnomalyKind,
+  type CareSignalAssessment,
+  type CareSignalFacts,
+  type CareStatusReportFact,
+  type CareEndedRoundFact,
+} from "./domain/care-triage.ts";
+
+export {
+  CARE_SIGNAL_KINDS,
+  CARE_ANOMALY_KINDS,
+  CARE_SIGNAL_LABELS_ZH,
+  CARE_SIGNAL_LABELS_EN,
+  CARE_ANOMALY_LABELS_ZH,
+  CARE_ANOMALY_LABELS_EN,
+  careSignalKey,
+  signalLabelEn,
+  classifyCareSignal,
+  type CareSignalKind,
+  type CareAnomalyKind,
+  type CareSignalAssessment,
+  type CareSignalFacts,
+  type CareStatusReportFact,
+  type CareEndedRoundFact,
+};
+
+/**
+ * g-698（v1.6.0-B）：异常驱动关照的调度常量。
+ *
+ * - 正常等待/正常执行：只延迟观察，**不投递、不累计任何处罚**（不推进 lastCareAt、不增加
+ *   remindersSent/stagnantRounds、不升级人工、不要求中断）；延迟 = 生效复查间隔。
+ * - 证据不足：退避观察（复查间隔 × 2^(streak-1)，封顶 {@link CARE_SIGNAL_BACKOFF_MAX_MS}）；
+ *   连续 {@link CARE_SIGNAL_UNKNOWN_HEALTH_CHECK_AFTER} 次证据不足才触发一次**健康检查**
+ *   （唤醒正文明确标注「证据不足，不等于已确认无进展」），仍不增加 no-progress 计数。
+ * - 明确阻塞：进入待处理队列（reader/UI 可见）并请求主管处理。
+ */
+export const CARE_SIGNAL_UNKNOWN_HEALTH_CHECK_AFTER = 3;
+export const CARE_SIGNAL_BACKOFF_MAX_MS = 60 * 60 * 1000;
+
+/** 延迟/退避观察的下一到期时刻（纯函数；不计入任何处罚）。 */
+export function careSignalDeferDelayMs(
+  kind: CareSignalKind,
+  nextUnknownStreak: number,
+  recheckSeconds: number,
+): number {
+  const base = Math.max(1, Math.floor(Number(recheckSeconds) || 0)) * 1000;
+  if (kind !== "insufficient_evidence") return base;
+  const exp = Math.max(0, Math.min(10, Math.floor(Number(nextUnknownStreak) || 1) - 1));
+  return Math.min(CARE_SIGNAL_BACKOFF_MAX_MS, base * Math.pow(2, exp));
+}
+
+/** 单任务信号调度动作（decideCare 产出；宿主负责事件先行/落状态）。 */
+export interface CareSignalAction {
+  goal: string;
+  attempt: string;
+  child: string;
+  kind: CareSignalKind;
+  anomaly: CareAnomalyKind | null;
+  summary: string;
+  evidence: CareSignalAssessment["evidence"];
+  /** `defer` = 仅记录/延迟观察（不投递、不处罚）；`deliver` = 纳入本次唤醒；`queue` = 队列+唤醒。 */
+  action: "defer" | "deliver" | "queue";
+  /** defer 时的下一观察到期绝对时刻；其他动作 null。 */
+  nextDueAt: number | null;
+  /** 更新后的连续证据不足次数。 */
+  unknownStreak: number;
+  /** 是否处于待处理队列（明确阻塞）。 */
+  queueBlocked: boolean;
+  /** 本次动作是否因异常/阻塞**提前**触发（未到预算到期）。 */
+  prompt: boolean;
+}
+
+/** 待处理队列条目（明确阻塞；读取方/UI 可见）。 */
+export interface CarePendingQueueItem {
+  goal: string;
+  attempt: string;
+  child: string;
+  kind: "blocked";
+  anomaly: CareAnomalyKind | null;
+  summary: string;
+  evidence: CareSignalAssessment["evidence"];
+  queuedAt: number;
+}
+
+/** 把一条信号动作应用到任务状态（纯函数；不改入参；相同状态返回原对象）。 */
+export function applyCareSignalAction(task: CareTaskState, action: CareSignalAction, now: number): CareTaskState {
+  const isDefer = action.action === "defer";
+  const blocked = action.kind === "blocked" || action.queueBlocked === true;
+  const nextBlockedAt = blocked ? (typeof task.blockedQueuedAt === "number" && Number.isFinite(task.blockedQueuedAt) ? task.blockedQueuedAt : now) : null;
+  const next = {
+    ...task,
+    signalKind: action.kind,
+    signalAnomaly: action.anomaly ?? null,
+    signalSummary: action.summary,
+    signalCheckedAt: now,
+    signalDeferUntil: isDefer && action.nextDueAt !== null ? action.nextDueAt : null,
+    signalUnknownStreak: Math.max(0, Math.floor(Number(action.unknownStreak) || 0)),
+    blockedQueuedAt: nextBlockedAt,
+  };
+  const same = task.signalKind === next.signalKind
+    && (task.signalAnomaly ?? null) === (next.signalAnomaly ?? null)
+    && (task.signalSummary ?? null) === (next.signalSummary ?? null)
+    && (task.signalCheckedAt ?? null) === (next.signalCheckedAt ?? null)
+    && (task.signalDeferUntil ?? null) === (next.signalDeferUntil ?? null)
+    && (task.signalUnknownStreak ?? 0) === next.signalUnknownStreak
+    && (task.blockedQueuedAt ?? null) === (next.blockedQueuedAt ?? null);
+  return same ? task : next;
+}
+
 // ===== 一、配置：两级开关（profile 全局 + workspace 项目三态） =====
 
 /**
@@ -742,6 +861,20 @@ export interface CareTaskState {
   cooldownDueAt?: number | null;
   /** g-612：暂停时冻结的**冷却分量剩余**（ms；与 `frozenRemainingMs` 的预算分量分开保存）。 */
   frozenCooldownRemainingMs?: number | null;
+  /** g-698：最近一次机器信号分类（供投影/唤醒/复核；不参与处罚计数）。 */
+  signalKind?: CareSignalKind | null;
+  /** g-698：异常类别（仅 abnormal/blocked）。 */
+  signalAnomaly?: CareAnomalyKind | null;
+  /** g-698：最近一次信号判定摘要（有界单行）。 */
+  signalSummary?: string | null;
+  /** g-698：最近一次机器信号检查时刻（ms epoch）。 */
+  signalCheckedAt?: number | null;
+  /** g-698：延迟/退避观察的下一到期时刻（不计处罚；不推进 lastCareAt/reminders/stagnant）。 */
+  signalDeferUntil?: number | null;
+  /** g-698：连续「证据不足」观察次数（达上限才触发一次健康检查）。 */
+  signalUnknownStreak?: number;
+  /** g-698：明确阻塞进入待处理队列的时刻（reader/UI 可见）。 */
+  blockedQueuedAt?: number | null;
 }
 
 /**
@@ -800,6 +933,12 @@ export interface CareInputs {
    * 其后的到期任务不在该集合内 ⇒ 计入 `deferredTasks`（顺延到下一轮，不丢弃）。
    */
   openInspectionTargets?: Array<{ child: string; attempt: string }>;
+  /**
+   * g-698：按 `careSignalKey(goal, attempt)` 索引的机器信号分类（宿主经
+   * `classifyCareSignal` 从既有事实派生后传入）。缺省 ⇒ 视为无法获得可靠运行状态
+   * （abnormal/unreliable_state，到期时请求主管诊断），绝不静默当作正常。
+   */
+  signals?: Record<string, CareSignalAssessment> | null;
 }
 
 /** 单个任务的到期判定结果。 */
@@ -813,6 +952,17 @@ export interface CareTaskSchedule {
   dueAt: number | null;
   /** 是否已达到自动巡检上限（应请求人类裁决，而非再巡检）。 */
   escalated: boolean;
+  /** g-698：本任务的机器信号分类（带证据）。 */
+  signal?: CareSignalAssessment | null;
+  /** g-698：本次决策对该任务的信号动作（`defer`/`deliver`/`queue`；未到期/未处理为 null）。 */
+  signalAction?: "defer" | "deliver" | "queue" | null;
+  /** g-698：延迟/退避观察的下一到期时刻（仅 defer 非空）。 */
+  signalDeferUntil?: number | null;
+  /**
+   * g-698：本次是否应纳入唤醒批次（true = 纳入）。`undefined` 仅用于旧调用方的兼容回退；
+   * 调度器只按 true 选批，绝不把正常等待/执行或已延迟任务拖进巡检。
+   */
+  signalDeliver?: boolean;
 }
 
 /** 组级调度决策（单一真源：UI 倒计时与宿主调度器消费同一结果）。 */
@@ -838,6 +988,12 @@ export interface CareDecision {
    * 到下一轮（在途巡检结束后一并投递）。非空即证明这些任务**没有被丢掉**，只是延后。
    */
   deferredTasks?: string[];
+  /** g-698：因机器信号判定为正常等待/正常执行/证据不足而延迟观察、本次不投递的任务。 */
+  signalDeferredTasks?: string[];
+  /** g-698：明确阻塞的待处理队列（读取方/UI 可见；按任务去重）。 */
+  pendingQueue?: CarePendingQueueItem[];
+  /** g-698：本次决策产出的信号动作（宿主据此落状态/记事件；纯函数调用方可直接检查）。 */
+  signalActions?: CareSignalAction[];
 }
 
 export type CareReason =
@@ -853,6 +1009,10 @@ export type CareReason =
   | "supervisor_busy" // 到期但主管忙 ⇒ 延后，不打断当前轮次
   | "delivering" // 已有投递在途 ⇒ 去重
   | "counting" // 倒计时进行中，未到期
+  | "normal_wait_observing" // g-698：到期但判定正常等待 ⇒ 延迟观察（不投递/不处罚）
+  | "normal_active_observed" // g-698：到期但判定正常执行 ⇒ 记录活动（不投递/不处罚）
+  | "insufficient_evidence_backoff" // g-698：到期但证据不足 ⇒ 退避观察（未达健康检查阈值）
+  | "signal_deferred" // g-698：到期任务的信号均被延迟观察（混合类别）
   | "deliver"; // 到期且主管空闲 ⇒ 投递
 
 /**
@@ -1072,7 +1232,11 @@ export function careTaskDueAt(task: CareTaskState, timing: {
 }): number {
   const budgetDue = careTaskBudgetDueAt(task, timing);
   const cooldownDue = careCooldownDueAt(task);
-  return cooldownDue === null ? budgetDue : Math.max(budgetDue, cooldownDue);
+  const signalDefer = typeof task.signalDeferUntil === "number" && Number.isFinite(task.signalDeferUntil)
+    ? task.signalDeferUntil : null;
+  let due = cooldownDue === null ? budgetDue : Math.max(budgetDue, cooldownDue);
+  if (signalDefer !== null) due = Math.max(due, signalDefer);
+  return due;
 }
 
 /**
@@ -1158,12 +1322,35 @@ export function decideCare(inputs: CareInputs, capable = true): CareDecision {
   if (tasks.length === 0) return noCountdown("idle", "no_running_tasks");
 
   const group = inputs.group;
+  const now = inputs.now;
+  const recheckMs = Math.max(1, Math.floor(Number(inputs.recheckSeconds) || 0)) * 1000;
+  const signalMap = inputs.signals && typeof inputs.signals === "object" ? inputs.signals : null;
+  const defaultSignal = classifyCareSignal({ observation: null });
+  const assessmentOf = (task: CareTaskState): CareSignalAssessment => {
+    const hit = signalMap ? signalMap[careSignalKey(task.goal, task.attempt)] : null;
+    return hit && typeof hit === "object" && CARE_SIGNAL_KINDS.includes((hit as any).kind)
+      ? hit
+      : defaultSignal;
+  };
+  /** 异常/阻塞是否属于「应立即请求主管」的明确迹象（不等到预算到期）。 */
+  const isPromptSignal = (a: CareSignalAssessment): boolean => {
+    if (a.kind === "blocked") return true;
+    if (a.kind === "abnormal") {
+      return a.anomaly === "repeated_error"
+        || a.anomaly === "repeated_ineffective_change"
+        || a.anomaly === "abnormal_turn";
+    }
+    return false;
+  };
+  /** 该信号在到期时是否应请求主管诊断（正常等待/执行绝不唤醒；证据不足由 streak 阈值决定）。 */
+  const isDeliverSignal = (a: CareSignalAssessment): boolean =>
+    a.kind === "abnormal" || a.kind === "blocked";
 
   /**
    * 单任务下一次到期时刻（见 `careTaskDueAt`；重置只重设计时：不动 `stagnantRounds`、
-   * 不动 `humanLocked`，判据 6）。
+   * 不动 `humanLocked`，判据 6）。g-698：明确异常/阻塞可提前触发（不受预算到期限制）。
    */
-  const dueAtOf = (task: CareTaskState): number =>
+  const baseDueAtOf = (task: CareTaskState): number =>
     careTaskDueAt(task, { thresholdSeconds: inputs.thresholdSeconds, recheckSeconds: inputs.recheckSeconds, resetAt: group.resetAt });
 
   const noResponseLimitReached = (task: CareTaskState): boolean => {
@@ -1173,20 +1360,47 @@ export function decideCare(inputs: CareInputs, capable = true): CareDecision {
     if (task.awaitingReply !== true) return true;
     return task.lastCareAt !== null && inputs.now >= task.lastCareAt + CARE_NO_RESPONSE_COOLDOWN_MS;
   };
+
+  const signalByTask = new Map<string, CareSignalAssessment>();
+  const promptKeys = new Set<string>();
   const schedules: CareTaskSchedule[] = tasks.map((task) => {
+    const key = `${task.child}\u0000${task.attempt}`;
+    const signal = assessmentOf(task);
+    signalByTask.set(key, signal);
     const limit = noResponseLimitReached(task);
     const escalated = (task.stagnantRounds ?? 0) >= inputs.maxStagnantRounds || task.humanLocked === true || limit;
-    const dueAt = dueAtOf(task);
+    let dueAt = baseDueAtOf(task);
+    if (!escalated && isPromptSignal(signal)) {
+      promptKeys.add(key);
+      dueAt = Math.min(dueAt, now);
+    }
     return {
       child: task.child,
       attempt: task.attempt,
       goal: task.goal,
-      dueInMs: escalated ? null : Math.max(0, dueAt - inputs.now),
+      dueInMs: escalated ? null : Math.max(0, dueAt - now),
       dueAt: escalated ? null : dueAt,
       escalated,
+      signal,
+      signalAction: null,
+      signalDeferUntil: null,
+      signalDeliver: false,
     };
   });
   const noResponseTasks = tasks.filter((t) => noResponseLimitReached(t)).map((t) => t.child);
+  const pendingQueue: CarePendingQueueItem[] = tasks
+    .map((task) => ({ task, signal: signalByTask.get(`${task.child}\u0000${task.attempt}`) }))
+    .filter((x) => x.signal?.kind === "blocked")
+    .map(({ task, signal }) => ({
+      goal: task.goal,
+      attempt: task.attempt,
+      child: task.child,
+      kind: "blocked" as const,
+      anomaly: signal?.anomaly ?? null,
+      summary: signal?.summary ?? "",
+      evidence: signal?.evidence ?? [],
+      queuedAt: typeof task.blockedQueuedAt === "number" && Number.isFinite(task.blockedQueuedAt) ? task.blockedQueuedAt : now,
+    }));
 
   // ── 2. 整组暂停 ⇒ 保留剩余时间（无倒计时推进）───────────────────────────
   if (group.paused === true) {
@@ -1207,6 +1421,8 @@ export function decideCare(inputs: CareInputs, capable = true): CareDecision {
       tasks: pausedSchedules,
       escalateTasks: schedules.filter((s) => s.escalated).map((s) => s.child),
       noResponseTasks,
+      pendingQueue,
+      signalActions: [],
       ...(remaining !== null ? { pausedRemainingMs: remaining } : {}),
     };
   }
@@ -1224,13 +1440,160 @@ export function decideCare(inputs: CareInputs, capable = true): CareDecision {
       tasks: schedules,
       escalateTasks,
       noResponseTasks,
+      pendingQueue,
+      signalActions: [],
     };
   }
 
+  // ── g-698：到期任务的机器信号分类路由（单一判定源：schedule.signal）──────────
+  //
+  // 决策树的五个分支都在这里落地（只在任务到期/明确异常提前触发时动作）：
+  //   正常等待 → defer（延迟观察，不投递、不计任何处罚）
+  //   正常执行 → defer（记录活动，不投递、不计任何处罚）
+  //   证据不足 → defer（退避）；连续达阈值才 deliver 一次健康检查（≠ no-progress）
+  //   异常迹象 → deliver（唤醒正文带异常类别与事实；请求主管诊断）
+  //   明确阻塞 → deliver + queue（待处理队列，读取方/UI 可见）
+  const dueLive = liveSchedules.filter((s) => typeof s.dueAt === "number" && s.dueAt <= now);
+  const deliverScheduleKeys = new Set<string>();
+  const signalActions: CareSignalAction[] = [];
+  const signalDeferredTasks: string[] = [];
+  const taskByKey = new Map(tasks.map((t) => [`${t.child}\u0000${t.attempt}`, t]));
+  const actionByKey = new Map<string, CareSignalAction>();
+
+  for (const s of dueLive) {
+    const key = `${s.child}\u0000${s.attempt}`;
+    const task = taskByKey.get(key);
+    const signal = signalByTask.get(key) ?? defaultSignal;
+    if (!task) continue;
+    const base = {
+      goal: s.goal,
+      attempt: s.attempt,
+      child: s.child,
+      kind: signal.kind,
+      anomaly: signal.anomaly,
+      summary: signal.summary,
+      evidence: signal.evidence,
+      prompt: promptKeys.has(key),
+    };
+    if (signal.kind === "abnormal" || signal.kind === "blocked") {
+      const queueBlocked = signal.kind === "blocked";
+      const action: CareSignalAction = {
+        ...base,
+        action: queueBlocked ? "queue" : "deliver",
+        nextDueAt: null,
+        unknownStreak: 0,
+        queueBlocked,
+      };
+      signalActions.push(action);
+      actionByKey.set(key, action);
+      s.signalAction = action.action;
+      s.signalDeliver = true;
+      deliverScheduleKeys.add(key);
+      continue;
+    }
+    if (signal.kind === "insufficient_evidence") {
+      const nextStreak = Math.max(0, Math.floor(Number(task.signalUnknownStreak) || 0)) + 1;
+      if (nextStreak >= CARE_SIGNAL_UNKNOWN_HEALTH_CHECK_AFTER) {
+        const action: CareSignalAction = {
+          ...base,
+          action: "deliver",
+          nextDueAt: null,
+          // 健康检查动作在**真实投递**前保持达到阈值的 streak（否则投递前重算会退回退避观察）；
+          // 成功投递后由 applyCareDelivery 归零。
+          unknownStreak: nextStreak,
+          queueBlocked: false,
+        };
+        signalActions.push(action);
+        actionByKey.set(key, action);
+        s.signalAction = "deliver";
+        s.signalDeliver = true;
+        deliverScheduleKeys.add(key);
+      } else {
+        const delay = careSignalDeferDelayMs(signal.kind, nextStreak, inputs.recheckSeconds);
+        const nextDueAt = now + delay;
+        const action: CareSignalAction = {
+          ...base,
+          action: "defer",
+          nextDueAt,
+          unknownStreak: nextStreak,
+          queueBlocked: false,
+        };
+        signalActions.push(action);
+        actionByKey.set(key, action);
+        s.signalAction = "defer";
+        s.signalDeferUntil = nextDueAt;
+        s.dueAt = nextDueAt;
+        s.dueInMs = Math.max(0, nextDueAt - now);
+        signalDeferredTasks.push(s.child);
+      }
+      continue;
+    }
+    // 正常等待 / 正常执行：仅延迟观察，绝不投递、绝不累计处罚
+    const nextDueAt = now + recheckMs;
+    const action: CareSignalAction = {
+      ...base,
+      action: "defer",
+      nextDueAt,
+      unknownStreak: 0,
+      queueBlocked: false,
+    };
+    signalActions.push(action);
+    actionByKey.set(key, action);
+    s.signalAction = "defer";
+    s.signalDeferUntil = nextDueAt;
+    s.dueAt = nextDueAt;
+    s.dueInMs = Math.max(0, nextDueAt - now);
+    signalDeferredTasks.push(s.child);
+  }
+
+  // 兼容既有合并唤醒：本次确有可投递触发时，把宽限窗口内**同样会被判为可投递**
+  // （异常/阻塞）且未升人工的任务一并纳入同一批；正常等待/执行绝不被拖入。
+  if (deliverScheduleKeys.size > 0) {
+    const horizon = now + CARE_COALESCE_WINDOW_MS;
+    for (const s of liveSchedules) {
+      const key = `${s.child}\u0000${s.attempt}`;
+      if (deliverScheduleKeys.has(key)) continue;
+      if (typeof s.dueAt !== "number" || s.dueAt > horizon) continue;
+      const signal = signalByTask.get(key);
+      if (!signal || signal.kind === "normal_wait" || signal.kind === "normal_active") continue;
+      if (signal.kind === "insufficient_evidence") continue; // 证据不足只在到期退避，不提前拖入
+      s.signalDeliver = true;
+      s.signalAction = signal.kind === "blocked" ? "queue" : "deliver";
+      deliverScheduleKeys.add(key);
+    }
+  }
+
+  // 逐任务动作：defer 的动作已在上文产生；被提前合并的异常/阻塞补齐动作（未到期，仅入批）。
+  for (const s of liveSchedules) {
+    const key = `${s.child}\u0000${s.attempt}`;
+    if (!deliverScheduleKeys.has(key)) continue;
+    if (actionByKey.has(key)) continue;
+    const task = taskByKey.get(key);
+    const signal = signalByTask.get(key) ?? defaultSignal;
+    if (!task) continue;
+    const queueBlocked = signal.kind === "blocked";
+    const action: CareSignalAction = {
+      goal: s.goal,
+      attempt: s.attempt,
+      child: s.child,
+      kind: signal.kind,
+      anomaly: signal.anomaly,
+      summary: signal.summary,
+      evidence: signal.evidence,
+      action: queueBlocked ? "queue" : "deliver",
+      nextDueAt: null,
+      unknownStreak: 0,
+      queueBlocked,
+      prompt: false,
+    };
+    signalActions.push(action);
+    actionByKey.set(key, action);
+  }
+
   // 全组最早有效到期（判据 5：多个子代理取最早有效的下一次关照时间）
-  const dueAts = liveSchedules.map((s) => s.dueAt as number);
-  const nextDueAt = Math.min(...dueAts);
-  const nextDueInMs = Math.max(0, nextDueAt - inputs.now);
+  const dueAts = liveSchedules.map((s) => s.dueAt).filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const nextDueAt = dueAts.length > 0 ? Math.min(...dueAts) : null;
+  const nextDueInMs = nextDueAt === null ? null : Math.max(0, nextDueAt - now);
 
   // ── 4b. 已有未解决巡检 ⇒ 等待结论，不重复唤醒 ─────────────────────────────
   //
@@ -1254,16 +1617,36 @@ export function decideCare(inputs: CareInputs, capable = true): CareDecision {
       escalateTasks,
       noResponseTasks,
       ...(deferredTasks.length > 0 ? { deferredTasks } : {}),
+      ...(signalDeferredTasks.length > 0 ? { signalDeferredTasks } : {}),
+      pendingQueue,
+      signalActions,
+    };
+  }
+
+  // 没有可投递的异常/阻塞/健康检查目标 ⇒ 不唤醒，只做观察延迟（不处罚）
+  if (deliverScheduleKeys.size === 0) {
+    const kinds = new Set(dueLive.map((s) => (signalByTask.get(`${s.child}\u0000${s.attempt}`)?.kind ?? "normal_wait")));
+    let reason: CareReason = dueLive.length === 0 ? "counting" : "signal_deferred";
+    if (kinds.size === 1 && kinds.has("normal_wait")) reason = "normal_wait_observing";
+    else if (kinds.size === 1 && kinds.has("normal_active")) reason = "normal_active_observed";
+    else if (kinds.size === 1 && kinds.has("insufficient_evidence")) reason = "insufficient_evidence_backoff";
+    return {
+      phase: "counting",
+      deliver: false,
+      reason,
+      nextDueAt,
+      nextDueInMs,
+      tasks: schedules,
+      escalateTasks,
+      noResponseTasks,
+      ...(signalDeferredTasks.length > 0 ? { signalDeferredTasks } : {}),
+      pendingQueue,
+      signalActions,
     };
   }
 
   // ── 5. 未到期 ⇒ 倒计时进行中 ─────────────────────────────────────────────
-  //
-  // g-616 方案 A：`nextDueAt` 仍是**全组最早有效到期**（判据 4：`Math.min` 语义不变），
-  // 但宿主不会直接按它唤醒；宿主用 {@link careCoalescedWakeAt} 得出「合并后的唤醒时刻」，
-  // 使先到期的任务顺延到邻居也到期时**一次**投递（不接受 55 秒内的第二次打断）。
-  // 本函数只负责报告到期事实与倒计时，合并时机是纯函数 `careCoalescedWakeAt` 的职责。
-  if (nextDueInMs > 0) {
+  if (nextDueInMs !== null && nextDueInMs > 0) {
     return {
       phase: "counting",
       deliver: false,
@@ -1273,6 +1656,9 @@ export function decideCare(inputs: CareInputs, capable = true): CareDecision {
       tasks: schedules,
       escalateTasks,
       noResponseTasks,
+      ...(signalDeferredTasks.length > 0 ? { signalDeferredTasks } : {}),
+      pendingQueue,
+      signalActions,
     };
   }
 
@@ -1286,6 +1672,9 @@ export function decideCare(inputs: CareInputs, capable = true): CareDecision {
       nextDueInMs: 0,
       tasks: schedules,
       escalateTasks,
+      ...(signalDeferredTasks.length > 0 ? { signalDeferredTasks } : {}),
+      pendingQueue,
+      signalActions,
     };
   }
   // ── 7. 到期但主管忙 ⇒ 延后，不打断当前轮次 ───────────────────────────────
@@ -1298,6 +1687,9 @@ export function decideCare(inputs: CareInputs, capable = true): CareDecision {
       nextDueInMs: 0,
       tasks: schedules,
       escalateTasks,
+      ...(signalDeferredTasks.length > 0 ? { signalDeferredTasks } : {}),
+      pendingQueue,
+      signalActions,
     };
   }
   // ── 8. 已有投递在途 ⇒ 去重（重复扫描合并）────────────────────────────────
@@ -1310,6 +1702,9 @@ export function decideCare(inputs: CareInputs, capable = true): CareDecision {
       nextDueInMs: 0,
       tasks: schedules,
       escalateTasks,
+      ...(signalDeferredTasks.length > 0 ? { signalDeferredTasks } : {}),
+      pendingQueue,
+      signalActions,
     };
   }
   // ── 9. 到期且主管空闲 ⇒ 投递一次关照唤醒 ─────────────────────────────────
@@ -1321,6 +1716,9 @@ export function decideCare(inputs: CareInputs, capable = true): CareDecision {
     nextDueInMs: 0,
     tasks: schedules,
     escalateTasks,
+    ...(signalDeferredTasks.length > 0 ? { signalDeferredTasks } : {}),
+    pendingQueue,
+    signalActions,
   };
 }
 
@@ -1346,6 +1744,9 @@ export function applyCareDelivery(group: CareGroupState, tasks: CareTaskState[],
         lastCareAt: now,
         scheduleDueAt: null, // 真实投递后由 lastCareAt + 有效区间重新计时
         budgetCountdown: false, // 关照已投递 ⇒ 回到复查间隔，直到下一条主管消息/预算变更
+        // g-698：实际投递后旧的延迟观察锚点与证据不足 streak 失效（下一次按复查间隔再观察）。
+        signalDeferUntil: null,
+        signalUnknownStreak: 0,
         // 每次实际投递都计入「连续无有效结论」预算；收到 progress/no-progress 有效结论后归零。
         remindersSent: (t.remindersSent ?? 0) + 1,
         awaitingReply: true,
@@ -1673,15 +2074,20 @@ export function resetCare(group: CareGroupState, tasks: CareTaskState[], inputs:
   thresholdSeconds: number;
   recheckSeconds: number;
 }): { group: CareGroupState; tasks: CareTaskState[] } {
+  const clearSignalDefer = (t: CareTaskState): CareTaskState => ({
+    ...t,
+    signalDeferUntil: null,
+    signalUnknownStreak: 0,
+  });
   const nextTasks = tasks.map((t) => {
-    if (group.paused !== true) return { ...t, frozenRemainingMs: null, scheduleDueAt: null };
-    if (t.humanLocked === true) return { ...t, frozenRemainingMs: null, frozenCooldownRemainingMs: null, scheduleDueAt: null };
+    if (group.paused !== true) return { ...clearSignalDefer(t), frozenRemainingMs: null, scheduleDueAt: null };
+    if (t.humanLocked === true) return { ...clearSignalDefer(t), frozenRemainingMs: null, frozenCooldownRemainingMs: null, scheduleDueAt: null };
     // 暂停中重置按「生效区间」计满：未有效结论冷却存在时不得低于 300s（预算更晚则取预算）。
     const nominal = careCooldownActive(t)
       ? Math.max(careTaskIntervalMs(t, inputs), CARE_NO_RESPONSE_COOLDOWN_MS)
       : careTaskIntervalMs(t, inputs);
     return {
-      ...t,
+      ...clearSignalDefer(t),
       frozenRemainingMs: nominal,
       // 重置也刷新冷却分量：resume 后调整后截止不得沿用重置前的旧冻结剩余。
       frozenCooldownRemainingMs: careCooldownActive(t) ? CARE_NO_RESPONSE_COOLDOWN_MS : null,
@@ -2071,6 +2477,22 @@ export interface CareStatusProjection {
     run_start_source: CareRunStartSource | null;
     run_start_exact: boolean;
     run_natural_ms: number | null;
+    /** g-697：该任务 attempt 的三概念观测（宿主经 `attemptObservation()` 派生后传入；未提供则缺省）。 */
+    observation?: AttemptObservation | null;
+    /** g-698：机器信号分类（正常等待/正常执行/证据不足/异常/阻塞；带证据；与已确认无进展分开）。 */
+    signal: CareSignalAssessment | null;
+    /** g-698：本次信号动作（defer/deliver/queue；未到期为 null）。 */
+    signal_action: "defer" | "deliver" | "queue" | null;
+    /** g-698：延迟/退避观察的下一到期时刻（不投递、不计处罚）。 */
+    signal_defer_until: number | null;
+    /** g-698：最近一次信号检查时刻。 */
+    signal_checked_at: number | null;
+    /** g-698：连续证据不足次数（健康检查阈值计数，不是无进展计数）。 */
+    signal_unknown_streak: number;
+    /** g-698：明确阻塞进入待处理队列的时刻。 */
+    blocked_queued_at: number | null;
+    /** g-698：是否已有主管确认的 no-progress（与 normal_wait / 证据不足在呈现上明确区分）。 */
+    no_progress_confirmed: boolean;
   }>;
   /** 最近有界运行历史（仅本项目；旧快照/未观测为已知空/未知，不伪造）。 */
   runs: Array<{
@@ -2114,9 +2536,11 @@ export interface CareStatusProjection {
     message_id: string | null;
     delivered_at: number | null;
     claimed_at: number | null;
-    targets: Array<{ goal: string; attempt: string; child: string; outcome: CareOutcomeKind | null }>;
+    targets: Array<{ goal: string; attempt: string; child: string; outcome: CareOutcomeKind | null; observation?: AttemptObservation | null }>;
   }>;
   last_outcome: CareOutcomeRecord | null;
+  /** g-698：明确阻塞的待处理队列（读取方/UI 可见；与常规巡检/已确认无进展分开）。 */
+  pending_queue: CarePendingQueueItem[];
   /** 配置告警（畸形/越界；UI 必须如实显示，绝不静默归一）。 */
   warnings: string[];
 }
@@ -2136,8 +2560,16 @@ export function careStatusProjection(args: {
   lastOutcome: CareOutcomeRecord | null;
   runs?: CareRunRecord[];
   warnings?: string[];
+  /**
+   * g-697：按 `${goal}\u0000${attempt}` 索引的三概念观测（调用方经 `attemptObservation()` 派生）。
+   * 提供时投影到 tasks 与 pending_inspections.targets 的 `observation`；未提供则字段不出现
+   * （既有纯函数调用方的投影形状逐字不变）。
+   */
+  observations?: Record<string, AttemptObservation | null>;
 }): CareStatusProjection {
   const byKey = new Map(args.tasks.map((t) => [`${t.child}\u0000${t.attempt}`, t]));
+  const observations = args.observations;
+  const hasObservations = observations !== undefined;
   const tasks = args.decision.tasks.map((s) => {
     const st = byKey.get(`${s.child}\u0000${s.attempt}`);
     const budget = careEffectiveBudgetSeconds(st ?? { budgetSeconds: null }, {
@@ -2179,6 +2611,19 @@ export function careStatusProjection(args: {
       run_natural_ms: typeof runStartedAt === "number" && Number.isFinite(runStartedAt)
         ? Math.max(0, args.now - runStartedAt)
         : null,
+      ...(hasObservations
+        ? { observation: observations?.[`${s.goal}\u0000${s.attempt}`] ?? null }
+        : {}),
+      // g-698：机器信号分类与延迟/退避状态（正常等待/证据不足绝不呈现为「被怀疑卡死」）。
+      signal: s.signal ?? null,
+      signal_action: s.signalAction ?? null,
+      signal_defer_until: typeof st?.signalDeferUntil === "number" && Number.isFinite(st.signalDeferUntil)
+        ? st.signalDeferUntil
+        : (typeof s.signalDeferUntil === "number" && Number.isFinite(s.signalDeferUntil) ? s.signalDeferUntil : null),
+      signal_checked_at: typeof st?.signalCheckedAt === "number" && Number.isFinite(st.signalCheckedAt) ? st.signalCheckedAt : null,
+      signal_unknown_streak: Math.max(0, Math.floor(Number(st?.signalUnknownStreak) || 0)),
+      blocked_queued_at: typeof st?.blockedQueuedAt === "number" && Number.isFinite(st.blockedQueuedAt) ? st.blockedQueuedAt : null,
+      no_progress_confirmed: (st?.stagnantRounds ?? 0) > 0 || st?.humanReason === "no_progress_limit",
     };
   });
   return {
@@ -2243,9 +2688,18 @@ export function careStatusProjection(args: {
       message_id: i.messageId,
       delivered_at: i.deliveredAt,
       claimed_at: i.claimedAt,
-      targets: i.targets.map((t) => ({ goal: t.goal, attempt: t.attempt, child: t.child, outcome: t.outcome })),
+      targets: i.targets.map((t) => ({
+        goal: t.goal,
+        attempt: t.attempt,
+        child: t.child,
+        outcome: t.outcome,
+        ...(hasObservations
+          ? { observation: observations?.[`${t.goal}\u0000${t.attempt}`] ?? null }
+          : {}),
+      })),
     })),
     last_outcome: args.lastOutcome,
+    pending_queue: Array.isArray(args.decision.pendingQueue) ? args.decision.pendingQueue : [],
     warnings: Array.isArray(args.warnings) ? args.warnings : [],
   };
 }
@@ -2306,12 +2760,14 @@ export const CARE_DISCIPLINE_ASSET = "care-discipline";
 export const CARE_COMPACT_DISCIPLINE_ZH = [
   "- 计时到期**不是**卡死证据：正常长耗时构建/测试/网络等待不得仅因超时被中断；",
   "- 证据不足 ⇒ unknown，继续观察或直接询问子代理，不要伪称已发现逻辑死循环。",
+  "- 正常等待/正常执行只延迟观察、不计无响应或无进展处罚；证据不足的健康检查不等于已确认无进展，不得据此中断。",
 ] as const;
 
 /** {@link CARE_COMPACT_DISCIPLINE_ZH} 的英文对称版本（en 不得含 CJK）。 */
 export const CARE_COMPACT_DISCIPLINE_EN = [
   "- Reaching the timer is NOT evidence of a stall: a long build/test/network wait must not be interrupted merely for taking time;",
   "- Insufficient evidence means unknown: keep observing or ask the child, and never claim a proven infinite loop.",
+  "- Normal waits/execution only defer observation with no no-response/no-progress penalty; an insufficient-evidence health check is not confirmed no-progress and must never interrupt a task.",
 ] as const;
 
 /** 全量版纪律块的退化正文（资产不可读且调用方未提供回退时使用；绝不因此中断巡检）。 */
@@ -2319,6 +2775,7 @@ const CARE_DISCIPLINE_FALLBACK_ZH = [
   "检查清单（逐条对照可访问的近期消息、工具调用/结果、进度与阻塞证据）：",
   "- 计时到期不是卡死证据；正常长耗时构建/测试/网络等待、有实质进展的任务不得仅因超时被中断。",
   "- 证据不足 ⇒ 继续观察或直接询问子代理，不要伪称已发现逻辑死循环。",
+  "- 正常等待/正常执行只延迟观察、不计无响应或无进展处罚；证据不足的健康检查不等于已确认无进展，不得据此中断。",
   "- 干预须遵守宿主真实能力与既有人工 gate：" + CARE_PRESERVED_GATES.join(" / ") + "；",
   "- 有明确僵局证据才请求暂停并确认停稳；无法安全解决 / 范围或判据冲突 ⇒ 停止执行并报告人类裁决；",
 ].join("\n");
@@ -2327,6 +2784,7 @@ const CARE_DISCIPLINE_FALLBACK_EN = [
   "Checklist (verify against the accessible recent messages, tool calls/results, and progress/blocking evidence):",
   "- Reaching the timer is not evidence of a stall; long builds/tests/network waits with real progress must not be interrupted merely for taking time.",
   "- If evidence is insufficient, keep observing or ask the child; never claim a proven infinite loop.",
+  "- Normal waits/execution only defer observation with no no-response/no-progress penalty; an insufficient-evidence health check is not confirmed no-progress and must never interrupt a task.",
   "- Interventions must respect real host capabilities and existing human gates: " + CARE_PRESERVED_GATES.join(" / ") + ";",
   "- Request a pause only with clear stall evidence; if it cannot be resolved safely or scope/criteria conflict, stop and report to the human;",
 ].join("\n");
@@ -2394,6 +2852,8 @@ function careDisciplineAnchors(lang: "zh" | "en"): string[] {
  * （inspection id、每个 target 的 goal/attempt/child、`outcome=…`、回传要求）**永远 inline**；
  * 三值定义 `CARE_OUTCOME_CONTRACT_*` 两态都逐条保留（它是 `graph_care_outcome` 的单一真源）。
  */
+import type { AttemptObservation } from "./domain/observation.ts";
+
 export function formatCareWakeMessage(input: {
   inspectionId: string;
   targets: Array<{
@@ -2405,6 +2865,18 @@ export function formatCareWakeMessage(input: {
     stagnantRounds: number;
     maxStagnantRounds: number;
     humanLocked: boolean;
+    /**
+     * g-697：该 attempt 的三概念观测（由 `ops.attemptObservation()` 从既有事实派生）。
+     * 缺省不渲染（保持既有调用方/测试的正文不变）；提供时在目标行下附一行
+     * Activity / Progress / Health 各自取值与事实来源。
+     */
+    observation?: AttemptObservation | null;
+    /**
+     * g-698：机器信号分类（异常驱动关照）。提供时附「信号判定 + 异常类别 + 事实证据」，
+     * 明确区分正常等待/证据不足/异常/明确阻塞（与已确认 no-progress 分开）；缺省不渲染
+     * （保持既有调用方的正文逐字不变）。
+     */
+    signal?: CareSignalAssessment | null;
   }>;
   maxStagnantRounds: number;
   lang?: "zh" | "en";
@@ -2425,9 +2897,30 @@ export function formatCareWakeMessage(input: {
   const id = String(input.inspectionId).slice(0, 80);
   const targets = input.targets; // g-506 返工：不得只显示前 8 个而让第 9+ 个任务无法回传
   const lines: string[] = [];
+  const signalKinds = new Set(
+    targets.map((t) => t.signal?.kind).filter((k): k is CareSignalKind => typeof k === "string"),
+  );
+  const hasSignal = signalKinds.size > 0;
+  let wakeBannerZh: string | null = null;
+  let wakeBannerEn: string | null = null;
+  if (hasSignal) {
+    const parts: string[] = [];
+    if (signalKinds.has("blocked")) parts.push("明确阻塞待处理");
+    if (signalKinds.has("abnormal")) parts.push("异常诊断请求");
+    if (signalKinds.has("insufficient_evidence")) parts.push("证据不足健康检查（≠ 已确认无进展）");
+    if (signalKinds.has("normal_wait") || signalKinds.has("normal_active")) parts.push("正常等待/执行观察（不处罚）");
+    wakeBannerZh = `本次唤醒类型：${parts.join(" + ")}`;
+    const eparts: string[] = [];
+    if (signalKinds.has("blocked")) eparts.push("blocked pending queue");
+    if (signalKinds.has("abnormal")) eparts.push("abnormal diagnosis request");
+    if (signalKinds.has("insufficient_evidence")) eparts.push("insufficient-evidence health check (NOT confirmed no-progress)");
+    if (signalKinds.has("normal_wait") || signalKinds.has("normal_active")) eparts.push("normal wait/execution observation (no penalty)");
+    wakeBannerEn = `Wake type: ${eparts.join(" + ")}`;
+  }
   if (zh) {
     lines.push("【dsh-graph 长任务关照巡检】（计时到期**不是**卡死证据）");
     lines.push(`inspection: ${id}`);
+    if (wakeBannerZh) lines.push(wakeBannerZh);
     lines.push("关联运行中任务：");
     for (const t of targets) {
       const elapsed = Math.max(0, Math.round(t.elapsedMs / 60000));
@@ -2435,6 +2928,30 @@ export function formatCareWakeMessage(input: {
       lines.push(
         `  · goal=${t.goal} attempt=${t.attempt} child=${t.child} 已持续约 ${elapsed} 分钟；距上次关照 ${since}；连续无进展 ${t.stagnantRounds}/${t.maxStagnantRounds}${t.humanLocked ? "（已待人）" : ""}`,
       );
+      if (t.observation) {
+        const o = t.observation;
+        lines.push(
+          `    观测：活动=${o.activity.label}｜进展=${o.progress.label}｜健康=${o.health.label}`
+          + `；来源：活动 ${careObservationSource(o.activity.evidence)}；进展 ${careObservationSource(o.progress.evidence)}；健康 ${careObservationSource(o.health.evidence)}`,
+        );
+      }
+      if (t.signal) {
+        const sig = t.signal;
+        const anomalyText = sig.anomaly
+          ? `｜异常类别=${sig.anomaly}（${CARE_ANOMALY_LABELS_ZH[sig.anomaly] ?? sig.anomaly}）`
+          : "";
+        lines.push(`    信号判定：${sig.label}｜kind=${sig.kind}${anomalyText}｜${sig.summary}`);
+        lines.push(`    判定证据：${careSignalEvidence(sig.evidence)}`);
+        if (sig.kind === "abnormal") {
+          lines.push("    说明：这是异常诊断请求（带可复核的异常迹象与事实），不是常规巡检，也不是已确认无进展；是否干预由主管按证据与人工 gate 裁决。");
+        } else if (sig.kind === "blocked") {
+          lines.push("    说明：子代理明确报告阻塞，已进入待处理队列；不作为已确认无进展，不自动中断/放弃/重启。");
+        } else if (sig.kind === "insufficient_evidence") {
+          lines.push("    说明：本次是证据不足触发的健康检查，**不等于已确认无进展**；不得据此直接中断任务。");
+        } else if (sig.kind === "normal_wait" || sig.kind === "normal_active") {
+          lines.push("    说明：正常等待/执行，不计入任何无响应或无进展处罚。");
+        }
+      }
     }
     if (compact) {
       lines.push(`纪律（完整检查清单 + 纪律正文已在本主管会话首次关照中给出，勿重复展开；需要时按需查阅资产：prompts/${ref}）：`);
@@ -2451,6 +2968,7 @@ export function formatCareWakeMessage(input: {
   } else {
     lines.push("[dsh-graph long-task care inspection] (Reaching the timer is NOT evidence of a stall.)");
     lines.push(`inspection: ${id}`);
+    if (wakeBannerEn) lines.push(wakeBannerEn);
     lines.push("Associated running tasks:");
     for (const t of targets) {
       const elapsed = Math.max(0, Math.round(t.elapsedMs / 60000));
@@ -2458,6 +2976,30 @@ export function formatCareWakeMessage(input: {
       lines.push(
         `  · goal=${t.goal} attempt=${t.attempt} child=${t.child} running for about ${elapsed} min; last care ${since}; no-progress ${t.stagnantRounds}/${t.maxStagnantRounds}${t.humanLocked ? " (awaiting human)" : ""}`,
       );
+      if (t.observation) {
+        const o = t.observation;
+        lines.push(
+          `    observation: activity=${o.activity.kind} | progress=${o.progress.kind} | health=${o.health.kind}`
+          + `; sources: activity ${careObservationSource(o.activity.evidence)}; progress ${careObservationSource(o.progress.evidence)}; health ${careObservationSource(o.health.evidence)}`,
+        );
+      }
+      if (t.signal) {
+        const sig = t.signal;
+        const anomalyText = sig.anomaly
+          ? ` | anomaly=${sig.anomaly} (${CARE_ANOMALY_LABELS_EN[sig.anomaly] ?? sig.anomaly})`
+          : "";
+        lines.push(`    signal classification: ${signalLabelEn(sig.kind)}${anomalyText} | ${sig.kind}`);
+        lines.push(`    signal evidence: ${careSignalEvidence(sig.evidence)}`);
+        if (sig.kind === "abnormal") {
+          lines.push("    Note: this is an abnormal diagnosis request with verifiable anomaly facts, not a routine inspection and not confirmed no-progress; any intervention remains the supervisor's decision under existing human gates.");
+        } else if (sig.kind === "blocked") {
+          lines.push("    Note: the child explicitly reported blocked and entered the pending queue; this is not confirmed no-progress and never auto-interrupts/abandons/restarts.");
+        } else if (sig.kind === "insufficient_evidence") {
+          lines.push("    Note: this is an insufficient-evidence health check, NOT confirmed no-progress; never interrupt a task based on it.");
+        } else if (sig.kind === "normal_wait" || sig.kind === "normal_active") {
+          lines.push("    Note: normal wait/execution; no no-response or no-progress penalty is accrued.");
+        }
+      }
     }
     if (compact) {
       lines.push(`Discipline (the full checklist and discipline text were sent in this supervisor session's first care round; do not re-expand; consult the asset on demand: prompts/${ref}):`);
@@ -2473,6 +3015,37 @@ export function formatCareWakeMessage(input: {
     );
   }
   return lines.join("\n");
+}
+
+/**
+ * g-697：把一条观测维度的事实来源压成有界单行（`source@at`，只取首条证据）。
+ * 无证据时退回 `attempt.facts`（真源：证据数组由域层保证非空）。
+ */
+function careObservationSource(
+  evidence: ReadonlyArray<{ source?: unknown; at?: unknown }> | null | undefined,
+): string {
+  const first = Array.isArray(evidence) ? evidence.find((e) => e && typeof e.source === "string" && e.source.trim()) : null;
+  if (!first) return "attempt.facts";
+  const source = String(first.source).trim();
+  const at = typeof first.at === "string" && first.at.trim() ? `@${first.at.trim()}` : "";
+  const text = `${source}${at}`;
+  return text.length > 90 ? `${text.slice(0, 89)}…` : text;
+}
+
+/** g-698：把信号证据压成有界单行（最多两条：source[@at]: value）。 */
+function careSignalEvidence(
+  evidence: ReadonlyArray<{ source?: unknown; value?: unknown; at?: unknown }> | null | undefined,
+): string {
+  const list = Array.isArray(evidence) ? evidence.filter((e) => e && typeof e.source === "string" && e.source.trim()) : [];
+  if (list.length === 0) return "attempt.facts";
+  const parts = list.slice(0, 2).map((e) => {
+    const source = String(e.source).trim();
+    const at = typeof e.at === "string" && e.at.trim() ? `@${e.at.trim()}` : "";
+    const value = typeof e.value === "string" ? e.value.replace(/\s+/g, " ").trim().slice(0, 80) : "";
+    return value ? `${source}${at}: ${value}` : `${source}${at}`;
+  });
+  const text = parts.join("; ");
+  return text.length > 200 ? `${text.slice(0, 199)}…` : text;
 }
 
 // ===== 七、陈旧事件失效（判据 2） =====

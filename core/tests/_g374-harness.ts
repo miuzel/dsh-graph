@@ -95,6 +95,9 @@ export function createHarnessWith(opts: {
   execFileSync("git", ["branch", "v1.0-test"], { cwd: ws });
   const root = join(ws, ".dsh-graph");
   init(root);
+  // g-702 返工：默认主管身份与夹具的 execContext（session=sess-exec）一致，
+  // 使主管写工具调用走真实的当前主管授权路径。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-exec\n", "utf8");
   const capturedRequests: any[] = [];
   const capturedVia: string[] = [];
   const registeredTools: any[] = [];
@@ -259,7 +262,7 @@ export function createHarnessWith(opts: {
 }
 
 export function prepare(h: ReturnType<typeof createHarness>, opts: { title?: string; description?: string } = {}) {
-  writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+  writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-exec\n", "utf8");
   const goal = createGoal(h.root, {
     title: opts.title ?? "F5 摘要", version: "v1.0", actor: "human:gui",
     ...(opts.description ? { description: opts.description } : {}),

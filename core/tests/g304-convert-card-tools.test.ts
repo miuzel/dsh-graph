@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { init, createGoal, setCriteria, transition, addCard, createSharedCard, addSharedCardRef, bindCardChild, referenceCount, sharedCards, loadGoal, findGoalFile } from "../ops.ts";
@@ -22,7 +22,12 @@ function setup() {
   };
   apply(ctx as any, { root });
   const byName = new Map(registered.map((d: any) => [d.name, d]));
-  const exec = { agent: undefined, signal: new AbortController().signal };
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: g304-sup\n", "utf8");
+  const exec = {
+    agent: { id: "g304-sup", session: { id: "g304-sup", header: { cwd: root } } },
+    signal: new AbortController().signal,
+  };
   const call = async (name: string, args: Record<string, unknown>) => {
     return await byName.get(name)!.execute(args, exec);
   };

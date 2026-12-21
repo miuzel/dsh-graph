@@ -44,8 +44,11 @@ const readMd = (dir: string) =>
  *  att-009 追加 collect/summary/pm/review/attempt-instructions 五对 ⇒ 36。
  *  g-618 追加 care-discipline 一对（关照纪律 + 检查清单外置到公共层）⇒ 38。
  *  g-649 追加 minor-batch-verification 一对（小改动批量验证豁免段，默认开启的派发注入段）⇒ 40。
- *  随包总量 = 40 + 18 = 58。两个数各自独立断言（见下），不得互相顶替。 */
-const EXPECTED_ASSET_COUNT = 40;
+ *  g-689 追加 execution-profile-discipline / execution-conditional / execution-tier-headings 三对
+ *  （执行提示词三层结构的纪律分档、条件约束与层标题）⇒ 46。
+ *  g-705 追加 execution-rework-zones 一对（返工四类分区的标题与出处行）⇒ 48。
+ *  随包总量 = 48 + 18 = 66。两个数各自独立断言（见下），不得互相顶替。 */
+const EXPECTED_ASSET_COUNT = 48;
 /** 宿主专属层资产数（g-496 att-007：9 类 GUI 提示词模板 × zh/en）。 */
 const EXPECTED_HOST_ASSET_COUNT = 18;
 /** 随包合并总量（公共层 + 宿主专属层）——**由两层清单相加得出，不硬编码**，
@@ -54,7 +57,7 @@ const EXPECTED_MERGED_ASSET_COUNT = EXPECTED_ASSET_COUNT + EXPECTED_HOST_ASSET_C
 
 // ============================================================ A. 布局不变量
 
-test("g-496 L-A：公共层 40 份 / 宿主专属层 18 份，各自单一源码副本、两层无重名、zh/en 对偶", () => {
+test("g-496 L-A：公共层 48 份 / 宿主专属层 18 份，各自单一源码副本、两层无重名、zh/en 对偶", () => {
   const pub = readMd(publicPrompts);
   const host = readMd(hostPrompts);
 

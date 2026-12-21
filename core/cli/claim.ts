@@ -32,6 +32,7 @@ import { join, relative } from "node:path";
 import { GraphError, findGoalFile, listGoalFiles, loadGoal, readRulesVersion, transition } from "../ops.ts";
 import type { GoalDoc } from "../domain/model.ts";
 import { criteriaItems, isCriterionVerified, sectionText } from "../domain/model.ts";
+import { inProgressGateMissing, formatInProgressGateError } from "../domain/machine.ts";
 import { readEvents } from "../events.ts";
 import { TxError, withLocalLock } from "../transaction.ts";
 import { isScratchWorkspace } from "../root.ts";
@@ -256,28 +257,30 @@ export function claimGoal(params: { root: string; id: string; actor: string }): 
         `目标 ${id} 已归档，不能认领（归档目标不可迁移）——如需继续工作请先取消归档`,
       );
     }
-    // 判据：空/缺判据一律拒绝 —— claim 的全部价值就是先注入判据，判据为空时拒绝认领。
+    // 进入 in_progress 的门禁：与状态机 `machine.ts` 用**同一个**判定函数与同一套聚合文案
+    // （g-682 判据 3：不得出现第二套实现与第二份措辞）。claim 保留自己的错误码
+    // （criteria-missing / criteria-unconfirmed / rules-version-missing）作为可解析契约，
+    // 但每条 message 都是**一次列出全部缺项**的聚合版 —— 用户一次登记判据即可补齐。
+    const confirmed = readEvents(root).some((e) => e.goal === id && e.event === "criteria.confirmed");
+    const missingGate = inProgressGateMissing(meta, doc.body, confirmed);
+    const gateDetail = formatInProgressGateError(missingGate);
+    // 判据为空是 claim 的核心拒绝（判据为空时不给认领）——保持独立分支与错误码。
     if (criteria.length === 0) {
       const missingSection = sectionText(doc.body, "质量判据") === null;
       throw new ClaimError(
         "criteria-missing",
-        `目标 ${id} 没有质量判据（${missingSection ? "缺少「质量判据」小节" : "「质量判据」小节为空或只有模板占位"}）——` +
-          `请先登记判据（graph_set_criteria）再 claim`,
+        `目标 ${id} 没有质量判据（${missingSection ? "缺少「质量判据」小节" : "「质量判据」小节为空或只有模板占位"}），不满足 claim 的前置条件；\n` +
+          gateDetail,
       );
     }
-    // core 状态机的进入门禁（存在 criteria.confirmed 事件）；提前给出可读原因而非裸「非法迁移」。
-    const confirmed = readEvents(root).some((e) => e.goal === id && e.event === "criteria.confirmed");
-    if (!confirmed) {
-      throw new ClaimError(
-        "criteria-unconfirmed",
-        `目标 ${id} 的判据尚未确认（缺少 criteria.confirmed 事件）——请先确认判据再 claim`,
-      );
-    }
-    if (!meta.rules_snapshot) {
-      throw new ClaimError(
-        "rules-version-missing",
-        `目标 ${id} 未记录 rules_snapshot，不满足进入 in_progress 的前置条件——请先确认判据（会快照规则库版本）`,
-      );
+    // 判据已在，但还缺 criteria.confirmed / rules_snapshot：同样用聚合文案（不短路）。
+    if (missingGate.length > 0) {
+      const code = !confirmed ? "criteria-unconfirmed" : "rules-version-missing";
+      const prefix =
+        code === "criteria-unconfirmed"
+          ? `目标 ${id} 的判据尚未确认，不满足 claim 的前置条件；`
+          : `目标 ${id} 未记录 rules_snapshot，不满足进入 in_progress 的前置条件；`;
+      throw new ClaimError(code, prefix + "\n" + gateDetail);
     }
     // 状态允许：in_progress 走幂等（下文），其余按状态机入边判定。
     if (status !== "in_progress" && !ENTERS_IN_PROGRESS.has(status)) {

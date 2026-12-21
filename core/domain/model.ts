@@ -222,6 +222,35 @@ export function criteriaItems(body: string): string[] {
     .filter((l) => l !== "" && !CRITERIA_PLACEHOLDERS.has(l));
 }
 
+/**
+ * g-686：执行边界小节的占位行（与质量判据的占位语义一致）。
+ * 边界是「不许动什么」，**不是判据**——它是派发 brief / 目标描述的一部分。
+ */
+const BOUNDARY_PLACEHOLDERS = new Set([
+  "（待登记）",
+  "（待填写）",
+  "（无）",
+  "（不做的）",
+]);
+
+/** g-686：`## 执行边界` 小节的稳定有序条目（与 criteriaItems 同构；小节不存在返回 []）。 */
+export function boundaryItems(body: string): string[] {
+  const t = sectionText(body, "执行边界");
+  if (t === null) return [];
+  const stripped = t.replace(/<!--[\s\S]*?-->/g, "");
+  return stripped.split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "" && !BOUNDARY_PLACEHOLDERS.has(l));
+}
+
+/** g-686：判据与边界的**并列计数**（结果面展示口径，负责人裁决方案 B：只展示、不加门禁）。 */
+export function criteriaAndBoundaryCounts(body: string): { criteria: number; boundaries: number } {
+  return { criteria: countCriteria(body), boundaries: boundaryItems(body).length };
+}
+
+/** g-686：`## 执行边界` 小节标题（唯一真源，写入与读取共用）。 */
+export const BOUNDARY_SECTION = "执行边界";
+
 /** 判据小节的实质内容行数（去掉 HTML 注释后非空行；≥1 即视为已登记判据）。g-77647351 看板用。 */
 export function countCriteria(body: string): number {
   return criteriaItems(body).length;

@@ -440,7 +440,7 @@ function makeDispatchHarness(availableSet: Set<string>) {
   // 主管会话必须在 project.yaml 里登记（reviewer/summarizer 经 resolveSpawnParent 取 live Agent）
   writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
   // 工具入口用 `ex.agent` 作为父作用域（也是探针 scope key），故必须传真实调用上下文。
-  const exec = { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } }, signal: new AbortController().signal };
+  const exec = { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } }, signal: new AbortController().signal };
   return { ws, root, spawned, registered, probeCalls, agent, exec };
 }
 

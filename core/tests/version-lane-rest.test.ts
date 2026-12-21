@@ -382,6 +382,9 @@ test("version-detail 端点：正常获取版本详情", async () => {
   assert.equal(res.body.status, "planning");
   assert.ok(typeof res.body.goals_count === "number");
   assert.ok(Array.isArray(res.body.blocking));
+  // g-732：端点补出该版本 version.md 的真实绝对路径
+  assert.equal(res.body.versionFile, join(root, "versions", "v1.0", "version.md"));
+  assert.ok(res.body.versionFile.startsWith("/"));
 });
 
 test("version-detail 端点：缺少 slug 返回 400", async () => {

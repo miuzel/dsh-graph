@@ -334,6 +334,13 @@ function makeHostCtx(captured: { prompt?: string }, workspace?: string, graphRoo
     git("commit", "-m", "fixture");
     git("branch", "v-t-test");
   }
+  // g-702 返工：写工具要求当前主管会话；夹具登记并注入真实主管会话身份。
+  {
+    const gRoot = graphRoot ?? (workspace ? join(workspace, ".dsh-graph") : null);
+    if (gRoot && existsSync(gRoot) && !existsSync(join(gRoot, "project.yaml"))) {
+      writeFileSync(join(gRoot, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+    }
+  }
   const routes = new Map<string, any>();
   const registered: any[] = [];
   { const stub = createRegisterStub(); routeDefs = stub.routes; webServer = stub.webServer; }
@@ -362,7 +369,7 @@ function makeHostCtx(captured: { prompt?: string }, workspace?: string, graphRoo
 }
 
 function execCtx(ws: string) {
-  return { agent: { session: { id: "sess-exec", header: { cwd: ws } } }, signal: new AbortController().signal };
+  return { agent: { session: { id: "sess-super", header: { cwd: ws } } }, signal: new AbortController().signal };
 }
 
 /** 创建带一个已确认 handoff 的目标（用于 host 测试）。
@@ -452,7 +459,7 @@ test("g-228：graph_start_attempt 使用 supervisor 独立关键字段，不从 
       acceptance_items: ["node --test"],
     }, execCtx(ws));
     assert.equal(result.child_id, "child-g150");
-    assert.match(captured.prompt!, /^【本次任务定位】这是一次 合入 任务；/);
+    assert.match(captured.prompt!, /^## 当前任务\n\n【本次任务定位】这是一次 合入 任务；/);
     assert.match(captured.prompt!, /任务类型（当前 attempt 数据）：merge（合入）/);
     assert.ok(captured.prompt!.includes(`权威基线 commit（当前 attempt 数据）：${baseline}`));
     assert.match(captured.prompt!, /真正前序 attempt 身份（当前 attempt 数据）：att-002（候选）/);
@@ -540,7 +547,7 @@ test("g-228：start-execution 端点透传 supervisor 独立关键字段", async
     await p;
     assert.equal(res._code, 200);
     assert.equal(res._body.ok, true);
-    assert.match(captured.prompt!, /^【本次任务定位】这是一次 修复 任务；/);
+    assert.match(captured.prompt!, /^## 当前任务\n\n【本次任务定位】这是一次 修复 任务；/);
     assert.match(captured.prompt!, /任务类型（当前 attempt 数据）：fix（修复）/);
     assert.ok(captured.prompt!.includes(`权威基线 commit（当前 attempt 数据）：${baseline}`));
     assert.match(captured.prompt!, /真正前序 attempt 身份（当前 attempt 数据）：att-007（候选）/);

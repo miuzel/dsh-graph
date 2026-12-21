@@ -1,0 +1,51 @@
+{
+  "_说明": "G1 的**声明式期望表**（不是实现）。每条 = 样本派发事实 → 期望注入的条件键闭集。measure 只读本表，不在此之外再实现一遍分类算法。",
+  "_结构": {
+    "sample": "派发事实字段；measure 按它对真实派发结果做匹配（全部为字面量相等，不做归一化/不做语义推理）",
+    "expect": "该样本在第三层**应当**出现的条件键（有序，闭集：rework/integration/contract/concurrency/isolated/shared/owner）",
+    "why": "为什么这样期望（人类可读；改期望表的人必须先读懂这一句）"
+  },
+  "_口径": [
+    "本表是**声明**：写「这个派发事实下执行者应该拿到哪些条件」。",
+    "产品判定（dsh-graph-host/index.js 的 resolveExecutionConditions）改了而本表没改 ⇒ G1 判红 —— 这是对的，因为执行者拿到的行为变了。",
+    "**不得**改成「直接调用产品判定来生成期望」：那会变成用被测代码验证被测代码，表就退化成恒真的镜像。",
+    "派发事实取**真实派发结果**（attempt meta 里的 worktree/task_type/rounds），不取 measure 自己的推断。"
+  ],
+   "samples": [
+    {
+      "sample": { "id": "S1", "worktree": false, "taskType": null, "rounds": 0 },
+      "expect": ["shared"],
+      "why": "共享工作区派发（worktree=false）⇒ 只应出现 shared；无 handoff、非 merge、brief 无契约/并发语义。"
+    },
+    {
+      "sample": { "id": "S2", "worktree": true, "taskType": "fix", "rounds": 0 },
+      "expect": ["isolated"],
+      "why": "隔离派发 ⇒ isolated。brief 提到 graph_write_results（工具名，不是契约语义）⇒ 不得触发 contract。"
+    },
+    {
+      "sample": { "id": "S3", "worktree": true, "taskType": null, "rounds": 0 },
+      "expect": ["isolated"],
+      "why": "隔离派发 ⇒ isolated；brief 讲「按 tags 过滤」不涉及契约/并发。"
+    },
+    {
+      "sample": { "id": "S4", "worktree": true, "taskType": "rewrite", "rounds": 0 },
+      "expect": ["isolated"],
+      "why": "g-709 回归点：goalType=improvement **不再**等价 contract。brief 无契约语义 ⇒ 只有 isolated。"
+    },
+    {
+      "sample": { "id": "S5", "worktree": true, "taskType": "fix", "rounds": 1 },
+      "expect": ["rework", "isolated"],
+      "why": "带已确认 handoff 的返工派发 ⇒ rework + isolated。"
+    },
+    {
+      "sample": { "id": "S6", "worktree": true, "taskType": "fix", "rounds": 2 },
+      "expect": ["rework", "isolated"],
+      "why": "多轮返工同样 ⇒ rework + isolated。"
+    },
+    {
+      "sample": { "id": "S7", "worktree": true, "taskType": "fix", "rounds": 0 },
+      "expect": ["isolated"],
+      "why": "极简模式对照样本；派发事实与 S2 同形 ⇒ 只有 isolated（mode 不是条件键）。"
+    }
+  ]
+}

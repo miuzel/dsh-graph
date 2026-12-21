@@ -365,7 +365,7 @@ test("g-633 ④c 负向对照：把 Human Gate 写成可调用形态、或引用
 
 // ── ⑤ 正文与能力一致性（模式口径） ────────────────────────────────────────────
 
-test("g-633 ⑤ 三份技能正文口径一致：stdio 自启共享权威 44 工具 / 只读 12、复用或 --no-web 为 42 / 11、Human Gate 不可达", () => {
+test("g-633 ⑤ 三份技能正文口径一致：stdio 自启共享权威 45 工具 / 只读 12、复用或 --no-web 为 43 / 11、Human Gate 不可达", () => {
   const texts = HOSTS.map((h) => read(`plugins/${h}/skills/goal-graph/SKILL.md`));
   // 三份必须是同一份外部宿主版（内容逐字节一致，避免三处漂移出第二真源）
   for (let i = 1; i < texts.length; i += 1) {
@@ -381,9 +381,10 @@ test("g-633 ⑤ 三份技能正文口径一致：stdio 自启共享权威 44 工
     /--read-only/,
     /--no-web/,
     /自启内嵌 Web/,
-    /44\b/,
+    // g-686 att-003：`graph_set_goal_scope` 使写工具 31→32 ⇒ 45（自启共享权威）/ 43（复用或 --no-web）。
+    /45\b/,
     /12\b/,
-    /42\b/,
+    /43\b/,
     /11\b/,
     /--allow-write/,
     /人工裁决/,

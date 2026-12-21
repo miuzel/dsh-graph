@@ -389,6 +389,37 @@
                 ? h("div", { style: { opacity: 0.85, marginTop: 2 } },
                     dgT("care.tasks").replace("{n}", String((status.tasks ?? []).filter((t) => !t.human_locked).length)))
                 : null,
+              // g-697：巡检信息里逐任务呈现 Activity / Progress / Health（来自服务端观测投影）。
+              status && (status.tasks ?? []).some((t) => t.observation)
+                ? h("div", { className: "dg-care-observations", style: { marginTop: 4 } },
+                    (status.tasks ?? []).filter((t) => t.observation).map((t) =>
+                      h("div", { key: `${t.goal}:${t.attempt}`, style: { display: "flex", gap: 6, alignItems: "baseline" } },
+                        h("span", { style: { opacity: 0.7, fontSize: 11 } }, `${t.goal}/${t.attempt}`),
+                        h(ObservationLine, { observation: t.observation }))))
+                : null,
+              // g-698：逐任务机器信号判定（正常等待/正常执行/证据不足/异常/阻塞）+ 是否已确认无进展。
+              status && (status.tasks ?? []).some((t) => t.signal)
+                ? h("div", { className: "dg-care-signals", style: { marginTop: 4 } },
+                    (status.tasks ?? []).filter((t) => t.signal).map((t) => {
+                      const sig = t.signal;
+                      const kindText = dgT("care.signal." + String(sig?.kind ?? ""));
+                      const anomalyText = sig?.anomaly ? dgT("care.anomaly." + String(sig.anomaly)) : "";
+                      const deferText = typeof t.signal_defer_until === "number"
+                        ? ` · ${dgT("care.signal.nextObserve")} ${fmt(Math.max(0, t.signal_defer_until - (serverNow ?? Date.now())))}`
+                        : "";
+                      return h("div", { key: `sig:${t.goal}:${t.attempt}`, style: { display: "flex", gap: 6, alignItems: "baseline" } },
+                        h("span", { style: { opacity: 0.7, fontSize: 11 } }, `${t.goal}/${t.attempt}`),
+                        h("span", { style: { fontSize: 11 } },
+                          `${dgT("care.signal")}：${kindText}${anomalyText ? `（${anomalyText}）` : ""}${t.no_progress_confirmed ? ` · ${dgT("care.signal.confirmedNoProgress")}` : ""}${deferText}`));
+                    }))
+                : null,
+              // g-698：明确阻塞进入待处理队列（读取方/UI 可见，不等同于已确认无进展）。
+              status && (status.pending_queue ?? []).length
+                ? h("div", { className: "dg-care-pending-queue", style: { marginTop: 4 } },
+                    h("div", { style: { fontSize: 11, fontWeight: 700 } }, `${dgT("care.pendingQueue")} (${status.pending_queue.length})`),
+                    (status.pending_queue ?? []).map((q) => h("div", { key: `pq:${q.goal}:${q.attempt}`, style: { fontSize: 11 } },
+                      `${q.goal}/${q.attempt} · ${dgT("care.signal.blocked")}${q.anomaly ? ` · ${dgT("care.anomaly." + String(q.anomaly))}` : ""}`)))
+                : null,
               // g-650：弹窗内**唯一**一句能力提示（明细已移到诊断区/帮助文档）。
               capHintText
                 ? h("div", { className: "dg-care-cap-hint", style: { opacity: 0.85, marginTop: 2 } }, capHintText)
@@ -551,7 +582,8 @@
       // 宽档（含 conversation.view 路径）走下面原分支，逐字不变。
       const jumpTooltip = dgT('supervisor.goToChatTooltip');
       // g-667：纸条 chip 挂在**同一条 statusline 内**（随 statusline 显隐），承接「快捷交互」请求。
-      const notesChip = typeof NoteStatusChip === "function"
+      // g-723：纸条模块关闭 ⇒ chip 与面板入口整条不渲染（隐藏，不是置灰）。
+      const notesChip = moduleEnabled(props.modules, "request_notes") && typeof NoteStatusChip === "function"
         ? h(NoteStatusChip, {
             notes: props.notes ?? null, workspace: props.workspace ?? null,
             fingerprint: props.rootFingerprint ?? null,

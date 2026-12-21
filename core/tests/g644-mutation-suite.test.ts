@@ -46,6 +46,17 @@ const REQUIRED_SUITES = {
 };
 
 const readManifest = () => JSON.parse(readFileSync(join(repoRoot, MANIFEST_REL), "utf8"));
+/**
+ * g-716：家族成员条目 → 文件名字符串。
+ * `manifest.families.<id>.files` 的成员可以是字符串，也可以是自带归属自证的
+ * `{ file, "g713-family" }` 对象；**所有**消费方都须先经这里归一化，否则对象形态会让
+ * `f.replace(...)` 抛错或 `String(f)` 变成 `[object Object]` 后静默漏判。
+ */
+const familyMemberFile = (entry) => {
+  if (typeof entry === "string") return entry;
+  if (entry && typeof entry === "object" && typeof entry.file === "string") return entry.file;
+  return "";
+};
 /** 变异文件路径口径：`g615-live-panel.mut.ts` → `core/tests/mutations/g615-live-panel.mut.ts`。 */
 const asPath = (name) => {
   const n = String(name ?? "");
@@ -144,7 +155,12 @@ function mutationProblems(manifest, disk) {
   const families = new Map();
   for (const [name, def] of Object.entries(manifest.families ?? {})) {
     if (!def || typeof def !== "object") continue;
-    for (const f of def.files ?? []) families.set(f.replace(/^core\/tests\//, ""), FAMILY_LABELS[name] ?? name);
+    // g-716：成员可能是字符串，也可能是 `{ file, "g713-family" }` 自证对象 ——
+    // 旧代码 `f.replace(...)` 在对象上会抛 TypeError（或归一化成字符串后静默失效）。
+    for (const entry of def.files ?? []) {
+      const file = familyMemberFile(entry);
+      if (file) families.set(file.replace(/^core\/tests\//, ""), FAMILY_LABELS[name] ?? name);
+    }
   }
   for (const [id, def] of Object.entries(suites)) {
     for (const f of (def?.files ?? []).map(asPath)) {

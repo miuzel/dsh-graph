@@ -470,7 +470,7 @@ test("g-439 判据4：指南（源码 + dist）如实记录六键 -> 动作指�
 
 test("g-439 判据6：不新增工具与 API 授权（工具计数不变），指导文本不声称引擎强制", () => {
   const h = harness(yamlWith("session-super", "  automation:\n    release: human\n"));
-  assert.equal(h.registered.length, 57, "graph_* 工具计数（g-661 扩至 57 后保持稳定）");
+  assert.equal(h.registered.length, 62, "graph_* 工具计数（g-701 扩至 62：新增 graph_batch_manage）");
   const out = renderAt(h, "session-super");
   assert.ok(out.includes("不构成引擎强制"), "指导如实声明不构成引擎强制");
   assert.ok(out.includes("不改变工具权限"), "指导如实声明不改变工具权限");

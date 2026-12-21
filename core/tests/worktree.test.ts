@@ -4,6 +4,10 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+// g-693 att-006：本套件全部把 resolveAccept 当**状态清理工具**用（直接把 goal.md 的 status
+// 改成 review，再 accept 清场）—— attempt 从无交付事实。这些调用一律带 `statePrep: true`
+// 明确声明「状态准备，不是交付裁决」。生产两条入口（HTTP /accept 与 graph_resolve_accept）
+// 不传该参数，因此它们必须过交付档；该参数在非测试进程内会直接抛错（见 ops.ts 强门）。
 import { init, createGoal, startAttempt, findGoalFile, resolveAccept } from "../ops.ts";
 import { listWorktrees, cleanWorktree, registerWorktreeCandidates, defaultWorktreeForGoalType, prepareAttemptWorktree } from "../worktree.ts";
 import { readEvents, appendEvent } from "../events.ts";
@@ -33,7 +37,7 @@ test("review→delivered 登记 two-digit 标准 worktree，等待 review 可清
   const text = readFileSync(af, "utf8").replace('"status_line": null', '"status_line": "等待 review"').replace('"child_id": null', '"child_id": "child-1"');
   writeFileSync(af, text);
   const gf = findGoalFile(root, goal); writeFileSync(gf, readFileSync(gf, "utf8").replace('"status": "planning"', '"status": "review"'));
-  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept" });
+  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept", statePrep: true });
   const rows = listWorktrees(root, goal); assert.equal(rows[0].status, "candidate", rows[0].reason ?? "no reason"); assert.equal(rows[0].active, false);
   assert.equal(listWorktrees(root, goal).filter(x => x.status === "candidate").length, 1);
   assert.ok(readFileSync(join(root, "events.jsonl"), "utf8").includes('"actor":"supervisor:test"'));
@@ -67,7 +71,7 @@ test("未合并提交与 canonical 外部路径均不可清理", () => {
   const dir = repo(); const root = join(dir, ".dsh-graph"); const goal = createGoal(root, { title: "unmerged", version: "v-test", actor: "test" });
   const attempt = startAttempt(root, goal, { executor: "test", actor: "test" }); const path = join(dir, ".worktrees", `${goal}-att-01`); execFileSync("git", ["worktree", "add", "-q", "-b", `${goal}-att-01`, path], { cwd: dir });
   const af = findGoalFile(root, goal).replace(/goal\.md$/, `attempts/${attempt}/attempt.md`); writeFileSync(af, readFileSync(af, "utf8").replace('"status_line": null', '"status_line": "等待 review"'));
-  const gf = findGoalFile(root, goal); writeFileSync(gf, readFileSync(gf, "utf8").replace('"status": "planning"', '"status": "review"')); resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept" });
+  const gf = findGoalFile(root, goal); writeFileSync(gf, readFileSync(gf, "utf8").replace('"status": "planning"', '"status": "review"')); resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept", statePrep: true });
   writeFileSync(join(path, "new"), "x"); execFileSync("git", ["add", "."], { cwd: path }); execFileSync("git", ["-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "unmerged"], { cwd: path });
   const row = listWorktrees(root, goal)[0]; assert.equal(row.status, "unknown"); assert.equal(cleanWorktree(root, row.id, "human:test", true).ok, false);
   const outside = join(dir, "outside", `${goal}-att-02`); execFileSync("git", ["worktree", "add", "-q", "-b", `${goal}-att-02`, outside], { cwd: dir }); assert.equal(listWorktrees(root, goal).find(x => x.path === outside)?.status, "unknown");
@@ -90,7 +94,7 @@ test("登记后 HEAD 漂移会被阻断", () => {
   execFileSync("git", ["worktree", "add", "-q", "-b", `${goal}-att-01`, path], { cwd: dir });
   const af = findGoalFile(root, goal).replace(/goal\.md$/, `attempts/${attempt}/attempt.md`); writeFileSync(af, readFileSync(af, "utf8").replace('"status_line": null', '"status_line": "等待 review"'));
   const gf = findGoalFile(root, goal); writeFileSync(gf, readFileSync(gf, "utf8").replace('"status": "planning"', '"status": "review"'));
-  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept" }); const first = listWorktrees(root, goal)[0]; assert.equal(first.status, "candidate");
+  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept", statePrep: true }); const first = listWorktrees(root, goal)[0]; assert.equal(first.status, "candidate");
   writeFileSync(join(path, "changed"), "drift"); execFileSync("git", ["add", "."], { cwd: path }); execFileSync("git", ["-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "drift"], { cwd: path });
   const changed = listWorktrees(root, goal)[0]; assert.equal(changed.status, "unknown"); assert.equal(changed.reason, "snapshot_drift"); assert.equal(cleanWorktree(root, changed.id, "human:test", true).ok, false);
 });
@@ -124,7 +128,7 @@ test("真实候选外部删除后记录 external_removed，重复 clean 稳定 n
   const af = findGoalFile(root, goal).replace(/goal\.md$/, `attempts/${attempt}/attempt.md`);
   writeFileSync(af, readFileSync(af, "utf8").replace('"status_line": null', '"status_line": "等待 review"'));
   const gf = findGoalFile(root, goal); writeFileSync(gf, readFileSync(gf, "utf8").replace('"status": "planning"', '"status": "review"'));
-  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept" });
+  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept", statePrep: true });
   const candidate = listWorktrees(root, goal)[0]; assert.equal(candidate.status, "candidate");
   execFileSync("git", ["worktree", "remove", path], { cwd: dir });
   const external = listWorktrees(root, goal)[0]; assert.equal(external.reason, "externally_removed");
@@ -259,7 +263,7 @@ function orphanFixture() {
   writeFileSync(af, readFileSync(af, "utf8").replace('"status_line": null', '"status_line": "等待 review"'));
   const gf = findGoalFile(root, goal);
   writeFileSync(gf, readFileSync(gf, "utf8").replace('"status": "planning"', '"status": "review"'));
-  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept" });
+  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept", statePrep: true });
   registerWorktreeCandidates(root, goal, "test");
   const candidate = listWorktrees(root, goal)[0];
   assert.equal(candidate.status, "candidate", "前置：清理前应为可清理候选");

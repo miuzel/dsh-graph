@@ -327,6 +327,15 @@
       }
 
       // g-77647351：跨列拖动提交（transition API 调用）
+      //
+      // g-682：进入「执行中」的四条路径必须行为一致（真源：core/domain/machine.ts）。
+      //   | 路径                                        | 是否带 force |
+      //   | 普通拖动进执行列（setInProgressPrompt）        | ✅ 带        |
+      //   | 描述列点「执行」按钮（/start-execution）        | ✅ 带        |
+      //   | blocked 拖回 blocked_from（还原）             | ❌ 不带（core 侧还原豁免，无需 force） |
+      //   | 主管派发 graph_start_attempt                  | ❌ 不带（准入必须真过门禁） |
+      // 统一口径：force = 「用户明确的人工作业」；它只豁免**判据三项**，
+      // 永不豁免状态迁移合法性（from===to / blocked_from / EDGES）。
       async function commitCrossColumnDrag(goalId, toStatus, reason) {
         try {
           const body = { goal: goalId, to: toStatus };
@@ -642,7 +651,11 @@
       //
       // 纸条三态数据**不在这里取**：`boardPayload` 的 `notes` 就是 core `readBoardNotes` 的验签+事件折叠
       // 结果（唯一投影）。写入/新建后只重拉 board（服务端唯一真源，前端不做乐观插入）。
-      const notesCollectionUrl = activeWs ? graphUrlForActive("/api/dsh-graph/requests", {}, activeWs) : null;
+      // g-723：纸条模块关闭 ⇒ 不再请求/轮询纸条只读状态（整块安静；重新开启后恢复）。
+      // 等看板载荷到达后再按 `modules.request_notes` 决定（关闭态零请求；旧载荷缺字段仍 fail-safe 开启）。
+      const notesModuleOn = !!state.data && moduleEnabled(state.data.modules, "request_notes");
+      const notesCollectionUrl = activeWs && notesModuleOn
+        ? graphUrlForActive("/api/dsh-graph/requests", {}, activeWs) : null;
       // g-668（返工非阻塞#1）：根指纹与接收方可用性是**同一个** `GET /api/dsh-graph/requests` 响应的
       // 两个字段，必须由**一个** hook 一次 pin ⇒ 挂载只发一次 GET（上一版两个 hook 各 fetch 一次）。
       // 接收方可用性只决定**提示文案**，绝不禁用写入口。
@@ -1780,13 +1793,18 @@
       // 强制展开（默认折叠态在该档等于「只有计数没有卡片」）、标题与内容各占整行（单列网格里
       // "2 / -1" 会退化为 0 跨度），并把卡片改为全宽。其余分支与宽档逐字共用同一份实现。
       const backlogRow = (label, goals, key, vertical = false) => {
+        // 标签筛选：backlog 与版本/独立泳道同一口径（lane() 内已有 goals.filter(matchesTag)，
+        // 这条渲染路径此前漏接，导致筛选后 backlog 仍显示全部目标）。折叠时用筛选后计数；
+        // 明细尚未加载（懒加载）时无从判定，保持既有 backlog_count 回落。
+        const tagFiltered = !!tagFilter.length;
+        goals = (goals ?? []).filter(matchesTag);
         // g-162: backlog 泳道折叠状态（g-258: 默认折叠，显式展开为 false）
         const isCollapsed = vertical ? false : collapsedLanes[key] !== false;
         // 单列网格（纵向档）里没有第 2 条网格线，内容/标题必须占满整行
         const rowSpan = vertical ? "1 / -1" : "2 / -1";
         const backlogBg = "rgba(0,0,0,.12)";
         // g-258: 优先使用实际已加载条数，未展开懒加载时回退 backlog_count 计数
-        const count = (goals && goals.length > 0) ? goals.length : (b?.backlog_count ?? 0);
+        const count = (goals && goals.length > 0) ? goals.length : (tagFiltered && goals && goals.length === 0 ? 0 : (b?.backlog_count ?? 0));
         // g-162: 折叠态——显示摘要行（g-288: 支持拖放到折叠泳道）
         if (isCollapsed) {
           // g-288: 判断拖放目标——仅高亮不同泳道
@@ -2765,7 +2783,7 @@
           ? h(SupervisorBar, {
               id: b.supervisorSession, workspace: activeWs, statusLine: b.supervisorStatus ?? null, statusAt: b.supervisorStatusAt ?? null, narrow: narrowActive,
               // g-667：纸条 chip 与主管 statusline **同一行、同一条 DOM**（随 statusline 显隐）。
-              notes: b.notes ?? null, rootFingerprint: rootFp, receiverBound, board: b,
+              notes: b.notes ?? null, rootFingerprint: rootFp, receiverBound, board: b, modules: b.modules,
               onNotesChanged: reloadNotes, onNotesQuery: reloadNotes,
             })
           : null,
@@ -2838,6 +2856,8 @@
               // 丢失内部 state/滚动/焦点；加 key 后 React 按 key 复用同一 fiber。
               key: "dg-goal-modal",
               id: modalGoal,
+              // g-732：右侧栏文件预览按当前视图会话构造 dsh-resource 地址
+              sessionId: props?.sessionId ?? null,
               title: modalGoalData?.title,
               onClose: () => { forceReplayRef.current = { goalId: modalGoal, openTs: modalGoalOpenTsRef.current }; modalGoalOpenTsRef.current = null; modalGoalRef.current = null; setModalGoal(null); load(); },
               onPmStarted: setPolishGoal,
@@ -2930,6 +2950,8 @@
         drawerCard
           ? ReactDOM.createPortal(h(CardDrawer, { // g-256：稳定 key，防 releasedRows 兄弟增删时按索引重建（同 g-243）
                             key: "dg-card-drawer",
+                            // g-732：右侧栏文件预览按当前视图会话构造 dsh-resource 地址
+                            sessionId: props?.sessionId ?? null,
                             goalId: drawerCard.goalId, cardId: drawerCard.cardId,
                             cardData: drawerCard.cardData,
                             onClose: () => setDrawerCard(null),
@@ -3116,6 +3138,35 @@
                   h("div", null, dgT("versionDetail.status") + (versionDetailTarget.status === "released" ? "🟢 released" : versionDetailTarget.status === "active" ? "🔵 " + dgT("versionDrawer.active") : `⚪ ${versionDetailTarget.status}`)),
                   h("div", null, dgT("versionDetail.goals") + versionDetailTarget.goals_count),
                 ),
+                // g-732：version.md 的「打开」（右侧栏预览）与「复制路径」
+                versionDetailData?.versionFile
+                  ? h("div", { style: { display: "flex", alignItems: "center", gap: 4, marginBottom: 12, flexWrap: "wrap" } },
+                      h("span", { style: { fontSize: 11, opacity: 0.7, whiteSpace: "nowrap" } }, "📄 version.md"),
+                      h("button", {
+                        style: { ...S.btn, fontSize: 11, padding: "1px 6px" },
+                        className: "dg-btn",
+                        title: dgT("versionDetail.openVersionFile"),
+                        onClick: async (e) => {
+                          e.stopPropagation();
+                          const target = versionDetailData?.versionFile;
+                          const r = await openInSidebar(target, { sessionId: props?.sessionId });
+                          if (r.opened) { showToast(dgT("tab.sidebarOpened")); return; }
+                          await copyText(target);
+                          if (r.error) { showToast(dgT("tab.openFailed") + openErrorText(r.error)); }
+                          else { showToast(dgT("tab.pathCopiedNoOpen")); }
+                        },
+                      }, dgT("tab.openFile")),
+                      h("button", {
+                        style: { ...S.btn, fontSize: 11, padding: "1px 6px" },
+                        className: "dg-btn",
+                        title: dgT("versionDetail.copyVersionPath"),
+                        onClick: async (e) => {
+                          e.stopPropagation();
+                          const ok = await copyText(versionDetailData?.versionFile);
+                          if (ok) showToast(dgT("tab.pathCopied"));
+                        },
+                      }, dgT("tab.copyPath")))
+                  : null,
                 // g-135: 版本摘要/范围（从 version.md 的「范围」小节读取）
                 h("div", { style: { marginBottom: 12 } },
                   h("div", { style: { fontWeight: 600, fontSize: 13, marginBottom: 4 } }, dgT("versionDetail.summary")),
@@ -3313,7 +3364,7 @@
           : null,
         // g-132: 看板设置弹窗（gear 入口）
         showSettings
-          ? h(SettingsModal, { key: "dg-settings-modal", onClose: () => setShowSettings(false), onSaved: () => load() })
+          ? h(SettingsModal, { key: "dg-settings-modal", sessionId: props?.sessionId ?? null, onClose: () => setShowSettings(false), onSaved: () => load() })
           : null,
         // g-183: 共享上下文管理面板（🔗 入口）
         showSharedPanel

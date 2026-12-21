@@ -61,6 +61,12 @@ import {
   readCorePromptAsset,
   normalizeGoalType,
   setCriteria,
+  setGoalScope,
+  checkCriteriaPurity,
+  isMilestoneGoal,
+  summarizeImpurities,
+  boundaryItems,
+  criteriaAndBoundaryCounts,
   updateCriteria,
   setGoalTags,
   setGoalBudget,
@@ -153,6 +159,7 @@ import {
   formatAttachmentRef,
   recordAttemptHandoff,
   harvestReviewedAttemptHandoffs,
+  resolveEffectiveHandoff,
   formatReviewedAttemptHandoffsSection,
   readGoalDirective,
   setGoalDirective,
@@ -180,6 +187,7 @@ import {
   writeProjectConfig,
   // g-480：harness 模块可选开关（唯一映射表 + 纯判定函数都在 core，宿主不另抄一份字面量）
   HARNESS_MODULE_IDS,
+  HARNESS_MODULE_DEFAULT_ON,
   MODULE_TOOL_NAMES,
   moduleToolNames,
   resolveModuleSwitches,
@@ -201,6 +209,27 @@ import {
   normalizeSubagentMode,
   SUBAGENT_MODE_PROMPTS,
   resolveSubagentMode,
+  // v1.4.0-B：执行上下文三层结构 + profile 插槽（三档预设）。
+  // 三档枚举/归一化/渲染/不可裁剪项校验的**唯一真源**在 core，host 只做装配与注入。
+  EXECUTION_PROFILES,
+  EXECUTION_PROFILE_SPECS,
+  DEFAULT_EXECUTION_PROFILE,
+  normalizeExecutionProfile,
+  resolveExecutionProfile,
+  renderExecutionDiscipline,
+  renderExecutionConditions,
+  executionTierHeadings,
+  // v1.4.0-D：返工四类分区的标题真源 / 来源归类 / 参考资料去重。
+  executionReworkZoneHeadings,
+  normalizeReworkZones,
+  reworkRetainedItems,
+  splitReworkReference,
+  // v1.4.0-D att-002：g-240 失败预算的**唯一口径**（历史段与分区共用）+ 历史段空壳行判定。
+  applyHandoffFailuresBudget,
+  handoffFieldLabels,
+  reworkHistoryShellLines,
+  harvestedCardPaths,
+  missingExecutionProfileCoreItems,
   subagentSpawnErrorText,
   normalizeSubagentRole,
   toolFilterForRole,
@@ -218,6 +247,8 @@ import {
   // 此前它是 core 侧零调用点的孤立实现。接线由 g-436 完成，相应前置守卫见
   // core/tests/role-contract-g253.test.ts 的「接线已完成」断言）。
   formatReviewPrompt,
+  // g-692 att-002：评审输入里剔除「没写」占位——标记与 core 同源，不手写第二份字面量。
+  REPORT_NOT_PROVIDED,
   appendReviewDispatch,
   appendReviewReused,
   bindReviewChild,
@@ -226,6 +257,7 @@ import {
   reviewRecordViews,
   goalReviewState,
   assertNotReviewerIdentity,
+  reviewerBindingForIdentity,
   formatSummaryPrompt,
   formatAttemptReportSkeleton,
   goalResultsDigest,
@@ -240,6 +272,7 @@ import {
   abandonAttempt,
   getCachedBoardPayload,
   writeAttemptResults,
+  freezeAttemptCandidate,
   refreshGoalResults,
   goalResultsSummaryFile,
   goalResultsCacheState,
@@ -300,8 +333,22 @@ import {
   resolveCareDisciplineText,
   makeCareAuditEntry,
   formatCareAudit,
+  // g-695：紧凑评审输入的材料装配 —— 采集与结果文件投影都复用既有真源（不另起一套采集）。
+  collectAttemptFacts,
+  attemptRunTiming,
+  goalResults,
+  isCollected,
+  // g-697（v1.6.0-A）：Activity / Progress / Health 三概念观测的只读派生入口。
+  attemptObservation,
+  // P1④：现场值必须先排除 `NOT_COLLECTED: …` 标记，才能当作「真实采到的 HEAD」。
+  isNotCollectedMarker,
 } from "./core/ops.js";
 import {
+  classifyCareSignal,
+  careSignalKey,
+  applyCareSignalAction,
+  CARE_SIGNAL_KINDS,
+  CARE_ANOMALY_KINDS,
   careCooldownActive,
   careCooldownDueAt,
   careEffectiveBudgetSeconds,
@@ -316,7 +363,7 @@ import {
   CARE_COALESCE_WINDOW_MS,
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
-import { readEvents, readEventsCorrupted, appendEvent } from "./core/events.js";
+import { readEvents, readEventsSkipped, appendEvent } from "./core/events.js";
 import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revokeBoardNotes } from "./core/board-notes.js";
 // g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
 //   · `RequestAuthority` 来自 `core/requests.ts` 编译产物 —— 与独立服务（g-660）**同一模块**，
@@ -324,6 +371,20 @@ import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revo
 //   · `createRequestPoller` 是纯策略层（timers + 时钟 + 上限），可在假时钟下逐毫秒断言（判据 3/4）。
 import { RequestAuthority, RequestError } from "./core/requests.js";
 import { createRequestPoller, checkRequestWriteGate } from "./core/request-poller.js";
+// g-702：会话身份分层工具面（唯一分类真源在 core/tool-surface.ts）。
+import {
+  sessionDeniedTools,
+  needsSupervisorWriteAuth,
+  isChildAccessibleWriteTool,
+  MAINTENANCE_TOOLS,
+  MAINTENANCE_MODE_TOOL,
+} from "./core/tool-surface.js";
+// g-699（v1.6.0-C）：主管增量视图（事件流 + 看板只读投影，游标恢复/重放/核对）。
+import { goalDelta } from "./core/delta.js";
+// g-700（v1.6.0-D）：统一用户决策中心（只读投影；需要用户授权/裁决的事项集中成一个队列）。
+import { decisionCenter } from "./core/decisions.js";
+// g-701（v1.6.0-E）：版本级批量协作 —— 批量管理操作（逐目标经 resolveAccept 单目标门禁，逐目标独立授权记录）。
+import { batchAccept, batchCandidates, batchRecord } from "./core/batch.js";
 import { sT, TOOL_CATEGORIES, TOOL_TAXONOMY, helpToolTaxonomyProblems } from "./lib/server-i18n.js";
 // g-133：接入 DSH profile 级用户设置（dsh-settings）。为避免在 @deepseek-ai/* 不可解析的上下文
 // （工作树 link、仅 headless、无 settings 供应商的组合）导致整个插件加载失败、拖垮 GUI，
@@ -575,8 +636,26 @@ const HELP_ASSET_REGISTRY = Object.freeze([
   { name: "collect-task.zh.md", ownership: "public", category: "subagents", relativePath: "prompts/collect-task.zh.md" },
   { name: "discipline.en.md", ownership: "public", category: "supervisor", relativePath: "prompts/discipline.en.md" },
   { name: "discipline.zh.md", ownership: "public", category: "supervisor", relativePath: "prompts/discipline.zh.md" },
-  { name: "executor-discipline.en.md", ownership: "public", category: "execution", relativePath: "prompts/executor-discipline.en.md" },
-  { name: "executor-discipline.zh.md", ownership: "public", category: "execution", relativePath: "prompts/executor-discipline.zh.md" },
+  // ⚠️ v1.4.0-F（g-707）：`executor-discipline.{zh,en}.md` 是**已废弃资产**（deprecated）。
+  //  自 v1.3.x 起它维护的是旧状态汇报口径（「4类有限关键节点」「长任务节流心跳…适度按心跳汇报进展」），
+  //  但真实派发链路里 **没有任何调用点** —— `executorDisciplineTemplate` / `fillExecutorDisciplineTemplate`
+  //  只有定义、零调用（全仓 `grep` 可复算）。当前的纪律正文真源是
+  //  `prompts/execution-profile-discipline.<lang>.md`（三层骨架 + profile 三档）。
+  //
+  //  为什么保留枚举而不删除：这两项同时是**打包清单**与 help 资产清单的投影来源，
+  //  直接删会让既有 help 条目 404、并让 `g496` / `g359` 这两个资产清单守卫失去可读证据。
+  //  故采用「保留可见 + 显式标注废弃」的处置：help 里仍能读到，但读者不会被误导成「改它就生效」。
+  { name: "executor-discipline.en.md", ownership: "public", category: "execution", relativePath: "prompts/executor-discipline.en.md", deprecated: true },
+  { name: "executor-discipline.zh.md", ownership: "public", category: "execution", relativePath: "prompts/executor-discipline.zh.md", deprecated: true },
+  // v1.4.0-B：执行提示词三层结构的三个资产族（zh/en 对偶，各自单一源码副本）。
+  { name: "execution-profile-discipline.en.md", ownership: "public", category: "execution", relativePath: "prompts/execution-profile-discipline.en.md" },
+  { name: "execution-profile-discipline.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-profile-discipline.zh.md" },
+  { name: "execution-conditional.en.md", ownership: "public", category: "execution", relativePath: "prompts/execution-conditional.en.md" },
+  { name: "execution-conditional.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-conditional.zh.md" },
+  { name: "execution-tier-headings.en.md", ownership: "public", category: "execution", relativePath: "prompts/execution-tier-headings.en.md" },
+  { name: "execution-tier-headings.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-tier-headings.zh.md" },
+  { name: "execution-rework-zones.en.md", ownership: "public", category: "execution", relativePath: "prompts/execution-rework-zones.en.md" },
+  { name: "execution-rework-zones.zh.md", ownership: "public", category: "execution", relativePath: "prompts/execution-rework-zones.zh.md" },
   { name: "guide-hint.en.md", ownership: "public", category: "help", relativePath: "prompts/guide-hint.en.md" },
   { name: "guide-hint.zh.md", ownership: "public", category: "help", relativePath: "prompts/guide-hint.zh.md" },
   // g-496：GUI 提示词模板（9 类 × zh/en）—— **宿主专属层**所有权：这些正文绑定 DSH 会话
@@ -3222,6 +3301,14 @@ export function createCareRuntime(options = {}) {
       cooldownDueAt: raw.cooldownDueAt === null || raw.cooldownDueAt === undefined ? null : numberOr(raw.cooldownDueAt, null),
       frozenCooldownRemainingMs: raw.frozenCooldownRemainingMs === null || raw.frozenCooldownRemainingMs === undefined
         ? null : Math.max(0, numberOr(raw.frozenCooldownRemainingMs, 0)),
+      // g-698：机器信号分类与延迟/退避/队列状态（旧快照缺省 ⇒ null/0，不回填）。
+      signalKind: CARE_SIGNAL_KINDS.includes(String(raw.signalKind)) ? raw.signalKind : null,
+      signalAnomaly: CARE_ANOMALY_KINDS.includes(String(raw.signalAnomaly)) ? raw.signalAnomaly : null,
+      signalSummary: typeof raw.signalSummary === "string" && raw.signalSummary ? raw.signalSummary.slice(0, 400) : null,
+      signalCheckedAt: raw.signalCheckedAt === null || raw.signalCheckedAt === undefined ? null : numberOr(raw.signalCheckedAt, null),
+      signalDeferUntil: raw.signalDeferUntil === null || raw.signalDeferUntil === undefined ? null : numberOr(raw.signalDeferUntil, null),
+      signalUnknownStreak: Math.max(0, Math.floor(numberOr(raw.signalUnknownStreak, 0))),
+      blockedQueuedAt: raw.blockedQueuedAt === null || raw.blockedQueuedAt === undefined ? null : numberOr(raw.blockedQueuedAt, null),
     };
   };
   const normalizePersistedRun = (raw) => {
@@ -3306,8 +3393,9 @@ export function createCareRuntime(options = {}) {
     let events;
     // g-667：`readEvents` 改为坏行跳过（不抛错）⇒ 此处必须显式判脏。损坏仍 fail-closed：
     // 不投递巡检、不重建锁/暂停（绝不半信状态）。
-    if (readEventsCorrupted(entry.root)) { entry.persistenceError = "events_unreadable"; return; }
     try { events = readEvents(entry.root); } catch { entry.persistenceError = "events_unreadable"; return; }
+    // g-730：一次 readEvents 后直接看同一份解析的跳过计数（不再二次全量解析）。
+    if (readEventsSkipped(entry.root) > 0) { entry.persistenceError = "events_unreadable"; return; }
     let state = null;
     for (let i = events.length - 1; i >= 0; i -= 1) {
       const ev = events[i];
@@ -3446,6 +3534,138 @@ export function createCareRuntime(options = {}) {
     event,
     details: { ...details, care_state: state ?? careStateSnapshot(entry) },
   });
+
+  /**
+   * g-698：读取既有事件流（只读；失败返回空数组，分类器据此走 fail-safe）。
+   * 不写盘、不新增事件。
+   */
+  const readCareEventsSafe = (root) => {
+    try { return readEvents(root); } catch { return []; }
+  };
+
+  /**
+   * g-698：把一个任务的可复核机器事实喂给**唯一分类器** `classifyCareSignal`。
+   *
+   * 事实来源全部是既有读取面：
+   *  - g-697 `attemptObservation`（Activity / Progress / Health）；
+   *  - 事件流 `attempt.status_reported`（结构化 state + 文本，用于「同一错误反复」）；
+   *  - 事件流 `attempt.results_written`（`subagent/end` 异常收尾轮次，用于「反复无效修改」）。
+   * 不解析自由文本做语义猜测（文本只做精确归一化比较）。
+   */
+  const signalAssessmentOf = (entry, task, at, events) => {
+    let observation = null;
+    try {
+      observation = attemptObservation(entry.root, String(task.goal), String(task.attempt), { now: at, events });
+    } catch {
+      observation = null;
+    }
+    const statusReports = [];
+    const endedRounds = [];
+    for (const ev of Array.isArray(events) ? events : []) {
+      if (!ev || String(ev.goal ?? "") !== String(task.goal)) continue;
+      const details = (ev.details ?? {});
+      if (String(details.attempt ?? "") !== String(task.attempt)) continue;
+      const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
+      if (ev.event === "attempt.status_reported") {
+        statusReports.push({
+          state: typeof details.status_state === "string" ? details.status_state : null,
+          text: typeof details.status === "string" ? details.status : null,
+          at: ts,
+        });
+      } else if (ev.event === "attempt.results_written" && String(details.source ?? "") === "subagent/end") {
+        endedRounds.push({
+          stop_reason: typeof details.stop_reason === "string" ? details.stop_reason : null,
+          at: ts,
+        });
+      }
+    }
+    // g-700 返工 / g-698：把宿主可得的运行态显式传给唯一分类器——「运行时不可确认」必须
+    // 分类为 unknown（不猜成正常等待），持续未知才进入退避/健康检查。
+    let runtimeState = "unknown";
+    try {
+      const agents = getService("agents");
+      if (agents && typeof agents.get === "function" && task.child) {
+        const live = agents.get(String(task.child));
+        if (!live) runtimeState = "gone";
+        else {
+          const st = statusOf(live);
+          if (st === "running" || st === "idle") runtimeState = st;
+          else runtimeState = "unknown";
+        }
+      }
+    } catch {
+      runtimeState = "unknown";
+    }
+    return classifyCareSignal({ observation, statusReports, endedRounds, runtimeState });
+  };
+
+  /** g-698：为当前任务表派生全部任务的机器信号分类（key = goal\0attempt）。 */
+  const classifyEntryTasks = (entry, at, events) => {
+    const list = Array.isArray(events) ? events : readCareEventsSafe(entry.root);
+    const signals = {};
+    for (const task of entry.tasks.values()) {
+      signals[careSignalKey(task.goal, task.attempt)] = signalAssessmentOf(entry, task, at, list);
+    }
+    return signals;
+  };
+
+  /**
+   * g-698：应用决策产出的信号动作（延迟观察/退避/阻塞待处理/异常记录）。
+   *
+   * - 只有 **defer** 动作写 `care.signal` 事件（正常等待/正常执行/证据不足退避——不投递、
+   *   不累计任何处罚，但事实与新的观察到期时刻必须可追溯）；
+   * - 异常/阻塞投递动作的状态落盘随 `care.inspection` 的 care_state 快照（不额外增加
+   *   `care.*` 事件，保持既有事件契约的计数断言）；
+   * - 事件写失败不阻断调度（内存仍更新，下一轮复核重记），绝不把失败伪装成成功事件。
+   */
+  const applyDecisionSignalActions = (entry, decision, at) => {
+    const actions = Array.isArray(decision?.signalActions) ? decision.signalActions : [];
+    if (actions.length === 0) return false;
+    const next = new Map(entry.tasks);
+    let changed = false;
+    const deferActions = [];
+    for (const action of actions) {
+      if (!action || !action.child || !action.attempt) continue;
+      const key = `${action.child}\u0000${action.attempt}`;
+      const prev = next.get(key);
+      if (!prev) continue;
+      const updated = applyCareSignalAction(prev, action, at);
+      if (updated === prev) continue;
+      next.set(key, updated);
+      changed = true;
+      if (action.action === "defer") deferActions.push({ action, prev, updated });
+    }
+    if (!changed) return false;
+    if (deferActions.length > 0) {
+      try {
+        appendCareEvent(entry, "care.signal", {
+          at,
+          trigger: "signal_deferred",
+          // 明确记录：这是观察结论，**不是** no-progress，也不计入未响应处罚。
+          no_progress_counted: false,
+          no_response_counted: false,
+          signals: deferActions.map(({ action }) => ({
+            goal: action.goal,
+            attempt: action.attempt,
+            child: action.child,
+            kind: action.kind,
+            anomaly: action.anomaly,
+            summary: String(action.summary ?? "").slice(0, 240),
+            action: action.action,
+            next_due_at: action.nextDueAt,
+            unknown_streak: action.unknownStreak,
+            evidence: (Array.isArray(action.evidence) ? action.evidence : []).slice(0, 3).map((e) => ({
+              source: String(e?.source ?? "").slice(0, 80),
+              value: String(e?.value ?? "").slice(0, 160),
+              ...(typeof e?.at === "string" ? { at: e.at } : {}),
+            })),
+          })),
+        }, careStateSnapshot(entry, { tasks: [...next.values()] }));
+      } catch { /* 事件失败不阻断调度；内存状态仍更新 */ }
+    }
+    entry.tasks = next;
+    return true;
+  };
 
   const entryOfRoot = (root, create = true) => {
     const key = boardRootKey(root);
@@ -3950,6 +4170,14 @@ export function createCareRuntime(options = {}) {
     frozenCooldownRemainingMs: typeof task.frozenCooldownRemainingMs === "number" && Number.isFinite(task.frozenCooldownRemainingMs)
       ? Math.max(0, task.frozenCooldownRemainingMs)
       : null,
+    // g-698：信号分类与阻塞队列状态随 dormant 保留；延迟观察锚点不保留（dormant 无倒计时）。
+    signalKind: task.signalKind ?? null,
+    signalAnomaly: task.signalAnomaly ?? null,
+    signalSummary: task.signalSummary ?? null,
+    signalCheckedAt: task.signalCheckedAt ?? null,
+    signalDeferUntil: null,
+    signalUnknownStreak: Math.max(0, Math.floor(Number(task.signalUnknownStreak) || 0)),
+    blockedQueuedAt: task.blockedQueuedAt ?? null,
   });
   const rememberDormant = (entry, task) => {
     if (!task) return;
@@ -4239,6 +4467,9 @@ export function createCareRuntime(options = {}) {
       budgetEffectiveSource: budget.source,
       budgetHistory: budgetRecord.history,
       budgetHistoryTruncated: budgetRecord.truncated,
+      // g-698：主管新消息是新的显式事件 ⇒ 旧的延迟观察锚点/证据不足 streak 失效。
+      signalDeferUntil: null,
+      signalUnknownStreak: 0,
       ...(entry.group.paused === true
         // 暂停中消息冻结「完整新预算」与既有冷却剩余中的较晚者：不得让暂停墙钟偷走冷却。
         ? { frozenRemainingMs: Math.max(budgetMs, cooldownRemaining), frozenCooldownRemainingMs: cooldownRemaining, scheduleDueAt: null }
@@ -4285,6 +4516,9 @@ export function createCareRuntime(options = {}) {
       budgetEffectiveSource: budget.source,
       budgetHistory: budgetRecord.history,
       budgetHistoryTruncated: budgetRecord.truncated,
+      // g-698：预算变更重算计时 ⇒ 清除旧的延迟观察锚点与证据不足 streak。
+      signalDeferUntil: null,
+      signalUnknownStreak: 0,
       ...(unknownRec
         ? {
           budgetUnknownChanges: unknownRec.changes,
@@ -4482,6 +4716,14 @@ export function createCareRuntime(options = {}) {
           lastCareAt: revived?.lastCareAt ?? null,
           frozenRemainingMs: null,
           scheduleDueAt: null,
+          // g-698：同绑定复跑保留机器信号分类/队列状态（延迟锚点不继承，新 run 重新观察）。
+          signalKind: revived?.signalKind ?? null,
+          signalAnomaly: revived?.signalAnomaly ?? null,
+          signalSummary: revived?.signalSummary ?? null,
+          signalCheckedAt: revived?.signalCheckedAt ?? null,
+          signalDeferUntil: null,
+          signalUnknownStreak: Math.max(0, Math.floor(Number(revived?.signalUnknownStreak) || 0)),
+          blockedQueuedAt: revived?.blockedQueuedAt ?? null,
           // g-612 att008：idle→dormant 带走的冷却（resume 已换回调整后绝对截止）必须被续轮继承；
           // resume 之前的暂停冻结剩余（先消息再 resume 分支）也一并继承，由暂停/恢复逻辑消费。
           cooldownDueAt: revived?.cooldownDueAt ?? null,
@@ -4739,8 +4981,11 @@ export function createCareRuntime(options = {}) {
     const caps = capabilitiesOf(agent, sampled.ok ? sampled.tasks : []);
     entry.capabilities = caps;
     const idle = agent ? (statusOf(agent) === "idle" ? true : statusOf(agent) === "running" ? false : null) : null;
+    // g-698：到期任务先做机器信号分类（单一判定源）；决定期同时应用 defer/阻塞/异常动作。
+    const atDecision = now();
+    const signals = classifyEntryTasks(entry, atDecision);
     let decision = decideCare({
-      now: now(),
+      now: atDecision,
       enabled: resolution.enabled,
       thresholdSeconds: projection.threshold_seconds,
       recheckSeconds: projection.recheck_seconds,
@@ -4749,8 +4994,10 @@ export function createCareRuntime(options = {}) {
       group: entry.group,
       tasks: [...entry.tasks.values()],
       delivering: entry.delivering === true,
-      openInspection: [...entry.inspections.values()].some((i) => careInspectionOpen(i, now())),
+      openInspection: [...entry.inspections.values()].some((i) => careInspectionOpen(i, atDecision)),
+      signals,
     }, caps.minimal && sampled.ok !== false && !entry.configError);
+    applyDecisionSignalActions(entry, decision, atDecision);
     // g-506 返工 B2：连续 3 次未回复/unknown ⇒ 事件先行置人工等待（不增加 no-progress）。
     if (Array.isArray(decision.noResponseTasks) && decision.noResponseTasks.length > 0) {
       const applied = applyNoResponseLimit(entry.group, [...entry.tasks.values()], now());
@@ -4765,8 +5012,10 @@ export function createCareRuntime(options = {}) {
           }, careStateSnapshot(entry, { group: applied.group, tasks: applied.tasks }));
           entry.group = applied.group;
           entry.tasks = new Map(applied.tasks.map((t) => [taskKey(t), t]));
+          const atSecond = now();
+          const signalsSecond = classifyEntryTasks(entry, atSecond);
           decision = decideCare({
-            now: now(),
+            now: atSecond,
             enabled: resolution.enabled,
             thresholdSeconds: projection.threshold_seconds,
             recheckSeconds: projection.recheck_seconds,
@@ -4775,8 +5024,10 @@ export function createCareRuntime(options = {}) {
             group: entry.group,
             tasks: [...entry.tasks.values()],
             delivering: entry.delivering === true,
-            openInspection: [...entry.inspections.values()].some((i) => careInspectionOpen(i, now())),
+            openInspection: [...entry.inspections.values()].some((i) => careInspectionOpen(i, atSecond)),
+            signals: signalsSecond,
           }, caps.minimal && sampled.ok !== false && !entry.configError);
+          applyDecisionSignalActions(entry, decision, atSecond);
         } catch { /* 事件失败 ⇒ 不落地；下一轮重试，仍是 awaiting_human 显示 */ }
       }
     }
@@ -4867,8 +5118,12 @@ export function createCareRuntime(options = {}) {
     );
     for (const s of decision?.tasks ?? []) {
       if (s.escalated) continue;
-      if (!inBatch.has(`${s.child}\u0000${s.attempt}`)) continue;
-      const st = entry.tasks.get(`${s.child}\u0000${s.attempt}`);
+      const key = `${s.child}\u0000${s.attempt}`;
+      // g-698：只选本次决策明确纳入的异常/阻塞/健康检查目标（正常等待/执行与延迟观察
+      // 任务即便落在宽限窗口内也不得被拖进巡检）；signalDeliver 缺省仅兼容外部直接构造的决策。
+      const selected = s.signalDeliver === true || (s.signalDeliver === undefined && inBatch.has(key));
+      if (!selected) continue;
+      const st = entry.tasks.get(key);
       if (!st) continue;
       due.push({
         goal: s.goal,
@@ -4987,8 +5242,12 @@ export function createCareRuntime(options = {}) {
         expireStaleInspections(entry, sampledNow.tasks);
         const idleNow = statusOf(agent) === "idle" ? true : statusOf(agent) === "running" ? false : null;
         const openNow = [...entry.inspections.values()].some((i) => careInspectionOpen(i, now()));
+        const atNow = now();
+        // g-698：投递前用同一分类器重新判定（现场事实可能已变化），只投递异常/阻塞/
+        // 证据不足健康检查目标；正常等待/执行的到期任务只记延迟观察，不投递、不处罚。
+        const signalsNow = classifyEntryTasks(entry, atNow);
         const decisionNow = decideCare({
-          now: now(),
+          now: atNow,
           enabled: nowCfg.resolution.enabled,
           thresholdSeconds: nowCfg.projection.threshold_seconds,
           recheckSeconds: nowCfg.projection.recheck_seconds,
@@ -4998,9 +5257,14 @@ export function createCareRuntime(options = {}) {
           tasks: [...entry.tasks.values()],
           delivering: false,
           openInspection: openNow,
+          signals: signalsNow,
         }, capsNow.minimal);
         if (Array.isArray(decisionNow.noResponseTasks) && decisionNow.noResponseTasks.length > 0) return "no_response_limit";
-        if (!decisionNow.deliver) return decisionNow.reason;
+        if (!decisionNow.deliver) {
+          applyDecisionSignalActions(entry, decisionNow, atNow);
+          return decisionNow.reason;
+        }
+        applyDecisionSignalActions(entry, decisionNow, atNow);
         const due = dueTargetsOf(entry, decisionNow);
         if (due.length === 0) return "no_due_target";
         // 投递前再核一次：每个到期目标必须仍是 live + owned + running（陈旧提醒失效）。
@@ -5036,6 +5300,32 @@ export function createCareRuntime(options = {}) {
           load: (lang) => readCorePromptAsset(CARE_DISCIPLINE_ASSET, lang),
         });
         const wakeProvenance = { compact, full: !compact, source: compact ? "asset_ref" : discipline.source, degraded: discipline.degraded };
+        // g-697：唤醒正文逐目标展示 Activity / Progress / Health（各带事实来源），
+        // 值来自正式读取入口 attemptObservation（既有事件/元数据/results 派生，不新增状态）。
+        const observationByTarget = new Map();
+        const eventsAtDelivery = readCareEventsSafe(entry.root);
+        for (const t of due) {
+          try {
+            observationByTarget.set(
+              `${t.goal}\u0000${t.attempt}`,
+              attemptObservation(entry.root, t.goal, t.attempt, { now: at, events: eventsAtDelivery }),
+            );
+          } catch {
+            observationByTarget.set(`${t.goal}\u0000${t.attempt}`, null);
+          }
+        }
+        // g-698：把本次唤醒携带的信号分类单独抽出（唤醒正文 + care.inspection 机读留痕）。
+        const dueSignals = due.map((t) => {
+          const sig = signalsNow[careSignalKey(t.goal, t.attempt)] ?? null;
+          return { target: t, signal: sig };
+        });
+        const dueSignalKinds = new Set(dueSignals.map((x) => x.signal?.kind).filter(Boolean));
+        let wakeType = "inspection";
+        if (dueSignalKinds.has("blocked") && dueSignalKinds.has("abnormal")) wakeType = "mixed";
+        else if (dueSignalKinds.has("blocked")) wakeType = "blocked_pending";
+        else if (dueSignalKinds.has("abnormal")) wakeType = "abnormal_diagnosis";
+        else if (dueSignalKinds.has("insufficient_evidence")) wakeType = "insufficient_health_check";
+        else if (dueSignalKinds.size > 0) wakeType = "normal_observation";
         const text = formatCareWakeMessage({
           inspectionId: inspection.id,
           targets: due.map((t) => ({
@@ -5047,6 +5337,8 @@ export function createCareRuntime(options = {}) {
             stagnantRounds: t.stagnantRounds,
             maxStagnantRounds: nowCfg.projection.max_stagnant_rounds,
             humanLocked: t.humanLocked,
+            observation: observationByTarget.get(`${t.goal}\u0000${t.attempt}`) ?? null,
+            signal: signalsNow[careSignalKey(t.goal, t.attempt)] ?? null,
           })),
           maxStagnantRounds: nowCfg.projection.max_stagnant_rounds,
           lang: wakeLang,
@@ -5090,6 +5382,23 @@ export function createCareRuntime(options = {}) {
             wake_form: wakeProvenance.compact ? "compact" : "full",
             wake_discipline_source: wakeProvenance.source,
             wake_discipline_degraded: wakeProvenance.degraded,
+            // g-698：本次唤醒的类型与逐目标机器信号分类（异常类别/证据/是否阻塞队列）；
+            // 正常等待/执行与证据不足健康检查、已确认 no-progress 在机读层面也明确区分。
+            wake_type: wakeType,
+            signals: dueSignals.map(({ target, signal }) => ({
+              goal: target.goal,
+              attempt: target.attempt,
+              child: target.child,
+              kind: signal?.kind ?? null,
+              anomaly: signal?.anomaly ?? null,
+              reason: signal?.reason ?? null,
+              summary: signal?.summary ? String(signal.summary).slice(0, 240) : null,
+              evidence: (signal?.evidence ?? []).slice(0, 3).map((e) => ({
+                source: String(e?.source ?? "").slice(0, 80),
+                value: String(e?.value ?? "").slice(0, 160),
+                ...(typeof e?.at === "string" ? { at: e.at } : {}),
+              })),
+            })),
           }, careStateSnapshot(entry, { group: plannedGroup, tasks: planned.tasks, inspections: [...plannedInspections.values()], disciplineSeen }));
         } catch { return "append_failed"; }
         entry.group = plannedGroup;
@@ -5281,6 +5590,7 @@ export function createCareRuntime(options = {}) {
         awaiting_human: false,
         pending_inspections: [],
         last_outcome: null,
+        pending_queue: [],
         warnings: ["workspace_unresolved"],
       };
     }
@@ -5429,10 +5739,27 @@ export function createCareRuntime(options = {}) {
         awaiting_human: false,
         pending_inspections: [],
         last_outcome: entry.lastOutcome,
+        pending_queue: [],
         warnings: ["config_unavailable"],
       };
     }
     const pending = [...entry.inspections.values()].filter((i) => i.status !== "failed").slice(-8);
+    // g-697：关照巡检信息附带每个任务的三概念观测（纯派生、不落盘；失败不阻塞状态投影）。
+    const observations = {};
+    const seenObservationKeys = new Set();
+    const addObservation = (t) => {
+      if (!t || !t.goal || !t.attempt) return;
+      const key = `${t.goal}\u0000${t.attempt}`;
+      if (seenObservationKeys.has(key)) return;
+      seenObservationKeys.add(key);
+      try {
+        observations[key] = attemptObservation(root, String(t.goal), String(t.attempt), { now: now() });
+      } catch {
+        observations[key] = null;
+      }
+    };
+    for (const t of entry.tasks.values()) addObservation(t);
+    for (const i of pending) for (const t of i.targets) addObservation(t);
     return careStatusProjection({
       now: now(),
       root,
@@ -5448,6 +5775,7 @@ export function createCareRuntime(options = {}) {
       lastOutcome: entry.lastOutcome,
       runs: entry.runs,
       warnings: computed.warnings,
+      observations,
     });
   };
 
@@ -6236,6 +6564,13 @@ const GRAPH_SETTINGS_DEFAULTS = Object.freeze({
   supervisorCareThresholdSeconds: "",
   /** g-506：全局复查间隔（秒，字符串原值；"" = 未配置 ⇒ 300s）。 */
   supervisorCareRecheckSeconds: "",
+  /**
+   * v1.4.0-B：执行上下文 profile 的 **profile 级**全局默认（三态字符串："" = 未配置）。
+   * 只是解析链**最低**的一级：委派级 execution_profile > project.yaml > 本值 > 内置默认。
+   * 保留原始字符串（不在此归一），畸形值由 resolveExecutionProfile 标 malformed 并如实上报，
+   * 绝不悄悄归一成「未配置 ⇒ 默认档」。
+   */
+  executionProfile: "",
 });
 
 // ── g-454：宿主代次迁移缺口（旧 settings.yaml 的 `dsh-graph` 节进不了新条目 `dsh-graph-host`）──
@@ -6321,6 +6656,10 @@ function buildGraphSettingsSchema(z) {
     supervisorCare: z.union(["", "on", "off"]).default(""),
     supervisorCareThresholdSeconds: z.string().default(""),
     supervisorCareRecheckSeconds: z.string().default(""),
+    // v1.4.0-B：全局执行上下文 profile（三档闭集；"" = 未配置 ⇒ 解析链回落默认档）。
+    // 保留字符串形态（不是 boolean）：要能区分「未配置」与「配置了非法值」，后者由
+    // resolveExecutionProfile 标 malformed 如实上报。
+    executionProfile: z.union(["", "minimal", "standard", "guided"]).default(""),
   });
 }
 
@@ -6344,6 +6683,9 @@ function buildGraphSettingsConfigSchema(z) {
     supervisorCare: live(z.union(["", "on", "off"]).default("")),
     supervisorCareThresholdSeconds: live(z.string().default("")),
     supervisorCareRecheckSeconds: live(z.string().default("")),
+    // v1.4.0-B：全局执行上下文 profile —— 与 buildGraphSettingsSchema 同名同域，
+    // 新宿主据此把该字段投影进设置表单（缺声明 ⇒ 文档宣称的「全局 settings」一级不可用）。
+    executionProfile: live(z.union(["", "minimal", "standard", "guided"]).default("")),
   });
 }
 // g-351：schemastery 是**可选** peer，插件不得硬依赖它。宿主部署形态不同，可解析的基准也不同
@@ -6584,6 +6926,10 @@ function localizedPrompt(name, language) {
  *  看板协同块（英文重写）。代码只保留**标题 / 空行 / 前言**三类结构脚手架，使注入载荷的位点
  *  恰好落在资产**边界**上（zh 落在首行之前、en 落在末行之后），不需要任何行内哨兵标记。 */
 function executorDisciplineTemplate(language = "zh") {
+  // ⚠️ v1.4.0-F（g-707）：**本函数零调用点，资产已废弃**。保留它只为不破坏历史引用与
+  // 资产读取路径；任何"改纪律措辞"的改动必须落在 `prompts/execution-profile-discipline.<lang>.md`，
+  // 改这里的资产**不会**影响任何派发产物（回归守卫：`core/tests/execution-guards-g707.test.ts`
+  // 的「死资产」用例逐条断言调用点集合为空）。
   return requirePromptAsset("executor-discipline", language).replace(/\n+$/, "").split("\n");
 }
 
@@ -6721,6 +7067,7 @@ const MODULE_TOPIC_ALIASES = {
   shared_cards: ["共享卡", "共享卡片", "shared_cards", "shared-cards", "共享池"],
   automation_prompts: ["自动化提示词", "自动化", "automation", "automation_prompts", "automation-prompts"],
   attachments: ["附件", "attachment", "att"],
+  request_notes: ["纸条", "便签", "request_note", "request-notes", "request_notes", "notes"],
 };
 
 /** g-495：把 topic 归一成 `HARNESS_MODULE_IDS` 成员；非模块名返回 null。 */
@@ -6757,7 +7104,7 @@ function helpModuleTopicText(src, moduleId) {
  *
  *  - 资产里每个受管模块一行，行内以 `{<moduleId>}` 标记该行的状态列 ⇒ **资产与模块表同源**，
  *    引擎加模块而资产漏行时 `renderHelpModules` 会留下未替换的占位符（守卫据此判红）。
- *  - `switches` 为 null / 缺该模块 ⇒ 按**开启**（fail-safe，与 `resolveModuleSwitches` 同口径）。
+ *  - `switches` 为 null / 缺该模块 ⇒ 按该模块默认值（纸条默认关闭，其余默认开启）。
  *  - 渲染结果只是文本；**不**改配置、**不**改注册面，也不删除任何数据。
  *  - 状态词按语言取（`language`）：zh 用「开启 / 关闭」，en 用「enabled / disabled」——
  *    与资产语言一致，避免英文资产里混入 CJK（prompt-i18n-parity 守卫会判红）。 */
@@ -6769,7 +7116,7 @@ function renderHelpModules(text, switches, language = "zh") {
   let out = text;
   for (const id of HARNESS_MODULE_IDS) {
     const decision = switches?.switches?.[id];
-    const on = decision ? decision.on !== false : true;
+    const on = decision ? decision.on !== false : HARNESS_MODULE_DEFAULT_ON[id] !== false;
     out = out.split(`{${id}}`).join(on ? onWord : offWord);
   }
   return out;
@@ -6938,11 +7285,62 @@ const MODULE_PROMPT_FACE = {
   // 附件：可达提及只在 collector 角色的 persona/收集提示词与 requiredTools/allowedTools（`graph_store_attachment`）。
   // 关闭附件 ⇒ collector 档案与派发提示词随模块自适应（不再提及该工具）⇒ 仍可派发、且不会调用不存在的工具。
   attachments: "role-prompt:collector",
+  // 纸条：提示词注入来自宿主轮询器的 digest（`graph_claim_request`/`graph_ack_request` 也在其中）；
+  // 关闭后轮询/投递/注入停下，动态记忆里提及这两个工具名的行也按既有 stripModuleToolMentions 剔除。
+  request_notes: "runtime:request-poller-digest",
 };
 
 // g-118：dsh-graph help 内容按 locale 整体加载 prompts/help.*.md
 
 // g-120：worktree 与 minor-task 指令按 locale 整体加载 prompts/*.md
+
+/** 极简模式下**未放行**的 graph_* 工具名：`graph_list_worktrees`。
+ *
+ *  极简模式只放行 6 项基础工具（bash / edit / read / write / graph_report_status /
+ *  graph_transition），`graph_list_worktrees` 不在其中。提示词若仍教子代理「跑
+ *  `graph_list_worktrees` 核实工作树」，就是在教它做一件它做不到的事。
+ *  该名字由 v1.4.0-B 基线**实测**得出（不是猜测）：`scripts/measure-execution-prompt.mjs`
+ *  的 `minimalMode.unavailableToolsMentioned` 曾因此非空（S7 样本）。 */
+const MINIMAL_MODE_UNAVAILABLE_TOOLS = ["graph_list_worktrees"];
+
+/** 摘掉极简模式不可用工具的提示，只留 shell 命令形式（`git worktree list` 照旧可用）。
+ *
+ *  ## 为什么在**渲染时**过滤而不是另写一份极简资产
+ *
+ *  正文其余部分（隔离纪律、cwd 事实、提交边界、命名约定）逐字相同；复制整份资产只会制造
+ *  两份会各自漂移的真源，而这里要删的只是一处可选的替代写法。
+ *
+ *  ## 边界（不得越界）
+ *
+ *  · 只删「（或 graph_list_worktrees）」这一种**显式替代**写法，正文其余字节不动；
+ *  · **不删除**隔离核验本身——`git worktree list` 仍在原位、仍是「动手前必须核实真实路径」；
+ *  · `git worktree list` 只核验工作树路径，**不替代**引擎的归属或清理判断；
+ *  · 非极简模式（`executionMode !== "minimal"`）**逐字**返回入参，既有产物零变化。
+ *
+ *  资产若被改写成别的形态，本函数只做保守的「裸露工具名」兜底删除；不会误删正文措辞。 */
+export function dropUnavailableWorktreeTools(text, executionMode) {
+  if (typeof text !== "string" || !text) return text;
+  if (executionMode !== "minimal") return text;
+  let out = text;
+  for (const tool of MINIMAL_MODE_UNAVAILABLE_TOOLS) {
+    // 第一遍：摘「（或 <tool>）」整体。中文原文写作 `` `git worktree list`（或 graph_list_worktrees）确认 ``
+    // —— 括号前后**都没有空格**，直接删会粘成 `` `git worktree list`确认 ``。故用回调判断：
+    // 若删除后左右两侧都是非空白字符，则补一个空格（英文原文括号前有空格，天然不需要补）。
+    out = out.replace(new RegExp(`[ \\t]*[（(]\\s*(?:或|or)?\\s*${tool}\\s*[）)]`, "g"), (m, offset, whole) => {
+      const before = whole[offset - 1];
+      const after = whole[offset + m.length];
+      const needsSpace = before !== undefined && after !== undefined && !/\s/.test(before) && !/\s/.test(after);
+      return needsSpace ? " " : "";
+    });
+    // 第二遍：兜底摘掉任何残留的裸工具名（含紧邻连接词）；同样按需补空格。
+    out = out.replace(new RegExp(`(?:\\s*(?:或|or))?\\s*${tool}`, "g"), (m, offset, whole) => {
+      const before = whole[offset - 1];
+      const after = whole[offset + m.length];
+      return before !== undefined && after !== undefined && !/\s/.test(before) && !/\s/.test(after) ? " " : "";
+    });
+  }
+  return out;
+}
 
 export function resolveWorktreeGuide(goalType, isolate, language = "zh") {
   // g-283：契约改为「已解析的 isolate: boolean」，提示词隔离声明必须与「本次是否真的建树」严格一致。
@@ -6987,6 +7385,10 @@ const PROMPT_MARKER_REPLACEMENTS = {
   //  - 顺序：长的 `## Harvested context card results (...)` 在前，短的（空卡变体）在后，
   //    避免短模式抢先命中长标题行而给出不一致的标注。
   enFrameworkHeadings: [
+    // v1.4.0-B：三层结构的三段标题（与 prompts/execution-tier-headings.en.md 同源）。
+    [/## Current task/g, "## in-text: Current task"],
+    [/## Execution requirements/g, "## in-text: Execution requirements"],
+    [/## Conditional constraints/g, "## in-text: Conditional constraints"],
     [/## Task positioning/g, "## in-text: Task positioning"],
     [/## Current attempt brief\/directive/g, "## in-text: Current attempt brief/directive"],
     [/## Goal context/g, "## in-text: Goal context"],
@@ -7002,9 +7404,21 @@ const PROMPT_MARKER_REPLACEMENTS = {
     [/## dsh-graph subagent supplementary prompt \(profile global \/ workspace override\)/g, "## in-text: dsh-graph subagent supplementary prompt (profile global / workspace override)"],
     // 模式小节标题：`standard` 无策略片段（不注入该段），故当前唯一可达值是 minimal。
     [/## Subagent execution mode \(minimal\)/g, "## in-text: Subagent execution mode (minimal)"],
-    [/## Hand-back report skeleton \(tail note - every item required; a missing item means the delivery is incomplete\)/g, "## in-text: Hand-back report skeleton (tail note - every item required; a missing item means the delivery is incomplete)"],
-    [/### Executor report \(6 required items\)/g, "### in-text: Executor report (6 required items)"],
-    [/### Report length budget \(soft cap; exceeding it is not a failed delivery, but you must self-report\)/g, "### in-text: Report length budget (soft cap; exceeding it is not a failed delivery, but you must self-report)"],
+    // g-692：执行者报文由「6 项逐项必填」换代成「三段」。枚举必须跟着**当前**标题走 ——
+    // 留着旧标题的条目只会让反伪装表守卫一个已经不存在的标题，新标题反而可被用户材料伪造。
+    [/## Hand-back report skeleton \(three sections: result \/ verified and not verified \/ risks and decisions\)/g, "## in-text: Hand-back report skeleton (three sections: result / verified and not verified / risks and decisions)"],
+    [/### How to write the three sections/g, "### in-text: How to write the three sections"],
+    [/### The smallest valid report/g, "### in-text: The smallest valid report"],
+    [/### Do not write these \(the system generates them; repeating them is reconciled and shown as a conflict\)/g, "### in-text: Do not write these (the system generates them; repeating them is reconciled and shown as a conflict)"],
+    [/### Criteria mapping \(the one mapping you must still explain\)/g, "### in-text: Criteria mapping (the one mapping you must still explain)"],
+    [/### Report length and storage/g, "### in-text: Report length and storage"],
+    // v1.4.0-D：返工四类分区的标题（与 prompts/execution-rework-zones.en.md 同源）。
+    // 用户材料里的同名标题必须被破坏并标注，否则伪造者能在产物里造出假的「已确认失败」分区。
+    [/### Established facts \(what to preserve\)/g, "### in-text: Established facts (what to preserve)"],
+    [/### Confirmed failures/g, "### in-text: Confirmed failures"],
+    [/### Forbidden repeats/g, "### in-text: Forbidden repeats"],
+    [/### Verification requirements/g, "### in-text: Verification requirements"],
+    [/## Optional reference material \(only when needed, not an action source\)/g, "## in-text: Optional reference material (only when needed, not an action source)"],
   ],
 };
 
@@ -7249,6 +7663,36 @@ const ATTEMPT_BRIEF_SOURCE_NOTES = {
   auto_from_desc: "来源：auto_from_desc（本次未传显式 attempt_brief 且目标无最近指令，由目标描述自动合成；目标描述**全文**已完整承载于上文，尾部要求与首部同等有效，下方「目标背景」仅供交叉核对）。",
   fallback: "来源：fallback（目标描述为空时的引擎兜底文案；具体任务以目标文件的目标描述与质量判据为准）。",
 };
+/** g-686：结果面并列展示口径（负责人裁决方案 B——**只展示、不加门禁**）。
+ *
+ * 判据一旦纯净，数量会下降；fast_track ④ 是「全部判据已验」，判据越少越容易通过。
+ * 为避免「纯净化的净效果是门槛变相降低」，这里把「判据 n 条 / 边界 m 条」并列摆出来，
+ * 让负责人看得见口径变化——但**不引入任何新门禁**（不因边界为空而拒绝，不因判据少而告警）。
+ *
+ * 返回的字段是**纯计数**（`criteria_count` / `boundary_count` / `criteria_boundaries`），
+ * 对没有 `## 执行边界` 的存量目标，`boundary_count` 为 0、`criteria_boundaries` 形如「判据 6 条 / 边界 0 条」。
+ */
+function criteriaBoundarySurface(root, goal) {
+  try {
+    const doc = loadGoal(findGoalFile(root, goal));
+    const counts = criteriaAndBoundaryCounts(doc.body);
+    // 判据原文只用于纯净性诊断（与看板 criteria_items 同源口径：`## 质量判据` 小节去掉注释与占位行）。
+    const critRaw = sectionText(doc.body, "质量判据") ?? "";
+    const critItems = critRaw.replace(/<!--[\s\S]*?-->/g, "").split("\n")
+      .map((l) => l.trim()).filter((l) => l !== "" && !/^（待登记/.test(l) && !/^（待填写/.test(l));
+    const warnings = checkCriteriaPurity(critItems, { milestone: isMilestoneGoal(doc.meta?.title) });
+    return {
+      criteria_count: counts.criteria,
+      boundary_count: counts.boundaries,
+      criteria_boundaries: `判据 ${counts.criteria} 条 / 边界 ${counts.boundaries} 条`,
+      criteria_purity: summarizeImpurities(counts.criteria, warnings),
+    };
+  } catch {
+    // 诊断面永不阻断派发：取不到就不展示（不臆造计数）。
+    return {};
+  }
+}
+
 const ATTEMPT_BRIEF_SOURCE_NOTES_EN = {
   brief: "Source: explicit attempt_brief (supplied by the supervisor; carried verbatim, neither truncated nor synthesized).",
   directive: "Source: directive (no explicit attempt_brief this time; the action is taken over from the goal file's current-directive section).",
@@ -7274,12 +7718,482 @@ function historicalPromptBlock(title, section) {
   ].join("\n");
 }
 
-function formatAttemptDiscipline({ goal, attempt, worktreeBlock, subagentPromptSection }) {
+/** v1.4.0-D：**返工四类分区**的材料归类（真实渲染路径，不是纸上结构）。
+ *
+ *  触发条件：本段材料所在分区为 `current` / `reference` / `omit` 之一，由
+ *  {@link REWORK_MATERIAL_SOURCES} 显式给全（缺键 fail-closed）：
+ *   · `handoff`      ⇒ 「已确认失败 / 禁止重复」两区的来源（**只在 reference 区不重复出现**）；
+ *   · `cards`        ⇒ 历史卡片成果（默认 `reference`：它们是「有需要再看」的设计背景）；
+ *   · `goal_context` ⇒ 目标描述/判据/执行边界（默认 `current`：判据本身就是当前要求）。
+ *
+ *  为什么**默认值**是这个形状（判据 2「历史讨论不变成隐性任务」）：派发链路里 `goal.md` 的
+ *  评论小节从不进入 prompt（见 `readGoalComments` 的调用面），历史讨论只能经「卡片成果」进来；
+ *  因此把卡片默认归入**可选参考资料**、并与当前要求隔开，历史抱怨就不会出现在当前要求区。
+ *
+ *  `enabled` 只由**真实派发事实**决定（`resolveExecutionConditions` 的 `rework` 项），
+ *  故意**不**提供任何「按任务类型 / profile 推断」的旁路 —— 首次派发不得出现返工专属分区。
+ */
+function buildReworkZones({ handoffSection, handoffFields, language = "zh", failureBudget } = {}) {
+  const headings = executionReworkZoneHeadings(language);
+  const hasHandoff = Boolean(promptText(handoffSection));
+  const retained = reworkRetainedItems(handoffFields?.baseline);
+  // 引导句以 `- ` 结尾 ⇒ 条目行必须**自带**列表前缀，否则素材自成列表项时会出现
+  // 「引导句」与「条目」粘连（早期实现只给保留项补 `- `，其余三栏原样贴上去）。
+  // `bullet` 是唯一补前缀的地方：素材**已经**以列表符开头时不再补，避免 `- - 条目`
+  //（顺手修：baseline 常自带 `- `，而保留项行旧实现在外面又补一次）。
+  const bullet = (line) => (/^[-*+]\s+/.test(line) ? line : `- ${line}`);
+  // 「已经确定的事实」**永远存在**：没有登记保留项时给出显式说明，而不是让读者把「没写」理解成「没有事实」。
+  const retainBullets = retained.length ? retained.map(bullet) : [headings.retainEmpty];
+  // 标题片段自带「引导句」（以 `- ` 结尾），条目**紧接其后**（单换行）而不是另起段落——
+  // 否则读者会以为「引导句」是一条独立内容，引导句与条目之间多出空行也白花字节。
+  // `headings` 片段本身**不过 bullet**（框架标题/引导句逐字保留）；只有 `body` 的每一行才补。
+  const zone = (heading, body, withBullet) => {
+    const text = promptText(body);
+    if (!text) return "";
+    const lines = text.split("\n").map((line) => (withBullet && line.trim() ? withBullet(line) : line));
+    return [heading, ...lines].join("\n");
+  };
+  // g-240 预算：失败栏与历史段**共用** `applyHandoffFailuresBudget` 的同一截断口径
+  //（块阻断 1：两侧各截各的 ⇒ 文本不一致 ⇒ 按行去重失效 ⇒ prompt 里同时出现截断提示与全文）。
+  const failures = applyHandoffFailuresBudget(handoffFields?.failures, failureBudget, language);
+  const zones = {
+    retain: zone(headings.retain, retainBullets.join("\n")),
+    failed: hasHandoff ? zone(headings.failed, failures.text, bullet) : "",
+    forbidden: hasHandoff ? zone(headings.forbidden, handoffFields?.constraints, bullet) : "",
+    // 验证要求与「已确认失败 / 禁止重复」同源（handoff 的 verification 栏），是当前要求而非参考资料。
+    // 验收命令是**可执行原文**（多行脚本），不补列表前缀 —— 补了会被粘成 `- node …` 的伪单行。
+    verification: hasHandoff ? zone(headings.verification, handoffFields?.verification) : "",
+    // 出处行用：本轮 handoff 覆盖的前序 attempt（g-150 的 injected_handoffs.source_attempts）。
+    sourceAttempts: Array.isArray(handoffFields?.sourceAttempts) ? handoffFields.sourceAttempts : [],
+    // 失败栏是否真的被预算截断过（渲染期可观测；测试据此断言「只出现受预算约束的文本」）。
+    failuresTruncated: failures.truncated,
+    failuresBudget: failures.maxChars,
+    // **已按 g-240 预算截断**后的失败正文：历史段空壳判定必须与分区用同一份文本，
+    // 否则截断口径一旦不同，两者又会对不上（块阻断 1 的同一类错误）。
+    failuresBudgeted: failures.text,
+  };
+  // 材料归位**显式声明**（缺键 / 非法值一律 fail-closed 抛错，见 core 的 `normalizeReworkZones`）：
+  //  · handoff → current（它的三栏就是「已确定的事实 / 已确认失败 / 禁止重复 / 验证要求」）
+  //  · cards   → reference（历史卡片是可选的解释性背景，不得与当前要求混在一起）
+  //  · goal_context → current（目标描述与判据本身就是本轮要求）
+  // 这一声明是本函数的**结构自述**：将来若在 core 的 `REWORK_MATERIAL_SOURCES` 新增来源而这里没跟上，
+  // 派发会直接报错，而不是把新材料静默塞进「当前要求」。
+  //
+  // ⚠️ 它**不参与实际分流**（渲染仍然读 sourceAttempts / retain / failed … 这些具体字段）。
+  // 它的真实作用是**防新增来源静默漏归**：`normalizeReworkZones` 对缺键或非法值 fail-closed，
+  // 因此任何新来源一旦登记进 core 的枚举而这里没声明归位，派发会直接报错而不是默认塞进当前要求。
+  zones.placement = normalizeReworkZones({
+    handoff: "current",
+    cards: "reference",
+    goal_context: "current",
+  });
+  return zones;
+}
+
+/** 把已渲染 handoff 段里的**失败栏正文**换成按 g-240 预算截断后的版本（阻断 1 的修法核心）。
+ *
+ *  为什么必须在**渲染后**替换而不是让上游直接给截断文本：`formatReviewedAttemptHandoffsSection`
+ *  的截断预算由调用方决定（`maxFailuresChars`），而历史段与返工分区是两次独立渲染；
+ *  只要两侧读的是同一个 `failuresBudgeted` 字符串，按行去重就能真正生效。
+ *
+ *  识别方式是四个字段标签（`handoffFieldLabels`，与 core 的格式化器同源）：
+ *  把 `**已核实失败/风险：**` 之后、下一个字段标签之前的所有行替换为预算后的正文。
+ *  找不到标签 ⇒ 原样返回（不臆测结构，也不会误伤其它段）。 */
+function rebudgetHandoffSection(section, budgetedFailures, language = "zh") {
+  const text = String(section ?? "");
+  if (!text || typeof budgetedFailures !== "string") return text;
+  const labels = handoffFieldLabels(language);
+  const lines = text.split("\n");
+  const startAt = lines.findIndex((line) => line.trim() === labels.failures);
+  if (startAt < 0) return text;
+  // 失败栏的结束 = 其后第一个**其它**字段标签（或段尾）。
+  const otherLabels = new Set([labels.constraints, labels.baseline, labels.verification]);
+  let endAt = lines.length;
+  for (let i = startAt + 1; i < lines.length; i += 1) {
+    if (otherLabels.has(lines[i].trim())) { endAt = i; break; }
+  }
+  // 保留标签前后原有的空行结构：标签后一行空行 + 正文 + 空行。
+  const body = budgetedFailures.split("\n");
+  return [...lines.slice(0, startAt + 1), "", ...body, "", ...lines.slice(endAt)].join("\n")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
+/** 「完整历史在哪读」的**定位清单**（判据「不默认全量注入 + 路径可定位全文」）。
+ *
+ *  只列出**真实存在**的路径：目标文件（由 goalRel 给出）、handoff 原文、每张卡片的文件。
+ *  拿不到某类路径时如实说「本次无」，绝不编路径 —— 给了假路径等于让执行者读不到全文。
+ *  路径都以**工作目录相对的精确路径**呈现（与 goal.md 的呈现口径一致）。 */
+function reworkReferencePaths({ goalRel, goalRelEn, handoffFields, cardFiles, language = "zh" }) {
+  const isEn = language === "en";
+  const rel = language === "en" ? (goalRelEn ?? goalRel) : (goalRel ?? goalRelEn);
+  const out = [];
+  // 路径**不加反引号**：它们本身可读可复制，两个反引号纯属装饰（每条省 2 B）。
+  if (promptText(rel)) out.push(`goal.md=${rel}`);
+  // handoff 原文：优先用渲染时真实拿到的路径，其次按目标目录拼出 `.dsh-graph/…/goals/<id>/handoff.md`。
+  const handoffPath = promptText(handoffFields?.sourcePath);
+  // 路径取自 `resolveEffectiveHandoff` 的同一次选择；**不追加 revision 等装饰**——历史段已在
+  // 出处 meta 行给出 revision，这里再写一遍既重复又抬高冻结的 prompt 成本基线。
+  if (handoffPath) out.push(`${isEn ? "handoff" : "handoff 原文"}=${handoffPath}`);
+  // 卡片路径**不在这里逐条列**：紧随其后的卡片段已经逐张给了 `→ 精确路径`（同一批路径）。
+  // 这里只说「卡片在下方」，避免同一串路径在产物里出现两遍。
+  const cards = Array.isArray(cardFiles) ? cardFiles.filter((p) => promptText(p)) : [];
+  if (cards.length) out.push(isEn ? `${cards.length} card(s) below` : `卡片 ${cards.length} 张见下`);
+  return out;
+}
+
+/** 组装「可选参考资料」区（仅在返工形态下出现）。标题与两条声明逐字来自资产，
+ *  只把**定位清单**折进行内模板：完整历史在哪读、按什么路径读，必须一句话说清。
+ *
+ *  `paths` 的每一项都真实存在（goal.md 由 goalRel 给出；handoff 原文与卡片文件按图根拼出），
+ *  没有对应文件时不编造路径，改说「本次无」。 */
+function reworkReferenceBlock(title, paths, language = "zh") {
+  // `title` 是**框架自己的小节标题**（本函数接收的就是 `zone_reference` 首行），必须逐字保留 ——
+  // g-401「框架标题逐字不变」实测抓到过：对它做反伪装会把它自己改写成 `## in-text: …`。
+  // 正文（用户数据/路径）才过反伪装。
+  //
+  // 片段里含 `{{referencePaths}}` / `{{handoffFallback}}` 两个**数据占位符**：它们只出现在
+  // 声明行（不是标题行），且必须在**整段**上做替换再分行 —— 逐行替换会让占位符跨行的写法漏掉。
+  const isEn = language === "en";
+  const list = paths.filter((p) => promptText(p));
+  const where = list.length ? list.join(isEn ? ", " : "、") : (isEn ? "(none for this dispatch)" : "（本次无）");
+  const filled = title
+    .replace(/\{\{referencePaths\}\}/g, () => where)
+    .replace(/\{\{handoffFallback\}\}/g, () => (list.length ? "" : (isEn ? " (no handoff source file this round)" : "（本轮无 handoff 原文文件）")));
+  return filled.split("\n")
+    // 标题行（`## …`）逐字返回，不做任何加工；其余行才过反伪装。
+    .map((line) => (line.startsWith("## ") || !line.trim() ? line : protectPromptMarkers(line, language)))
+    .join("\n");
+}
+
+/** 把「已由强制分区承载」的行从历史段里摘掉（返工形态下历史段的正文收敛为**未被分区覆盖的残留**）。
+ *
+ *  ## 口径（两件事，别再各写一份）
+ *
+ *  1. **已承载的内容行**：分区里已有的行，历史段里不再重复（归一化与 `splitReworkReference` 同口径，
+ *     忽略列表缩进 —— 卡片里 `  - 失败项` 与 handoff 里 `失败项` 必须是同一条）。
+ *  2. **空壳行**（`shellLines`，见 core 的 `reworkHistoryShellLines`）：四栏内容全被分区承载后，
+ *     `formatReviewedAttemptHandoffsSection` 仍会无条件渲染四个字段标签，历史段就只剩
+ *     `**已核实失败/风险：**` 这类空标签 —— 标题成了纯框架、零信息。这些标签行连同已被分区承载的
+ *     字段正文行一并摘掉。
+ *
+ *  **保留**：`##` 标题、`【…】` 声明（框架骨架）、出处 meta 行（g-150 出处契约）。
+ *
+ *  ⚠️ 已知且接受的口径后果：本函数对 `## 历史卡片` 段同样做区级去重，因此若某条卡片行与
+ *  handoff 的某个字段**是同一句话**，该卡片行会从卡片段消失（内容仍在分区里）。
+ *  这里取「同一句话只说一遍」而不是「卡片段逐字不动」—— 后者会把刚摘掉的重复又放回来。
+ *
+ *  ## 兜底（返回 `""`）
+ *
+ *  若摘完只剩框架骨架、**一条真实内容都没有**，则返回空串，由调用方整段省略：
+ *  一个「有标题、有声明、却什么都没有」的历史段与空壳标签是同一类问题。此时出处信息不丢 ——
+ *  分区的来源行、「可选参考资料」的声明与 handoff 精确路径都还在（判据「不删除」不受影响，
+ *  文件仍原样留在 `.dsh-graph/` 里）。 */
+function stripZoneCarriedLines(block, zones, shellLines, language = "zh", sourceAttempts = null) {
+  const text = String(block ?? "");
+  if (!text) return text;
+  const shell = shellLines instanceof Set ? shellLines : new Set();
+  const kept = text.split("\n").filter((line) => {
+    const t = line.trim();
+    if (!t || /^#{1,6}\s/.test(t) || t.startsWith("【")) return true;
+    if (shell.has(t)) return false;
+    return splitReworkReference(line, zones).dropped === 0;
+  });
+  // 本函数**只**处理 handoff 历史段（`## 历史 handoff`）。卡片段不走这里：卡片内容是解释性
+  // 背景，不是「已由分区承载」的材料，摘它等于删数据（首版误把卡片段也折叠成一行、吃掉正文，已修）。
+  // 用行首前缀而不是整行相等：折叠形态下标题行后面（历史版本）可能还带 `｜…` 或空格。
+  const isHandoffBlock = /^## (?:历史 handoff|Historical handoff)\s*$/m.test(text);
+  if (!isHandoffBlock) return kept.join("\n").replace(/\n{3,}/g, "\n\n");
+
+  // 「真实内容」= 既非空行、也非标题、也非声明行（声明是框架骨架，不算残留内容）。
+  // 注意 `historicalPromptBlock` 的固定前言也是框架骨架，不是内容 —— 只按声明前缀判断会把
+  // 其后那句前言误当残留内容，折叠就永远不触发。
+  //
+  // ⚠️ 阻断 3（g-705 att-003）：英文路径的声明是 `[Background only; not an action source]`
+  // （方括号 + ASCII），att-002 只认中文全角 `【…】` ⇒ 英文历史段的「声明行」被当成真实内容
+  // ⇒ `content.length > 0` ⇒ 永远走不到折叠分支 ⇒ 英文历史段留下空壳。
+  // 这里把两种语言的声明形状一起认：`【…】`（zh）与 `[…]`（en）。
+  const SKELETON_BOILERPLATE = /^本段不改变本次任务|^This block does not change/;
+  const isNoticeLine = (t) => t.startsWith("【") || /^\[[^\]]*\]$/.test(t);
+  // ⚠️ 阻断 3（g-705 att-003）· **`##` 行不全是骨架** —— 但**内层 handoff 段标题是框架渲染的**。
+  //
+  //  `formatReviewedAttemptHandoffsSection`（`core/ops.ts:8072-8073`）在 handoff 段首行渲染段标题
+  //  （中文 `## 前序 attempt 已确认 handoff（…）` / 英文 `## Confirmed handoff from previous attempts (…)`），
+  //  派发链在 `graph_start_attempt` 处理里用它拼出 `handoffsSection`（本文件搜 `formatReviewedAttemptHandoffsSection(root, goal`）。
+  //  att-003 曾把这条标题误述为「用户材料」—— 这是**错的**：它由框架逐字产出，只是被本函数外层再套上
+  //  `## 历史 handoff` 壳（`historicalPromptBlock`）；「它从返工产物消失」是折叠的结果，不是它本不存在。
+  //
+  //  朴素写法（「所有 `##` 行都是骨架」）会把**内层**段标题也算进骨架 ⇒ `content.length` 少一行；
+  //  反过来（「所有非壳 `##` 行都是内容」）会把它算成**真实内容** ⇒ 四栏都被分区承载后它仍
+  //  `content.length > 0` ⇒ 折叠分支永不触发 ⇒ 历史段留下四个空字段标签（中英双侧同一缺陷）。
+  //  修法：只把**最外层壳标题**算骨架（下面 `FRAMEWORK_HANDOFF_HEADINGS`），内层段标题按
+  //  「无实质残留」口径处理（见 `isUserHeading`），折叠仍能触发。
+  const FRAMEWORK_HANDOFF_HEADINGS = new Set(["## 历史 handoff", "## Historical handoff"]);
+  const isSkeletonForHandoff = (line) => {
+    const t = line.trim();
+    if (FRAMEWORK_HANDOFF_HEADINGS.has(t)) return true;
+    if (/^#{1,6}\s/.test(t)) return false; // 内层段标题/用户材料里的标题行 = 未由本口径归为骨架
+    return !t || isNoticeLine(t) || SKELETON_BOILERPLATE.test(t);
+  };
+  const content = kept.filter((line) => !isSkeletonForHandoff(line));
+  const headingLine = kept.find((line) => /^#{1,6}\s/.test(line.trim()));
+  // 出处 meta 行的特征：整行是被括号包住的一串「键：值；…」。这是 `formatReviewedAttemptHandoffsSection`
+  // 对 meta 唯一且稳定的渲染形态，用它区分「骨架 meta」与「真实残留内容」。
+  const isMeta = (line) => /^[（(].*[）)]$/.test(line.trim()) && /(来源 attempt|Source attempt|确认人|Confirmed by)/.test(line);
+  // **内层段的标题行**（`## Confirmed handoff from previous attempts (…)` / `## 前序 attempt 已确认 handoff（…）`）：
+  // 它**是框架** `formatReviewedAttemptHandoffsSection`（`core/ops.ts:8072-8073`）渲染的 handoff 段标题，
+  // 只是被外层 `## 历史 handoff` 壳包住（`historicalPromptBlock`）。它在这里不是骨架（骨架只有壳标题），
+  // 但四栏都被分区承载后，历史段里再留它一行也没有信息量（「这段历史来自哪」已由
+  // 分区来源行与出处行给出）。把它与 meta 一起视为「无实质残留」⇒ 仍走折叠分支。
+  // 折叠产物实测为三行：壳标题 + 声明 + 出处（`headingLine` 取 `kept` 里**第一个**标题行 = 壳标题）。
+  const isUserHeading = (line) => /^#{1,6}\s/.test(line.trim()) && !FRAMEWORK_HANDOFF_HEADINGS.has(line.trim());
+  const isResidual = (line) => isMeta(line) || isUserHeading(line);
+  if (content.length > 0 && content.every(isResidual) && headingLine) {
+    // 只剩「标题 + 出处 meta」、零残留内容 ⇒ 压成一行 `## 历史 handoff｜<meta>`：
+    // g-150 出处契约与 g-401 标题锚点都还在，但不再为一段空壳留四个小标题/四个字段标签/五行空行。
+    // 只保留**出处**里执行者真正要的那一项：哪几个前序 attempt 确认了这些约束（g-150 出处契约）。
+    // 确认人 / 确认时间 / revision 是台账字段，属于「审计」而不是「行动依据」——
+    // 它们在本行重复出现只是把空壳换成了长 meta 行；这些事实仍完整保留在 handoff.md 里
+    // （参考区已给精确路径），不删除、不丢失。
+    const raw = content.map((l) => l.trim().replace(/^[（(]/, "").replace(/[）)]$/, "")).join(language === "en" ? "; " : "；");
+    const sourceOnly = language === "en"
+      ? (/(?:Source attempt|source attempt):\s*([^;]+)/.exec(raw) ?? [])[1]
+      : (/(?:来源 attempt)：\s*([^；]+)/.exec(raw) ?? [])[1];
+    const label = language === "en" ? "source" : "来源";
+    // 折叠后仍必须一眼看出「这是背景、不是任务」：声明行随行保留
+    //（反隐性任务契约 + 最小信息量，省的是空标签与空行，不是这条语义）。
+    // zh = `【历史约束·仅供理解，非任务】`；en = `[Background only; not an action source]`（阻断 3）。
+    const notice = kept.find((line) => isNoticeLine(line.trim()))?.trim() ?? "";
+    const provenance = `${label}: ${(sourceOnly ?? "").trim() || (language === "en" ? "(not recorded)" : "（未记录）")}`;
+    // ⚠️ 阻断 3（g-705 att-003）· **标题必须单独成行、逐字保留**。
+    //  att-002 把标题、声明与出处用 `｜` 拼成一行 `## 历史 handoff｜【…】来源: att-001`，
+    //  于是 g-401 用例 ① 的「`## Historical handoff` 精确标题行仍在」直接落空
+    //  （折叠行 `## Historical handoff｜…` 不是那条精确标题）—— 复核把它列为必须同步修的副作用。
+    //  改为三行：标题行 / 声明行 / 出处行。省字节的目标不变（省的是**空字段标签与空行**），
+    //  骨架标题与声明本来就是必须留的语义行，把它们拼进标题行只是让「标题不再是标题」。
+    return [headingLine.trim(), notice, provenance].filter(Boolean).join("\n");
+  }
+  if (content.length === 0) {
+    // 连出处 meta 都没有（只有标题 + 声明）⇒ 保留标题行 + 声明行（+ 能补出来的出处），而不是整段丢弃。
+    // 丢弃会有两个后果：`## 历史 handoff` 这个 g-150 出处契约锚点消失，第三层「返工」约束
+    // 还会指向一段并不存在的段（指向落空比空壳更容易误导）。
+    // g-150 出处契约：即使 meta 行没混进这段文本，也要按 `sourceAttempts` 补出来源 attempt。
+    const notice = kept.find((line) => isNoticeLine(line.trim()))?.trim() ?? "";
+    const fallback = Array.isArray(sourceAttempts) ? sourceAttempts.filter(Boolean) : [];
+    const label = language === "en" ? "source" : "来源";
+    const provenance = fallback.length ? `${label}: ${fallback.join(", ")}` : "";
+    return [headingLine?.trim(), notice, provenance].filter(Boolean).join("\n");
+  }
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n");
+}
+
+/** g-709：第三层条件的**两个正交维度**——任务性质 vs 工程风险。
+ *
+ *  旧实现让 `integration` 与 `contract` **互斥**（`if (!active.includes("integration") && …)`）：
+ *  合并任务因此永远拿不到契约约束，而「合并变更，修改 schema 并确保兼容」恰恰最需要兼容性要求。
+ *
+ *  现在拆成两个维度：
+ *   · 任务性质（task nature）：`integration`（task_type=merge）——互斥语义确实成立，一个派发只有一种性质；
+ *   · 工程风险（engineering risk）：`contract` / `concurrency`——**多个可同时生效**，互不排斥。
+ *  「不得为了减少 Prompt 字节数而强行使必要约束互斥」——字节数由 profile 做减法，
+ *  不是靠漏掉必要约束来省。
+ *
+ *  ⚠️ 词表规模纪律（g-712 要做减法）：判定优先用**结构化手段**——英文一律 `\b` 词边界、
+ *  中英各一组等价关键词、否定语义用统一的前缀否定守卫，而不是靠堆词表提高召回。 */
+
+/** 英文关键词表。每条是**裸词或词干**，由 `boundedAlternation` 统一在**词首**加 `\b`，
+ *  **词尾不受约束**——这是 att-001 的教训：整表两端机械加 `\b` 把词干也钉死在尾部，
+ *  `\bconcurren\b` 匹配不到 `concurrent` / `concurrency` / `concurrently`，
+ *  `\bcompatib\b` 匹配不到 `compatible` / `compatibility`（实测整条英文链被打瘫）。
+ *  改为词干 + 词尾通配：`\bconcurren\w*` 仍挡得住子串误判（`trace` 不含 `\brace`），
+ *  又能命中全部词形。只有 `CAS` 这类缩写按**独立大写词**匹配（`case`/`cast` 不得命中）。 */
+const CONCURRENCY_EN = [
+  "concurren\\w*", // concurrent / concurrency / concurrently
+  "race condition\\w*", // race condition(s)
+  "race\\b", // race / races（`trace` 被词首 `\b` 挡住）
+  "mutex\\w*",
+  "deadlock\\w*",
+  "atomic\\w*", // atomic / atomically / atomicity
+  "lock\\w*", // lock / locks / locking / locked / lock-free
+  "state machine\\w*",
+];
+const CONTRACT_EN = [
+  "schema(?:s|ta)?\\b", // schema / schemas / schemata（**必须**带词尾边界：否则 schematic 也会命中）
+  "compatib\\w*", // compatible / compatibility / compatibly
+  "return structure\\w*",
+  "config key\\w*", // config key / config keys
+];
+
+/** 构造英文词表正则：**词首**统一锚 `\b`，**词尾不锚**（由条目自己决定，词干才能命中变形）。 */
+function boundedAlternation(words) {
+  return new RegExp(`\\b(?:${words.join("|")})`, "i");
+}
+
+/** `CAS` 是缩写，必须**大小写敏感**且是独立大写词：旧实现 `/CAS/i` 让 `case` 命中 `cas`
+ *  （真缺陷，实测「Fix letter case in README」被误判为并发）。
+ *  带 `i` 的 `\bCAS\b` 仍然会命中 `case`（`cas` + `\b` 在 `e` 前成立），故单独用无 `i` 的正则。 */
+const CAS_RE = /\bCAS\b/;
+
+/** 中文关键词表（与英文表**逐语义对偶**；测试里逐对断言两侧结论一致）。
+ *  英文侧 `schema` 是词首锚定（`\bschema\w*`），中文表里的 `schema` 也必须同口径——
+ *  否则「Change schemas」由中文表命中、「schematic」理论上也会误触发，两张表口径不统一。 */
+const CONCURRENCY_ZH = /并发|竞态|互斥锁|锁|死锁|原子|状态机/i;
+const CONTRACT_ZH = /契约|兼容|(?:\bschema(?:s|ta)?\b)|(?<!\w)SCHEMA\.md|core\/schema|返回结构|配置键|提示词资产/i;
+
+const CONCURRENCY_RE = boundedAlternation(CONCURRENCY_EN);
+const CONTRACT_RE = boundedAlternation(CONTRACT_EN);
+
+/** 否定守卫：命中项**紧前方**若出现否定词，则该次命中不算数。
+ *
+ *  旧实现直接 `concurrencyRe.test(brief)` ⇒「不涉及并发」「无需契约变更」反而触发对应风险。
+ *  做法不是删关键词，而是给命中加前缀否定守卫：中英各一组否定词，允许中间夹少量修饰语
+ *  （「本次**不**涉及并发」「这次**无需**契约变更」）。用有界量词 `{0,6}` 而非 `.*`，
+ *  避免跨句吞掉后文真正的风险描述。否定词按长度降序排列，保证「不涉及」优先于「不」。
+ *
+ *  ⚠️ **否定词只能否定它自己直接修饰的术语**（att-002 修的真回归）：
+ *  att-001 把裸 `非` 放进否定词表，`{0,6}` 窗口又允许隔几个字 ⇒
+ *  「必须非阻塞地向并发路径写入」「必须非常小心地处理并发」里的 `非阻塞` / `非常`
+ *  被当成对**后面那个**「并发」的否定，整段判为「已否定」⇒ 并发不触发。
+ *  旧实现（无否定守卫）对这两条明明是 true，所以这是**货真价实的行为回退**。
+ *  修法：裸 `非` 不再是独立否定词——它只以 `并非`／`无非`／`除非` 这类**整词否定**
+ *  参与判定；`非阻塞`／`非常`／`非零` 里的「非」是前缀或程度副词，不是否定算子。
+ *  真正该保留的「不需要并发保护」「不涉及并发」由 `不`／`不需要` 负责，不受影响。 */
+const NEGATION_GUARD = new RegExp(
+  "(?:不涉及|不需要|无需|无须|毋须|没有|不会|未见|不含|并非|无非|除非|不|未|无"
+    + "|no need for|free of|without|never|not|no)" +
+  "[^，。；！？,.;!?]{0,6}$",
+  "i",
+);
+
+/** 一次扫描的**三态**结果（att-002 的核心修正）：
+ *   · `absent`   —— 压根没提该语义（既非肯定也非否定）；
+ *   · `negated`  —— 提了，但**全部**出现都被否定（「不涉及契约」）；
+ *   · `affirmed` —— 至少一次出现未被否定。
+ *  att-001 用两个布尔 `{affirmed, negated}`，未命中时 `negated=false`，
+ *  于是 `a.negated && b.negated` 在「只有单语种命中」时**必定**为 false ⇒
+ *  纯中文「不涉及契约」压不住 improvement 兜底（实测 contract=true）。
+ *  三态把「没提」与「明确否定」分开，合并才有可能正确。 */
+const SCAN = { ABSENT: "absent", NEGATED: "negated", AFFIRMED: "affirmed" };
+
+/** 关键词在文本里的出现情况（三态之一）。
+ *  `extraRe` 用于大小写敏感、不便并进主表的条目（如 `CAS`）：命中同样受否定守卫约束。 */
+function scanTerm(text, re, extraRe = null) {
+  const global = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  let hits = 0;
+  const isNegated = (index) => {
+    // 只看**紧邻**命中前 12 个字符，避免跨句否定误伤后文的真实风险。
+    const before = text.slice(Math.max(0, index - 12), index);
+    return NEGATION_GUARD.test(before);
+  };
+  for (const m of text.matchAll(global)) {
+    hits += 1;
+    if (!isNegated(m.index)) return SCAN.AFFIRMED;
+  }
+  if (extraRe) {
+    for (const m of text.matchAll(new RegExp(extraRe.source, `${extraRe.flags}g`))) {
+      hits += 1;
+      if (!isNegated(m.index)) return SCAN.AFFIRMED;
+    }
+  }
+  return hits > 0 ? SCAN.NEGATED : SCAN.ABSENT;
+}
+
+/** 两表（中/英）合并的三态规则：
+ *   · 任一侧 `affirmed` ⇒ `affirmed`（肯定压过一切）；
+ *   · 否则任一侧 `negated` ⇒ `negated`（另一侧只是「没提」，**不是**肯定）；
+ *   · 两侧都 `absent` ⇒ `absent`。
+ *  att-001 的 `negated: a.negated && b.negated` 把「另一侧没提」当成「另一侧有肯定」，
+ *  这正是纯中文「不涉及契约」失效的原因（判据 2 中英对称、判据 3 否定语义都受它支配）。 */
+function mergeScan(a, b) {
+  if (a === SCAN.AFFIRMED || b === SCAN.AFFIRMED) return SCAN.AFFIRMED;
+  if (a === SCAN.NEGATED || b === SCAN.NEGATED) return SCAN.NEGATED;
+  return SCAN.ABSENT;
+}
+
+/** 两个**工程风险**维度的判定（多个可同时为真，互斥是被禁止的旧行为）。
+ *  中英两张表任一命中即算风险存在：输入可能是混排，**对称性**要求同一语义的中英输入结论一致。
+ *  `*ExplicitlyNegated` 只有在「提到了该语义但全被否定」时为真——「明确说不需要」要真的压住
+ *  由目标类型带来的弱兜底，而「压根没提」不能（那正是兜底该生效的情形）。 */
+function detectEngineeringRisks(briefText) {
+  const text = String(briefText ?? "");
+  const contract = mergeScan(scanTerm(text, CONTRACT_RE), scanTerm(text, CONTRACT_ZH));
+  const concurrency = mergeScan(scanTerm(text, CONCURRENCY_RE, CAS_RE), scanTerm(text, CONCURRENCY_ZH));
+  return {
+    contract: contract === SCAN.AFFIRMED,
+    contractExplicitlyNegated: contract === SCAN.NEGATED,
+    concurrency: concurrency === SCAN.AFFIRMED,
+    concurrencyExplicitlyNegated: concurrency === SCAN.NEGATED,
+  };
+}
+
+/** v1.4.0-B（g-709 重写）：执行上下文**三层结构**的第三层——按**任务特征**触发（profile 不得干预）。
+ *
+ *  触发条件全部来自**真实派发事实**，不按名字猜。**任务性质**与**工程风险**是正交两维：
+ *   · 任务性质 integration ⇒ `task_type === "merge"`（互斥：一个派发只有一种性质）
+ *   · 工程风险 contract    ⇒ brief/判据命中契约语义（**与 integration 可同时为真**）
+ *   · 工程风险 concurrency ⇒ brief/判据命中并发语义（可与 contract 同时为真）
+ *   · rework      ⇒ 本次派发带已确认 handoff
+ *   · isolated    ⇒ 本次真的建了隔离树（`worktreeBlock` 非空且 `isWorktree`）
+ *   · shared      ⇒ 本次非隔离执行（且非 mode 豁免路径）
+ *   · owner       ⇒ 存在负责人补充指令（`subagentPromptSection` 非空）
+ *  返回闭集里的触发项，顺序固定（避免产物随判定顺序漂移）。 */
+function resolveExecutionConditions({ hasHandoff, taskType, goalType, isWorktree, hasWorktreeBlock, briefText, hasOwnerInstruction }) {
+  const exec = String(taskType ?? "").toLowerCase();
+  // g-709：「任务性质」只由 task_type 决定；goal_type **不再**是风险类型的替身。
+  // 旧实现 `goalType === "improvement" ⇒ 一律 contract` 过于宽泛：improvement 只说明是改进，
+  // 不说明改了对外契约——实测把「更新 README 措辞」这类纯文档改进也塞进契约约束，
+  // 而且真实 measure 的 S4（improvement、brief 无任何契约语义）也注入了「契约变更」。
+  // att-002：**删掉按目标类型的无条件兜底**。判据 4 要求「目标类型不再自动等价于风险类型」，
+  // 只要 goalType 还能独立地把 contract 打开，就仍然是自动等价，兜底越「弱」也只是程度问题。
+  // 现在 contract 只有一个来源——**brief/判据里真实出现的结构化契约特征**（中英两表命中）；
+  // improvement 目标真的要改契约时，它的 brief 必然说得出 schema/兼容/配置键，
+  // 于是由 `risks.contract` 正常触发（`schema` + improvement ⇒ contract=true 的断言即守此点）。
+  const risks = detectEngineeringRisks(briefText);
+  const active = [];
+  if (hasHandoff) active.push("rework");
+  // 任务性质维度：互斥成立（一个派发只有一种性质），但**不再压制**任何风险维度。
+  if (exec === "merge") active.push("integration");
+  // 工程风险维度：各自独立求值，可任意组合（contract 与 integration 可同时为真）。
+  // contract 只认 brief 里的真实契约语义；被明确否定的命中不算（三态里的 `negated`）。
+  if (risks.contract) active.push("contract");
+  if (risks.concurrency) active.push("concurrency");
+  if (isWorktree === true && hasWorktreeBlock) active.push("isolated");
+  if (isWorktree !== true && hasWorktreeBlock) active.push("shared");
+  if (hasOwnerInstruction) active.push("owner");
+  return active;
+}
+
+/** v1.4.0-B：把纪律段组织成**三层**并显式标出边界（真实渲染路径，不是纸上结构）。
+ *
+ *  第一层 `## 当前任务`     = brief/判据/工作边界（内容由 `formatAttemptPrompt` 的 current/override 段提供，此处只放标题隔断）
+ *  第二层 `## 执行要求`     = **profile 决定密度**的纪律正文（`renderExecutionDiscipline`）
+ *  第三层 `## 条件性约束`   = **任务特征决定**的附加约束（`renderExecutionConditions`）；无触发则整段不出现
+ *
+ *  兼容性：标准档（默认）保留原 `## 通用执行纪律` 作为第二层的承载标题，
+ *  使 g-239 按「渲染产物中的稳定标记」测量纪律段的口径与阈值一字不动。 */
+function formatAttemptDiscipline({ goal, attempt, worktreeBlock, subagentPromptSection, executionProfile, executionConditions }) {
   // g-496：本段「标题 + 空行 + 前言」的措辞唯一真源 = `prompts/attempt-instructions.zh.md`
   //（disciplineHeading / disciplinePreface 两个短语片段）；代码不再留第二份副本。
   const instructions = attemptInstructionsPhrases("zh");
+  const tiers = executionTierHeadings("zh");
+  const profile = normalizeExecutionProfile(executionProfile) ?? DEFAULT_EXECUTION_PROFILE;
+  const goalValue = promptText(goal) || ATTEMPT_PROMPT_MISSING;
+  const attemptValue = promptText(attempt) || ATTEMPT_PROMPT_MISSING;
+  // 第二层：profile 决定密度。正文真源 = `prompts/execution-profile-discipline.zh.md`。
+  const disciplineBody = renderExecutionDiscipline(profile, { goal: goalValue, attempt: attemptValue }, "zh");
+  // 不可裁剪项 fail-closed：任一档若因资产被改坏而丢掉五条中的任一条，**拒绝派发**而不是悄悄降级。
+  // 校验面 = **整段第二层产物**（纪律正文 + 注入的 worktree/无隔离说明块）：隔离这一条在既有实现里
+  // 由 `prompts/worktree.*.md` / `no-isolation.*.md` 承载，只查纪律正文会把它误判为缺失。
+  // 校验面 = **纪律正文本身**：每一档都必须在自己的正文里自带五条，不得依赖可选的注入块
+  // （否则 worktreeBlock 缺省的直接调用方会被守卫误杀，且 minimal 档可借此「省掉隔离」）。
+  const missingCore = missingExecutionProfileCoreItems(disciplineBody, { profile, lang: "zh" });
+  if (missingCore.length > 0) {
+    throw new GraphError(`执行纪律 profile=${profile} 缺少不可裁剪项：${missingCore.join("/")}（拒绝派发）`);
+  }
   const lines = [
-    instructions.disciplineHeading,
+    tiers.tier2,
+    "",
+    // 标准档沿用原承载标题，保证既有纪律段测量口径与阈值不变；其它档用 profile 名标注。
+    profile === "standard" ? instructions.disciplineHeading : `${instructions.disciplineHeading}（profile: ${profile}）`,
     "",
     instructions.disciplinePreface,
   ];
@@ -7290,24 +8204,56 @@ function formatAttemptDiscipline({ goal, attempt, worktreeBlock, subagentPromptS
   }
   const worktree = promptText(worktreeBlock);
   if (worktree) lines.push("", protectPromptMarkers(worktree));
-  const goalValue = promptText(goal) || ATTEMPT_PROMPT_MISSING;
-  const attemptValue = promptText(attempt) || ATTEMPT_PROMPT_MISSING;
-  // g-496：纪律条目正文（看板协同块 + 分级规则 + 证据形式）唯一真源 = `prompts/executor-discipline.zh.md`，
-  // 本次只保留「标题 / 空行 / 前言」三行结构脚手架 —— 载荷注入位点落在资产**首行之前**（zh 口径：
-  // 前言之后、看板块之前），与搬迁前逐字节同位；动态 id 由模板 `{goal}`/`{attempt}` 占位符回填。
-  // 正文仍逐行过反伪装（保护强度不因搬迁减弱）。
-  // ⚠️ 后续再向纪律段新增内容，仍须在 core/tests/prompt-discipline-g239.test.ts 登记增量或做等量删减
-  //（该测试按**渲染产物**中的稳定标记剔除，与正文存放位置无关）；四个收缩阈值一律未动。
-  lines.push(
-    "",
-    ...fillExecutorDisciplineTemplate(executorDisciplineTemplate("zh"), { goal: goalValue, attempt: attemptValue })
-      .map((line) => protectPromptMarkers(line)),
-  );
+  lines.push("", ...disciplineBody.split("\n").map((line) => protectPromptMarkers(line)));
+
+  // 第三层：条件性约束。只在**有触发**时出现，未触发的内容根本不进产物。
+  const conditions = renderExecutionConditions(Array.isArray(executionConditions) ? executionConditions : [], "zh");
+  if (conditions) {
+    lines.push("", tiers.tier3, "", ...conditions.split("\n").map((line) => protectPromptMarkers(line)));
+  }
   return lines.join("\n");
 }
 
+/** v1.4.0-D：**当前要求**层里的三个强制分区（已确定的事实 / 已确认失败 / 禁止重复）。
+ *
+ *  它们属于「当前要求」而不是「可选参考资料」—— 这正是 roadmap 四类分区的核心：
+ *  历史里**已被验证**的部分（失败 / 禁止项 / 必须保留项）是当前要遵守的要求，
+ *  只有起解释作用的历史讨论才退到参考资料区。未触发返工形态时返回空串（产物不变）。
+ *
+ *  位置：紧跟第一层「当前任务」的 brief/判据之后、第二层「执行要求」之前，使读者读到的
+ *  顺序是「要做什么 → 什么是真的 → 别再试一遍 → 通用纪律 → 任务特征约束 → 参考资料」。 */
+function formatReworkZones(zones, language = "zh") {
+  if (!zones) return "";
+  const parts = [zones.retain, zones.failed, zones.forbidden, zones.verification].map((z) => promptText(z)).filter(Boolean);
+  if (!parts.length) return "";
+  // 来源行保留「前序 attempt 已确认 handoff」这一来自 g-150 契约的出处措辞：
+  // handoff 正文已按四类分区拆开，但「这些话是从已确认 handoff 来的」必须仍然可见。
+  // g-150 契约：prompt 必须能看出「这些话来自哪几个前序 attempt」，故出处行带来源 attempt 列表。
+  const attempts = Array.isArray(zones.sourceAttempts) && zones.sourceAttempts.length
+    ? zones.sourceAttempts.join(", ")
+    : (language === "en" ? "(not recorded)" : "（未记录）");
+  const headings = executionReworkZoneHeadings(language);
+  // 分区标题是**框架自己渲染的**（与其它框架小节标题同权），必须逐字保留：
+  // 整段过反伪装会把它们自己改写成 `### in-text: …`（g-401 的「框架标题逐字不变」断言实测抓到）。
+  // 只对来源行的来源 attempt 值做反伪装（那是数据，不是标题）。
+  const source = headings.source.replace(
+    /\{\{sourceAttempts\}\}/g,
+    () => protectPromptMarkers(attempts, language),
+  );
+  // 每个分区片段形如 `<标题行>\n<引导句>\n<条目…>`：**首行是框架标题**，逐字保留；
+  // 其余行是措辞或用户材料，照常反伪装（标题去重靠结构位置，不靠字符串比对 ——
+  // 早期版本拿整段 str comparing 会因片段含引导句而漏判，实测把标题改写成 `### in-text: …`）。
+  return [source]
+    .concat(parts.map((part) => {
+      const lines = part.split("\n");
+      const [head, ...rest] = lines;
+      return [head, ...rest.map((line) => protectPromptMarkers(line, language))].join("\n");
+    }))
+    .join("\n\n");
+}
+
 /** English counterpart of the execution prompt. User-provided brief/context remains verbatim. */
-function formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock } = {}) {
+function formatAttemptPromptEnglish({ goal, attempt, goalRel, goalRelEn, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary, cardFiles, reworkCardsSection } = {}) {
   // g-400：本渲染器即英文派发路径 ⇒ 本函数内**每一处** protectPromptMarkers 调用都必须显式传 "en"，
   // 使反伪装替换串走零汉字的英文表（回归守卫：core/tests/g400-marker-guard-i18n.test.ts）。
   const missing = "(not provided)";
@@ -7356,34 +8302,110 @@ function formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, brie
     fillPhrase(instructions.overrideSourceAttempt, { sourceAttemptFact: compact(sourceAttempt) }),
     fillPhrase(instructions.overrideAcceptance, { acceptanceFact: items }),
   ].join("\n");
+  const enProfile = normalizeExecutionProfile(executionProfile) ?? DEFAULT_EXECUTION_PROFILE;
+  const enTiers = executionTierHeadings("en");
+  // v1.4.0-B: tier 2 body is profile-driven (single source `prompts/execution-profile-discipline.en.md`).
+  // The five non-negotiable items are enforced fail-closed exactly as on the zh path.
+  const enDisciplineBody = renderExecutionDiscipline(enProfile, {
+    goal: promptText(goal) || missing,
+    attempt: promptText(attempt) || missing,
+  }, "en");
+  // Same broadened scope as the zh path: the injected worktree / no-isolation block carries the isolation item.
+  const enMissingCore = missingExecutionProfileCoreItems(enDisciplineBody, { profile: enProfile, lang: "en" });
+  if (enMissingCore.length > 0) {
+    throw new GraphError(`discipline profile=${enProfile} is missing non-negotiable items: ${enMissingCore.join("/")} (dispatch refused)`);
+  }
+  // v1.4.0-B: tier 3 conditions are decided by task features only (never by the profile).
+  const enConds = Array.isArray(executionConditions) ? executionConditions : resolveExecutionConditions({
+    hasHandoff: Boolean(promptText(handoffSection)),
+    taskType,
+    goalType: undefined,
+    isWorktree,
+    hasWorktreeBlock: Boolean(promptText(worktreeBlock)),
+    briefText: [promptText(attemptBrief), promptText(directive), promptText(targetContext)].filter(Boolean).join("\n"),
+    hasOwnerInstruction: Boolean(promptText(ownerSupplementary)),
+  });
+  const enConditionText = renderExecutionConditions(enConds, "en");
+  // v1.4.0-D: same four-zone split on the EN path. Trigger is the *real dispatch fact* (enConds rework),
+  // never a task-type/profile inference; when inactive every zone is empty so the first-dispatch
+  // rendering stays byte-identical.
+  const enReworkActive = enConds.includes("rework") && Boolean(handoffFields);
+  const enZones = buildReworkZones({ handoffSection, handoffFields: handoffFields ?? null, language: "en" });
+  // The EN path must go through the **same** assembly as zh (not a hand-rolled join):
+  // that helper is what applies `protectPromptMarkers(…, "en")` and the provenance line.
+  // Hand-rolling it here meant handoff fields carrying forged markers reached the prompt un-scrubbed
+  // (g-400 judgment 2 caught it).
+  const enZonesText = enReworkActive ? formatReworkZones(enZones, "en") : "";
+  // EN mirror of the zh path: the reference zone carries only the classification statements plus the
+  // **real, existing paths** where the full text lives (goal file / handoff source / each card file).
+  // Card bodies and the handoff body are NOT injected in full by default (v1.4.0-D 判据 3b).
+  const enReworkReference = enReworkActive
+    ? {
+      text: reworkReferenceBlock(
+        executionReworkZoneHeadings("en").reference,
+        reworkReferencePaths({ goalRel, goalRelEn, handoffFields, cardFiles, language: "en" }),
+        "en",
+      ),
+      dropped: 0,
+    }
+    : null;
+  // Only the locator triple survives in the rework form; the full-body card block is replaced by it.
+  const enCardsOut = enReworkActive && promptText(reworkCardsSection) ? promptText(reworkCardsSection) : cardsSection;
+  // Blocking defect 1 (EN mirror of the zh fix): the historical handoff block must carry the **same**
+  // g-240-budgeted failures text as the zone, otherwise line-wise de-duplication cannot match and the
+  // prompt ends up holding both the truncation notice and the out-of-budget body.
+  const historyEnReworked = enReworkActive && promptText(handoffSection)
+    ? history.map((block) => (block.startsWith("## Historical handoff")
+      ? ["## Historical handoff", "[Background only; not an action source]", protectSectionBody(
+        rebudgetHandoffSection(handoffSection, enZones.failuresBudgeted, "en"), "en"), ].join("\n")
+      : block))
+    : history;
+  const enShell = enReworkActive
+    ? reworkHistoryShellLines(
+      {
+        failures: enZones.failuresBudgeted,
+        constraints: handoffFields?.constraints,
+        baseline: handoffFields?.baseline,
+        verification: handoffFields?.verification,
+      },
+      "en",
+    )
+    : null;
   const discipline = [
-    instructions.disciplineHeading,
+    enTiers.tier2,
+    "",
+    // Keep the original heading for the default profile so the g-239 discipline-slice measurement
+    // (stable rendered markers) keeps its exact thresholds; other profiles annotate their density.
+    enProfile === "standard" ? instructions.disciplineHeading : `${instructions.disciplineHeading} (profile: ${enProfile})`,
     // g-496: this single preamble line is the EN counterpart of the zh 前言 — the **structure scaffolding**
     // that keeps the injected payloads at the END of this section (below). It is fed from the
     // `disciplinePreface` phrase of `prompts/attempt-instructions.en.md`, so the wording has exactly one source.
     instructions.disciplinePreface,
-    // g-496: the discipline template body (board coordination + tier rules + evidence form) has a single
-    // source: `prompts/executor-discipline.en.md`, held in lockstep with the Chinese asset by
-    // core/tests/prompt-i18n-parity.test.ts (line count / `##` headings / placeholder multiset /
-    // technical-token set) — which is exactly why the English asset carries its own board block.
-    // Only the heading / blank line / preamble scaffolding stays here, so the injected payloads below
-    // keep their byte position at the END of this section. Keep both assets CJK-free: this render path
-    // asserts the whole prompt contains no CJK. Still a registered g-239 increment
-    // (DISCIPLINE_INCREMENT_MARKERS — subtracted from the **rendered** discipline slice, so relocating
-    // the literal does not change the measurement).
-    ...fillExecutorDisciplineTemplate(executorDisciplineTemplate("en"), {
-      goal: promptText(goal) || missing,
-      attempt: promptText(attempt) || missing,
-    }).map((line) => protectPromptMarkers(line, "en")),
+    // Keep both assets CJK-free: this render path asserts the whole prompt contains no CJK.
+    ...enDisciplineBody.split("\n").map((line) => protectPromptMarkers(line, "en")),
     promptText(subagentPromptSection) ? protectSectionBody(subagentPromptSection, "en") : "",
     promptText(modeStrategySection) ? protectSectionBody(modeStrategySection, "en") : "",
     promptText(worktreeBlock) ? protectSectionBody(worktreeBlock, "en") : "",
+    enConditionText ? [enTiers.tier3, "", ...enConditionText.split("\n").map((line) => protectPromptMarkers(line, "en"))].join("\n") : "",
   ].filter(Boolean).join("\n");
   // g-374 F6：交回报文骨架 = 注入文本的**尾注**（单一真源 core/ops.ts；剥离本块后其余字节与基线全同）。
   // g-401：目标背景段的两个框架标题（`## Goal description` / `## Quality criteria`）必须逐字保留 ⇒
   // 走 protectSectionBody 的显式保留清单；该段正文在派发点已反伪装（幂等），此处逐行保护对直接
   // 调用方同样生效（现有 5 条契约标记的保护强度不因 g-401 减弱）。
-  return [position, current, targetContext ? "## Goal context\n" + protectSectionBody(targetContext, "en", EN_TARGET_CONTEXT_HEADINGS) : "", override, ...history, discipline, "If a prompt contains a historical handoff and a current brief, execute only the current brief.", formatAttemptReportSkeleton("en")].filter(Boolean).join("\n\n");
+  // v1.4.0-B: tier-1 heading announces the current-task contract block (the brief / criteria / boundary payloads above).
+  return [enTiers.tier1, position, current, enZonesText, targetContext ? "## Goal context\n" + protectSectionBody(targetContext, "en", EN_TARGET_CONTEXT_HEADINGS) : "", override, enReworkReference ? enReworkReference.text : "", ...(enReworkActive
+    ? [
+      // Rework form: the locator summary replaces the full card block, then whatever real residue is
+      // left in the handoff history block (skeleton-only blocks are dropped entirely).
+      ["## Historical cards", "[Background only; not an action source]", protectSectionBody(enCardsOut, "en")].join("\n"),
+      ...historyEnReworked
+        .filter((block) => !block.startsWith("## Historical cards"))
+        // The `## Historical handoff` wrapper is kept by stripZoneCarriedLines only while it still
+        // carries real content; a skeleton-only block returns "" and is dropped below.
+        .map((block) => stripZoneCarriedLines(block, [enZones.retain, enZones.failed, enZones.forbidden, enZones.verification], enShell, "en", enZones.sourceAttempts))
+        .filter((block) => block && block.trim()),
+    ]
+    : history), discipline, "If a prompt contains a historical handoff and a current brief, execute only the current brief.", formatAttemptReportSkeleton("en")].filter(Boolean).join("\n\n");
 }
 
 /** 统一组装 supervisor 执行 attempt prompt，避免两处派发顺序漂移。 */
@@ -7399,15 +8421,28 @@ export function formatAttemptPrompt({
   sourceAttempt,
   acceptanceItems,
   handoffSection,
+  handoffFields,
   cardsSection,
   targetContext,
   subagentPromptSection,
   modeStrategySection,
   worktreeBlock,
   promptLanguage = "zh",
+  // v1.4.0-B：执行上下文 profile（三档，决定第二层密度）与第三层条件特征（由任务特征决定）。
+  // 两者都**可选**：不传时 profile 回落默认档、条件按传入的 worktree/brief 事实自行判定，
+  // 保证既有直接调用方（测试、其它渲染入口）不因新增参数而失效。
+  executionProfile,
+  executionConditions,
+  isWorktree,
+  ownerSupplementary,
+  // v1.4.0-D：返工形态的两个注入事实（不传则退回「卡片正文整段 + 参考区无路径」的旧呈现）。
+  //  · cardFiles          —— 卡片文件的**精确路径**（参考区「全文在哪读」逐条列出）
+  //  · reworkCardsSection —— 卡片**摘要段**（id/digest/路径，正文不注入）；返工形态下替代整段卡片
+  cardFiles,
+  reworkCardsSection,
 } = {}) {
   if (normalizePromptLanguage(promptLanguage) === "en") {
-    return formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock });
+    return formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary, cardFiles, reworkCardsSection });
   }
   const brief = promptText(attemptBrief);
   const currentDirective = promptText(directive);
@@ -7466,11 +8501,105 @@ export function formatAttemptPrompt({
   const history = [];
   const handoffBlock = historicalPromptBlock("## 历史 handoff", handoff);
   if (handoffBlock) history.push(handoffBlock);
-  history.push(historicalPromptBlock("## 历史卡片", cards));
-  const discipline = formatAttemptDiscipline({ goal, attempt, worktreeBlock, subagentPromptSection });
+  // 卡片段单独持有：返工形态下由**摘要段**（id/digest/路径）替代它，非返工形态原样使用。
+  // `## 历史卡片` 这个**外层框架标题**在任何形态下都必须保留（g-150 出处契约 + g-401 反伪装锚点），
+  // 变的只是它承载的内容：正文 → 定位摘要。
+  const cardsBlock = historicalPromptBlock("## 历史卡片", cards);
+  history.push(cardsBlock);
+  // v1.4.0-B：第三层条件特征——由**任务特征**决定；未显式传入时按本次真实 dispatch 事实判定。
+  const conds = Array.isArray(executionConditions) ? executionConditions : resolveExecutionConditions({
+    hasHandoff: Boolean(handoff),
+    taskType,
+    goalType: undefined,
+    isWorktree,
+    hasWorktreeBlock: Boolean(promptText(worktreeBlock)),
+    briefText: [brief, currentDirective, context].filter(Boolean).join("\n"),
+    hasOwnerInstruction: Boolean(promptText(ownerSupplementary)),
+  });
+  // v1.4.0-D：返工四类分区。**是否进入返工形态只由真实派发事实决定**（`conds` 含 `rework`），
+  // 与 profile / 任务类型无关；未触发时下面三段全部为空 ⇒ 首次派发产物逐字节不变（判据 5）。
+  // 返工形态的**结构前提**：本次派发真的带上了已确认 handoff 的**结构化字段**。
+  // 只有一段手写 handoff 文本（例如直接调用方传了个字符串）时不能声称号称「四类分区」——
+  // 那时三栏内容无处可取，硬切只会把历史藏起来、再补一句「没有登记保留项」（负向实测曾发生）。
+  // 这类调用保持既有「历史段后置」结构不变（g-228 的聚合契约即依赖它）。
+  const reworkActive = conds.includes("rework") && Boolean(handoffFields);
+  const reworkZones = buildReworkZones({ handoffSection: handoff, handoffFields: handoffFields ?? null, language: "zh" });
+  // ⚠️ 阻断 1（g-705 att-002）：历史段的失败栏必须与返工分区**共用同一份 g-240 预算口径**。
+  // 直接塞 `handoff`（上游 `formatReviewedAttemptHandoffsSection` 渲染的整段）会让历史段带上
+  // **未截断**的失败正文，而分区只有截断后的那一份 ⇒ 两侧文本不一致 ⇒ 按行去重失效 ⇒
+  // prompt 里同时出现截断提示与预算外全文（实测 prompt 16326 B、失败正文出现 2 次）。
+  // 修法：返工形态下重排 handoff 段，把失败栏换成预算后的正文；其余三栏原样（它们不受预算约束）。
+  if (reworkActive && history.length && promptText(handoff)) {
+    history[0] = historicalPromptBlock(
+      "## 历史 handoff",
+      rebudgetHandoffSection(handoff, reworkZones.failuresBudgeted, "zh"),
+    );
+  }
+  // 参考区**不给材料正文**（判据「不默认全量注入」）：handoff 的失败/禁止项/保留项/验收命令已由四个
+  // 强制分区承载，卡片正文也不复制到这里 —— 只给两类东西：①它是什么（资产里的两条声明）；
+  // ②**全文在哪读**（目标文件 / handoff 原文 / 每张卡片的精确路径，全部真实存在）。
+  const reworkReference = reworkActive
+    ? {
+      text: reworkReferenceBlock(
+        executionReworkZoneHeadings("zh").reference,
+        reworkReferencePaths({ goalRel, handoffFields, cardFiles, language: "zh" }),
+        "zh",
+      ),
+      dropped: 0,
+    }
+    : null;
+  // 返工形态下卡片只在参考区出现**一次**、且只有定位三件套（id/digest/精确路径 + 可选摘要）。
+  // 原「## 历史卡片」段整段由它替代：同一批卡片再整段注入一遍正是 roadmap 说的「反复注入」。
+  // 只有 handoff 文本、没有结构化字段（不进入返工形态）时保持原样，逐字节不变。
+  const cardsSectionOut = reworkActive && promptText(reworkCardsSection) ? promptText(reworkCardsSection) : cards;
+  const discipline = formatAttemptDiscipline({
+    goal, attempt, worktreeBlock, subagentPromptSection,
+    executionProfile, executionConditions: conds,
+  });
   const structuredStateInstruction = instructions.structuredState;
   // g-374 F6：交回报文骨架 = 注入文本的**尾注**（单一真源 core/ops.ts；剥离本块后其余字节与基线全同）。
-  return [positioning, current.join("\n"), modeStrategySection, override, ...history, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
+  // v1.4.0-B：三层边界标注——第一层 `## 当前任务` 冠于定位段之前；第二/三层由 formatAttemptDiscipline 标注。
+  const tiers = executionTierHeadings("zh");
+  // 返工形态**不删除**历史数据：`.dsh-graph/` 零改动，全文按参考区给的路径随时可读。
+  // 变化的是 prompt 里的**呈现**——已由分区承载的行不再重复，四字段全被承载后的空壳标签一并摘掉
+  // （见 `stripZoneCarriedLines`）；整段只剩框架骨架时该段整段省略（不留「有标题无内容」的壳）。
+  const reworkShell = reworkActive
+    ? reworkHistoryShellLines(
+      {
+        failures: reworkZones.failuresBudgeted,
+        constraints: handoffFields?.constraints,
+        baseline: handoffFields?.baseline,
+        verification: handoffFields?.verification,
+      },
+      "zh",
+    )
+    : null;
+  // 卡片段的位置：返工形态下参考区（`## 可选参考资料`）在前，紧接着是**卡片摘要段**，
+  // 让「这里有历史卡片、全文在哪」连成一段；非返工形态保持原顺序（历史 handoff → 历史卡片）。
+  // 返工形态：外层 `## 历史卡片` 标题保留，内容换成定位摘要（`cardsSectionOut`）。
+  const cardsOutBlock = reworkActive ? historicalPromptBlock("## 历史卡片", cardsSectionOut) : cardsBlock;
+  // ⚠️ 阻断 2（g-705 att-003）· **必须先在 strip 之前按块标题摘除原卡片块**，再对历史段做去重。
+  //
+  //  att-002 的写法是 `historyOut.filter((block) => block !== cardsBlock)` —— 按**对象身份**过滤。
+  //  `stripZoneCarriedLines` 会先改写 `cardsBlock`（返回的是新字符串），于是等号比较的对象已经不是
+  //  同一个了 ⇒ 摘除**静默失效** ⇒ 完整卡片正文被注入第二遍。
+  //  这不是「偶尔不一致」，而是**结构性隐患**：任何改写都会让身份比较落空（复核实测
+  //  `## 历史卡片` 出现 2 次、卡片正文唯一 token 仍在）。
+  //  修法：和英文路径（`index.js` 的 `filter((block) => !block.startsWith("## Historical cards"))`）
+  //  **同口径** —— 按**块标题**摘，不依赖对象身份；顺序上先摘、后 strip（卡片段本就不该走 strip，
+  //  见 `stripZoneCarriedLines` 自己的注释：卡片是解释性背景，摘它等于删数据）。
+  const handoffBlocks = reworkActive
+    ? history.filter((block) => !block.startsWith("## 历史卡片"))
+    : history;
+  const historyOut = reworkActive
+    ? handoffBlocks
+      .map((block) => stripZoneCarriedLines(block, [reworkZones.retain, reworkZones.failed, reworkZones.forbidden, reworkZones.verification], reworkShell, "zh", reworkZones.sourceAttempts))
+      .filter((block) => block && block.trim())
+    : history;
+  const historyWithCards = reworkActive
+    ? [cardsOutBlock, ...historyOut].filter((block) => block && block.trim())
+    : historyOut;
+  return [tiers.tier1, positioning, current.join("\n"), formatReworkZones(reworkActive ? reworkZones : null), modeStrategySection, override, reworkReference ? reworkReference.text : "", ...historyWithCards, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
     .filter((section) => section && section.trim())
     .join("\n\n");
 }
@@ -7718,11 +8847,14 @@ export function apply(ctx, config) {
   //     如实显示一行提示）；插件绝不因此抛错、也不改注册面（51 个工具照常注册可见）。
   const moduleTrimSupported = typeof ctx?.on === "function" && typeof ctx?.tools?.restrict === "function";
   // g-480：派发路径（能力自检 / 工具过滤 / collector 提示词）读模块开关的入口 —— 与工具面监听器、
-  // 三个 section **读同一份** `<board root>/project.yaml`；读失败一律按「全开」
-  // （`resolveModuleSwitches(null)`），绝不因配置读取异常静默砍掉能力或提示词。
+  // 三个 section **读同一份** `<board root>/project.yaml`；读失败一律按模块默认值
+  // （`resolveModuleSwitches(null)`，纸条默认关闭），绝不因配置读取异常静默砍掉默认开启的能力或提示词。
   const readModuleSwitchesForRoot = (rootForRead) => {
     try { return resolveModuleSwitches(readProjectConfig(rootForRead)); } catch { return resolveModuleSwitches(null); }
   };
+  // g-723：纸条模块开关（按 board root 现读；读失败/畸形按默认关闭，与 resolveModuleSwitches 同口径）。
+  const requestNotesEnabledForRoot = (rootForRead) =>
+    readModuleSwitchesForRoot(rootForRead)?.switches?.request_notes?.on !== false;
   // g-133 起 profile 级全局默认由宿主 settings 服务承载；g-351 起改为**能力探测分流**
   // （零版本号字面量比较），因为该服务的形态在宿主上换过代：
   //   ① 旧能力：服务暴露 namespace 注册 API `settings.register(ns, schema, { base })`，
@@ -7905,6 +9037,8 @@ export function apply(ctx, config) {
         supervisorCare: typeof v.supervisorCare === "string" ? v.supervisorCare : "",
         supervisorCareThresholdSeconds: typeof v.supervisorCareThresholdSeconds === "string" ? v.supervisorCareThresholdSeconds : "",
         supervisorCareRecheckSeconds: typeof v.supervisorCareRecheckSeconds === "string" ? v.supervisorCareRecheckSeconds : "",
+        // v1.4.0-B：同上，保留原始字符串；非法值由 resolveExecutionProfile 标 malformed。
+        executionProfile: typeof v.executionProfile === "string" ? v.executionProfile : "",
       };
     } catch {
       return { ...GRAPH_SETTINGS_DEFAULTS };
@@ -8212,7 +9346,39 @@ export function apply(ctx, config) {
   // = attempt.md 的 meta.child_id ⇒ 用下面这个内存 Map 精确归因（**Map miss 绝不瞎猜归属**）。
   // 只在 executor 派发点登记；collect / spawn 派发点不登记（它们不是 attempt）。
   const childAttemptIndex = new Map();
+  // g-693：宿主 `subagent/start` / `subagent/end` 的**执行区间**（childId → 代际 + 起点）。
+  // 用于区分「发生过执行」与「child 起来但一轮都没跑」（后者 end 载荷既无正文也无区间）。
+  const childExecutionIndex = new Map();
   const CHILD_ATTEMPT_INDEX_CAP = 512;
+  const markChildExecutionStart = (childId, runId) => {
+    if (!childId) return;
+    // 同一 runId 重复观测（宿主重发 start / 测试夹具在派发返回后补发）⇒ 保留原起点与「已落盘」
+    // 标记，不把同一轮当成两轮、也不重复写 open 事件。
+    const prev = childExecutionIndex.get(childId);
+    const key = typeof runId === "string" && runId ? runId : null;
+    const sameRun = prev !== undefined && prev.runId !== null && prev.runId === key;
+    childExecutionIndex.delete(childId);
+    childExecutionIndex.set(childId, {
+      runId: key,
+      startedAt: sameRun ? prev.startedAt : new Date().toISOString(),
+      // g-693 att-009：这一轮的「已落盘 open」幂等标记（start 回调与派发登记谁先到都只写一条）。
+      opened: sameRun ? prev.opened === true : false,
+    });
+    while (childExecutionIndex.size > CHILD_ATTEMPT_INDEX_CAP) {
+      const oldest = childExecutionIndex.keys().next().value;
+      if (oldest === undefined) break;
+      childExecutionIndex.delete(oldest);
+    }
+  };
+  const takeChildExecution = (childId, runId) => {
+    if (!childId) return null;
+    const rec = childExecutionIndex.get(childId);
+    if (!rec) return null;
+    // 代际不匹配 ⇒ 旧代际残留，不算本代执行区间（与 isStaleOrUnconfirmedEnd 同口径）。
+    if (runId && rec.runId && runId !== rec.runId) return null;
+    childExecutionIndex.delete(childId);
+    return rec;
+  };
   const indexChildAttempt = (childId, entry) => {
     if (!childId) return;
     // 重绑/重发指令 → 同一 childId 只保留最新归属；LRU 上界防长跑进程映射无界增长。
@@ -8223,6 +9389,44 @@ export function apply(ctx, config) {
       if (oldest === undefined) break;
       childAttemptIndex.delete(oldest);
     }
+  };
+  /** g-693 att-009：目标已交付（human gate 已放行）⇒ 该 attempt 的交付证据冻结，迟到 end 不得改写。 */
+  const attemptDeliveredFrozen = (entry) => {
+    if (!entry) return false;
+    try {
+      return String(loadGoal(findGoalFile(entry.root, entry.goal)).meta.status ?? "") === "delivered";
+    } catch {
+      // 读不清 ⇒ 按未冻结处理（不阻断正常收尾；真实收尾仍走 isStaleOrUnconfirmedEnd 等既有判定）。
+      return false;
+    }
+  };
+  /**
+   * g-693 att-009：把「**当前轮已开始**」落盘（`attempt.execution_opened`）。
+   *
+   * 为什么必须落盘：宿主 `subagent/start` 只在**内存**里被 `markChildExecutionStart` 记过，
+   * 于是「同一 child 的 R2 正在跑」在读盘侧完全不可见 —— R1 的 `subagent/end` 让
+   * `turn_ended_seen` 永久为真，R2 在跑也会被当成「本轮已收尾」。
+   *
+   * 一轮 = 宿主一次 residency epoch（`runId`，含冷恢复；**不是**每条消息/每个模型 turn）。
+   * 因此：每次 activation 一条 open；同 runId 追加消息不会产生 `subagent/start` ⇒ 不凭空开新轮。
+   * 只对**已登记为 attempt** 的 child 写；评审/summarizer/普通子代理不写（避免事件流噪声）。
+   */
+  const logAttemptRoundOpened = (entry, childId) => {
+    if (!entry || !childId) return;
+    const rec = childExecutionIndex.get(childId);
+    if (!rec || rec.opened) return;
+    rec.opened = true;
+    appendEvent(entry.root, {
+      actor: entry.actor ?? "system:subagent/start",
+      event: "attempt.execution_opened",
+      goal: entry.goal,
+      details: {
+        attempt: entry.attempt,
+        child_id: childId,
+        run_id: typeof rec.runId === "string" && rec.runId ? rec.runId : null,
+        started_at: rec.startedAt,
+      },
+    });
   };
   // Map miss 的留痕策略见 captureAttemptResults：**纯 stderr**，不写看板事件流
   // （F1 复核注记③：对所有非 attempt 子代理记账 ⇒ 事件流噪声无界增长且不可归因）。
@@ -8471,6 +9675,69 @@ export function apply(ctx, config) {
       // g-613：复用后**旧代际**迟到的 end 不得写进当前目标（按代际观察值与投递确认状态判定）。
       if (isStaleOrUnconfirmedEnd(info, entry)) return;
       if (info?.local === false) return; // 本项目只用 continuable 子代理（local 恒 true）
+      // g-693 att-009：**目标已交付 ⇒ 迟到 end 不得污染已交付证据**。
+      //
+      // 交付（human gate 的 `delivered`）之后，同一 child 若再被续轮并异常结束（error/aborted），
+      // 那次 end 会把 `results-att-*.md`（last-wins）与候选一起改写，让「已交付」的存证变成
+      // 「异常/不完整」。交付证据是**冻结事实**：这里不写文件、不改候选，只留一条跳过事件 +
+      // stderr（可审计，且不产生第二套交付结论）。
+      if (attemptDeliveredFrozen(entry)) {
+        try {
+          appendEvent(entry.root, {
+            actor: entry.actor ?? "system:subagent/end",
+            event: "attempt.results_skipped",
+            goal: entry.goal,
+            details: {
+              attempt: entry.attempt, child_id: childId, source: "subagent/end",
+              stop_reason: typeof info?.stopReason === "string" ? info.stopReason : null,
+              run_id: typeof info?.runId === "string" && info.runId ? info.runId : null,
+              reason: "delivered-evidence-kept",
+            },
+          });
+        } catch { /* 留痕失败不影响「不改写证据」本身 */ }
+        try {
+          const stop = typeof info?.stopReason === "string" ? info.stopReason : "?";
+          process.stderr.write(
+            `[dsh-graph] 目标已交付（${entry.goal}/${entry.attempt}），迟到 subagent/end`
+            + `（child=${childId} stop=${stop}）不改写已交付证据\n`,
+          );
+        } catch { /* 忽略 */ }
+        return;
+      }
+      // g-693：把 host 观察到的**执行区间**记进事件流 —— 这是「这一轮到底跑过没有」的唯一机器证据。
+      // 执行过的轮次才可能改写执行树，候选（=该轮结束时的 HEAD）也只在那种轮次里可采；
+      // child 起来但一轮都没跑（无区间）时读到的 HEAD 恒等于基线，采它就是写假事实。
+      try {
+        const span = takeChildExecution(childId, typeof info?.runId === "string" ? info.runId : null);
+        const hasFieldNow = Object.prototype.hasOwnProperty.call(info ?? {}, "lastAssistantMessage");
+        if (span) {
+          appendEvent(entry.root, {
+            actor: entry.actor ?? "system:subagent/end",
+            event: "attempt.execution_started",
+            goal: entry.goal,
+            details: {
+              attempt: entry.attempt, child_id: childId,
+              started_at: span.startedAt, ended_at: new Date().toISOString(),
+              stop_reason: typeof info?.stopReason === "string" ? info.stopReason : null,
+              run_id: typeof info?.runId === "string" && info.runId ? info.runId : null,
+              has_message: hasFieldNow,
+            },
+          });
+        } else if (hasFieldNow || typeof info?.stopReason === "string") {
+          // 没有 start 区间却有结束载荷：如实记为「未观察到执行」，可审计、且不参与候选采集。
+          appendEvent(entry.root, {
+            actor: entry.actor ?? "system:subagent/end",
+            event: "attempt.execution_unobserved",
+            goal: entry.goal,
+            details: {
+              attempt: entry.attempt, child_id: childId,
+              stop_reason: typeof info?.stopReason === "string" ? info.stopReason : null,
+              run_id: typeof info?.runId === "string" && info.runId ? info.runId : null,
+              has_message: hasFieldNow,
+            },
+          });
+        }
+      } catch { /* 留痕失败绝不影响收尾主流程 */ }
       // 特性探测：payload 既无 lastAssistantMessage 也无 stopReason ⇒ 宿主未提供该 event 的 g-374 载荷，
       // 静默降级（不写文件、不抛错）。有 stopReason 但缺文本 ⇒ 是「子代理无输出」占位（可区分）。
       const hasField = Object.prototype.hasOwnProperty.call(info ?? {}, "lastAssistantMessage");
@@ -8480,11 +9747,25 @@ export function apply(ctx, config) {
       const text = blocks
         ? blocks.filter((b) => b && b.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n")
         : "";
+      // g-693 返工：**先在收尾这一刻固化候选**，再写结果。
+      //
+      // 为什么必须在写结果之前：门禁/读取方读的是 `attempt.md` 的 `candidate_commit`，而写结果
+      // 是 last-wins 覆盖文件、**不改** attempt.md 的候选历史；若先写结果，同一轮里紧跟着的
+      // `transition → review` 会读到一个还没固化的候选（实测 g-610 红）。
+      // 只有**真的执行过**（本次带子代理正文，或宿主观察到了执行区间）才采，见 core 侧判据。
+      try {
+        freezeAttemptCandidate(entry.root, entry.goal, entry.attempt, {
+          actor: entry.actor ?? "system:subagent/end",
+          hasText: text.trim().length > 0,
+        });
+      } catch { /* 固化失败不中断收尾：下面的写入会按「未采集」如实落盘 */ }
       writeAttemptResults(entry.root, {
         goal: entry.goal,
         attempt: entry.attempt,
         source: "subagent/end",
         childId,
+        // g-693 att-009：把这次 end 属于哪一轮（runId）一并落盘 —— 读侧据此判「当前轮」。
+        runId: typeof info?.runId === "string" ? info.runId : null,
         stopReason,
         text,
         actor: entry.actor ?? "system:subagent/end",
@@ -8916,6 +10197,7 @@ export function apply(ctx, config) {
     worktree,
     force = false,
     child_id,
+    execution_profile,
   }) => {
     if (!goal) throw new GraphError("missing goal");
     // g-613：可选 `child_id` —— 复用**空闲**专家子代理承接本目标。
@@ -8935,6 +10217,13 @@ export function apply(ctx, config) {
     if (mode !== undefined && mode !== null && mode !== "") {
       if (typeof mode !== "string" || !normalizeSubagentMode(mode)) {
         throw new GraphError(`mode 只允许 ${SUBAGENT_MODES.join("/")}`);
+      }
+    }
+    // v1.4.0-B：profile 的**委派级**插槽。非法值在这里就抛（零副作用、早于建树/迁移/建 attempt），
+    // 不做「猜一个最近档位」的兜底——三档是显式契约。
+    if (execution_profile !== undefined && execution_profile !== null && execution_profile !== "") {
+      if (!normalizeExecutionProfile(execution_profile)) {
+        throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}`);
       }
     }
 
@@ -8973,15 +10262,25 @@ export function apply(ctx, config) {
     const isEnPrompt = promptLanguage === "en";
     const descRaw = sectionText(doc.body, "目标描述");
     const critRaw = sectionText(doc.body, "质量判据");
+    // g-686：执行边界与判据并列内联（负责人裁决方案 B：让「该做什么 / 不许动什么」分界可见）。
+    const boundaryList = boundaryItems(doc.body);
+    const boundaryRaw = sectionText(doc.body, "执行边界");
     const desc = descRaw ? descRaw.trim() : "";
     const crit = critRaw ? critRaw.trim() : (isEnPrompt ? "(no criteria)" : "（无判据）");
+    const boundaryBlock = boundaryList.length > 0 && boundaryRaw
+      ? [isEnPrompt ? "## Execution boundaries" : "## 执行边界", boundaryRaw.trim(), ""]
+      : [];
     // g-401：英文侧的两个框架小节标题（`## Goal description` / `## Quality criteria`）与用户材料
     // （描述/判据正文）同处一段 ⇒ 标题由本处拼装（不经反伪装，逐字保留），只对正文做反伪装。
     // 渲染器 en 分支据此按显式保留清单逐行保护本段（标题行原样、其余再保护一遍，幂等），
     // 于是「框架标题逐字不变」与「正文仍受保护」同时成立。zh 侧维持原样（整段在渲染期保护），产物逐字节不变。
     const targetContext = isEnPrompt
-      ? ["## Goal description", protectPromptMarkers(desc || "(no description)", "en"), "", "## Quality criteria", protectPromptMarkers(crit, "en")].join("\n")
-      : ["## 目标描述", desc || "（无描述）", "", "## 质量判据", crit].join("\n");
+      ? [
+        "## Goal description", protectPromptMarkers(desc || "(no description)", "en"), "",
+        ...(boundaryBlock.length ? ["## Execution boundaries", protectPromptMarkers(boundaryRaw.trim(), "en"), ""] : []),
+        "## Quality criteria", protectPromptMarkers(crit, "en"),
+      ].join("\n")
+      : ["## 目标描述", desc || "（无描述）", "", ...boundaryBlock, "## 质量判据", crit].join("\n");
 
     // 4. 任务动作规范化（g-236/g-241 协同：brief 优先于 directive，三级回退，禁止静默空 action）
     const currentDirective = directive ?? readGoalDirective(root, goal);
@@ -8994,8 +10293,19 @@ export function apply(ctx, config) {
     const cards = harvestedCards(root, goal, workspace);
     const injectedCards = cards.map((c) => c.id);
     const cardsSection = formatHarvestedCardsSection(root, goal, undefined, cards, promptLanguage, workspace);
+    // v1.4.0-D：返工形态下卡片**不默认全量注入**。摘要段与正文段共用同一份卡片快照
+    // （同一个 `harvestedCards` 调用结果），因此 id/digest/路径必然一致；路径清单也来自同一口径。
+    const cardFiles = harvestedCardPaths(root, goal, cards, workspace);
+    const reworkCardsSection = formatHarvestedCardsSection(
+      root, goal, { reworkSummary: true }, cards, promptLanguage, workspace,
+    );
 
-    const confirmedHandoffs = harvestReviewedAttemptHandoffs(root, goal);
+    // v1.4.0：**同一次选择**同时产出「生效记录」与「原文出处」。注入 prompt 的约束段、
+    // 返工分区的结构化字段与「可选参考资料」里的 handoff 路径全部取自这一个三元组 ——
+    // 旧写法让摘要走 `harvestReviewedAttemptHandoffs`、路径走 `reviewedHandoffPath`，两套口径
+    // 一旦分叉，执行者按路径读到的原文就与 prompt 里的约束不是同一份（隐性任务）。
+    const effectiveHandoff = resolveEffectiveHandoff(root, goal, workspace);
+    const confirmedHandoffs = effectiveHandoff ? [effectiveHandoff.handoff] : [];
     const injectedHandoffRefs = confirmedHandoffs.map((h) => ({
       id: h.id,
       revision: h.revision,
@@ -9030,6 +10340,15 @@ export function apply(ctx, config) {
     const effRoute = (effProvider || effModel) ? `${effProvider ?? "继承"}/${effModel ?? "继承"}` : null;
     const effModeRes = resolveSubagentMode(mode, projectExec.mode, globalSettings.subagentMode, promptLanguage, executorToolCap);
 
+    // 5b. v1.4.0-B：执行上下文 profile（**只影响第二层密度**，不影响工具面与第三层）。
+    //     优先级：委派级 execution_profile > project.yaml 的 executor.execution_profile > 全局 settings > 默认。
+    //     与 mode 各自独立——mode 管工具面，profile 管纪律密度，二者不互相推导。
+    const effProfileRes = resolveExecutionProfile({
+      override: execution_profile,
+      project: projectExec.execution_profile,
+      global: globalSettings.executionProfile,
+    });
+
     // 6. 统一校验 subagent 可续轮能力（`continuable === true` 或 `prepareContinuable`，见 probeContinuableProvider）
     //    （g-241 判据 4：禁止回退虚构 spawn）
     const subagents = ctx.get?.("subagents");
@@ -9060,7 +10379,16 @@ export function apply(ctx, config) {
     }
     const isolationDecision = resolveWorktreeIsolationDecision(gType, worktree, cleanliness);
     const isWorktree = !reuseChildId && isolationDecision.isolate;
-    const worktreeBlock = resolveWorktreeGuide(gType, isWorktree, promptLanguage);
+    // v1.4.0-C：极简模式下摘掉未放行的 graph_* 工具（`graph_list_worktrees` 不在极简 6 工具白名单内）。
+    // 过滤放在调用**之后**而不是当第四个实参，是为保持 g-283 的调用形态守卫
+    // （`resolveWorktreeGuide(gType, isWorktree, promptLanguage)`）逐字不变——那条守卫锁的是
+    // 「第二参必须是解析后的 isWorktree 布尔」，不因新增过滤而失效。非极简模式逐字返回原资产。
+    const worktreeBlock = dropUnavailableWorktreeTools(
+      resolveWorktreeGuide(gType, isWorktree, promptLanguage),
+      effModeRes.mode,
+    );
+    // v1.4.0-B：负责人**真正**下达的补充指令（不含默认的批量豁免块），供第三层条件判定使用。
+    let ownerSupplementary = null;
     const subagentPromptSection = (() => {
       // g-333：单一消费者（结构化三态 + 遗留回落 + 全局回落），见 resolveSubagentPrompt。
       // g-390：**小节标题是插件内置文本**，按 promptLanguage 本地化；正文 p 是用户材料，逐字不动。
@@ -9104,6 +10432,9 @@ export function apply(ctx, config) {
         return decision.inject ? decision.exemption : null;
       })();
       const p = resolveSubagentPrompt(root, globalSettings.subagentPrompt, teamsContract, minorBatchExemption);
+      // v1.4.0-B：第三层「负责人补充指令」的判定依据 = **真正的负责人补充提示词**，不含默认开启的
+      // 小改动批量豁免（那段是引擎默认注入的，每个派发都有，不代表负责人额外下达了什么）。
+      ownerSupplementary = resolveSubagentPrompt(root, globalSettings.subagentPrompt, null, null);
       return p ? [isEnPrompt ? "## dsh-graph subagent supplementary prompt (profile global / workspace override)" : "## dsh-graph 子代理补充提示词（profile 全局 / workspace 覆盖）", "", p].join("\n") : null;
     })();
     // g-390：模式标题 + 模式策略片段按 promptLanguage 本地化（片段语言由 resolveSubagentMode 的第 4 参传入）。
@@ -9203,12 +10534,39 @@ export function apply(ctx, config) {
         sourceAttempt: source_attempt,
         acceptanceItems: acceptance_items,
         handoffSection: handoffsSection,
+        // v1.4.0-D：返工分区需要 handoff 的**结构化字段**（baseline → 「已确定的事实」，
+        // failures → 「已确认失败」，constraints → 「禁止重复」）。纯文本段无法可靠拆分，故显式传。
+        handoffFields: confirmedHandoffs.length ? {
+          baseline: confirmedHandoffs[0]?.baseline,
+          failures: confirmedHandoffs[0]?.failures,
+          constraints: confirmedHandoffs[0]?.constraints,
+          verification: confirmedHandoffs[0]?.verification,
+          sourceAttempts: confirmedHandoffs[0]?.source_attempts,
+          // 返工参考区要告诉执行者「全文在哪读」：给出 handoff 原文的**真实**工作目录相对路径。
+          // 路径与上面的字段来自**同一次选择**（`resolveEffectiveHandoff`），不再二次挑文件。
+          sourcePath: effectiveHandoff?.sourcePath ?? null,
+        } : null,
         cardsSection,
+        cardFiles,
+        reworkCardsSection,
         targetContext,
         subagentPromptSection,
         modeStrategySection,
         worktreeBlock,
         promptLanguage,
+        // v1.4.0-B：第二层密度由 profile 决定；第三层条件由**真实派发事实**决定（不传则渲染器自行判定，
+        // 这里显式传入以便把 goal.type 与 isWorktree 一并纳入判定，避免只在 brief 文本里猜）。
+        executionProfile: effProfileRes.profile,
+        isWorktree,
+        executionConditions: resolveExecutionConditions({
+          hasHandoff: Boolean(promptText(handoffsSection)),
+          taskType: task_type,
+          goalType: gType,
+          isWorktree,
+          hasWorktreeBlock: Boolean(promptText(worktreeBlock)),
+          briefText: [resolvedBrief.brief, currentDirective, targetContext].filter(Boolean).join("\n"),
+          hasOwnerInstruction: Boolean(promptText(ownerSupplementary)),
+        }),
       });
       const promptHash = createHash("sha256").update(prompt).digest("hex").slice(0, 16);
 
@@ -9310,6 +10668,9 @@ export function apply(ctx, config) {
         model_route: effRoute,
         mode: effModeRes.mode,
         mode_source: effModeRes.source,
+        // v1.4.0-B：profile 生效档位与来源（白名单构造——不在此登记主管就看不到当前档位）。
+        execution_profile: effProfileRes.profile,
+        execution_profile_source: effProfileRes.source,
         injected_cards: injectedCards,
         injected_handoffs: injectedHandoffRefs,
         worktree: wtResult.worktree,
@@ -9379,6 +10740,9 @@ export function apply(ctx, config) {
 
         // g-374 F1：登记归因（childId → attempt）——只在此 executor 派发点登记。
         indexChildAttempt(started.childId, { root, goal, attempt, actor });
+        // g-693 att-009：初始派发的 `subagent/start` 早于归因登记（此刻 childId 还不存在 ⇒
+        // start 回调无法认领），因此在这里用内存里的执行区间补落「当前轮已开始」。
+        try { logAttemptRoundOpened({ root, goal, attempt, actor }, started.childId); } catch { /* 忽略 */ }
 
         return {
           ok: true,
@@ -9388,6 +10752,9 @@ export function apply(ctx, config) {
           model_route: effRoute,
           mode: effModeRes.mode,
           mode_source: effModeRes.source,
+          // v1.4.0-B：profile 生效档位与来源（白名单构造——不在此登记主管就看不到当前档位）。
+          execution_profile: effProfileRes.profile,
+          execution_profile_source: effProfileRes.source,
           injected_cards: injectedCards,
           injected_handoffs: injectedHandoffRefs,
           worktree: wtResult.worktree,
@@ -9444,6 +10811,9 @@ export function apply(ctx, config) {
           model_route: effRoute,
           mode: effModeRes.mode,
           mode_source: effModeRes.source,
+          // v1.4.0-B：profile 生效档位与来源（白名单构造——不在此登记主管就看不到当前档位）。
+          execution_profile: effProfileRes.profile,
+          execution_profile_source: effProfileRes.source,
           injected_cards: injectedCards,
           injected_handoffs: injectedHandoffRefs,
           worktree: wtResult.worktree,
@@ -9467,6 +10837,9 @@ export function apply(ctx, config) {
         model_route: effRoute,
         mode: effModeRes.mode,
         mode_source: effModeRes.source,
+        // v1.4.0-B：profile 生效档位与来源（白名单构造——不在此登记主管就看不到当前档位）。
+        execution_profile: effProfileRes.profile,
+        execution_profile_source: effProfileRes.source,
         injected_cards: injectedCards,
         injected_handoffs: injectedHandoffRefs,
         worktree: wtResult.worktree,
@@ -9543,6 +10916,103 @@ export function apply(ctx, config) {
         cwd, encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
       }).split("\n").map((s) => s.trim()).filter(Boolean).slice(0, REVIEW_MAX_CHANGED_PATHS);
     } catch { return []; }
+  };
+
+  // ---- g-695：紧凑评审输入的材料装配 ----
+  //
+  // 评审者不重复整理基础事实（判据 1）：机器事实由 g-691 采集器现采（与结果文件同一条
+  // `collectAttemptFacts` 真源，而不是让主管手写背景说明）；执行者文本单独进「执行者声称」
+  // （判据 3）；候选一致性用证据记录里的候选与本次评审候选逐字比对（判据 5）。
+  //
+  // 采集**失败不阻断派发**（评审本身仍要做）：失败时渲染显式 `NOT_COLLECTED: <原因>`，
+  // 绝不用空白或「无问题」顶替 ——「没采到」与「没有」必须长得不一样。
+  const reviewEvidenceBundle = (root, goal, attempt) => {
+    const collected_at = new Date().toISOString();
+    try {
+      const goalFile = findGoalFile(root, goal);
+      const attFile = join(dirname(goalFile), "attempts", String(attempt), "attempt.md");
+      const meta = existsSync(attFile) ? (loadGoal(attFile).meta ?? {}) : {};
+      const timing = attemptRunTiming(root, goal, String(attempt));
+      const facts = collectAttemptFacts(root, goal, String(attempt), {
+        meta,
+        startedAt: timing.started_at,
+        endedAt: timing.ended_at,
+        collectedAt: collected_at,
+      });
+      // 执行者自述 + 证据记录的候选：都取自**本次 attempt 的结果文件**（不是作者对话/评论）。
+      // 旧文件（无证据段/无报文段）⇒ 整份正文作为自述、候选缺失 ⇒ 一致性判定为 unknown。
+      const view = goalResults(root, goal).attempts.find((v) => String(v.attempt ?? "") === String(attempt)) ?? null;
+      // P1④（负责人 review）：候选一致性**只能用同一来源比对** —— 存证对存证。
+      //
+      // 上面的 `facts` 是**此刻现采**的（`git rev-parse HEAD` 读的是当前执行树），它回答的是
+      // 「现在 HEAD 是什么」，不是「写这份存证那一刻的候选是什么」。此前无证据段时直接回退
+      // 到现采值，等于拿现场冒充存证：证据段缺失 + 工作区 HEAD 已变 ⇒ 仍会判 `match`。
+      //
+      // 因此只有两档，且**永不跨档回退**：
+      //   ① 有证据段 ⇒ 取证据段落里的候选（该段落是随存证一起落盘的）；
+      //   ② 没有 ⇒ 传 `null` ⇒ 判定为 `unknown`（没存证 ≠ 一致，也 ≠ 不一致）。
+      // 现采值**不参与判定**，只在输入里作「现场值」另行标注（`renderReviewLiveCandidateLine`）。
+      const evidenceRecord = view?.evidence?.present === true ? view.evidence.record : null;
+      const recordedCandidate = evidenceRecord
+        ? (evidenceRecord.facts.find((f) => String(f.key ?? "") === "git.candidate_commit")?.candidate ?? null)
+        : null;
+      const evidenceCandidate = recordedCandidate || null;
+      const evidenceCandidateOrigin = recordedCandidate
+        ? "evidence-block"
+        : (view ? "none" : "no-results-file");
+      // 现场值：仅当确实采到时才给，仅用于「标注来源不同」，**绝不**参与一致性判定。
+      // g-695 P1④②：读 `facts.live_head`（采集那一刻的真实 HEAD），**不是** `git.candidate_commit` ——
+      // 后者自 P1④② 起是**候选**（优先存证值），两者的语义已分家；再从候选读「现场值」会把
+      // 存证值当成现场值展示（P1④-A/B 正是这样当场判红的）。
+      const liveCandidate = typeof facts.live_head === "string"
+        && facts.live_head.trim()
+        && !isNotCollectedMarker(facts.live_head)
+        ? facts.live_head.trim()
+        : null;
+      const reportSections = view?.report_block?.present ? view.report_block.sections : null;
+      // g-436 判据 3：**作者结果原文不得进评审材料**。既有口径是「正文只有一行 ⇒ 那是作者结果
+      // 文件的原文，不是执行者自述」。g-692 att-002 把无标题的一句话也归进 result 之后，这条口径
+      // 必须按**真实内容**计数：写入器会给没写的段都补上 `NOT_PROVIDED: …` 占位，
+      // 若把占位也算作一行，纯单句的作者结果就会被判成「多段自述」而漏进评审输入（实测 red）。
+      // ⚠️ 已知取舍（负责人 g-692 att-002 裁决①接受）：用 startsWith(NOT_PROVIDED) 识别占位。
+      // 若执行者**真的**写了一句以 `NOT_PROVIDED` 开头的话，会被当成「没写」而不进自述。
+      // 概率极低（该串是引擎标记，正常自述不会这样开头），且方向是「少带一句」而不是「泄露」。
+      const isPlaceholder = (t) => typeof t !== "string" || !t.trim() || t.trim().startsWith(REPORT_NOT_PROVIDED);
+      const realClaims = [];
+      if (reportSections) {
+        for (const k of ["result", "verification", "risk"]) {
+          const t = reportSections[k];
+          if (!isPlaceholder(t)) realClaims.push(String(t).trim());
+        }
+      }
+      const authoredOneLiner = realClaims.length === 1;
+      // 判据 5：没写的段（占位）不是自述——带进去等于替执行者编一句话。
+      const claimsText = authoredOneLiner || realClaims.length === 0 ? null : realClaims.join("\n\n");
+      // 自述出处保持既有的「位置」口径（不写作者结果文件名）。
+      const claimsOrigin = claimsText
+        ? "本次 attempt 的结果文件（执行报文段；三段自述）"
+        : (reportSections ? "本次 attempt 的结果文件（正文仅一行 ⇒ 视为作者结果原文，不出自述）" : "本次 attempt 的结果文件（无执行报文段 ⇒ 自述缺失）");
+      // 出处**只写位置不写文件名**：g-436 判据 3 守卫要求评审输入不出现作者结果文件名
+      // （文件名是作者上下文的入口线索）；这里保留「来自本次 attempt 的结果文件」这一事实即可。
+      return {
+        evidence: { facts, collected_at, unavailable_reason: null },
+        evidenceCandidate,
+        evidenceCandidateOrigin,
+        liveCandidate,
+        executorClaims: claimsText,
+        executorClaimsOrigin: claimsOrigin,
+      };
+    } catch (e) {
+      const why = String(e?.message ?? e ?? "").replace(/\s+/g, " ").trim() || "未知错误";
+      return {
+        evidence: { facts: null, collected_at, unavailable_reason: `机器采集失败：${why}` },
+        evidenceCandidate: null,
+        evidenceCandidateOrigin: "collect-failed",
+        liveCandidate: null,
+        executorClaims: null,
+        executorClaimsOrigin: null,
+      };
+    }
   };
 
   // g-436：评审派发的统一返回构造。
@@ -9654,10 +11124,13 @@ export function apply(ctx, config) {
       });
     }
 
-    // 材料包：只含目标定义+负责人约束、判据原文、候选/基线 SHA、审查范围与报告骨架；
-    // 不注入作者对话/结果/自报 PASS/评论/返工叙事（见 formatReviewPrompt 的「评审材料边界」）。
+    // 材料包：只含目标定义+负责人约束、判据原文、候选/基线 SHA、审查范围、已采集证据与执行者自述；
+    // 不注入作者对话/评论/返工叙事（见 formatReviewPrompt 的「评审材料边界」）。
+    // g-695：机器事实与执行者自述分别是**已采集证据**与**执行者声称**两段——评审者不必亲自
+    // 重跑 git/整理基础事实，但这些材料仍然都要他自己判断（输入里没有任何「已确认」措辞）。
     const detail = goalDetail(root, goal);
     const reviewerToolCap = toolCapabilityFor(parentAgent);
+    const bundle = reviewEvidenceBundle(root, goal, attempt);
     const prompt = formatReviewPrompt({
       goalId: goal,
       attemptId: String(attempt),
@@ -9670,6 +11143,12 @@ export function apply(ctx, config) {
       baselineSha,
       reviewWorkspace,
       changedPaths,
+      evidence: bundle.evidence,
+      evidenceCandidate: bundle.evidenceCandidate,
+      evidenceCandidateOrigin: bundle.evidenceCandidateOrigin,
+      liveCandidate: bundle.liveCandidate,
+      executorClaims: bundle.executorClaims,
+      executorClaimsOrigin: bundle.executorClaimsOrigin,
       language: resolvePromptLanguage(readGraphSettings().promptLanguage, ctx),
       // g-473：评审只读 shell 权限点名「本组合实际解析出的 shell」，不硬编码 bash。
       shellTool: resolveShellTool(reviewerToolCap).name,
@@ -9873,6 +11352,161 @@ export function apply(ctx, config) {
     return { messageId };
   };
 
+  // ==== g-702：按会话身份分层的工具可见面（普通会话 / 主管；维护类对两者都隐藏）====
+  // 分类真源在 core/tool-surface.ts（宿主不另抄一份字面量）；本段只负责把当前会话解析到
+  // normal / supervisor 两层，并用宿主 `agent.ctx.tools.restrict({ deny })` 裁剪可见面。
+  // 硬约束：
+  //   · 注册面恒定（全部 graph_* 工具照常注册），裁剪只在会话可见面；
+  //   · 能力探测复用 moduleTrimSupported（同一次 `ctx.on` + `tools.restrict` 判定，缺能力时
+  //     静默降级：不注册监听、不抛错、全部工具照常可见）；
+  //   · 子代理跳过（执行子代理的工具面由既有角色 allow 过滤与纸条裁剪负责）；
+  //   · workspace 口径唯一：`agent.session.header.cwd`（无 cwd ⇒ 不裁剪，不猜 workspace）；
+  //   · 身份口径与主管守则 section 同源：`agent.session.id === readSupervisorSession(root)`；
+  //   · claim 成功后由 `graph_claim_supervisor` 调用本 helper 把该会话升级为主管层。
+  const sessionSurfaceStates = new WeakMap();
+  // g-729：维护通道是每会话内存态。tracking 仅用于身份变化时真正撤去旧主管的维护可见面
+  // （sessionId -> agent；会话结束/关闭维护即移除）。
+  const maintenanceAgents = new Map();
+  const isChildSession = (agent) => {
+    try {
+      const head = agent?.session?.header?.parentSession;
+      if (head !== undefined && head !== null && head !== "") return true;
+      const meta = agent?.meta?.parentSessionId;
+      return !(meta === undefined || meta === null || meta === "");
+    } catch { return false; }
+  };
+  // ==== g-702 返工：隐藏写工具的主管授权（身份分层必须同时是授权边界）====
+  // 分类真源在 core/tool-surface.ts（SUPERVISOR_WRITE_TOOLS / needsSupervisorWriteAuth）。
+  // 硬约束：
+  //   · 只影响写工具执行，不改读工具、不改可见面、不改既有显式授权工具的拒绝形状；
+  //   · 调用者会话 id 必须 === readSupervisorSession(root)：旧主管/普通会话一律拒绝且零副作用
+  //     （在 handler 之前拦截；根解析不调用 init()，不写事件/不写 goal.md/不写 batch.authorized）；
+  //   · 子代理（有 parentSession）仅对其角色契约内的写工具免守卫（executor: report_status/transition；
+  //     collector: fill_card/store_attachment；summarizer: refresh_results），其余照常被拒；
+  //   · reviewer 被既有 assertNotReviewerIdentity 拒绝的工具（resolve_accept / batch_manage(accept)
+  //     / transition→delivered）不抢占其既有错误形状，交由 handler 抛既有错误（仍零副作用）。
+  const assertSupervisorWriteAuthorization = (toolName, args, exec) => {
+    if (!needsSupervisorWriteAuth(toolName, args ?? null)) return;
+    const agent = exec?.agent;
+    if (isChildAccessibleWriteTool(toolName) && isChildSession(agent)) return;
+    // 只读解析 root，不 init（拒绝路径零副作用）
+    const ws = requireWorkspace(exec);
+    const root = resolveCanonicalRoot(config, ws).root;
+    const ids = [agent?.id, agent?.session?.id];
+    if (toolName === "graph_resolve_accept"
+      || (toolName === "graph_batch_manage" && args?.action === "accept")
+      || (toolName === "graph_transition" && String(args?.to) === "delivered")) {
+      let reviewerHit = null;
+      try { reviewerHit = reviewerBindingForIdentity(root, ids); } catch { reviewerHit = null; }
+      if (reviewerHit) return; // 交给 handler 的 assertNotReviewerIdentity 抛既有错误
+    }
+    const sid = agent?.session?.id;
+    let configured = null;
+    try { configured = readSupervisorSession(root); } catch { configured = null; }
+    if (sid && configured && sid === configured) return;
+    throw new GraphError(
+      `工具「${toolName}」仅限当前已登记的主管会话调用（调用者会话=${sid ? String(sid) : "无"}，`
+      + `supervisor.session=${configured ? String(configured) : "未登记"}）：已拒绝且零副作用`,
+    );
+  };
+  /**
+   * 撤销上一份身份层限制：优先经 effectDispose（同时解除会话生命周期挂载），
+   * 无挂载时退回 restrict 的 disposer。
+   */
+  const releaseSessionSurface = (prev) => {
+    let released = false;
+    if (typeof prev?.effectDispose === "function") {
+      try { prev.effectDispose(); released = true; } catch { /* 旧限制撤销失败不影响后续重算 */ }
+    }
+    if (!released && typeof prev?.dispose === "function") {
+      try { prev.dispose(); } catch { /* 旧限制撤销失败不影响后续重算 */ }
+    }
+  };
+  /**
+   * 给一个会话应用/更新身份分层限制。
+   * opts.supervisor / opts.maintenance 为显式覆盖；省略时保持该会话既有状态（同 root/tier）。
+   * @returns {{tier: "normal"|"supervisor", root: string, maintenance: boolean, deny: string[], dispose: Function|null, effectDispose: Function|null}|null}
+   */
+  const applySessionToolSurface = (agent, opts = {}) => {
+    try {
+      if (!moduleTrimSupported) return null;
+      if (!agent || isChildSession(agent)) return null;
+      const at = agent?.ctx?.tools;
+      if (!at || typeof at.restrict !== "function") return null;
+      let root = typeof opts.root === "string" && opts.root ? opts.root : null;
+      if (!root) {
+        const cwd = agent?.session?.header?.cwd;
+        if (!cwd) return null; // workspace 口径唯一：无 cwd 不裁剪
+        try { root = resolveCanonicalRoot(config, cwd).root; } catch { root = null; }
+        if (!root) return null;
+      }
+      const sid = agent?.session?.id;
+      let supervisor = opts.supervisor === true;
+      if (!supervisor && sid) {
+        try { supervisor = readSupervisorSession(root) === sid; } catch { supervisor = false; }
+      }
+      const tier = supervisor ? "supervisor" : "normal";
+      const prev = sessionSurfaceStates.get(agent);
+      const sameScope = !!prev && prev.tier === tier && prev.root === root;
+      // 维护通道默认关闭；省略 opts.maintenance 时同作用域沿用既有状态（显式 enable/disable 才改）。
+      const explicitMaintenance = typeof opts.maintenance === "boolean" ? opts.maintenance : null;
+      const maintenance = tier === "supervisor"
+        && (explicitMaintenance === null ? sameScope && prev.maintenance === true : explicitMaintenance === true);
+      if (sameScope && prev.maintenance === maintenance) return prev;
+      if (prev) releaseSessionSurface(prev);
+      const deny = sessionDeniedTools(tier, { maintenance }).filter((toolName) => {
+        try {
+          return at.get(toolName) !== undefined && at.get(toolName, agent) !== undefined;
+        } catch { return false; }
+      });
+      let dispose = null;
+      if (deny.length) dispose = at.restrict({ deny });
+      const state = { tier, root, maintenance, deny, dispose, effectDispose: null };
+      if (sid) {
+        if (maintenance) maintenanceAgents.set(sid, agent);
+        else if (maintenanceAgents.get(sid) === agent) maintenanceAgents.delete(sid);
+      }
+      if (typeof agent.ctx?.effect === "function" && (typeof dispose === "function" || maintenance)) {
+        try {
+          // 会话结束即撤销限制并清 tracking；recompute 时先经 effectDispose 解除旧挂载。
+          const off = agent.ctx.effect(() => () => {
+            try { if (typeof dispose === "function") dispose(); } catch { /* 忽略 */ }
+            if (sid && maintenanceAgents.get(sid) === agent && sessionSurfaceStates.get(agent) === state) {
+              maintenanceAgents.delete(sid);
+            }
+          });
+          if (typeof off === "function") state.effectDispose = off;
+        } catch { /* 无法挂载 ⇒ 由会话销毁兜底 */ }
+      }
+      sessionSurfaceStates.set(agent, state);
+      return state;
+    } catch (e) {
+      // 裁剪失败绝不阻断会话创建（fail-open 到全部可见 = 等价降级），留痕可诊断
+      try { process.stderr.write(`[dsh-graph-host] 会话工具面分层跳过: ${e?.message ?? e}\n`); } catch { /* 忽略 */ }
+      return null;
+    }
+  };
+  /**
+   * g-729：撤去已失效主管会话的维护通道（supervisor.session 已改指别的会话时）。
+   * 只改维护可见面；旧主管的其他可见面维持既有已文档化限制（不在此降级）。
+   */
+  const revokeStaleMaintenance = () => {
+    for (const [sid, agent] of [...maintenanceAgents]) {
+      try {
+        const st = sessionSurfaceStates.get(agent);
+        if (!st || st.maintenance !== true) { maintenanceAgents.delete(sid); continue; }
+        let current = null;
+        try { current = readSupervisorSession(st.root); } catch { current = null; }
+        if (current === sid) continue;
+        applySessionToolSurface(agent, {
+          root: st.root,
+          supervisor: st.tier === "supervisor",
+          maintenance: false,
+        });
+      } catch { /* 撤去失败不阻断调用方 */ }
+    }
+  };
+
   /** @type {Array<{def: object, run: (args: any, exec: any) => any}>} */
   const tools = [
     {
@@ -9902,10 +11536,28 @@ export function apply(ctx, config) {
     {
       def: {
         name: "graph_set_criteria",
-        description: "登记目标的质量判据（判据先于执行；自动快照规则库版本）。",
+        description:
+          "登记目标的质量判据（判据先于执行；自动快照规则库版本）。"
+          + "只收「会因实现错误而失败的产品行为断言」：门禁命令（build/tsc/测试层级）不算成就、"
+          + "越界禁令与通用纪律不是验收条件。门禁归 AGENTS.md §1/§3/§4/§5；边界用 graph_set_goal_scope；"
+          + "纪律归长期记忆与 AGENTS.md §3。写入时对高置信流程性判据返回 warnings 软提示（永不拒绝）。",
         parameters: params({ goal: str, criteria: strArr }, ["goal", "criteria"]),
       },
-      run: (a, ex) => { setCriteria(rootFor(ex), a.goal, a.criteria, actorOf(ex)); return { ok: true }; },
+      run: (a, ex) => {
+        const r = setCriteria(rootFor(ex), a.goal, a.criteria, actorOf(ex));
+        return { ok: true, criteria_count: r.criteria_count, summary: r.summary, warnings: r.warnings };
+      },
+    },
+    {
+      def: {
+        name: "graph_set_goal_scope",
+        description:
+          "设置/替换目标「执行边界」（`## 执行边界` 小节，记 goal.scope_set）：不许动的文件/分支/操作/范围。"
+          + "边界是违规面而不是验收面——越界处置是撤销改动，所以不进质量判据；派发 attempt 时与判据并列内联。"
+          + "传空数组清空边界；存量目标无该小节时读取返回 []，不报错。",
+        parameters: params({ goal: str, boundaries: strArr }, ["goal", "boundaries"]),
+      },
+      run: (a, ex) => setGoalScope(rootFor(ex), a.goal, a.boundaries, actorOf(ex)),
     },
     {
       def: {
@@ -10395,7 +12047,7 @@ export function apply(ctx, config) {
       //     `topic` 只认 `usage` / `graph_engineering` / **模块名**；未知名（含工具名）⇒ 全文 + `found=false`；
       //   · 「当前开启哪些模块」取**既有只读投影** `readModuleSwitchesForRoot`（g-480 的
       //     `resolveModuleSwitches` 单一真源），**不**另接 GUI 用的 `moduleSwitchPayload`；
-      //     读失败一律按**全开**（fail-safe，与 g-480 同口径）。
+      //     读失败一律按模块默认值（fail-safe，与 g-480 同口径；纸条默认关闭）。
       // 本工具仍是**只读**：开关状态只影响渲染文本，不写配置、不改注册面（51 个工具照常注册）。
       def: {
         name: "graph_help",
@@ -10406,8 +12058,8 @@ export function apply(ctx, config) {
         const language = resolvePromptLanguage(readGraphSettings().promptLanguage, ctx);
         const raw = localizedPrompt("help", language);
         // g-495：把资产里的 `{moduleId}` 占位符渲染成当前生效开关（开 / 关）。
-        // root 解析与其它工具同源（`rootFor`）；解析/读取失败一律按**全开** —— 与
-        // `readModuleSwitchesForRoot` 的 fail-safe 同口径，绝不因读配置异常谎报「关闭」。
+        // root 解析与其它工具同源（`rootFor`）；解析/读取失败一律按模块默认值 —— 与
+        // `readModuleSwitchesForRoot` 同口径（纸条默认关闭，其余默认开启）。
         let switches = null;
         try { switches = readModuleSwitchesForRoot(rootFor(ex)); } catch { switches = null; }
         const topic = typeof a?.topic === "string" ? a.topic.trim() : "";
@@ -10557,6 +12209,50 @@ export function apply(ctx, config) {
     },
     {
       def: {
+        name: "graph_delta",
+        description: sT("tool.graph_delta"),
+        parameters: params({ cursor: str, rebase: bool }, []),
+      },
+      run: (a, ex) => goalDelta(rootFor(ex), { cursor: a.cursor, rebase: a.rebase }),
+    },
+    {
+      def: {
+        name: "graph_decision_center",
+        description: sT("tool.graph_decision_center"),
+        parameters: params({}, []),
+      },
+      run: (a, ex) => decisionCenter(rootFor(ex)),
+    },
+    {
+      def: {
+        name: "graph_batch_manage",
+        description: sT("tool.graph_batch_manage"),
+        parameters: params({
+          action: { type: "string", enum: ["candidates", "accept", "record"] },
+          goals: strArr,
+          version: str,
+          batch_id: str,
+        }, ["action"]),
+      },
+      run: (a, ex) => {
+        const r = rootFor(ex);
+        if (a.action === "candidates") return batchCandidates(r, { version: a.version });
+        if (a.action === "record") return batchRecord(r, { batch_id: a.batch_id });
+        if (a.action === "accept") {
+          assertNotReviewerIdentity(
+            r,
+            [ex?.agent?.id, ex?.agent?.session?.id],
+            "graph_batch_manage(accept)",
+          );
+          return batchAccept(r, { goals: a.goals, actor: actorOf(ex), version: a.version });
+        }
+        throw new GraphError(
+          `graph_batch_manage 的 action 非法：${String(a.action)}（允许：candidates / accept / record）`,
+        );
+      },
+    },
+    {
+      def: {
         name: "graph_claim_supervisor",
         description: "新会话接手时调用：把 project.yaml 的 supervisor.session 更新为当前会话 id（ex.agent.session 链），记 supervisor.claimed 事件（幂等：重复调用不重复记），返回 HANDOFF 交接全文并同时落盘 HANDOFF.md（写盘统一走归档逻辑：旧版先归档到 <root>/handoffs/）。",
         parameters: params({}, []),
@@ -10564,6 +12260,11 @@ export function apply(ctx, config) {
       run: (a, ex) => {
         const r = rootFor(ex);
         const res = claimSupervisor(r, ex?.agent?.session?.id, actorOf(ex));
+        // g-702：接管成功后本会话立即获得主管工具面（普通层 → 主管层；维护类仍隐藏）。
+        // 升级失败/无裁剪能力一律静默：claim 的成功语义不受可见面裁剪影响。
+        try { applySessionToolSurface(ex?.agent, { root: r, supervisor: true }); } catch { /* 忽略 */ }
+        // g-729：身份改指本会话后，撤去旧会话残留的维护通道可见面（若曾开启）。
+        try { revokeStaleMaintenance(); } catch { /* 忽略 */ }
         // g-506 返工（3110 现场根因）：claim 只写 project.yaml，不产生 Cordis 事件。若关照运行时
         // 启动时的默认根不是本 root（或当时默认 workspace 还没就绪），无人布防 ⇒ 到阈值也永不投递。
         // 这里在**成功 claim 后**把 canonical root 显式交给运行时（内部重验 live 主管一致性，幂等），
@@ -10572,6 +12273,52 @@ export function apply(ctx, config) {
           if (careRuntime && typeof careRuntime.armForRoot === "function") careRuntime.armForRoot(r);
         } catch { /* 忽略 */ }
         return { supervisor_session: res.supervisor_session, handoff: res.handoff };
+      },
+    },
+    {
+      def: {
+        name: "graph_maintenance_mode",
+        description: sT("tool.graph_maintenance_mode"),
+        parameters: params({
+          action: { type: "string", enum: ["enable", "disable"], description: "enable=开启维护通道；disable=关闭并恢复隐藏" },
+          reason: str,
+        }, ["action"]),
+      },
+      run: (a, ex) => {
+        const sid = ex?.agent?.session?.id;
+        // 只读解析 root（不 init），拒绝路径零副作用；写守卫已在前，这里再做 handler 自校验。
+        const ws = requireWorkspace(ex);
+        const r = resolveCanonicalRoot(config, ws).root;
+        let configured = null;
+        try { configured = readSupervisorSession(r); } catch { configured = null; }
+        if (!sid || !configured || sid !== configured) {
+          throw new GraphError(
+            `工具「graph_maintenance_mode」仅限当前已登记的主管会话调用（调用者会话=${sid ? String(sid) : "无"}，`
+            + `supervisor.session=${configured ? String(configured) : "未登记"}）：已拒绝且零副作用`,
+          );
+        }
+        const action = a?.action;
+        if (action !== "enable" && action !== "disable") {
+          throw new GraphError(`graph_maintenance_mode 的 action 非法：${String(action)}（允许：enable / disable）`);
+        }
+        const maintenance = action === "enable";
+        if (!maintenance) {
+          // 关闭前先撤去其它已失效主管的残留维护面（身份变化收紧）。
+          try { revokeStaleMaintenance(); } catch { /* 忽略 */ }
+        }
+        const state = applySessionToolSurface(ex?.agent, { root: r, supervisor: true, maintenance });
+        if (maintenance && (!state || state.maintenance !== true)) {
+          throw new GraphError("维护通道开启失败：当前宿主不支持会话工具面裁剪（tools.restrict 不可用）");
+        }
+        if (maintenance) {
+          try { revokeStaleMaintenance(); } catch { /* 忽略 */ }
+        }
+        return {
+          ok: true,
+          action,
+          maintenance: state ? state.maintenance === true : false,
+          maintenance_tools: maintenance ? [...MAINTENANCE_TOOLS] : [],
+        };
       },
     },
     // ===== g-105：记忆管理工具（add / replace / remove / recall） =====
@@ -10674,7 +12421,7 @@ export function apply(ctx, config) {
       def: {
         name: "graph_start_attempt",
         description: sT("tool.graph_start_attempt"),
-        parameters: params({ goal: str, card: str, executor: str, provider: str, model: str, reasoning_effort: str, mode: str, worktree: { type: "boolean" }, attempt_brief: str, task_type: ATTEMPT_TASK_TYPE_SCHEMA, baseline_commit: ATTEMPT_OPTIONAL_STRING_SCHEMA, source_attempt: ATTEMPT_OPTIONAL_STRING_SCHEMA, acceptance_items: ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA, child_id: ATTEMPT_REUSE_CHILD_ID_SCHEMA }, ["goal"]),
+        parameters: params({ goal: str, card: str, executor: str, provider: str, model: str, reasoning_effort: str, mode: str, execution_profile: { type: "string", enum: [...EXECUTION_PROFILES] }, worktree: { type: "boolean" }, attempt_brief: str, task_type: ATTEMPT_TASK_TYPE_SCHEMA, baseline_commit: ATTEMPT_OPTIONAL_STRING_SCHEMA, source_attempt: ATTEMPT_OPTIONAL_STRING_SCHEMA, acceptance_items: ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA, child_id: ATTEMPT_REUSE_CHILD_ID_SCHEMA }, ["goal"]),
       },
       run: async (a, ex) => {
         // 校验 attempt_brief 类型（g-150 review 问题 4）
@@ -10700,6 +12447,12 @@ export function apply(ctx, config) {
         }
         if (a.child_id !== undefined && a.child_id !== null && a.card !== undefined && a.card !== null) {
           throw new GraphError("显式 child_id 仅用于承接目标执行；收集任务（card）请不传 child_id 以新建收集子代理");
+        }
+        // v1.4.0-B：execution_profile 类型与闭集校验（零副作用，早于任何目录/分支/attempt 写入）。
+        if (a.execution_profile !== undefined && a.execution_profile !== null && a.execution_profile !== "") {
+          if (typeof a.execution_profile !== "string" || !normalizeExecutionProfile(a.execution_profile)) {
+            throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}`);
+          }
         }
         const executor = a.executor ?? actorOf(ex);
         const r = rootFor(ex);
@@ -10795,6 +12548,8 @@ export function apply(ctx, config) {
           mode: a.mode,
           worktree: a.worktree,
           child_id: a.child_id,
+          // v1.4.0-B：委派级 profile 覆盖（未传 ⇒ 解析链继续下探 project.yaml / 全局 / 默认）。
+          execution_profile: a.execution_profile,
         });
         const result = {
           attempt: execRes.attempt,
@@ -10803,6 +12558,9 @@ export function apply(ctx, config) {
           injected_handoffs: execRes.injected_handoffs,
           mode: execRes.mode,
           mode_source: execRes.mode_source,
+          // v1.4.0-B：profile 生效档位与来源（工具入口白名单构造，不登记主管就看不到）。
+          execution_profile: execRes.execution_profile,
+          execution_profile_source: execRes.execution_profile_source,
           worktree: execRes.worktree,
           // g-406：本层是**白名单构造**——凡不在此显式登记的字段都会在工具响应里消失，
           // 主管就无从判定隔离（事故里只看到 worktree:false，看不出「策略豁免」还是「建树失败」）。
@@ -10818,6 +12576,10 @@ export function apply(ctx, config) {
           baseline_ref: execRes.baseline_ref ?? null,
           baseline_version: execRes.baseline_version ?? null,
           baseline_fallback_reason: execRes.baseline_fallback_reason ?? null,
+          // g-686（负责人裁决方案 B）：结果面**并列展示**「判据 n 条 / 边界 m 条」——让判据变少的
+          // 真实情况可见。**只展示、不加任何门禁**：criteria_boundaries 是纯计数，fast_track ④
+          // 的 `allCriteriaVerified` 语义一字未动。
+          ...criteriaBoundarySurface(root, a.goal),
         };
         if (execRes.child_error) result.child_error = execRes.child_error;
         if (execRes.note) result.note = execRes.note;
@@ -11234,7 +12996,8 @@ export function apply(ctx, config) {
             "prompt_overrides.subagent": {
               states: ["default", "override", "disable"],
             },
-            // g-480：harness 模块可选开关（workspace 级单层）。未配置/null = **开启**（与改造前一致）；
+            // g-480：harness 模块可选开关（workspace 级单层）。未配置/null = 按模块默认值
+            // （纸条默认关闭，其余五个默认开启；见 defaults）；
             // `tools` 与该模块绑定的受管工具名同源下发（MODULE_TOOL_NAMES 是唯一映射表，宿主不另抄）。
             // `scope` = "workspace"，`prompt_face` 说明该模块在提示词面的裁剪位置。
             // `roles` = 该模块关闭时**档案会自适应**的子代理角色（由 `rolesAdaptedByModule` 从真实
@@ -11242,7 +13005,8 @@ export function apply(ctx, config) {
             "modules": {
               type: "boolean",
               scope: "workspace",
-              default: true,
+              default: "per_module",
+              defaults: Object.fromEntries(HARNESS_MODULE_IDS.map((id) => [id, HARNESS_MODULE_DEFAULT_ON[id]])),
               values: [true, false, null],
               keys: [...HARNESS_MODULE_IDS],
               per_module: Object.fromEntries(
@@ -11701,6 +13465,20 @@ export function apply(ctx, config) {
           const canonical = resolveCanonicalRoot(config, resolve(workspace));
           const session = readSupervisorSession(canonical.root);
           return json(res, 200, { supervisorSession: session });
+        } catch (e) {
+          return json(res, e instanceof GraphError ? 400 : 500, { error: String(e?.message ?? e) });
+        }
+      },
+    },
+    {
+      // g-700：统一用户决策中心（只读投影；需要用户授权/裁决的事项集中成一个队列）。
+      // 只读：不写盘、不产生事件、不执行任何裁决；处理仍走既有正式工具/端点。
+      path: "/api/dsh-graph/decisions",
+      handler: (req, res) => {
+        try {
+          if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+          const r = rootForReq(req);
+          return json(res, 200, decisionCenter(r));
         } catch (e) {
           return json(res, e instanceof GraphError ? 400 : 500, { error: String(e?.message ?? e) });
         }
@@ -12907,7 +14685,7 @@ export function apply(ctx, config) {
         try {
           if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
           const body = await readBody(req);
-          const { goal, provider, model, reasoning_effort, mode, worktree, attempt_brief, task_type, baseline_commit, source_attempt, acceptance_items } = body;
+          const { goal, provider, model, reasoning_effort, mode, worktree, attempt_brief, task_type, baseline_commit, source_attempt, acceptance_items, execution_profile } = body;
           if (!goal) return json(res, 400, { error: "missing goal" });
           const rRoot = rootForReq(req, body);
           const ws = workspaceOf(req, body) ?? dirname(rRoot);
@@ -12933,6 +14711,9 @@ export function apply(ctx, config) {
             model,
             reasoning_effort,
             mode,
+            // v1.4.0-B：委派级 profile 插槽。历史缺陷：响应回传了 execution_profile，
+            // 但请求侧未接收 ⇒ 客户端以为传进去了，实际按默认档渲染。接收与回传必须成对。
+            execution_profile,
             worktree,
             force: body.force === true,
             child_id: body.child_id,
@@ -12947,6 +14728,8 @@ export function apply(ctx, config) {
             model_route: execRes.model_route,
             mode: execRes.mode,
             mode_source: execRes.mode_source,
+            execution_profile: execRes.execution_profile,
+            execution_profile_source: execRes.execution_profile_source,
             injected_cards: execRes.injected_cards,
             injected_handoffs: execRes.injected_handoffs,
             worktree: execRes.worktree,
@@ -13580,7 +15363,10 @@ export function apply(ctx, config) {
         ...t.def,
         description: sT(`tool.${t.def.name}`, toolLanguage),
         output: objOut,
-        execute: (args, exec) => t.run(args, exec),
+        execute: (args, exec) => {
+          assertSupervisorWriteAuthorization(t.def.name, args, exec);
+          return t.run(args, exec);
+        },
       }),
     );
 
@@ -13598,6 +15384,14 @@ export function apply(ctx, config) {
       try {
         const offStart = ctx.on("subagent/start", (info) => {
           try { recordEpoch(info?.id, typeof info?.runId === "string" ? info.runId : null); } catch { /* 忽略 */ }
+          // g-693：同时记下**执行区间起点**。
+          try { markChildExecutionStart(info?.id, info?.runId); } catch { /* 忽略 */ }
+          // g-693 att-009：**start 也要落盘**（`attempt.execution_opened`），否则「新一轮在跑」
+          // 在盘上不可见，历史收尾会冒充当前收尾。归属只认已登记的 attempt（不猜）。
+          try {
+            const entry = info?.id ? childAttemptIndex.get(String(info.id)) : null;
+            if (entry && !attemptDeliveredFrozen(entry)) logAttemptRoundOpened(entry, String(info.id));
+          } catch { /* 落盘失败不影响子代理启动 */ }
         });
         if (typeof offStart === "function") disposers.push(offStart);
       } catch { /* 事件名不被宿主支持 ⇒ 静默（特性探测） */ }
@@ -13668,6 +15462,25 @@ export function apply(ctx, config) {
     //      同样只认 header.cwd，兜底会造成「工具面裁了、提示词面没裁」的新分歧。实测（真机 e2e）：
     //      `dsh-subagent` 的 `cwd` 参数只改**有效工作目录**，不改子会话 header.cwd ⇒ 子会话的开关与
     //      其 graph_* 工具落在**同一个** board root，二者一致。
+    // ==== g-702：按会话身份分层的工具可见面（监听器）====
+    // 普通会话只保留帮助/只读查询/显式接管；主管会话另加日常管理/派发/评审/验收；
+    // 低频维护类（rebuild/clean_worktree/unbind/abandon/update_settings/delete_goal/unarchive_goal）
+    // 两层都隐藏。分类与 deny 计算全部走 core/tool-surface.ts（唯一真源）。
+    // 能力缺失（无 ctx.on 或 tools.restrict）⇒ 不注册监听、不抛错、全部工具照常可见（静默降级）。
+    if (moduleTrimSupported === true) {
+      try {
+        const offSurface = ctx.on("agent/created", (info) => {
+          try {
+            const agent = info?.agent ?? (info?.ctx?.tools ? info : null);
+            if (!agent) return;
+            applySessionToolSurface(agent);
+            // g-729：身份变化后（supervisor.session 改指别的会话）在新会话创建时顺带撤去旧维护面。
+            revokeStaleMaintenance();
+          } catch { /* 绝不因可见面裁剪影响会话创建 */ }
+        });
+        if (typeof offSurface === "function") disposers.push(offSurface);
+      } catch { /* 事件面不支持 ⇒ 静默降级（工具面不受影响） */ }
+    }
     if (moduleTrimSupported) {
       try {
         const off = ctx.on("agent/created", (info) => {
@@ -13689,11 +15502,25 @@ export function apply(ctx, config) {
                 return !(meta === undefined || meta === null || meta === "");
               } catch { return false; }
             })();
+            // g-723 返工：模块 deny 必须独立于角色层。身份分层监听器先 apply 时会把其 deny 的
+            // 工具从 agent 视图隐藏（at.get(name, agent) 读不到），若用 agent 视图过滤模块候选，
+            // 被角色层先隐藏的模块工具就会被滤掉而躲过模块 deny，claim 升级后重新可见。
+            // 因此：全局存在（可点名、防 unknown global tool）+（仍可见 或 已被身份层 deny）。
+            // 已被身份层 deny 的名字只可能来自本进程的身份裁剪（状态来自 sessionSurfaceStates），
+            // 不会把祖先层遮蔽的名字误放进 deny。
+            const identityDenied = new Set(agent ? (sessionSurfaceStates.get(agent)?.deny ?? []) : []);
             const scoped = (name) => {
-              try { return typeof at.get === "function" && at.get(name) !== undefined && at.get(name, agent) !== undefined; }
-              catch { return false; }
+              try {
+                if (typeof at.get !== "function") return false;
+                if (identityDenied.has(name)) return at.get(name) !== undefined;
+                return at.get(name) !== undefined && at.get(name, agent) !== undefined;
+              } catch { return false; }
             };
-            const requestDeny = isChild ? [CLAIM_REQUEST_TOOL, ACK_REQUEST_TOOL].filter(scoped) : [];
+            // g-729：任何子代理（含 executor standard）默认不可见维护工具；与纸条裁剪同属
+            // 子代理基线 deny（独立于角色 allow，且先于 cwd/配置判定，无 cwd 也生效）。
+            const requestDeny = isChild
+              ? [CLAIM_REQUEST_TOOL, ACK_REQUEST_TOOL, MAINTENANCE_MODE_TOOL, ...MAINTENANCE_TOOLS].filter(scoped)
+              : [];
             // ── 以下只影响**模块开关**裁剪；任何失败都只跳过它，绝不影响上面的子代理裁剪 ──
             // 会话 workspace：优先 session.header.cwd（其它 section 同源口径）
             const cwd = agent?.session?.header?.cwd;
@@ -13702,12 +15529,13 @@ export function apply(ctx, config) {
               try {
                 switches = resolveModuleSwitches(readProjectConfig(resolveCanonicalRoot(config, cwd).root));
               } catch {
-                switches = null; // 配置不可读 ⇒ 不裁模块（fail-safe：与未配置全开一致），但子代理裁剪照做
+                // 配置不可读 ⇒ 按模块默认值（纸条默认关闭），但子代理裁剪照做
+                switches = resolveModuleSwitches(null);
               }
             }
             const moduleDeny = switches ? switches.disabledTools : [];
-            // 模块全开（或无 cwd 无配置）且本会话不是子代理 ⇒ 一次 restrict 都不调（行为与改造前逐字节一致）。
-            // ⚠️ 本行是 g-480 结构守卫的锚点（语义：全开提前返回），改动前先改守卫。
+            // 无模块裁剪（或无 cwd）且本会话不是子代理 ⇒ 一次 restrict 都不调。
+            // ⚠️ 本行是 g-480 结构守卫的锚点（语义：无 deny 提前返回），改动前先改守卫。
             if (!moduleDeny.length && !requestDeny.length) return;
             // 作用域过滤（约束①）：只保留「全局存在 且 对该 agent 可见」的名字
             const deny = [...new Set([...requestDeny, ...moduleDeny])].filter(scoped);
@@ -13773,6 +15601,8 @@ export function apply(ctx, config) {
           const authorityFor = (root) => {
             // 纵深防御：即使有残留引用绕过 ensureOpen()，卸载后也绝不再懒创建权威。
             if (closed) return null;
+            // g-723：纸条模块关闭 ⇒ 不懒创建权威、不读存储（数据仍留在磁盘，重新开启即恢复）。
+            if (!requestNotesEnabledForRoot(root)) return null;
             const hit = authorities.get(root);
             if (hit) return hit.auth;
             let auth = null;
@@ -13834,6 +15664,7 @@ export function apply(ctx, config) {
           /** 本 root 的活体主管是否**此刻**真能收到实时投递（供 UI 提示口径，非写入门禁）。 */
           const supervisorBoundOf = (root) => supervisorLiveness(root).bound === true;
           requestRuntime = createRequestPoller({
+            isEnabled: (root) => requestNotesEnabledForRoot(root),
             authorityOf: (root) => {
               const auth = authorityFor(root);
               return auth ? auth : null;
@@ -13848,7 +15679,14 @@ export function apply(ctx, config) {
           // 实时回合状态：供「running 期间零扫描」与「running→idle 才排一次」判定。
           const liveStatus = new Map(); // sessionId -> "running" | "idle"
           const armRootFor = (root) => {
-            if (!requestRuntime || !root || polled.has(root)) return;
+            if (!requestRuntime || !root) return;
+            // g-723：纸条模块关闭 ⇒ 停掉该 root 的轮询并解除布防（重新开启后由事件/回合状态恢复）。
+            if (!requestNotesEnabledForRoot(root)) {
+              try { requestRuntime.disarm(root); } catch { /* 停轮询失败不影响其它功能 */ }
+              polled.delete(root);
+              return;
+            }
+            if (polled.has(root)) return;
             const sid = (() => { try { return readSupervisorSession(root); } catch { return null; } })();
             if (!sid) return; // 无已登记主管 ⇒ 不布防（等 claim 事件）
             polled.add(root);
@@ -13939,6 +15777,10 @@ export function apply(ctx, config) {
             if (!root) return { error: { ok: false, status: 400, code: "E_INPUT", reason: "missing_workspace", message: "缺少 workspace 参数或无法解析看板根" } };
             return { root };
           };
+          const notesDisabledGate = () => ({
+            ok: false, status: 503, code: "E_FORBIDDEN", reason: "request_notes_disabled",
+            message: "纸条功能已在工作区配置中关闭（modules.request_notes=false）；已有纸条数据保留",
+          });
           const nextGateway = {
             /** 只读：通道是否已卸载（测试/诊断用）。 */
             get closed() { return closed; },
@@ -13960,6 +15802,7 @@ export function apply(ctx, config) {
               if (closedGate) return closedGate;
               const r = requireRoot(workspace);
               if (r.error) return r.error;
+              if (!requestNotesEnabledForRoot(r.root)) return notesDisabledGate();
               const expectedFp = typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint.trim() : "";
               if (!expectedFp) {
                 return { ok: false, status: 400, code: "E_INPUT", reason: "expected_root_fingerprint_required",
@@ -14031,6 +15874,7 @@ export function apply(ctx, config) {
               if (closedGate) return closedGate;
               const r = requireRoot(workspace);
               if (r.error) return r.error;
+              if (!requestNotesEnabledForRoot(r.root)) return notesDisabledGate();
               const fp = typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint.trim() : "";
               if (!fp) {
                 return { ok: false, status: 400, code: "E_INPUT", reason: "missing_root_fingerprint",
@@ -14078,6 +15922,7 @@ export function apply(ctx, config) {
               if (closedGate) return closedGate;
               const r = requireRoot(workspace);
               if (r.error) return r.error;
+              if (!requestNotesEnabledForRoot(r.root)) return notesDisabledGate();
               const fp = typeof body?.expected_root_fingerprint === "string" ? body.expected_root_fingerprint.trim() : "";
               if (!fp) {
                 return { ok: false, status: 400, code: "E_INPUT", reason: "missing_root_fingerprint",
@@ -14134,6 +15979,7 @@ export function apply(ctx, config) {
               if (closedGate) return closedGate;
               const r = requireRoot(workspace);
               if (r.error) return r.error;
+              if (!requestNotesEnabledForRoot(r.root)) return notesDisabledGate();
               const sid = typeof sessionId === "string" ? sessionId.trim() : "";
               if (!sid || sid === "unknown") {
                 return { ok: false, status: 403, code: "E_FORBIDDEN", reason: "session_unavailable",
@@ -14171,6 +16017,7 @@ export function apply(ctx, config) {
               if (closedGate) return closedGate;
               const r = requireRoot(workspace);
               if (r.error) return r.error;
+              if (!requestNotesEnabledForRoot(r.root)) return notesDisabledGate();
               const auth = authorityFor(r.root);
               if (!auth) return { ok: false, status: 409, code: "E_NOT_INITIALIZED", reason: "request_authority_unavailable", message: "纸条通道不可用：该工作区看板尚未初始化" };
               // g-668：`supervisorBound` 供 UI 区分「主管在线收得到」与「已存下、需人工提醒主管提取」。
@@ -14306,8 +16153,8 @@ export function apply(ctx, config) {
           try { return readProjectConfig(canonicalRoot)?.supervisor?.timeline !== false; } catch { return true; }
         };
         // g-480：按**当前会话 workspace** 读模块开关（纯读；按 project.yaml 指纹失效缓存 ⇒ 关/开即时
-        // 生效、跨 workspace 不串）。读失败一律按「全开」（`resolveModuleSwitches(null)`）——
-        // 绝不因配置读取异常静默砍掉能力或提示词。
+        // 生效、跨 workspace 不串）。读失败一律按模块默认值（`resolveModuleSwitches(null)`，纸条默认关闭）——
+        // 绝不因配置读取异常静默砍掉默认开启的能力或提示词。
         const readModuleSwitchesFor = (canonicalRoot) => cachedRender(
           `mod:${canonicalRoot}`, canonicalRoot, ["project.yaml"],
           () => {

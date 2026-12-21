@@ -8,10 +8,6 @@
       "include": [],
       "files": [
         "amend-goal.test.ts",
-        "requests-g659.test.ts",
-        "requests-g661-poller.test.ts",
-        "requests-g661-authority.test.ts",
-        "requests-g661-plugin.test.ts",
         "archive.test.ts",
         "attempt-prompt.test.ts",
         "bind-collect-card.test.ts",
@@ -27,7 +23,13 @@
         "dispatch-execution-service.test.ts",
         "evidence-summary-g312.test.ts",
         "execution-admission-g237.test.ts",
-        "g486-subagent-control.test.ts",
+        "execution-conditional-g704.test.ts",
+        "execution-conflicts-g708.test.ts",
+        "execution-conditions-g709.test.ts",
+        "execution-guards-g707.test.ts",
+        "execution-rule-block-g710.test.ts",
+        "execution-profile-g689.test.ts",
+        "execution-rework-zones-g705.test.ts",
         "g207-integration.test.ts",
         "g212-adversarial.test.ts",
         "g215-model-catalog-compat.test.ts",
@@ -142,6 +144,8 @@
         "g475-harness-combo-probes.test.ts",
         "g478-criteria-feedback-supervisor-fallback.test.ts",
         "g480-modules.test.ts",
+        "g486-subagent-control.test.ts",
+        "g702-tool-surface.test.ts",
         "g487-review-conclusion-parse.test.ts",
         "g489-help-content.test.ts",
         "g493-help-topic.test.ts",
@@ -194,11 +198,29 @@
         "g637-stdio-mcp-autostart.test.ts",
         "g638-external-supervisor.test.ts",
         "g642-standalone-context-marker.test.ts",
+        "g643-completion-proof.test.ts",
+        "g643-version-consistency.test.ts",
         "g644-mutation-suite.test.ts",
         "g645-timeline.test.ts",
+        "g646-care-panel-overlay.test.ts",
+        "g660-board-request-service.test.ts",
+        "g667-note-archive.test.ts",
+        "g667-note-intents.test.ts",
+        "g667-note-revoke.test.ts",
+        "g667-revoke-service-http.test.ts",
+        "g668-att-002-stdio-embedded-web.test.ts",
+        "g668-no-receiver-write.test.ts",
+        "g670-stdio-embedded-request-tools.test.ts",
+        "g671-rejected-revoke.test.ts",
+        "g672-archived-terminal-guard.test.ts",
+        "g674-rejected-gc-revoke.test.ts",
+        "g681-clean-sandbox-external.test.ts",
+        "g682-execution-gate-symmetry.test.ts",
+        "g686-criteria-purity.test.ts",
         "goal-markdown.test.ts",
         "goal-type.test.ts",
         "guide-injection.test.ts",
+        "handoff-single-source-g711.test.ts",
         "inject-cards.test.ts",
         "inject-handoffs.test.ts",
         "lazy-loading.test.ts",
@@ -207,11 +229,16 @@
         "model-metadata.test.ts",
         "plugin.test.ts",
         "postpone-goal.test.ts",
+        "prompt-cost-report-g715.test.ts",
         "prompt-discipline-g239.test.ts",
         "prompt-i18n-parity.test.ts",
         "prompt-readonly-g238.test.ts",
         "relation-display-modal.test.ts",
         "rename-goal.test.ts",
+        "requests-g659.test.ts",
+        "requests-g661-authority.test.ts",
+        "requests-g661-plugin.test.ts",
+        "requests-g661-poller.test.ts",
         "role-contract-g253.test.ts",
         "role-profiles.test.ts",
         "schema.test.ts",
@@ -229,19 +256,29 @@
         "windows-compat-g284.test.ts",
         "worktree-isolation-g283.test.ts",
         "worktree.test.ts",
-        "g643-completion-proof.test.ts",
-        "g646-care-panel-overlay.test.ts",
-        "g643-version-consistency.test.ts",
-        "g660-board-request-service.test.ts",
-        "g667-note-intents.test.ts",
-        "g668-no-receiver-write.test.ts",
-        "g668-att-002-stdio-embedded-web.test.ts",
-        "g670-stdio-embedded-request-tools.test.ts",
-        "g667-note-revoke.test.ts",
-        "g671-rejected-revoke.test.ts",
-        "g674-rejected-gc-revoke.test.ts",
-        "g667-revoke-service-http.test.ts",
-        "g681-clean-sandbox-external.test.ts"
+        "settings-form-field-parity-g720.test.ts",
+        "g677-github-completeness.test.ts",
+        "g690-evidence-model.test.ts",
+        "g691-auto-collect.test.ts",
+        "g692-executor-report.test.ts",
+        "g692-profile-instruction-parity.test.ts",
+        "g693-lifecycle.test.ts",
+        "g693-review-gate.test.ts",
+        "g693-state-prep-guard.test.ts",
+        "g694-archive-state.test.ts",
+        "g695-review-evidence-input.test.ts",
+        "g695-candidate-consistency-source.test.ts",
+        "g696-delivery-fault-recovery.test.ts",
+        "g697-observation.test.ts",
+        "g698-care-signals.test.ts",
+        "g699-delta-view.test.ts",
+        "g700-decision-center.test.ts",
+        "g701-batch-manage.test.ts",
+        "g721-evidence-source-binding.test.ts",
+        "g723-request-notes-module.test.ts",
+        "g729-maintenance-channel.test.ts",
+        "g730-read-path-perf.test.ts",
+        "g732-file-open-sidebar.test.ts"
       ]
     },
     "integration": {
@@ -303,14 +340,20 @@
         "g642-tool-registry-stack-shape.test.ts",
         "g647-host-profile-matrix.test.ts",
         "g649-minor-batch-verification.test.ts",
+        "g685-package-readme-guard.test.ts",
         "g652-ensure-gitignores.test.ts",
         "prompt-newline-escape-g331.test.ts",
         "root.test.ts",
         "g650-care-capabilities.test.ts",
         "g651-care-panel-config.test.ts",
         "requests-g661-real-host.test.ts",
+        "g702-tool-surface-real-host.test.ts",
+        "g723-request-notes-claim-surface-real-host.test.ts",
         "g667-plugin-archive-http.test.ts",
-        "g667-plugin-revoke-http.test.ts"
+        "g667-plugin-revoke-http.test.ts",
+        "g696-real-host-e2e.test.ts",
+        "g699-review-facts.test.ts",
+        "g697-observation-ui.test.ts"
       ]
     },
     "full": {
@@ -326,7 +369,7 @@
         "g613-reuse-idle-child-real-host.test.ts",
         "g613-reuse-idle-child.test.ts",
         "g618-care-wake-compact.test.ts",
-        "g667-note-archive.test.ts"
+        "g667-note-archive-perf.test.ts"
       ]
     }
   },
@@ -457,6 +500,7 @@
           "g612-pause-budget-realhost.test.ts",
           "g612-real-host-budget.test.ts",
           "g616-care-coalesce-scheduler.test.ts",
+          "g698-care-signals.test.ts",
           "g616-care-coalesce.test.ts",
           "g628-resumed-care-effects.test.ts",
           "g650-care-capabilities.test.ts"
@@ -509,7 +553,8 @@
           "g667-note-archive.test.ts",
           "g667-note-revoke.test.ts",
           "g671-rejected-revoke.test.ts",
-        "g674-rejected-gc-revoke.test.ts",
+          "g674-rejected-gc-revoke.test.ts",
+          "g672-archived-terminal-guard.test.ts",
           "g667-revoke-service-http.test.ts",
           "g667-plugin-revoke-http.test.ts"
         ]
@@ -551,69 +596,240 @@
         "files": [
           "g667-revoke.mut.ts"
         ]
+      },
+      "g705-rework-zones": {
+        "class": "validation-mutation",
+        "description": "g-705 / v1.4.0-D 返工四类分区负向对照：把返工分区从渲染产物移除 / 让首次派发也出现分区 / 参考区重复 handoff / 「已确定的事实」错用失败栏 / 丢掉该区 / 参考区去重失效，逐条改坏后 execution-rework-zones-g705.test.ts 必红。入口 scripts/g705-rework-mutation-check.mjs；依赖 dist/index.js 与 dist/core/ops.js。",
+        "files": [
+          "g705-rework-zones.mut.ts"
+        ]
+      },
+      "g667-lease-watch": {
+        "class": "validation-mutation",
+        "description": "g-717 / g-714 复核：租约观察点负向对照（原常驻 env 开关 G714_LEASE_WATCH_BUG 的替代承载）。把测试夹具独立真源 LEASE_DIR_LITERAL 少一层 `requests`（join(root, \".authorities\")，即治理文档 §3 P0-B 的真实缺陷形态）后，g667-note-archive + g667-note-intents 的「夹具中必须真的存在租约」非空前置必红；还原后必须复绿。入口 scripts/g667-lease-watch-mutation-check.mjs；变异对象是测试夹具、不改生产端 core/requests.ts。",
+        "files": [
+          "g667-lease-watch.mut.ts"
+        ]
       }
     }
   },
   "families": {
-    "description": "三大家族（硬约束：必须全部位于**日常层** shakedown 或 integration；缺一判红）。focused 专题是**额外**的按需快入口，不能替代日常覆盖。",
+    "description": "三大家族（硬约束：必须全部位于**日常层** shakedown 或 integration；缺一判红）。focused 专题是**额外**的按需快入口，不能替代日常覆盖。 g-713：**本清单是唯一成员来源**——覆盖检查遍历每一个家族的每一个成员（文件存在 + 属于日常层），测试内下限名单只防关键成员被从对应家族抹去；家族归属靠「该文件只登记在本家族的哪份名单里」逐族判定，不再摊平成并集（错放到别的家族即使跨家族并集未变也判红）。 g-716：**42 份归属全部自证**——单一归属成员写成 { \"file\", \"g713-family\": \"<族>\" }，跨族成员写成数组且每处登记都须被覆盖；缺自证/自证漏族/自证指向不存在的家族/跨族只自证一族均各自专属判红，任何下游消费方必须先归一化成员形态再运算。",
     "security": {
       "description": "安全/鉴权 —— 日常层必须全覆盖",
       "files": [
-        "g383-lock-ownership.test.ts",
-        "g507-auth-negative-controls.test.ts",
-        "g507-evidence-collect.test.ts",
-        "g507-http-auth-guard.test.ts",
-        "g507-http-auth-real-host.test.ts",
-        "g507-http-auth-surface.test.ts",
-        "g611-private-workspace-isolation.test.ts",
-        "g623-service-e2e.test.ts",
-        "g623-service-security.test.ts",
-        "g623-service.test.ts",
-        "g632-write-mode-and-custom-root.test.ts",
-        "g637-stdio-mcp-autostart.test.ts",
-        "g650-care-capabilities.test.ts",
-        "g660-board-request-service.test.ts",
-        "g667-note-archive.test.ts",
-        "g667-plugin-archive-http.test.ts",
-        "g667-note-revoke.test.ts",
-        "g671-rejected-revoke.test.ts",
-        "g674-rejected-gc-revoke.test.ts",
-        "g667-revoke-service-http.test.ts",
-        "g667-plugin-revoke-http.test.ts"
+        {
+          "file": "g383-lock-ownership.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g507-auth-negative-controls.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g507-evidence-collect.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g507-http-auth-guard.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g507-http-auth-real-host.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g507-http-auth-surface.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g611-private-workspace-isolation.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g623-service-e2e.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g623-service-security.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g623-service.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g632-write-mode-and-custom-root.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g637-stdio-mcp-autostart.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g650-care-capabilities.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g660-board-request-service.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g667-note-archive.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g667-plugin-archive-http.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g667-note-revoke.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g671-rejected-revoke.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g674-rejected-gc-revoke.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g667-revoke-service-http.test.ts",
+          "g713-family": "security"
+        },
+        {
+          "file": "g667-plugin-revoke-http.test.ts",
+          "g713-family": "security"
+        }
       ]
     },
     "isolation": {
       "description": "隔离（worktree/工作区/跨板归属）—— 日常层必须全覆盖",
       "files": [
-        "g289-workspace-cleanliness.test.ts",
-        "g329-abandon-worktree.test.ts",
-        "g363-scratch-isolation.test.ts",
-        "g406-dispatch-isolation-verdict.test.ts",
-        "g414-dispatch-prediction-readonly.test.ts",
-        "g448-cross-board-worktree-ownership.test.ts",
-        "g449-cross-board-clean-ownership.test.ts",
-        "g611-private-workspace-isolation.test.ts",
-        "g632-write-mode-and-custom-root.test.ts",
-        "g637-stdio-mcp-autostart.test.ts",
-        "g652-ensure-gitignores.test.ts",
-        "worktree-isolation-g283.test.ts"
+        {
+          "file": "g289-workspace-cleanliness.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g329-abandon-worktree.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g363-scratch-isolation.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g406-dispatch-isolation-verdict.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g414-dispatch-prediction-readonly.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g448-cross-board-worktree-ownership.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g449-cross-board-clean-ownership.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g611-private-workspace-isolation.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g632-write-mode-and-custom-root.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g637-stdio-mcp-autostart.test.ts",
+          "g713-family": [
+            "isolation",
+            "security"
+          ]
+        },
+        {
+          "file": "g652-ensure-gitignores.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "worktree-isolation-g283.test.ts",
+          "g713-family": "isolation"
+        }
       ]
     },
     "gateIntegrity": {
       "description": "门禁防伪绿（自证闸门/嵌套 runner/负向裁决）—— 日常层必须全覆盖",
       "files": [
-        "g350-test-hygiene.test.ts",
-        "g407-nested-runner-context.test.ts",
-        "g413-gate-integrity.test.ts",
-        "g415-gate-hardening.test.ts",
-        "g416-nested-runner-coverage.test.ts",
-        "g417-nested-runner-selection-and-paths.test.ts",
-        "g418-nested-runner-strict-targets.test.ts",
-        "g419-nested-runner-fallback-injection.test.ts",
-        "g420-nested-runner-crosscheck-and-shell-subset.test.ts",
-        "g421-nested-runner-negative-verdict.test.ts",
-        "g424-negative-verdict-skip-todo.test.ts",
-        "g629-tier-manifest.test.ts"
+        {
+          "file": "g350-test-hygiene.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g407-nested-runner-context.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g413-gate-integrity.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g415-gate-hardening.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g416-nested-runner-coverage.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g417-nested-runner-selection-and-paths.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g418-nested-runner-strict-targets.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g419-nested-runner-fallback-injection.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g420-nested-runner-crosscheck-and-shell-subset.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g421-nested-runner-negative-verdict.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g424-negative-verdict-skip-todo.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "execution-rule-block-g710.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g629-tier-manifest.test.ts",
+          "g713-family": "gateIntegrity"
+        }
       ]
     }
   },
@@ -638,7 +854,9 @@
         "g618-care-wake-compact.test.ts",
         "g628-resumed-care-effects.test.ts",
         "g630-events-index.test.ts",
-        "g667-note-archive.test.ts"
+        "g667-note-archive-perf.test.ts",
+        "g667-note-archive.test.ts",
+        "g693-lifecycle.test.ts"
       ]
     }
   },
@@ -664,6 +882,14 @@
         "perf"
       ],
       "why": "token 起点/脱敏含真实等待；按安全家族硬约束留日常层（shakedown），成本中。"
+    },
+    {
+      "file": "g693-lifecycle.test.ts",
+      "tier": "shakedown",
+      "labels": [
+        "perf"
+      ],
+      "why": "生命周期分层属状态机/门禁家族，硬约束留 shakedown；判据 4 断言「最近活动前进」需跨秒边界真实等待 2×1.1s（事件 ts 为秒精度），故同时打 perf。"
     },
     {
       "file": "g618-care-wake-compact.test.ts",

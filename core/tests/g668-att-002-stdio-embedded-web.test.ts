@@ -19,7 +19,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { init, createGoal } from "../ops.ts";
+import { init, createGoal, writeProjectConfig } from "../ops.ts";
 import { makeRepoTmpSandbox } from "./_clean-sandbox.ts";
 
 const repoRoot = join(import.meta.dirname, "../..");
@@ -66,6 +66,8 @@ test("g-668 ③ 真实 stdio 子进程自启内嵌 Web（started pid=<self>）�
   mkdirSync(projectDir, { recursive: true });
   mkdirSync(stateBase, { recursive: true });
   init(graphRoot, { project: "g668-stdio", owner: "human:fixture" });
+  // g-723 起纸条默认关闭；本套件验证内嵌 Web 写纸条，显式开启。
+  writeProjectConfig(graphRoot, { modules: { request_notes: true } }, "human:fixture");
   createGoal(graphRoot, { title: "基线目标", type: "task" });
 
   const proc = spawnMcp(["--state-dir", stateBase], projectDir);

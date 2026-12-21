@@ -25,7 +25,7 @@
 
 本包是 DSH 插件本体（npm 包名 `dsh-graph`），单独安装即可获得完整的 DSH 看板能力；v1.0.0 起 CLI / 本地服务 / 技能包 / MCP 亦可按需单独安装（详见 [多包分发设计](https://github.com/miuzel/dsh-graph/blob/main/docs/multi-package-design.md)）。本包同时集成两大核心能力：
 
-- **Host 端**：向 DSH Agent 提供覆盖目标全生命周期的 57 个 `graph_*` 工具，并暴露 `/api/dsh-graph*` REST API（支持看板投影、目标详情查询与写操作）；
+- **Host 端**：向 DSH Agent 提供覆盖目标全生命周期的 62 个 `graph_*` 工具，并暴露 `/api/dsh-graph*` REST API（支持看板投影、目标详情查询与写操作）；
 - **Client 端**：无缝内嵌于 DSH Web 控制台（`conversation.view` 槽位）的浏览器二维泳道看板，提供直观的可视化交互与实时追踪。
 
 数据以本地纯文本与事件流形式存储于工作区的 `.dsh-graph/` 目录，Git 友好、天然支持协同对账与审计追踪。
@@ -40,32 +40,15 @@
 dsh plugin --profile <profile-name> add dsh-graph
 ```
 
-**当前版本**：v1.3.1。**环境要求**：Node.js ≥ 22（包内预编译 core 运行时）。宿主提供的核心包（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-settings`）以 `peerDependencies` + `peerDependenciesMeta.optional`（DSH 生态惯例）声明，由 DSH 宿主环境提供，安装不产生 peer 告警；`yaml` 为插件自带运行依赖（声明在 `dependencies` 中），避免产生重复的核心包实例。
+**当前版本**：v1.6.0。**环境要求**：Node.js ≥ 22（包内预编译 core 运行时）。宿主提供的核心包（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-settings`）以 `peerDependencies` + `peerDependenciesMeta.optional`（DSH 生态惯例）声明，由 DSH 宿主环境提供，安装不产生 peer 告警；`yaml` 为插件自带运行依赖（声明在 `dependencies` 中），避免产生重复的核心包实例。
 
 **宿主兼容范围**：以 `engines.dsh` 为真源，peer 同步声明 `>=0.2.2-rc.5 <0.3.1-0`；声明不等于逐版验证。`0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测；`0.2.2-rc.3` / `rc.4` 不再声明支持且 UNVERIFIED；其他 `0.2.3` alpha/rc/正式版均 UNVERIFIED。**`0.3.0` 全系（alpha/rc/正式版）并入声明区间**：`0.3.0-alpha.1` 实测为同一失效（F1，已修）、`0.3.0-rc.1` 与 `0.3.0-rc.2` 已修后复测通过；`0.3.0` 正式版**尚未发布** ⇒ **UNVERIFIED**。⚠️ **前提披露**：「覆盖 0.3.0 全系」是基于负责人判断「暂不会有 breaking 改动」的**声明**，**不是**逐版实测结论；`0.3.1` 及以后仍排除在区间外。`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围。alpha.2 / alpha.3 要求 Node `^24.22.3 || >=26.13.1`，本插件 Node 下限不变。逐项矩阵及实测状态见 [兼容调查](../docs/g642-compatibility-investigation.md) 与 [0.3.0-rc.2 实测](../docs/host-compat-0.3.0-rc.2.md)，历史移除清单见 [host-compat-v0.25.0.md](../docs/host-compat-v0.25.0.md)。**门禁证据范围**：实测宿主在 engines 存在时独立据此准入（含预发布解析）。**安装提示**：推荐经 DSH 官方插件安装器（`dsh plugin add`，plugin-manager 路径）安装，该路径已验证；宿主携带预发布 cordis（如 `4.2.0-alpha.2`）时直接用 `npm install` 可能因 npm 严格 peer 解析报 `ERESOLVE`，请改用官方安装器（勿以 `--legacy-peer-deps` 作为常规用法）。另保留历史调查：已核实的 `0.2.1-rc.5`、`0.2.2-alpha.3` 和 `0.2.2-rc.1` 实现优先 engines，在上述已核实的新实现中 peer 分支不会执行；`0.2.0-rc.2` 及更早则只读 peer。这些旧版记录均属历史且已不在支持范围，不推断门禁切换的首次引入版本。
 
-**平台状态**：
-
-| 平台 | 本版状态 |
-|------|----------|
-| Linux / WSL2 | ✅ 已实测通过（v1.3.1 候选树：构建、类型检查、打包三步与受影响套件全绿；无参全集门禁的退出码与计数见下方注） |
-| macOS | ⚠️ **本版未验证**：v1.3.1 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，详见 [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)） |
-| 原生 Windows | ✅ **已实测通过**（原生 `win32/x64`，Node `v24.21.0`）：T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 32 步，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。唯一告警为 tarball 模式的 T1 台账层未对账，已由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 93 项 / 307 处）闭环。被测产物 `sha256:6a161675…`；记录见 [windows-gate-v1.3.1.md](../docs/windows-gate-v1.3.1.md)。[上一版 v1.3.0 的实测记录](../docs/windows-gate-v1.3.0.md)（同样 Node `v24.21.0` 下 T1–T5 **PASS 21/0/1**，T3 生命周期 32 步）归属于 **v1.3.0**，为历史留档 |
-
-> **全集门禁注**：Linux/WSL2 行指的是 v1.3.1 候选树上的实测；无参全集门禁的退出码与计数在本版发布清单 [release-checklist-v1.3.1.md](../docs/release-checklist-v1.3.1.md) 中逐条登记。
-
+**平台状态**：逐项实测明细与留痕以 [docs/platform-gate.md](../docs/platform-gate.md) 为准（每个版本各自的原生门禁报告见 `docs/windows-gate-v<ver>.md`）。本文不再维护平台状态副本，以免出现「把上一版的实测记到本版名下」这类漂移。
 
 三平台使用同一安装包。**已知限制**：① macOS 默认文件系统 APFS 大小写不敏感 —— 仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上若工作区路径**经显式传入且含符号链接**（如位于 `/tmp`、`/var` 之下），会被拒绝并报 `graph root symlink is not allowed`；由 `process.cwd()` 推导的路径不受影响。
 
-**最新亮点（v1.3.1）**
-
-- **看板更干净：撤掉重复入口**：目标卡片泳道上的「📝 定义/润色」「🚀 执行/派发」两枚快捷按钮已移除——同样的操作 DSH 原生界面已经承担，入口保留在卡片弹窗与抽屉里；纸条面板的「手动新建纸条」表单也已删除，想给主管留待办直接对话即可。纸条核心能力（待办、认领与回执、作废、归档、「已作废」折叠泳道）全部保留。
-- **子代理管辖自有工具**：新增 `graph_list_subagents` 列出真实子会话 ID、短名、运行态与看板归属，`graph_message_subagent` 给可继续的直接子代理发消息（可唤醒空闲子代理）；修复 Agent Teams 开启时采集子代理定位与卡片回填的失败。
-- **跟上 DSH 0.3.0 宿主**：声明范围 `>=0.2.2-rc.5 <0.3.1-0`，修复 0.3.0 上可续轮子代理派发探针的失效；`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测通过，`0.3.0` 正式版尚未发布。
-- **发布包补齐看板静态资源**：`goal-graph-cli` 与 `goal-graph-service` 的发布包带上 `lib/` 与 `diagrams/`，安装后本地 Web 看板不再资源 404，并补上打包自检。
-- **关照弹窗浅色主题修复**：关照弹窗背景回退链改用宿主浅/深两套主题都定义的变量，不再在浅色 DSH 主题下显示深色底。
-
-完整变更史见 [CHANGELOG](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md)。已发布版本支持通过 npm 与 dsh-market 生态分发。
+每个版本改了什么见 [CHANGELOG](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md)（唯一真源）。已发布版本支持通过 npm 与 dsh-market 生态分发。
 
 ---
 
@@ -139,7 +122,7 @@ curl -sL -b "" "<URL>" | grep -o '"@deepseek-ai/dsh-client-runtime"' | head -1
 
 ### 外部 MCP 与独立看板工具面
 
-`goal-graph mcp` 零配置 stdio 运行：同进程自启内嵌 Web 共享权威时写模式 44 项（只读 12 项）；复用他人进程 Web 或 `--no-web` 时为 42 / 11；显式 `goal-graph serve` 默认只读 12 项、`--allow-write` 为 44 项（11 只读 + 31 写 + 2 纸条）。DSH 插件宿主面为 57 个 `graph_*` 工具。
+`goal-graph mcp` 零配置 stdio 运行：同进程自启内嵌 Web 共享权威时写模式 45 项（只读 12 项）；复用他人进程 Web 或 `--no-web` 时为 43 / 11；显式 `goal-graph serve` 默认只读 12 项、`--allow-write` 为 45 项（11 只读 + 32 写 + 2 纸条）。DSH 插件宿主面为 62 个 `graph_*` 工具。
 
 ---
 
@@ -190,6 +173,10 @@ attempt 与结果面、独立复核与留痕真源、版本泳道与发布红线
   子代理既拿不到消费入口，也无法反向指挥主管。`GUIDE_HINT` 仍零增量（不写纸条路径与格式细节）。
 - **能力缺失 fail-closed**：宿主缺少 `agent/status` 事件或 `tools.restrict` 时整块不启用，写一行可读诊断，
   看板、其余工具、关照与保活均不受影响。
+- **模块开关（`modules.request_notes`）**：纸条是一个可关闭的工作区模块切片（见下方「模块开关」）。
+  关闭后看板不显示纸条 chip/面板（含「无在线接收方」提示）、`graph_claim_request` / `graph_ack_request`
+  对该会话不可见、轮询/投递/注入与纸条 HTTP/待办端点均停下；**已有 `requests/` 数据不删除**，重新开启即恢复。
+  未配置/缺省 = 按模块默认值（`request_notes` 默认关闭，其余五个模块默认开启；显式 `true` 才开启纸条）。
 - **宿主面依赖清单**（升级 DSH 时逐项核对）：
 
   | 依赖 | 用途 | 缺失/改名后果 |
@@ -204,9 +191,30 @@ attempt 与结果面、独立复核与留痕真源、版本泳道与发布红线
 
 ---
 
+### 模块开关（`project.yaml` 的 `modules`）
+
+工作区级单层开关（`project.yaml` 的 `modules` 段，只允许真布尔或 `null`；未配置 / `null` / 畸形值按**各模块默认值**：
+`request_notes` 默认关闭，其余五个模块默认开启；显式 `true` 才开启纸条）。设置弹窗「模块」页签可切换；也可用 `graph_update_settings` / `POST /api/dsh-graph/settings`。
+
+| 模块 id | 关闭后的影响面 | 受管工具 |
+| --- | --- | --- |
+| `tags` | 看板标签筛选入口与目标标签编辑器隐藏；工具面裁剪 | `graph_set_goal_tags` |
+| `memory` | 记忆入口隐藏；常驻记忆段整段不注入；工具面裁剪 | `graph_memory_add` / `replace` / `remove` / `recall` |
+| `shared_cards` | 知识库入口隐藏；共享池工具裁剪；动态记忆里的工具名提及按行剔除 | 共享池五个工具 |
+| `automation_prompts` | 主管纪律提示词中的六键自动化指导段不追加（纯提示词面） | 无 |
+| `attachments` | 附件工具裁剪；collector 档案与派发提示词自适应 | `graph_store_attachment` / `graph_delete_attachment` |
+| `request_notes`（g-723） | 看板纸条 chip/面板隐藏（含「🗒 纸条 N」与「无在线接收方」提示）；两个消费工具对该会话不可见；纸条轮询/投递/唤醒/注入停止；纸条 HTTP 写/诊断/归档/作废路由与独立服务待办端点、MCP 纸条工具一并停下 | `graph_claim_request` / `graph_ack_request` |
+
+共同语义：关闭 = 隐藏/停用能力与入口，**从不删除任何数据**（记忆、卡片、附件、`requests/` 纸条等原样保留），
+重新开启即恢复可见与功能。`graph_get_settings` / `graph_help` 的模块元信息与帮助表都列出当前六个模块。
+apply 期一次性注册的静态文档（skill 正文、help 资产）按既有边界保留文字说明（无法按 workspace 裁剪），
+但受管工具面、运行时轮询/投递/注入与看板入口都按本开关停下。
+
+---
+
 ### Agent 工具速查表
 
-dsh-graph 为 Agent 提供了完善的工具链（共 57 个 `graph_*` 工具），按功能划分为以下分类：
+dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具），按功能划分为以下分类：
 
 | 分类 | 工具名称 | 核心说明 |
 |------|----------|----------|
@@ -226,7 +234,8 @@ dsh-graph 为 Agent 提供了完善的工具链（共 57 个 `graph_*` 工具）
 | | `graph_clean_worktree` | 清理已验证的 worktree（用户确认后执行） |
 | | `graph_list_worktrees` | 查询 Git worktree 清理候选（只读，不自动删除） |
 | **目标关系** | `graph_set_relation` | 标记/解除目标间关系（取代/调整/补充/相关，可增可删；幂等，拒绝替代环） |
-| **质量判据** | `graph_set_criteria` | 登记目标验收判据（严格在执行前设定） |
+| **质量判据** | `graph_set_criteria` | 登记目标验收判据（严格在执行前设定；只收产品行为断言） |
+| | `graph_set_goal_scope` | 设置目标执行边界（不许动的文件/分支/操作/范围；派发时与判据并列内联） |
 | **上下文卡片** | `graph_add_card` | 创建上下文卡片占位（text / file / image / data） |
 | | `graph_bind_collect_card` | 绑定收集子代理，卡片状态转为 collecting |
 | | `graph_fill_card` | 填充卡片内容并生成看板简要摘要 |
@@ -249,6 +258,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 57 个 `graph_*` 工具）
 | | `graph_message_subagent` | 向可继续的直接子代理发消息（可唤醒空闲子代理） |
 | **配置管理** | `graph_get_settings` | 查询当前 workspace 项目配置及合法枚举元信息 |
 | | `graph_update_settings` | 结构化更新当前 workspace 项目配置（支持 patch） |
+| | `graph_maintenance_mode` | 维护通道开关（仅当前主管会话；默认关闭；enable 临时暴露 7 个维护工具，disable 恢复隐藏；纯内存态） |
 | **记忆管理** | `graph_memory_add` | 写入按需/常驻记忆条目 |
 | | `graph_memory_recall` | 按关键词检索记忆 |
 | | `graph_memory_remove` | 删除指定记忆条目 |
@@ -257,14 +267,17 @@ dsh-graph 为 Agent 提供了完善的工具链（共 57 个 `graph_*` 工具）
 | | `graph_report_supervisor_status` | Supervisor 汇报全局工作状态（顶部状态栏动画） |
 | | `graph_care_outcome` | 子代理关照巡检回传（仅绑定主管；一次性、事件先行、有证据才计数） |
 | **评审裁决** | `graph_resolve_accept` | 裁决交付验收（verdict: accept / object） |
+| | `graph_batch_manage` | 批量管理操作（candidates 只读汇总同版本可批量集合 / accept 批量验收且逐目标经同一单目标门禁、逐目标独立授权记录 / record 按批次回看；失败不影响合格目标） |
 | **协作与交接** | `graph_add_comment` | 向目标追加可追溯的讨论与反馈历史 |
 | | `graph_write_results` | 人工写入 attempt 完成摘要（source=manual + 写入者标注；无子代理的轻量改动兜底） |
 | | `graph_refresh_results` | 重写 `results.md`：零 LLM 兜底拼装，或采用专用摘要子代理/人工产出的 `content`（旧版自动归档；支持批量 goals[]） |
+| | `graph_delta` | 按游标只读读取自上次处理以来的增量变化（新完成/新阻塞/需要决策/可派发/正常执行计数；未变化目标不逐条出现；游标失效给恢复路径，不写盘） |
+| | `graph_decision_center` | 只读读取统一用户决策队列（目标验收/评审异议/执行阻塞/关照升级；每项带类型/依据/事件证据/排序编号与指向既有正式工具的可选项；普通活动不进入；不自动裁决、不写盘） |
 | | `graph_handoff` | 生成跨会话交接文档 `HANDOFF.md` |
 | | `graph_claim_supervisor` | 新会话接管 Supervisor 并更新会话元数据 |
 | | `graph_claim_request` | 领用看板纸条（todo → doing）。身份取宿主注入的当前会话，核心强制等于本工作区已登记主管；子代理不可用。纸条**永不自动执行**，是否处理由主管自主决定 |
 | | `graph_ack_request` | 纸条结单（doing → done）。身份口径同上；`verdict`=accepted/deferred/rejected + `note`，`done/` 留人读回执 |
-| | `graph_help` | 输出插件功能说明与 57 个工具速查清单 |
+| | `graph_help` | 输出插件功能说明与 62 个工具速查清单 |
 | **数据与校验** | `graph_validate` | 执行全量不变式检查（状态、依赖环、卡片引用） |
 | | `graph_rebuild` | 从事件流完全重建目标状态并与元数据对账 |
 
@@ -370,7 +383,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 57 个 `graph_*` 工具）
 
 This package is the standalone DSH plugin (`dsh-graph`) providing complete kanban capabilities out-of-the-box; since v1.0.0, companion packages for CLI / local service / skills / MCP are also available separately (see [multi-package design](https://github.com/miuzel/dsh-graph/blob/main/docs/multi-package-design.md)). It provides both halves:
 
-- **Host Side**: Exposes 57 `graph_*` tools to DSH Agents covering the entire goal lifecycle, along with `/api/dsh-graph*` REST endpoints for board projections, goal details, and mutations;
+- **Host Side**: Exposes 62 `graph_*` tools to DSH Agents covering the entire goal lifecycle, along with `/api/dsh-graph*` REST endpoints for board projections, goal details, and mutations;
 - **Client Side**: A browser 2D swimlane kanban board integrated into DSH Web (the `conversation.view` slot) for intuitive visualization and real-time tracking.
 
 All data is stored locally as human-readable files and an append-only event log under `.dsh-graph/`, making it Git-friendly, easily auditable, and collaborative.
@@ -385,32 +398,15 @@ Install the plugin using the DSH CLI:
 dsh plugin --profile <profile-name> add dsh-graph
 ```
 
-**Current version**: v1.3.1. **Requirements**: Node.js ≥ 22 (includes the precompiled core runtime). Core packages provided by the DSH host (`@deepseek-ai/cordis`, `@deepseek-ai/schemastery`, `@deepseek-ai/dsh-settings`) are declared under `peerDependencies` with `peerDependenciesMeta.optional` (standard DSH ecosystem convention) and provided by the host runtime without peer warnings; `yaml` is retained in `dependencies` as a plugin-specific runtime dependency, preventing duplicate core package instances.
+**Current version**: v1.6.0. **Requirements**: Node.js ≥ 22 (includes the precompiled core runtime). Core packages provided by the DSH host (`@deepseek-ai/cordis`, `@deepseek-ai/schemastery`, `@deepseek-ai/dsh-settings`) are declared under `peerDependencies` with `peerDependenciesMeta.optional` (standard DSH ecosystem convention) and provided by the host runtime without peer warnings; `yaml` is retained in `dependencies` as a plugin-specific runtime dependency, preventing duplicate core package instances.
 
 **Host compatibility range**: `engines.dsh` is the source of truth; its settings peer declares the same `>=0.2.2-rc.5 <0.3.1-0`. Declaration is not verification. `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.3`, `0.3.0-rc.1` and `0.3.0-rc.2` are verified on-device; `0.2.2-rc.3` / `rc.4` are no longer supported and are UNVERIFIED; other `0.2.3` alpha/rc/stable builds are UNVERIFIED. **The whole `0.3.0` line (alpha/rc/stable) is inside the declared range**: `0.3.0-alpha.1` showed the same failure (F1, now fixed), and `0.3.0-rc.1` and `0.3.0-rc.2` were re-verified after the fix; the `0.3.0` stable release is **not published yet** ⇒ **UNVERIFIED**. ⚠️ **Stated premise**: covering the whole `0.3.0` line is a **declaration** based on the maintainer's judgement that no breaking change is expected — it is **not** a version-by-version verification. `0.3.1` and later remain outside the range. Older `0.1.x`, `0.2.0`, `0.2.1` hosts are no longer supported. Alpha.2 / alpha.3 need Node `^24.22.3 || >=26.13.1`. See the [compatibility investigation](../docs/g642-compatibility-investigation.md) and the [0.3.0-rc.2 report](../docs/host-compat-0.3.0-rc.2.md), plus the historical [removal list](../docs/host-compat-v0.25.0.md). **Gate evidence scope**: the inspected implementations use engines alone when present, with prerelease-aware parsing. **Install note**: install via the official DSH plugin manager (`dsh plugin add`) — that path is verified. On hosts carrying a **prerelease** cordis (e.g. `4.2.0-alpha.2`), a direct `npm install` may fail with `ERESOLVE` because npm's strict peer resolution does not match prereleases into caret ranges; use the official installer instead (do not treat `--legacy-peer-deps` as the recommended path). Historical evidence is retained: verified `0.2.1-rc.5`, `0.2.2-alpha.3` and `0.2.2-rc.1` implementations prefer engines; in those verified newer implementations the peer branch is never reached; `0.2.0-rc.2` and earlier read only peers. These older builds are historical and no longer supported; this does not guess the first version introducing that gate behavior.
 
-**Platform status**:
-
-| Platform | Status for this release |
-|----------|-------------------------|
-| Linux / WSL2 | ✅ Verified on-device (v1.3.1 candidate tree: build, type check, all three packaging steps and the affected suites are green; the no-arg full-suite gate's exit code and counts are recorded in the note below) |
-| macOS | ⚠️ **Unverified for this release**: `v1.3.1` has not run `win-smoke-test.mjs` / `platform-smoke-test.mjs` on native macOS (last macOS run: `v1.0.0`, 2026-11-21; see [platform-gate §7.14](https://github.com/miuzel/dsh-graph/blob/main/docs/platform-gate.md)) |
-| Native Windows | ✅ **Verified on device** (native `win32/x64`, Node `v24.21.0`): T1–T5 **PASS — 21 passed / 0 failed / 1 warning**, T3 lifecycle 32 steps, harness matrix **5/6** (H3 explicitly skipped: needs a real device/instance). The single warning is the tarball-mode T1 ledger (OS call-site inventory) check, which cannot run inside a packed tarball; it was closed by re-running `win-smoke-test.mjs --static-only .` at the repo root — **8/0/0** (ledger: 93 items / 307 hits). Artifact under test: `sha256:6a161675…`; see [windows-gate-v1.3.1.md](../docs/windows-gate-v1.3.1.md). [The previous release `v1.3.0`'s on-device record](../docs/windows-gate-v1.3.0.md) (also T1–T5 **PASS 21/0/1** on Node `v24.21.0`, T3 lifecycle 32 steps) belongs to **v1.3.0** and is kept as history. |
-
-> **Full-suite gate note**: the Linux/WSL2 row reflects measurements on the `v1.3.1` candidate tree; the no-arg full-suite gate's exit code and counts are recorded in this release's checklist, `docs/release-checklist-v1.3.1.md`.
-
+**Platform status**: per-run evidence and detail live in [docs/platform-gate.md](../docs/platform-gate.md) (each release's raw on-device report is `docs/windows-gate-v<ver>.md`). This document no longer keeps a copy of the platform table, so a previous release's run cannot drift onto the current release's name.
 
 All three platforms share the same package. **Known limitations**: (1) APFS, the macOS default, is case-insensitive — entries that differ only by case resolve to the **same entity**, so do not rely on case alone to distinguish goal ids or version lanes; (2) on macOS a workspace path that is **explicitly supplied and contains a symlink** (e.g. under `/tmp` or `/var`) is rejected with `graph root symlink is not allowed`; paths derived from `process.cwd()` are unaffected.
 
-**What's new (v1.3.1)**
-
-- **A cleaner board: redundant entry points removed**: the "📝 Define/Polish" and "🚀 Execute/Dispatch" quick-action buttons are gone from goal cards on the board — DSH's native UI already covers the same actions, and the entries stay in the card dialog and drawer; the "create note manually" form in the notes panel is removed too, so leaving a to-do for the supervisor is now just a conversation away. Every core note capability is kept: writing to-dos, claiming and acknowledging, manual revocation, the collapsed "revoked" lane, and archiving on completion.
-- **First-party subagent tools**: `graph_list_subagents` lists real child session IDs, short names, running state and board assignment; `graph_message_subagent` messages a continuable direct child (and wakes an idle child). Also fixes collection-subagent lookup and card write-back when Agent Teams is enabled.
-- **DSH 0.3.0 host support**: the declared range becomes `>=0.2.2-rc.5 <0.3.1-0` and the continuable-subagent dispatch probe failure on 0.3.0 is fixed; `0.3.0-rc.1` and `0.3.0-rc.2` are verified, while `0.3.0` stable is not published yet.
-- **Release packages include the board static assets**: the `goal-graph-cli` and `goal-graph-service` packages now ship `lib/` and `diagrams/`, so the local Web board no longer 404s after install, with packaging self-checks added.
-- **Care popover light-theme fix**: the background fallback chain now uses a variable defined in both light and dark DSH themes, so it no longer renders dark under the light theme.
-
-See the [CHANGELOG](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md) for the full history. Official releases are distributed via npm and the dsh-market ecosystem.
+What changed in each release is recorded in the [CHANGELOG](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md) (single source of truth). Official releases are distributed via npm and the dsh-market ecosystem.
 
 ---
 
@@ -498,7 +494,7 @@ external report and host source code; this README does **not** claim the desktop
 
 ### External MCP and standalone board tool surface
 
-`goal-graph mcp` runs zero-config over stdio: when it starts an in-process embedded Web board with shared authority, write mode exposes 44 MCP tools (12 read-only); reusing another process's Web board or `--no-web` gives 42 / 11; explicit `goal-graph serve` exposes 12 read-only by default and 44 with `--allow-write` (11 read-only + 31 write + 2 request-note tools). The DSH plugin host surface has 57 `graph_*` tools.
+`goal-graph mcp` runs zero-config over stdio: when it starts an in-process embedded Web board with shared authority, write mode exposes 45 MCP tools (12 read-only); reusing another process's Web board or `--no-web` gives 43 / 11; explicit `goal-graph serve` exposes 12 read-only by default and 45 with `--allow-write` (11 read-only + 32 write + 2 request-note tools). The DSH plugin host surface has 62 `graph_*` tools.
 
 ---
 
@@ -516,7 +512,7 @@ split, with no file, function or internal artifact names inside the figures; the
 
 ### Agent Tools Reference
 
-dsh-graph equips Agents with a comprehensive set of `graph_*` tools (57 in total):
+dsh-graph equips Agents with a comprehensive set of `graph_*` tools (62 in total):
 
 | Category | Tool | Description |
 |----------|------|-------------|
@@ -536,7 +532,8 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (57 in total
 | | `graph_clean_worktree` | Clean up a verified worktree (requires user confirmation) |
 | | `graph_list_worktrees` | Query Git worktree cleanup candidates (read-only, no auto-delete) |
 | **Goal Relations** | `graph_set_relation` | Mark or unmark a relation between goals (supersedes / amends / extends / related; idempotent, rejects supersede cycles) |
-| **Quality Criteria** | `graph_set_criteria` | Define quality criteria (required prior to execution) |
+| **Quality Criteria** | `graph_set_criteria` | Define quality criteria (required prior to execution; product behavior only) |
+| | `graph_set_goal_scope` | Set execution boundaries (files/branches/operations that must not be touched; inlined next to criteria at dispatch) |
 | **Context Cards** | `graph_add_card` | Create a context card placeholder (text / file / image / data) |
 | | `graph_bind_collect_card` | Bind collection subagent; marks card status as collecting |
 | | `graph_fill_card` | Populate card content with a concise board summary |
@@ -559,6 +556,7 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (57 in total
 | | `graph_message_subagent` | Message a continuable direct child; wakes an idle child |
 | **Configuration** | `graph_get_settings` | Query workspace project configuration and enum metadata |
 | | `graph_update_settings` | Update workspace project configuration (supports partial patch) |
+| | `graph_maintenance_mode` | Maintenance channel switch (current supervisor session only; off by default; enable temporarily exposes the 7 maintenance tools, disable restores hiding; in-memory only) |
 | **Memory** | `graph_memory_add` | Write on-demand / standing memory entries |
 | | `graph_memory_recall` | Recall memory entries by keyword search |
 | | `graph_memory_remove` | Remove a specific memory entry |
@@ -567,14 +565,17 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (57 in total
 | | `graph_report_supervisor_status` | Report supervisor status (top status bar animation) |
 | | `graph_care_outcome` | Report a subagent-care inspection outcome (bound supervisor only; one-shot, event-first, evidence required for counting) |
 | **Review & Verdict** | `graph_resolve_accept` | Accept or object to delivered attempts |
+| | `graph_batch_manage` | Batch management (candidates: read-only summary of batch-suitable sets in a version / accept: batch acceptance through the same per-goal gate with independent per-goal authorization records / record: look up a batch; failures never affect eligible goals) |
 | **Collaboration** | `graph_add_comment` | Append historical discussion or human feedback |
 | | `graph_write_results` | Manually write an attempt completion summary (source=manual + writer annotation; fallback for subagent-less changes) |
 | | `graph_refresh_results` | Regenerate `results.md`: zero-LLM fallback assembly, or a caller-supplied `content` body from the dedicated summarizer subagent / a human (previous version archived; supports a goals[] batch) |
+| | `graph_delta` | Read incremental changes since the last processed position by cursor (newly completed / newly blocked / needs decision / dispatchable / normal count; unchanged goals are not listed individually; invalid cursors get a recovery path; read-only) |
+| | `graph_decision_center` | Read the unified user decision queue (goal acceptance / review objection / execution blocked / care escalation; each item carries kind, basis, event evidence, sequence number and options pointing to existing formal tools; normal activity never enters; never decides automatically, read-only) |
 | | `graph_handoff` | Export cross-session handover document (`HANDOFF.md`) |
 | | `graph_claim_supervisor` | Claim supervisor role in new session & update metadata |
 | | `graph_claim_request` | Claim a board request note (todo → doing). Identity is the host-injected session; the core layer enforces it equals this workspace's registered supervisor. Not available to subagents. Notes **never auto-execute** |
 | | `graph_ack_request` | Close out a claimed note (doing → done). Same identity rules; `verdict`=accepted/deferred/rejected + `note`, with a human-readable receipt in `done/` |
-| | `graph_help` | Display usage instructions and the 57-tool checklist |
+| | `graph_help` | Display usage instructions and the 62-tool checklist |
 | **Validation** | `graph_validate` | Validate full invariants (states, cycles, card refs) |
 | | `graph_rebuild` | Rebuild goal state from `events.jsonl` and reconcile |
 

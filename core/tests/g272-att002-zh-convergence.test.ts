@@ -105,7 +105,10 @@ test("g-272 att-002: worktree 候选 reason 全部输出稳定枚举（无中文
   // 外部删除 → externally_removed
   {
     const dir = repo(); const { root, goal, path } = setupGoalAttempt(dir, "review", "等待 review");
-    resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept" });
+    // g-693 att-006：本夹具把 resolveAccept 当**状态清理工具**用（先把 status 直接改成 review，
+    // 再 accept 清场），attempt 从无交付事实 —— 明确声明「状态准备，不是交付裁决」。
+    // 生产两条入口（HTTP /accept、graph_resolve_accept）不传该参数，因此必须过交付档。
+    resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept", statePrep: true });
     assert.equal(listWorktrees(root, goal)[0].status, "candidate");
     execFileSync("git", ["worktree", "remove", path], { cwd: dir });
     const row = listWorktrees(root, goal)[0];
@@ -121,7 +124,8 @@ test("g-272 att-002: cleanWorktree 枚举判断回归（不再用 外部删除 �
   assert.ok(worktreeJs.includes('c.reason === "externally_removed"'), "dist/core/worktree.js 缺少枚举判断");
 
   const dir = repo(); const { root, goal, path } = setupGoalAttempt(dir, "review", "等待 review");
-  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept" });
+  // g-693 att-006：同上 —— 状态准备，不是交付裁决。
+  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept", statePrep: true });
   const candidate = listWorktrees(root, goal)[0];
   // 未确认 → confirm_required（枚举，不再中文）
   assert.equal(cleanWorktree(root, candidate.id, "human:test", false).reason, "confirm_required");

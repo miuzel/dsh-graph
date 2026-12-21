@@ -10,7 +10,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import fs, { mkdtempSync } from "node:fs";
+import fs, { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRealHost } from "./_g610-real-host.ts";
@@ -18,6 +18,36 @@ import { getRequestRuntime, getRequestGateway } from "../../dist/index.js";
 import { readEvents } from "../events.ts";
 import { requestRootFingerprint } from "../requests.ts";
 import * as distBoardNotes from "../../dist/core/board-notes.js";
+
+/**
+ * g-686 att-003：宿主 `graph_*` 工具面的**真源** = `dsh-graph-host/index.js` 的 `const tools = [...]`
+ * （`apply()` 里 `tools.map((t) => ctx.tools.register(t.def))` 是唯一注册路径，逐字来自该数组）。
+ *
+ * 为什么不从 `READ_ONLY_COMMAND_NAMES` / `WRITE_MODE_COMMAND_NAMES` 推导：那两份清单是 **MCP/Web
+ * 服务面**（44 名），与宿主工具面（59 名）不是同一集合——`graph_start_attempt` / `graph_help` /
+ * `graph_memory_recall` 等 31 个工具只在宿主注册，而 `graph_board` / `graph_events` 等 17 个只在
+ * 服务面注册。用服务的清单去断言宿主计数会**静默放行**大批真实注册面变化。
+ */
+const HOST_TOOL_DEF_NAMES: readonly string[] = (() => {
+  const src = readFileSync(join(import.meta.dirname, "../../dsh-graph-host/index.js"), "utf8");
+  const start = src.indexOf("  const tools = [");
+  assert.ok(start >= 0, "必须在 dsh-graph-host/index.js 里找到 `const tools = [` 定义表");
+  // 从 `[` 起做**括号配平**扫描（工具定义内含嵌套对象/数组/字符串），取出整张表再取 name。
+  let i = src.indexOf("[", start);
+  let depth = 0;
+  let end = -1;
+  for (; i < src.length; i += 1) {
+    if (src[i] === "[") depth += 1;
+    else if (src[i] === "]") {
+      depth -= 1;
+      if (depth === 0) { end = i; break; }
+    }
+  }
+  assert.ok(end > start, "工具定义表的括号必须配平");
+  const names = Array.from(src.slice(start, end).matchAll(/name:\s*"([a-z_]+)"/g), (m) => m[1]);
+  assert.ok(names.length > 0, "工具定义表必须至少解析出一个工具名");
+  return names;
+})();
 
 /** 按事件名读事件流（诊断用）。 */
 const eventsOf = (root: string, name: string) => readEvents(root).filter((e) => e.event === name);
@@ -107,7 +137,7 @@ test("g-668 criterion 5/6（真实接线·插件侧）：无已登记主管 ⇒ 
   const gateway = getRequestGateway()!;
 
   // 抹掉主管登记 ⇒ 不再是拒绝条件，而是「无接收方」提示口径。
-  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: null\n");
+  fs.writeFileSync(join(h.root, "project.yaml"), "modules:\n  request_notes: true\nsupervisor:\n  session: null\n");
   const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "无主管时也要存下", expected_root_fingerprint: gateway.snapshot(h.ws).rootFingerprint });
   assert.equal(written.ok, true, `无主管不得再拒绝写入：${JSON.stringify(written)}`);
   assert.equal(written.status, 201);
@@ -203,7 +233,7 @@ test("BLOCK#3 / g-668：陈旧主管（登记在册但 Agent 不活跃）⇒ 照
   const gateway = getRequestGateway()!;
   const fp = gateway.snapshot(h.ws).rootFingerprint;
   // 主管会话改成 registry 里不存在的 id ⇒ 静态 project.yaml 有值但无 live Agent。
-  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-stale-supervisor\n");
+  fs.writeFileSync(join(h.root, "project.yaml"), "modules:\n  request_notes: true\nsupervisor:\n  session: sess-stale-supervisor\n");
   const written = gateway.write(h.ws, { goal: "g-661", action: "note", reason: "陈旧主管下也要存下", expected_root_fingerprint: fp });
   assert.equal(written.ok, true, `陈旧主管不得再拒绝写入：${JSON.stringify(written)}`);
   assert.equal(written.supervisorBound, false, "陈旧主管绝不能被当成在线接收方（不能只读 project.yaml 静态字符串）");
@@ -228,10 +258,20 @@ test("BLOCK#1：卸载后 gateway 为 null，残留引用一律 503 且不懒建
   assert.equal(gateway.ack(h.ws, { id: "x" }).status, 503);
 });
 
-test("criterion 1/8（真实接线）：注册面 57，纸条只保留一条 HTTP 写入/诊断路由", async (t) => {
+test("criterion 1/8（真实接线）：注册面与宿主工具定义表一致，纸条只保留一条 HTTP 写入/诊断路由", async (t) => {
   const h = await makeRealHost();
   t.after(() => h.shutdown());
-  assert.equal(h.registered.length, 57, "真实宿主上 graph_* 工具数为 57（方案 1 只增不减）");
+  // g-686 att-003：原为魔法数 57，新增 `graph_set_goal_scope` 后变 58 ⇒ integration/full 全红。
+  // 改为**从宿主真源推导**（`dsh-graph-host/index.js` 的 `const tools = [...]` 是 `apply()` 唯一注册来源），
+  // 以后新增工具无需手改本断言；同时保留**下界守卫**，工具被静默删除仍会变红。
+  const registeredNames = h.registered.map((d: any) => d.name);
+  assert.equal(new Set(registeredNames).size, registeredNames.length, "注册名不得重复");
+  assert.deepEqual(
+    [...registeredNames].sort(),
+    [...HOST_TOOL_DEF_NAMES].sort(),
+    "真实宿主注册的工具面必须与 dsh-graph-host 工具定义表逐名一致（新增/删除工具都在这里显式对账）",
+  );
+  assert.ok(registeredNames.length >= 59, `工具面只增不减：下界 59，实得 ${registeredNames.length}`);
   const { getRegisteredRoutes } = await import("../../dist/index.js") as any;
   const routes = getRegisteredRoutes();
   if (routes) {
@@ -272,7 +312,7 @@ test("BLOCK#1：relativeRoot（生产默认配置）下 写入 → graph_claim_r
   assert.ok(fs.existsSync(join(h.root, "requests", "done", `${requestId}.md`)), "done/ 必须留下回执");
 });
 
-test("BLOCK#1：未初始化工作区调用消费工具 ⇒ 零目录副作用（todo/ 与 .authorities/ 都不创建）", async (t) => {
+test("BLOCK#1：未初始化/未配置工作区调用消费工具 ⇒ 纸条默认关闭拒绝且零目录副作用（todo/ 与 .authorities/ 都不创建）", async (t) => {
   const h = await makeRealHost({ relativeRoot: true });
   t.after(() => h.shutdown());
   // 构造一个**未初始化**的相对根 workspace（没有任何 events.jsonl / .dsh-graph）
@@ -283,7 +323,7 @@ test("BLOCK#1：未初始化工作区调用消费工具 ⇒ 零目录副作用�
   const exec = { agent: fakeAgent, signal: new AbortController().signal };
   const out = await h.tools.get("graph_claim_request").execute({ id: "202612140400.0000000000000000" }, exec);
   assert.equal(out.ok, false, "未初始化必须如实拒绝");
-  assert.equal(out.reason, "request_authority_unavailable", "必须是 E_NOT_INITIALIZED 语义");
+  assert.equal(out.reason, "request_notes_disabled", "未配置工作区按默认关闭纸条（绝不自动 init 或静默放行）");
   assert.equal(fs.existsSync(graphDir), false, "读路径不得创建 .dsh-graph（零 init 副作用）");
   assert.equal(fs.existsSync(join(graphDir, "requests", "todo")), false, "不得创建 todo/");
   assert.equal(fs.existsSync(join(graphDir, "requests", ".authorities")), false, "不得创建 .authorities/");
@@ -381,7 +421,7 @@ test("g-668 BLOCKER#1（插件侧 HTTP GET）：无主管登记 ⇒ GET 与 POST
   const cookie = await h.http.mintOwnerCookie();
   // 真实指纹先取到，再抹掉登记（GET 本身不依赖主管，仅用来拿指纹）。
   const fp = (await getRequestStatus(h, cookie)).body.rootFingerprint;
-  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: null\n");
+  fs.writeFileSync(join(h.root, "project.yaml"), "modules:\n  request_notes: true\nsupervisor:\n  session: null\n");
 
   const get2 = await getRequestStatus(h, cookie);
   assert.equal(get2.status, 200);
@@ -400,7 +440,7 @@ test("g-668 BLOCKER#1（插件侧 HTTP GET）：陈旧主管（登记在册但 A
   t.after(() => h.shutdown());
   const cookie = await h.http.mintOwnerCookie();
   const fp = (await getRequestStatus(h, cookie)).body.rootFingerprint;
-  fs.writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-stale-supervisor\n");
+  fs.writeFileSync(join(h.root, "project.yaml"), "modules:\n  request_notes: true\nsupervisor:\n  session: sess-stale-supervisor\n");
 
   const get3 = await getRequestStatus(h, cookie);
   assert.equal(get3.status, 200);

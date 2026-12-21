@@ -1,0 +1,95 @@
+# Dependabot 配置（g-677）。
+#
+# 事实核实（2026-12-16，GitHub 官方文档
+# https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories）：
+#   · pnpm **就是**用 `package-ecosystem: npm` 配置的（文档表格里 pnpm 那一行的 YAML 值即 `npm`），
+#     且 version updates / security updates / 私有仓库均受支持；dependabot 会直接改 `pnpm-lock.yaml`。
+#     所以「npm 生态读不了 pnpm-lock.yaml」是**过时**说法，不需要退化成只更新 package.json 范围。
+#   · 文档列出的受支持 pnpm 版本区间为 v7–v10；本仓库 pnpm workspace（`pnpm-workspace.yaml`，
+#     importers = `.` 与 `dsh-graph-host`，`nodeLinker: hoisted`），锁文件 `lockfileVersion: "9.0"`。
+#
+# 目录口径：本仓库只有两个 importer（`.` 与 `dsh-graph-host`），二者已由根条目覆盖
+# （`packages/` 是 gitignore 的打包生成物，不含手写依赖，不需要也不应纳入）。
+# 因此**不**为 `dsh-graph-host` 单开第二条更新项：那会与根条目对同一份 workspace 锁文件重复开 PR。
+# 依据：`pnpm-workspace.yaml` 的 `packages: [., dsh-graph-host]` + 根/宿主两个 package.json。
+version: 2
+updates:
+  # ── npm 依赖（实际由 pnpm workspace 管理）──────────────────────────────────
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "03:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - pnpm
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
+    groups:
+      # 类型定义与 TypeScript 工具链一起动，避免 @types/node 与 tsc 版本互相踩。
+      typescript:
+        patterns:
+          - typescript
+          - "@types/*"
+        update-types:
+          - minor
+          - patch
+      # 测试与打包工具链（esbuild/playwright）。playwright 的浏览器版本要与二进制匹配，故单独成组。
+      build-tooling:
+        patterns:
+          - esbuild
+      playwright:
+        patterns:
+          - playwright
+      # 运行时渲染依赖（react / react-dom 必须同版本，否则 hooks 报错）。
+      react:
+        patterns:
+          - react
+          - react-dom
+      # 发布包唯一运行时依赖，单独成组便于对照 DSH 宿主的 yaml 版本。
+      yaml:
+        patterns:
+          - "yaml"
+      # 未匹配上面任何组的其余安全/补丁级更新，合并成一个 PR。
+      other-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # 根 package.json 是私有构建入口（private: true，无发布 version），
+      # 不发版前的 major 跳跃需要人工判断（例如 TypeScript 大版本、Node 类型大版本）。
+      - dependency-name: "typescript"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
+
+  # ── GitHub Actions ─────────────────────────────────────────────────────────
+  # 现有 workflow 的 action 均按完整 commit SHA 固定，dependabot 会同时更新 SHA 与同行注释里的 tag。
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "03:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - github-actions
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch

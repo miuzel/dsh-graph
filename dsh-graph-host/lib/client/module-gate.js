@@ -21,7 +21,7 @@
  * 故此处是按既有惯例的**副本**；两边一致性由 core/tests/g494-module-ui-trim.test.ts 的
  * 前后端对账断言钉住，改一边不改另一边必红）。
  */
-const MODULE_UI_IDS = ["tags", "memory", "shared_cards", "automation_prompts", "attachments"];
+const MODULE_UI_IDS = ["tags", "memory", "shared_cards", "automation_prompts", "attachments", "request_notes"];
 
 /**
  * **界面入口清单**（模块 → 该模块关闭时必须一并隐藏的全部界面入口）。
@@ -51,6 +51,10 @@ const MODULE_UI_ENTRIES = {
   // 附件：界面上的 `@att/` 只是**卡片正文的引用展示**（不是独立功能入口，见交付清单「未隐藏项」），
   // 其写入能力入口在目标/卡片的收集提示词区（不注册为独立按钮）⇒ 无独立界面入口。
   attachments: [],
+  // 纸条（g-723）：主管 statusline 内的纸条 chip 与其点击弹出的面板入口。
+  request_notes: [
+    { key: "notes", container: "supervisor-statusline", label_key: "notes.title" },
+  ],
 };
 
 /**

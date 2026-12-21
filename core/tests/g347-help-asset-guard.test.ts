@@ -566,9 +566,9 @@ function toolDetailWindow(text: string, tool: string): string {
   return next < 0 ? rest : rest.slice(0, tool.length + next);
 }
 
-test("A1 schema 恰为 57 个 graph_* 工具，且名字唯一", () => {
-  assert.equal(defs.length, 57, `引擎注册的 graph_* 工具数应为 57（g-661 新增两个纸条消费工具），实际 ${defs.length}`);
-  assert.equal(new Set(defs.map((d) => d.name)).size, 57, "引擎工具名存在重复");
+test("A1 schema 恰为 62 个 graph_* 工具，且名字唯一", () => {
+  assert.equal(defs.length, 62, `引擎注册的 graph_* 工具数应为 62（g-701 新增 graph_batch_manage），实际 ${defs.length}`);
+  assert.equal(new Set(defs.map((d) => d.name)).size, 62, "引擎工具名存在重复");
 });
 
 test("A2' zh/en 帮助模块表与引擎模块注册表逐一相等（不缺/不多/不重复），且 zh/en 结构对称", () => {
@@ -613,11 +613,11 @@ test("A2''/A3'' 负向对照：模块占位被改坏 / 模块数写错 / 声明�
   // ② 整行删除 ⇒ 行数不等 + 缺模块，必红
   const dropped = { ...base, zh: base.zh.replace(/^\| 记忆 \|.*\{\{?memory\}?\}.*$/m, "") };
   assert.notEqual(dropped.zh, base.zh, "变异必须生效");
-  assert.match(moduleTableProblems(dropped.zh, "zh").join("\n"), /模块表行数 4 与引擎模块注册表 5 不一致/, "删模块行未判红");
+  assert.match(moduleTableProblems(dropped.zh, "zh").join("\n"), new RegExp(`模块表行数 ${HARNESS_MODULE_IDS.length - 1} 与引擎模块注册表 ${HARNESS_MODULE_IDS.length} 不一致`), "删模块行未判红");
   // ③ 模块数写错（5 → 4）⇒ 必红
-  const wrongNum = { ...base, zh: base.zh.replace("共 5 个功能模块", "共 4 个功能模块") };
+  const wrongNum = { ...base, zh: base.zh.replace(`共 ${HARNESS_MODULE_IDS.length} 个功能模块`, `共 ${HARNESS_MODULE_IDS.length - 1} 个功能模块`) };
   assert.notEqual(wrongNum.zh, base.zh, "变异必须生效");
-  assert.match(moduleCountProblems(wrongNum.zh, "zh").join("\n"), /模块计数声明为 4，应为 5/, "模块数写错未判红");
+  assert.match(moduleCountProblems(wrongNum.zh, "zh").join("\n"), new RegExp(`模块计数声明为 ${HARNESS_MODULE_IDS.length - 1}，应为 ${HARNESS_MODULE_IDS.length}`), "模块数写错未判红");
   // ④ 计数声明整条删除 ⇒ 判「未解析到」必红（守卫不得退化为恒真）
   const noDecl = { ...base, zh: base.zh.replace(/共 \d+ 个功能模块/, "功能模块：") };
   assert.notEqual(noDecl.zh, base.zh, "变异必须生效");
@@ -702,12 +702,14 @@ test("D graph_help run() 渲染模块开关后返回，且 dist 副本与源逐�
   assert.ok(helpDef, "graph_help 未注册");
   const rendered = helpDef.execute().help as string;
   // g-495（A）：help 的模块状态位从 `{moduleId}` 占位渲染为**当前生效值**；
-  // 未配置 = 全部开启（fail-safe）。渲染后不得残留任何占位符。
+  // 未配置 = 模块默认值（纸条默认关闭，其余开启）。渲染后不得残留任何占位符。
   assert.doesNotMatch(rendered, /\{[a-z_]+\}/, "graph_help 返回文本残留未渲染的 {moduleId} 占位");
+  const renderDefault = (t: string) => t.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments|request_notes)\}/g,
+    (_m, id) => (id === "request_notes" ? "关闭" : "开启"));
   assert.equal(
     rendered,
-    help.zh.text.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments)\}/g, "开启"),
-    "graph_help execute() 渲染结果与「源资产 + 全开启」不一致",
+    renderDefault(help.zh.text),
+    "graph_help execute() 渲染结果与「源资产 + 默认开关」不一致",
   );
   // 除占位渲染外，其余正文必须与源资产**逐字一致**（章节/表格/散文都不可能被 run() 改写）。
   // 只在**模块表行**上做归一（散文里本就出现「开启」字样，全局 replace 会误伤）。
@@ -724,7 +726,7 @@ test("D graph_help run() 渲染模块开关后返回，且 dist 副本与源逐�
   // 占位渲染是「数据投影」而非「文本替换」的负向对照：把源资产的一个占位改坏 ⇒ 渲染结果必变。
   const mutated = help.zh.text.replace("{memory}", "{memry}");
   assert.notEqual(
-    mutated.replace(/\{(tags|memory|shared_cards|automation_prompts|attachments)\}/g, "开启"),
+    renderDefault(mutated),
     rendered,
     "占位符改名后渲染结果未变 ⇒ 渲染判据未真正绑定占位符",
   );

@@ -51,7 +51,10 @@ test("g-329 abandonAttempt 后 worktree 判为 candidate，且 cleanWorktree 可
   // 交付目标（交付后本路径不再允许放弃，故顺序为先放弃后交付，与 g-321 实例一致）
   const gf = findGoalFile(root, goal);
   writeFileSync(gf, readFileSync(gf, "utf8").replace('"status": "planning"', '"status": "review"'));
-  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept" });
+  // g-693 att-006：本夹具把 resolveAccept 当**状态清理工具**用（先把 status 直接改成 review，
+  // 再 accept 清场），attempt 从无交付事实 —— 明确声明「状态准备，不是交付裁决」。
+  // 生产两条入口（HTTP /accept、graph_resolve_accept）不传该参数，因此必须过交付档。
+  resolveAccept(root, goal, { actor: "supervisor:test", verdict: "accept", statePrep: true });
 
   // 判据 2：已放弃 attempt 的 worktree 必须是候选项，而不是 protected/attempt_active
   const row = listWorktrees(root, goal)[0];

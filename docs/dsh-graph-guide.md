@@ -205,6 +205,103 @@ goal-graph claim g-42 --json     # 结构化（供脚本/Agent 读取）
 - 合法入边：`planning` / `collecting` / `ready` → `in_progress`（core 状态机 `machine.ts` 的定义，
   CLI 不复制也不放宽）。进入 `in_progress` 的前置条件由 core 强制：判据小节非空、`rules_snapshot`
   已记录、存在 `criteria.confirmed` 事件。
+
+#### 进入「执行中」的四条路径（g-682，四条口径统一）
+
+唯一真源是 `core/domain/machine.ts` 的 `assertTransition` + `inProgressGateMissing`；
+`ops.assertExecutionAdmission`（主管派发 / HTTP）是**同一套判定**的预演，不另写一套。
+
+| 路径 | 是否带 `force` | 门禁行为 |
+| --- | --- | --- |
+| 首进执行：`planning`/`collecting`/`ready`/`review` → `in_progress` | 视入口 | 查全部三项 |
+| **还原**：`blocked` → `blocked_from`（=`in_progress`） | 不需要 | **不重复检查**——进 X 时已过门禁 |
+| 普通拖动进执行列 / 描述列「执行」按钮 | ✅ 带 | `force` 只豁免判据三项 |
+| 主管派发 `graph_start_attempt` | ❌ 不带 | 必须真过门禁（`force` 也不豁免迁移合法性） |
+
+两条补充规则：
+
+- **`force` 的边界**：`force` = 「用户明确的人工作业」，只跳过判据三项；
+  **永不豁免状态迁移合法性**（`from === to`、`blocked_from` 约束、`EDGES` 边）。
+- **已在 `in_progress` 的幂等放行也过门禁**（g-682）：目标「本来就合规」⇒ 续跑不受影响；
+  目标「从未过门禁」（判据为空 / 无 `rules_snapshot`）⇒ 拒绝并一次列出全部缺项。
+  修复前该分支直接返回，使空判据目标只要落在 `in_progress` 就能被「执行」按钮反复放行。
+
+**防绕过**：`blocked` 的出边由 `blocked_from` 唯一决定，而 `blocked_from` 由 `ops.transition`
+在进入 `blocked` 那一刻从**真实状态**写入（调用方不可指定）。`planning → blocked` 记的是
+`blocked_from="planning"`，此后只能回 `planning`，**到不了** `in_progress` 门禁。
+
+**报错聚合**：三项一次性列出，并提示「登记判据一次即可补齐三项」（`setCriteria` 登记判据时会
+同时写 `rules_snapshot` 与 `criteria.confirmed`）：
+
+```
+进入 in_progress 前需满足：
+- 质量判据小节为空（用 graph_set_criteria 登记）
+- 缺少 criteria.confirmed 事件（登记判据时自动写入）
+- 未记录 rules_snapshot（登记判据时自动写入）
+
+提示：以上各项一次 graph_set_criteria 即可全部补齐。
+```
+
+#### 进入「待审」的交付完成条件（g-693）
+
+**唯一真源**：`core/ops.ts` 的 `reviewDeliveryBlock`（`transition` 的 `to === "review"` 分支）。
+判定复用 g-693 的 `attemptLifecycle(...).canEnterReview`，**不重算**交付口径；
+`force` **不豁免**（与 g-682 同口径 —— force 只豁免判据三项）。
+
+| 场景 | 门禁行为 |
+| --- | --- |
+| `in_progress → review`，该 attempt **已收尾**（`turn_ended_seen`）或**已有结果文件** | 查 `canEnterReview`；不通过 ⇒ 拒绝并列出缺项与 `phase` |
+| `in_progress → review`，**只派发**：无 `subagent/end`、无结果文件 | **不触发**（见下方「已知不可区分」） |
+| `/accept`（`POST /api/dsh-graph/accept`、`/resolve-accept`、`graph_resolve_accept`）**从 `in_progress` 起始** | **触发同一门禁**：accept 会替调用方补一次 `in_progress → review`，此刻**没有任何 review verdict**，等价于「跳过整个评审环节直接交付」；不放行 ⇒ 整条 accept 失败、目标停在 `in_progress`、不写 `review.passed` |
+| `/accept` **从 `review` 起始** | **不触发**（人已裁决过：那次 `in_progress → review` 已过门禁，accept 只把裁决落成 `delivered`） |
+| `delivered → review`（负责人备注后回补）、目标无 attempt | **不触发**（与执行交付无关的既有路径） |
+
+拒绝时报错形如：
+
+```
+拒绝进入 review：attempt att-001 的交付材料完整性检查未通过（phase=turn_ended，缺项 candidate_binding, delivery_record）……
+请先补齐交付材料（结果/候选绑定/迁移合法性）或等子代理正常收尾；本门禁不受 force 豁免。
+```
+
+**为什么会有这道门禁**：`assertTransition` 只管状态图边与判据门禁，不管「这次的交付材料够不够」。
+实测过绕开：`graph_transition(to="review")` 与 HTTP `POST /api/dsh-graph/transition` 两条真实入口
+此前都不查交付条件，于是零结果、占位结果、乃至 `stop_reason=error` 的崩溃 attempt 都能把目标推进
+`review`，与结果文件里落盘的 `can_enter_review=false` 自相矛盾。
+
+**第二条漏口（`/accept`，g-696 收口时实测，已在 g-693 att-005 修复）**：`applyAcceptMapping` 的
+`from=in_progress` 分支会替调用方补 `in_progress → review`，而那次补迁移曾被
+`acceptInternalTransition` **无条件**置位跳过门禁。设计注释的理由是「accept 已受 review verdict
+门保护，人已判定过能不能接受」——
+**但从 `in_progress` 起始的 accept 没有任何 review verdict 可过**，注释描述的场景与实际放行的场景
+不是同一个。实测：`stop=aborted` / `stop=error` / `stop=null` 且归档 `incomplete`、
+`canEnterReview=false` 时，`/accept` 仍返回 ACCEPTED 并把目标推到 `delivered`；同一批数据走
+`/transition (to=review)` 与 `graph_transition` 都被正确拒绝。
+
+现在的口径是**只有 `from=review` 才跳过**（`withAcceptInternalTransition(..., { bypassDelivery:
+status === "review" })`，缺省 `false` 即 fail-safe）。`force` 不受影响：它是负责人的**显式授权**，
+不是引擎默认路径。
+
+#### ⚠️ 已知不可区分：仅派发就迁 review 不会被拦截（g-693）
+
+`in_progress → review` 在「已派发但**既无收尾记录也无结果文件**」时**不触发**完整性门禁 ——
+因为该状态与「纯状态准备」（测试夹具、管理操作、GUI 拖拽）在**可观测事实上完全同形**：
+
+```
+g282 夹具：startAttempt → transition(review)     仅 attempt.started，无 subagent/end，无结果文件
+真实零结果：startAttempt → transition(review)     仅 attempt.started，无 subagent/end，无结果文件
+```
+
+按 roadmap「宿主无法可靠区分完成与中断时保留显式提交、不做乐观推断」，此处选择**不阻塞**：
+宁可放行一个可疑的零结果迁移，也不误伤合法的状态转移。
+
+> **代价（必须知道）**：**仅派发就迁 review 的真实场景不会被引擎拦截**，需靠人工裁决发现。
+> 这里不是「已验证正确」，而是**已知不完美** —— 下一个人不应以为这一格已经被防住。
+
+可判定的那一半**已经防住**：只要该 attempt 有过 `subagent/end`（收尾）或留下过结果文件，
+完整性检查就一定触发（见 `core/tests/g693-review-gate.test.ts` 的正向/负向用例）。
+**若将来要补上这一格**，需要的是一条新事实源（例如让调用方显式声明「本次迁移是交付宣告」），
+而不是收紧当前判据 —— 收紧会立刻误伤上面那些状态准备路径。
+
 - **已是 `in_progress` ⇒ 幂等成功**（退出 `0`，`--json` 的 `changed=false`）：**不写任何事件**、
   不改任何字节，仍输出完整任务单（可直接重复执行）。
 - **并发**：同一目标的 claim 经 core 的 `withLocalLock(.lock.claim-<id>)` 串行化；后到者在锁内

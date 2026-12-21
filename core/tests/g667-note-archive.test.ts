@@ -1,18 +1,24 @@
 /**
- * g-667（判据扩展）**归档的性能证据 + 安全边界**。
+ * g-667（判据扩展）**归档的安全边界 + 审计链**——留在**日常层**（安全/鉴权家族）。
  *
  * 需求原文：「已完成的纸条要能删除或归档，否则就会越来越多，拖慢 UI 并浪费上下文带宽。」
- * 本套件用**真实文件、真实验签**回答三件事：
+ * 本套件用**真实文件、真实验签**回答这些问题（全部是**语义**断言，不含计时）：
  *
  *   ① 边界：归档通道只作用于 `done/`。未完成（无 acked/rejected）一律 `not_completed`；
  *      `todo/` 里的纸条调用归档 ⇒ `not_in_done`；`request.archived` 是唯一新增事件，绝不删文件。
  *   ② 审计链：归档后事件流里 `request.created/acked` 与 `request.archived` 都在，原件在
  *      `requests/archive/<YYYY-MM>/<id>.md`（**保留原件**，不是 rm）。
- *   ③ 量化：造 N≥200 张已完成纸条，测「列表续读」耗时；归档后再测同一操作，给出前后数字。
- *      同时断言**不归档时**重复读确实会随 done/ 增长而变慢（否则说明缓存把所有成本都吃掉了，
- *      归档的性能收益无从谈起 —— 那是自证失败而不是通过）。
+ *   ④ 绝不自动：没有任何定时器/轮询触发归档，只能显式调用。
+ *   ⑤ 不碰 `doing_stale` / 失效语义。
+ *   ⑥ 客户端与 i18n：面板有归档入口、双语齐全、不提供自动清理。
+ *   ⑦ **旧权威遗留纸条安全**：不得被判死/删除，也不得被「接管」旁路认作本实例签署。
+ *   ⑧⑨ 归档后投影一致性（权威路径与 foldOnly 同判据，含中断残留文件形态）。
  *
- * 计时是性能敏感断言：本文件在 manifest 里同时打 `perf` 标签，不进日常层。
+ * **g-713 拆分**：原 ③「量化性能（真实耗时比值 / 缓存阈值）」是**计时断言**，已逐字迁到
+ * `g667-note-archive-perf.test.ts`（只打 `perf` 标签、按需单跑、不进任何日常层）。
+ * 这样「日常层覆盖全部安全语义」与「计时断言不混进日常层」同时成立 —— 按文件整体升层会把
+ * 计时断言带进日常层，原地不动又让日常安全覆盖不完整。
+ * 本文件的夹具（`makeRoot` / `seedCompleted` / `trackAuthority`）被 perf 文件导入，故导出。
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -20,82 +26,25 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { adoptChannelAuthority, archiveBoardNotes, closeBoardNotes, readBoardNotes } from "../board-notes.ts";
+import { createG667ArchiveFixtures } from "./_g667-archive-fixtures.ts";
+import {
+  addLeaseFile, describeLeaseSnapshot, leaseDirOf, listLeaseFiles,
+  removeLeaseFile, rewriteLeaseFile, snapshotLeaseDir, diffLeaseSnapshots,
+} from "./_g667-archive-fixtures.ts";
 import { RequestAuthority, requestRootFingerprint } from "../requests.ts";
 import { appendEvent } from "../events.ts";
-import { createGoal, init, writeSupervisorSession } from "../ops.ts";
+import { createGoal, writeSupervisorSession } from "../ops.ts";
 
-const ROOT_TAG = "g667-archive";
-
-// 中等#5（g-667 返工）：本套件会建大量真实纸条与权威，必须**收尾干净**。
-// 病征（返工前实测）：① `tmp/g667-archive/` 越积越多，从不移除；
-// ② 测试里 `new RequestAuthority(...)` 从不 `close()` ⇒ 内存 HMAC 密钥不 fill(0)、
-//    `.authorities/` 租约永远停在「在世」状态，污染同机后续测试的 GC/存活判定。
-// 这里登记所有创建的根与权威，`after` 里统一精确关闭并删掉本套件自己的临时目录。
-const createdRoots = new Set<string>();
-const openedAuthorities = new Set<RequestAuthority>();
-
-function trackAuthority(root: string, auth: RequestAuthority): RequestAuthority {
-  openedAuthorities.add(auth);
-  return auth;
-}
+// 夹具来自共享模块，每文件一份**独立根命名空间**（`tmp/g667-archive-daily/`）：
+// 与 perf 文件同进程并行时互不删场（见 `_g667-archive-fixtures.ts` 的说明）。
+const fx = createG667ArchiveFixtures("daily");
+const ROOT_TAG = fx.rootTag;
+const { makeRoot, seedCompleted, trackAuthority } = fx;
 
 test.after(() => {
-  for (const auth of openedAuthorities) {
-    try { auth.close(); } catch { /* 已关闭 / 已过期 ⇒ 忽略 */ }
-  }
-  openedAuthorities.clear();
-  // 本套件所有根都在 `tmp/<ROOT_TAG>/` 下 ⇒ 整体删掉这一个目录即可（绝对路径、按 ROOT_TAG 精确拼接，
-  // 绝不碰 tmp/ 下其它测试的内容）。
-  if (createdRoots.size) {
-    try { rmSync(join(process.cwd(), "tmp", ROOT_TAG), { recursive: true, force: true }); } catch { /* 清理失败不影响测试结论 */ }
-  }
-  createdRoots.clear();
+  fx.close();
 });
 
-function makeRoot(name: string): string {
-  const base = join(process.cwd(), "tmp", ROOT_TAG, `${name}-${Math.random().toString(36).slice(2, 8)}`);
-  mkdirSync(join(base, "tmp"), { recursive: true }); // 事件锚点：与既有测试同一约定
-  const root = join(base, ".dsh-graph");
-  mkdirSync(root, { recursive: true });
-  init(root);
-  createdRoots.add(root);
-  return root;
-}
-
-/** 造 `count` 张**已完成**纸条（全部真实签名 + 真实 claim/ack），返回 id 列表。 */
-function seedCompleted(root: string, count: number, goal: string): string[] {
-  const auth = trackAuthority(root, new RequestAuthority(root, "dsh-plugin"));
-  writeSupervisorSession(root, auth.id, ROOT_TAG);
-  const caller = { session_id: auth.id, actor: `agent:${auth.id}`, verified: true, auth_basis: "dsh-session-bound" as const };
-  const src = { harness: "web-board", session_id: "unknown", actor: "human:web", verified: false, auth_basis: "web-session-cookie" };
-  const fp = auth.rootFingerprint;
-  const ids: string[] = [];
-  for (let i = 0; i < count; i++) {
-    const note = auth.createRequest({ source: src, target: { goal, action: "note", payload: { intent: "polish" } }, reason: `已完成 #${i}` }, fp);
-    auth.claimRequest(note.id, caller, fp);
-    auth.ackRequest(note.id, caller, { verdict: "accepted", note: "已完成" }, fp);
-    ids.push(note.id);
-  }
-  // 不关闭：把它**登记**给投影 —— 这正是通道所有者的真实形态（服务/插件在启动时登记自己的长生命周期权威）。
-  // 测试不能自造「没有权威的投影」再期待验签行为：投影本身绝不建权威。
-  adoptChannelAuthority(root, auth);
-  return ids;
-}
-
-/** 强制全量重算，返回耗时（ms）—— 这就是「不归档时每次刷新真实要付的验签成本」。 */
-function measureFreshList(root: string): number {
-  const t0 = performance.now();
-  const out = readBoardNotes(root, { fresh: true });
-  const ms = performance.now() - t0;
-  assert.equal(out.unavailable, null, "投影不得不可用");
-  return ms;
-}
-
-function measureCachedList(root: string): number {
-  const t0 = performance.now();
-  readBoardNotes(root);
-  return performance.now() - t0;
-}
 
 test("g667-archive ① 只作用于 done/：未完成 / 不在 done 的一律拒绝，且零副作用", () => {
   const root = makeRoot("boundary");
@@ -115,6 +64,30 @@ test("g667-archive ① 只作用于 done/：未完成 / 不在 done 的一律拒
   assert.ok(existsSync(join(root, "requests", "todo", `${pending.id}.md`)), "被拒的纸条必须原样留在 todo/");
   assert.equal(readFileSync(join(root, "events.jsonl"), "utf8"), before, "被拒的归档不得写任何事件");
   assert.ok(!readdirSync(join(root, "requests")).includes("archive"), "被拒时不得创建 archive/ 目录");
+  closeBoardNotes(root);
+});
+
+test("g667-archive ⑩' 允许租约目录不存在的场景（单列）：全新看板上读投影后仍不存在", () => {
+  // 「目录不存在」是一种**合法形态**（`init()` 不建 `requests/`，`RequestAuthority` 也从未构造过），
+  // 但它必须与 ⑩ 的「应当有租约」场景**分开断言** —— 否则一个空目录就能同时满足两边，
+  // 又把盲区盖回去。这里显式走「无权威 ⇒ 纯只读折叠」路径，断言读后依然 absent。
+  const root = makeRoot("lease-absent");
+  const goal = createGoal(root, { title: "无租约", version: "v1", actor: ROOT_TAG });
+  assert.ok(goal);
+
+  const dir = leaseDirOf(root);
+  assert.ok(!existsSync(dir), `前提：本场景在读取前租约目录必须不存在（${dir}）`);
+  const before = snapshotLeaseDir(root);
+  assert.equal(before.present, false, "前提：快照必须如实报 absent（不是把错误路径当成「空」）");
+  assert.equal(before.files.size, 0);
+
+  // 多次只读：`requests/` 若被投影顺手建出来，租约目录也会跟着出现 —— 那就是副作用。
+  for (let i = 0; i < 3; i++) readBoardNotes(root, { fresh: true });
+  const after = snapshotLeaseDir(root);
+  assert.equal(after.present, false, `只读投影不得凭空创建租约目录（实际 ${describeLeaseSnapshot(after)}）`);
+  assert.deepEqual(diffLeaseSnapshots(before, after), [], "「不存在」必须保持「不存在」（含目录本身）");
+  assert.ok(!existsSync(dir), "读取后租约目录仍不得存在");
+
   closeBoardNotes(root);
 });
 
@@ -156,63 +129,6 @@ test("g667-archive ② 审计链完整：原件进 archive/<YYYY-MM>/，事件�
   closeBoardNotes(root);
 });
 
-test("g667-archive ③ 量化性能：200+ 已完成纸条，归档后列表续读耗时必须实际下降", () => {
-  const N = 220;
-  const root = makeRoot("perf");
-  const goal = createGoal(root, { title: "归档性能", version: "v1", actor: ROOT_TAG });
-  const ids = seedCompleted(root, N, goal);
-  assert.equal(ids.length, N);
-
-  // 全量（每次真验签）耗时：这是「不归档」时面板刷新的真实成本。
-  const fullBefore = [measureFreshList(root), measureFreshList(root)];
-  const doneBefore = readdirSync(join(root, "requests", "done")).length;
-  assert.equal(doneBefore, N, "前置：done/ 里应有 N 条");
-
-  // 归档全部已完成
-  const out = archiveBoardNotes(root, ids, "human:web");
-  assert.equal(out.archived.length, N, `应全部归档：skipped=${JSON.stringify(out.skipped.slice(0, 3))}`);
-  const doneAfter = readdirSync(join(root, "requests", "done")).length;
-  assert.equal(doneAfter, 0, "归档后 done/ 必须清空");
-  const archiveCount = readdirSync(join(root, "requests", "archive")).length;
-  assert.equal(archiveCount, 1, "全部归档到同一个年月桶");
-
-  const fullAfter = [measureFreshList(root), measureFreshList(root)];
-  const cached = measureCachedList(root);
-
-  // 必须证明**跑的是有权威的真实路径**（返工要求：不得用 foldOnly 或缓存冒充归档收益）。
-  // 有权威 ⇒ `readBoardNotes` 走 `inspectVerifiedRequests`，diagnostics 是非空对象；
-  // foldOnly 的 diagnostics 恒为 `{}`。这里直接断言它非空，避免「哪条路径变快了都不知道」。
-  const probe = readBoardNotes(root, { fresh: true });
-  assert.deepEqual(probe.unavailable, null);
-  assert.ok(probe.diagnostics && Object.keys(probe.diagnostics).length > 0,
-    `性能测量必须在**有权威**的路径上（diagnostics 非空）；当前 diagnostics=${JSON.stringify(probe.diagnostics)}`);
-
-  const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
-  const before = avg(fullBefore);
-  const after = avg(fullAfter);
-  // 证据行（机读）：主管可直接引用。
-  console.log(`[g667-perf] n=${N} done_before=${doneBefore} done_after=${doneAfter} path=authority ` +
-    `full_list_before_ms=${before.toFixed(2)} full_list_after_ms=${after.toFixed(2)} cached_ms=${cached.toFixed(3)}`);
-
-  assert.ok(before > 0 && after > 0);
-  // 「真的更快」：归档后 done/ 不再参与验签扫描 ⇒ 全量列表耗时必须**实际下降**。
-  // 阈值取 1.5×（实测 authority 路径约 1.8–1.9×：220 条时 ~6.5ms → ~3.5ms）。
-  // 不复用旧文档里的「22.49ms → 5.88ms」——那是另一套测量口径，本轮已按 authority 路径重测。
-  // 同时给绝对增量下限（≥1ms），避免小基数下比例抖动导致的偶发红。
-  assert.ok(after * 1.5 < before || before - after >= 1.0,
-    `归档后全量列表必须实际更快：before=${before.toFixed(2)}ms after=${after.toFixed(2)}ms`);
-  // 缓存命中路径必须明显低于全量（说明重复轮询不吃验签成本）。
-  assert.ok(cached < before / 2, `缓存命中应远低于全量：cached=${cached.toFixed(3)}ms before=${before.toFixed(2)}ms`);
-  // 缓存不得冒充新状态：新增一张未完成纸条后，列表必须立刻反映出来。
-  const auth = trackAuthority(root, new RequestAuthority(root, "dsh-plugin"));
-  writeSupervisorSession(root, auth.id, ROOT_TAG);
-  adoptChannelAuthority(root, auth);
-  auth.createRequest({ source: { harness: "web-board", session_id: "unknown", actor: "human:web", verified: false, auth_basis: "web-session-cookie" }, target: { goal, action: "note", payload: {} }, reason: "缓存新鲜度" }, auth.rootFingerprint);
-  const bump = readBoardNotes(root);
-  assert.equal(bump.counts.todo, 1, "新增纸条必须立刻出现在列表里（缓存不得吞掉变化）");
-  assert.equal(bump.counts.archived, N, "归档计数保持");
-  closeBoardNotes(root);
-});
 
 test("g667-archive ④ 绝不自动：没有定时器/自动调用，归档只能由显式调用触发", () => {
   const root = makeRoot("no-auto");
@@ -297,16 +213,27 @@ test("g667-archive ⑦ 旧权威遗留纸条：不得被判死/删除，也不�
   const viewer = trackAuthority(root, new RequestAuthority(root, "serve"));
   adoptChannelAuthority(root, viewer);
 
-  // 只读 GET 连续多次：必须**零副作用**（不追加事件、不动 .authorities）。
-  // 注：`.authorities/` 可能在投影从未建租约时**根本不存在** —— 那本身就是「零副作用」的最强形态，
-  // 故用「存在则列名、不存在记空」的快照口径，而不是假定它一定存在。
-  const authDir = join(root, ".authorities");
-  const authSnapshot = () => (existsSync(authDir) ? readdirSync(authDir).sort().join(",") : "<absent>");
-  const before = { events: readFileSync(join(root, "events.jsonl"), "utf8"), auth: authSnapshot() };
+  // 只读 GET 连续多次：必须**零副作用**（不追加事件、不动租约）。
+  //
+  // ⚠️ g-714：这里原本快照的是 `join(root, ".authorities")` —— **少了 `requests` 一层**。
+  // 生产端租约写在 `join(root, "requests", ".authorities")`（见 `core/requests.ts` 的 `#path`/`#leasePath`），
+  // 所以快照读的是一个永远不存在的目录，前后两次都得到 `<absent>` ⇒「租约不变化」是**数学上必然**的，
+  // 断言看着绿、其实什么都没观测。现在改为观测真正的租约目录，并**先证明它非空**。
+  //
+  // 本场景（`serve` 形态的 viewer 已构造）**应当有租约**：`RequestAuthority` 构造即写 `<id>.json`。
+  // 故「目录不存在」在这里是**用例自身失效**，不是允许的形态 —— 允许缺席的形态单列在 ⑩。
+  const authDir = leaseDirOf(root);
+  assert.ok(existsSync(authDir), `本用例应当有租约目录（${authDir}）`);
+  const leaseFiles = listLeaseFiles(root);
+  assert.ok(leaseFiles.length > 0, `前置：夹具中必须确实存在预期租约（否则又是比对空目录），实际=${leaseFiles.length}`);
+  assert.ok(leaseFiles.includes(`${viewer.id}.json`), `前置：必须有本用例 viewer 的租约 ${viewer.id}.json，实际=${leaseFiles.join(",")}`);
+
+  const before = { events: readFileSync(join(root, "events.jsonl"), "utf8"), leases: snapshotLeaseDir(root) };
   for (let i = 0; i < 3; i++) readBoardNotes(root, { fresh: true });
-  const after = { events: readFileSync(join(root, "events.jsonl"), "utf8"), auth: authSnapshot() };
+  const after = { events: readFileSync(join(root, "events.jsonl"), "utf8"), leases: snapshotLeaseDir(root) };
   assert.equal(after.events, before.events, "只读投影不得追加/改写任何事件");
-  assert.equal(after.auth, before.auth, "只读投影不得增删 .authorities 下的租约文件");
+  assert.equal(describeLeaseSnapshot(after.leases), describeLeaseSnapshot(before.leases),
+    "只读投影不得增删/改写租约文件（文件名与内容摘要都必须逐字不变）");
 
   const events = before.events;
   const rejectedLines = events.split("\n").filter((l) => l.includes(note.id) && l.includes("request.rejected"));
@@ -391,5 +318,60 @@ test("g667-archive ⑨ 纵深对称（残留文件）：done/ 里遗留已归档
   for (const lane of ["todo", "doing", "done", "rejected"] as const) {
     assert.deepEqual(foldView[lane].map((n) => n.id), view[lane].map((n) => n.id), `${lane} 归类必须与权威路径逐条一致`);
   }
+  closeBoardNotes(root);
+});
+
+test("g667-archive ⑩ 租约观察点非空壳：读投影零改动，且副本上「增加/改写/移除」三种变化均可见", () => {
+  const root = makeRoot("lease-watch");
+  const goal = createGoal(root, { title: "租约观察点", version: "v1", actor: ROOT_TAG });
+  const [id] = seedCompleted(root, 1, goal);
+  assert.ok(id);
+
+  // ── 判据 2：先证明夹具中**确实存在**预期租约 ──────────────────────────────
+  // 这一条是「防再次比对空目录」的核心：若以后有人把观察点改回少一层 `requests`，
+  // 下面这三条会立刻红 —— 因为图根上根本没有 `.authorities`。
+  const dir = leaseDirOf(root);
+  assert.ok(existsSync(dir), `租约目录必须真实存在：${dir}`);
+  const files = listLeaseFiles(root);
+  // `seedCompleted` 恰好构造**一个**真实 `RequestAuthority`（通道所有者），构造即写 `<id>.json`。
+  // 期望值精确到「那一个文件」，不是 `length > 0` —— 否则换成一个无关文件也能满足。
+  assert.equal(files.length, 1, `本场景应当恰好有 1 条租约（seedCompleted 的通道所有者），实际=${files.length}：${files.join(",")}`);
+  assert.match(files[0]!, /^auth-[0-9a-f]{12}\.json$/, `租约文件名形态必须符合生产端 ${files[0]}`);
+  // 只打印**文件名**，不打印内容（租约正文是运行态凭据）。
+  assert.ok(!/heartbeat_at|root_fingerprint/.test(files.join(",")), "文件名列表不得夹带租约内容");
+
+  const base = snapshotLeaseDir(root);
+  assert.equal(base.present, true);
+  assert.equal(base.files.size, files.length);
+
+  // ── 判据 6：正常读取不改变租约、事件和纸条 ───────────────────────────────
+  const notesBefore = readFileSync(join(root, "requests", "done", `${id}.md`), "utf8");
+  const eventsBefore = readFileSync(join(root, "events.jsonl"), "utf8");
+  for (let i = 0; i < 3; i++) readBoardNotes(root, { fresh: true });
+  assert.equal(readFileSync(join(root, "events.jsonl"), "utf8"), eventsBefore, "只读投影不得改写事件流");
+  assert.equal(readFileSync(join(root, "requests", "done", `${id}.md`), "utf8"), notesBefore, "只读投影不得改写纸条原件");
+  const readOnly = snapshotLeaseDir(root);
+  assert.deepEqual(diffLeaseSnapshots(base, readOnly), [], `只读投影不得改动租约（${describeLeaseSnapshot(readOnly)}）`);
+
+  // ── 判据 5：三种变化都必须**可见**（在夹具副本上做，用同一个观察点）────────
+  // ① 增加租约：新增一个此前不存在的文件名。
+  addLeaseFile(root, "auth-aaaaaaaaaaaa.json");
+  const increased = snapshotLeaseDir(root);
+  assert.deepEqual(diffLeaseSnapshots(base, increased), ["新增：auth-aaaaaaaaaaaa.json"], "「增加租约」必须被观察点看到");
+
+  // ② 改写同名文件：文件名不变、内容摘要变。
+  const victim = files[0]!;
+  rewriteLeaseFile(root, victim);
+  const rewritten = snapshotLeaseDir(root);
+  const rewriteDiff = diffLeaseSnapshots(increased, rewritten);
+  assert.deepEqual(rewriteDiff, [`内容变化：${victim}`], `「改写同名文件」必须被观察点看到（实际 ${JSON.stringify(rewriteDiff)}）`);
+  assert.equal(rewritten.files.size, increased.files.size, "改写不得改变文件数");
+
+  // ③ 移除租约：删掉一个真实租约。
+  removeLeaseFile(root, victim);
+  const removed = snapshotLeaseDir(root);
+  assert.deepEqual(diffLeaseSnapshots(rewritten, removed), [`删除：${victim}`], "「移除租约」必须被观察点看到");
+  assert.ok(!removed.files.has(victim));
+
   closeBoardNotes(root);
 });

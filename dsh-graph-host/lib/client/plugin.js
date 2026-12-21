@@ -449,6 +449,9 @@
         RecentRecords,
         SessionPanel,
         LiveStrip,
+        // g-697：三概念观测的真实渲染组件入口（供看板/详情/关照的展示回归）。
+        ObservationLine,
+        ObservationPanel,
       },
     };
   },

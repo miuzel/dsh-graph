@@ -137,7 +137,7 @@ const G623_EXPECTED_WRITABLE = G623_WRITE_TOOLS.filter(
 
 // ── A① 默认关闭（与 g-623 逐项一致）─────────────────────────────────────────────
 
-test("g-632 A① 写模式默认关闭：工具表为 11 个只读看板工具 + 1 个只读纸条工具，27 个写工具全部未注册且零副作用", async () => {
+test("g-632 A① 写模式默认关闭：工具表为 11 个只读看板工具（纸条默认关闭不暴露），27 个写工具全部未注册且零副作用", async () => {
   // 纯函数层：未给 writeMode 与显式 enabled=false 必须**逐项相等**（默认关闭的结构性保证）。
   assert.deepEqual(serviceToolNamesFor(null), READ_ONLY_COMMAND_NAMES);
   assert.deepEqual(serviceToolNamesFor({ enabled: false }), READ_ONLY_COMMAND_NAMES);
@@ -161,12 +161,11 @@ test("g-632 A① 写模式默认关闭：工具表为 11 个只读看板工具 +
       assert.equal(r.json.error.data?.code, "E_UNKNOWN_COMMAND");
     }
     assert.deepEqual(diffTrees(before, snapshotTree(board.root)), [], "默认关闭时写工具调用必须零副作用");
-    // tools/list 与只读名单逐项一致（g-660：外加一个只读纸条工具，剥掉后必须逐项相同）
+    // tools/list 与只读名单逐项一致（纸条默认关闭 ⇒ 不暴露只读纸条工具）
     const list = await mcp({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const listed = (list.json.result.tools as any[]).map((t) => t.name);
-    const base = listed.filter((n) => !(REQUEST_READONLY_TOOL_NAMES as readonly string[]).includes(n));
-    assert.deepEqual(base, READ_ONLY_COMMAND_NAMES, "写模式关闭时写工具名根本不出现在 tools/list");
-    assert.deepEqual(listed.filter((n) => (REQUEST_READONLY_TOOL_NAMES as readonly string[]).includes(n)), [...REQUEST_READONLY_TOOL_NAMES]);
+    assert.deepEqual(listed, READ_ONLY_COMMAND_NAMES, "写模式关闭时写工具名根本不出现在 tools/list");
+    assert.deepEqual(listed.filter((n) => (REQUEST_READONLY_TOOL_NAMES as readonly string[]).includes(n)), [], "纸条默认关闭 ⇒ 不注册只读纸条工具");
   });
 });
 
@@ -241,7 +240,7 @@ test("g-632 A③ 开启写模式后执行类写工具可达并真实修改 graph
   assert.equal(G623_WRITE_TOOLS.length, 27, "g-623 写工具名单必须仍是 27 个（口径基线，不得为了对齐而删名单）");
   assert.equal(new Set(G623_WRITE_TOOLS).size, 27, "g-623 名单不得有重复项");
   assert.equal(HUMAN_GATE_TOOL_NAMES_EXPECTED.length, 2, "整工具 Human Gate 恰为 2 个");
-  assert.equal(WRITE_MODE_COMMAND_NAMES.length, 31, "g-638 仅新增四个写工具（27 + 4）");
+  assert.equal(WRITE_MODE_COMMAND_NAMES.length, 32, "g-686 新增一个写工具 graph_set_goal_scope（28 + 4）");
   for (const name of ["graph_claim_supervisor", "graph_handoff", "graph_write_results", "graph_refresh_results"]) {
     assert.ok(WRITE_MODE_COMMAND_NAMES.includes(name), `${name} 必须进入外部写模式白名单`);
   }

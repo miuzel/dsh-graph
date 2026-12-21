@@ -23,6 +23,15 @@
 - 需要隔离或构建时，派发应显式传 `worktree: true`。`isolated: false` 不等于隔离失败；结合 `worktree`、`worktree_reason` 和创建/复用字段判断，不得只看一个布尔值臆断。
 - 隔离派发后核验：`git worktree list` 命中该 attempt 路径；主树 `git status --porcelain` 无该 attempt 改动；主树 `dist/` mtime 未变。任一不符即按未隔离处理。
 
+### 执行提示词三层结构与 profile
+
+派发给执行子代理的提示词按三层组织，产物中以三个小标题标出边界，详见 `prompts/supervisor-guide.zh.md`「执行上下文三层结构与 profile 切换」：
+
+- 第一层 `## 当前任务`（brief / 判据 / 覆盖声明）、第二层 `## 执行要求`（纪律正文，**profile 决定密度**）、第三层 `## 条件性约束`（**任务特征决定**，未触发则不出现）。
+- 改纪律措辞只改 `prompts/execution-profile-discipline.<lang>.md` 的对应档位；改标题只改 `prompts/execution-tier-headings.<lang>.md`；改条件条目只改 `prompts/execution-conditional.<lang>.md`。三者都是 zh/en 双资产，受 `prompt-i18n-parity` 的行数/标题数/占位符/技术记号四重相等约束。
+- **五条不可裁剪项**（工作树隔离、判据完整性、不削弱测试、交付证据要求、人工裁决边界）在每个档位都必须完整存在；三档枚举与校验的唯一真源是 `core/ops.ts` 的 `EXECUTION_PROFILES` 与 `missingExecutionProfileCoreItems`。缺任一条时派发 fail-closed 拒绝——**不要**为通过测试而删掉某档的某条，也不要放宽该校验。
+- 切换：`graph_start_attempt(execution_profile=...)` > `project.yaml` 的 `executor.execution_profile`（用 `graph_update_settings` 写，会真正落盘） > 宿主设置表单的 `executionProfile` > 默认 `standard`；非法值一律拒绝，不猜不兜底。解析结果的 `source` 为 `malformed` 时同时回传 `malformed`（被拒来源）与 `effective`（实际采用级）。
+
 ## 3. 测试分层：按改动选范围，不做机械全量
 
 **长程任务中禁止“改一点，全部测一遍”。** focused 是按需专题，不是比 shakedown 更小的一层；专题可与层级重叠。分层唯一真源是 `core/tests/tier-manifest.json`，语义与标签详见 `docs/test-tiers.md`。
@@ -43,6 +52,8 @@
 - **可信绿证据可以复用**：同一候选（同一 commit/diff）、同一层次或专题、同一环境下已有完整自证通过记录，就直接引用，不得机械重跑。只有代码、测试、分层清单、依赖或环境变化，或证据过期、范围不再覆盖当前候选时，才重跑受影响范围。
 - 不得为省时间删除测试、跳过必要层、削弱断言或降低判据。空集、非零退出、失败、跳过、取消、todo、输出截断或覆盖不全都不得伪装成全绿；低层绿证据不得冒充高层证据。
 - **`tmp/` 规则的显式例外**（g-681 方案 B2）：`core/tests/_clean-sandbox.ts` 的干净沙箱根在**仓库外** `<realpath(os.tmpdir())>/dsh-graph-clean-sandbox/`（取 `realpath` 是防软链绕过祖先链判定），是唯一被认作「干净沙箱」的根。「祖先链无 `.dsh-graph`」与「产物放仓库 `tmp/`」结构性互斥：仓库内任何位置（含主树 `tmp/`，其父即仓库根）祖先链必含主树看板。**另一类例外**只有负向对照临时目录：`g681` 守卫用例为验证 fail-closed 会在 `os.tmpdir()` 下临时建 `g681-dirty-*` / `g681-pre-dirty-*`（判据 2 与判据 3b 各一个），里面**故意**放脏 `.dsh-graph` 供断言命中——它不能放进干净根（会污染被测前提），也不在 `tmp/` 下，`finally` 用完即删。其余产物仍按规范放仓库 `tmp/`；理由与证据见 `docs/test-redline-cleanup-plan.md` §10。
+
+- **治理质量的评价依据是周期性工程审查与实际成本数据，不是守卫数/断言数**（g-718）；新增守卫的判断标准见 `docs/test-tiers.md` §9，负向对照只对安全/鉴权/隔离/发布门禁/证据真实性这类关键测试强制，普通文案/文档/结构守卫不受此负担。
 
 ## 4. 测试闸门的可信判定
 
@@ -96,6 +107,16 @@ bash scripts/dsh-test-web.sh <DSH版本> [--port PORT] [--host HOST] [--host-dir
 
 - 修改已有文本前必须先 `read`。`edit` 的 `old_string` / `new_string` 只匹配正文；read 输出的行号、冒号及其后一个分隔空格不属于文件内容，多行编辑要逐行去掉该分隔空格，匹配失败先重读。
 - `grep` 使用 ripgrep 正则；按字面搜索时自行转义 `[ ] . ? + * | ^ $ ( ) \\` 等元字符。
+
+## 9. 质量判据只写产品行为（门禁/边界/纪律的落点）
+
+`graph_set_criteria` 只收「**会因实现错误而失败的产品行为断言**」——主语是可观察产物，且失败只能归因于「实现做错了」。三类流程要求**不进判据**，各有唯一落点：
+
+- **门禁**（build / tsc / 测试层级 / 打包 / 新鲜度通过与否）→ 本文件 §1/§3/§4/§5。门禁本来就该跑，通过不是成就、失败才是事故；**例外仅限 v1 里程碑目标**（目标本身就是「让这道门禁成立」，如发布准备——判定测试：若门禁永远绿，本目标是否就没有存在意义了）。
+- **边界**（不动 X / 不改 main / 不打 tag / 不碰某目标）→ `graph_set_goal_scope`（`## 执行边界`，派发时与判据并列内联）或派发 brief。越界是**违规**，处置是撤销改动，不是「判据未达成」。
+- **纪律**（不伪绿 / 禁 pnpm / 不动 test_note / 主树 mtime 不变 / 隔离）→ 本文件 §3 与长期记忆（`mem-7c26bd89`、`mem-73f84ba7`）。这些是常设义务，写进每个 goal 的判据等于稀释。
+
+写入时引擎返回软警告（`warnings`，记入 `criteria.confirmed.details`），**永不拒绝**；只读审计用 `node scripts/criteria-purity-audit.mjs`（只读，不写盘，占比不构成门禁）。完整五条判定原则见 `prompts/supervisor-guide.zh.md`「判据纯净性与三类归位」。
 
 其他现行规范不在此复制：
 

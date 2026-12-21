@@ -93,9 +93,19 @@ import {
   normalizeGoalType,
   normalizeGoalTags,
   rebuildCriteriaSection,
+  boundaryItems,
+  BOUNDARY_SECTION,
+  criteriaAndBoundaryCounts,
   type GoalDoc,
   type GoalType,
 } from "./model.ts";
+import {
+  checkCriteriaPurity,
+  isMilestoneGoal,
+  summarizeImpurities,
+  formatImpurityHint,
+  type CriteriaImpurity,
+} from "./domain/criteria-purity.ts";
 export {
   sectionText,
   replaceSection,
@@ -129,6 +139,303 @@ export {
   type ProofProblem,
   type ProofProblemCode,
 } from "./domain/proof.ts";
+// g-690：统一机器证据模型（Facts / Assessment / Decision 三类互不冒充）。
+// 解析/渲染/判词的唯一真源在 domain/evidence.ts（纯函数、零 fs）；本文件只做
+// **从原子真源映射**（attempt meta + 事件流 + 评审记录）并注入到结果文件与 results.md。
+import {
+  parseEvidenceBlock,
+  renderEvidenceBlock,
+  assessmentFactCollisions,
+  criteriaVerifiedByFacts,
+  exitCodeVsCriteria,
+  summarizeEvidence,
+  EVIDENCE_KINDS,
+  EVIDENCE_KIND_LABELS,
+  EVIDENCE_REQUIRED_FIELDS,
+  EVIDENCE_HARD_RULES,
+  EVIDENCE_BLOCK_BEGIN,
+  EVIDENCE_BLOCK_END,
+  type EvidenceItem,
+  type EvidenceKind,
+  type EvidenceRecord,
+  type EvidenceParseResult,
+} from "./domain/evidence.ts";
+// g-691：采集项的「未采集 / 采到值」状态语义（纯函数；与 g-690 同一条依赖方向纪律）。
+import {
+  collected,
+  notCollected,
+  isCollected,
+  isNotCollected,
+  isNotCollectedMarker,
+  renderCollected,
+  collectionSummary,
+  COLLECTION_KEYS,
+  COLLECTION_KEY_LABELS,
+  NOT_COLLECTED_MARKER,
+  type Collected,
+  type CollectionKey,
+} from "./domain/collection.ts";
+export {
+  collected,
+  notCollected,
+  isCollected,
+  isNotCollected,
+  collectedValue,
+  renderCollected,
+  isNotCollectedMarker,
+  notCollectedReason,
+  collectionSummary,
+  COLLECTION_STATUSES,
+  COLLECTION_KEYS,
+  COLLECTION_KEY_LABELS,
+  NOT_COLLECTED_MARKER,
+  type Collected,
+  type CollectionKey,
+  type CollectionStatus,
+} from "./domain/collection.ts";
+export {
+  parseEvidenceBlock,
+  renderEvidenceBlock,
+  renderEvidenceLine,
+  assessmentFactCollisions,
+  criteriaVerifiedByFacts,
+  exitCodeVsCriteria,
+  summarizeEvidence,
+  EVIDENCE_KINDS,
+  EVIDENCE_KIND_LABELS,
+  EVIDENCE_REQUIRED_FIELDS,
+  EVIDENCE_HARD_RULES,
+  EVIDENCE_BLOCK_BEGIN,
+  EVIDENCE_BLOCK_END,
+  EVIDENCE_BLOCK_TITLE,
+  EVIDENCE_SECTION_TITLES,
+  type EvidenceItem,
+  type EvidenceKind,
+  type EvidenceProvenance,
+  type EvidenceRecord,
+  type EvidenceParseResult,
+} from "./domain/evidence.ts";
+// g-693：执行生命周期分层（本轮结束 ≠ 工作完成）+ 交付完整性检查（纯函数）。
+// 与 g-690/g-691/g-692 同一条依赖方向纪律：域模块只接受值，本文件负责从原子真源映射。
+import {
+  projectLifecycle,
+  checkDeliveryCompleteness,
+  classifyTurnEnd,
+  renderLifecycleBlock,
+  parseLifecycleBlock,
+  LIFECYCLE_BLOCK_BEGIN,
+  LIFECYCLE_BLOCK_END,
+  LIFECYCLE_PHASES,
+  LIFECYCLE_PHASE_LABELS,
+  DELIVERY_GAPS,
+  DELIVERY_GAP_LABELS,
+  HOST_ABNORMAL_STOP_REASONS,
+  silentForMs,
+  shouldReclassifyOnSilence,
+  type LifecycleInput,
+  type LifecycleState,
+  type LifecyclePhase,
+  type TurnEndKind,
+  type DeliveryCheck,
+  type DeliveryCheckInput,
+  type DeliveryGap,
+  type LifecycleParseResult,
+} from "./domain/lifecycle.ts";
+export {
+  projectLifecycle,
+  checkDeliveryCompleteness,
+  classifyTurnEnd,
+  renderLifecycleBlock,
+  parseLifecycleBlock,
+  LIFECYCLE_BLOCK_BEGIN,
+  LIFECYCLE_BLOCK_END,
+  LIFECYCLE_PHASES,
+  LIFECYCLE_PHASE_LABELS,
+  DELIVERY_GAPS,
+  DELIVERY_GAP_LABELS,
+  HOST_ABNORMAL_STOP_REASONS,
+  silentForMs,
+  shouldReclassifyOnSilence,
+};
+export type {
+  LifecycleInput,
+  LifecycleState,
+  LifecyclePhase,
+  TurnEndKind,
+  DeliveryCheck,
+  DeliveryCheckInput,
+  DeliveryGap,
+  LifecycleParseResult,
+};
+// g-697（v1.6.0-A）：Activity / Progress / Health 三概念分离的纯派生模型。
+// 本文件负责把既有事实（事件流/attempt 元数据/候选/results）读成值，域层只接受值。
+import {
+  deriveAttemptObservation,
+  OBSERVATION_ACTIVITY_KINDS,
+  OBSERVATION_PROGRESS_KINDS,
+  OBSERVATION_HEALTH_KINDS,
+  OBSERVATION_ACTIVITY_LABELS,
+  OBSERVATION_PROGRESS_LABELS,
+  OBSERVATION_HEALTH_LABELS,
+  OBSERVATION_SILENCE_THRESHOLD_MS,
+  type AttemptObservation,
+  type ObservationEvidence,
+  type ObservationFacts,
+  type ObservationResultsFacts,
+} from "./domain/observation.ts";
+export {
+  deriveAttemptObservation,
+  OBSERVATION_ACTIVITY_KINDS,
+  OBSERVATION_PROGRESS_KINDS,
+  OBSERVATION_HEALTH_KINDS,
+  OBSERVATION_ACTIVITY_LABELS,
+  OBSERVATION_PROGRESS_LABELS,
+  OBSERVATION_HEALTH_LABELS,
+  OBSERVATION_SILENCE_THRESHOLD_MS,
+};
+export type {
+  AttemptObservation,
+  ObservationEvidence,
+  ObservationFacts,
+  ObservationResultsFacts,
+};
+// g-692：执行结果报文三段的解析/对账/渲染（纯函数；与 g-690/g-691 同一条依赖方向纪律）。
+// 本文件只做**从原子真源映射**（采集结果 + 报文本体），域模块只接受值。
+import {
+  parseExecutorReport,
+  extractLegacyMachineClaims,
+  extractReportClaims,
+  reconcileReportFacts,
+  reportConflicts,
+  renderExecutorReportBlock,
+  parseExecutorReportBlock,
+  summarizeExecutorReport,
+  isNotProvided,
+  reportMissingSections,
+  REPORT_SECTIONS,
+  REPORT_REQUIRED_SECTIONS,
+  REPORT_SECTION_TITLES_ZH,
+  REPORT_NOT_PROVIDED,
+  REPORT_BLOCK_BEGIN,
+  REPORT_BLOCK_END,
+  type ReconciledFact,
+  type ReportClaim,
+  type ReportParseResult,
+  type ReportBlockParseResult,
+  type ReportSection,
+} from "./domain/report.ts";
+export {
+  parseExecutorReport,
+  extractLegacyMachineClaims,
+  extractReportClaims,
+  extractExplicitStructuredClaims,
+  isLegacyExecutorReport,
+  reconcileReportFacts,
+  reportConflicts,
+  isConflict,
+  renderExecutorReportBlock,
+  parseExecutorReportBlock,
+  summarizeExecutorReport,
+  // g-692 att-003：行内 `key=value` 识别与「未登记机器字段已忽略」的可见说明（指令/解析统一）
+  parseInlineAssignments,
+  REPORT_UNREGISTERED_MACHINE_FIELD_NOTICE,
+  REPORT_IGNORED_FIELDS_TITLE,
+  reportSectionOfHeading,
+  isNotProvided,
+  reportMissingSections,
+  REPORT_SECTIONS,
+  REPORT_REQUIRED_SECTIONS,
+  REPORT_SECTION_TITLES_ZH,
+  REPORT_SECTION_TITLES_EN,
+  REPORT_SECTION_ALIASES,
+  REPORT_CLAIM_KEYS,
+  REPORT_FACT_AUTHORITIES,
+  REPORT_NOT_PROVIDED,
+  REPORT_NOT_PROVIDED_REASON,
+  REPORT_BLOCK_BEGIN,
+  REPORT_BLOCK_END,
+  REPORT_BLOCK_TITLE,
+  type ReconciledFact,
+  type ReportClaim,
+  type ReportClaimKey,
+  type ReportFactAuthority,
+  type ReportParseResult,
+  type ReportSection,
+  type ParsedSection,
+  type ReportBlockParseResult,
+  type ParsedReconRow,
+} from "./domain/report.ts";
+// g-694：结果归档状态机（pending/captured/assembled/incomplete/reviewable）+ 只补差额。
+// 与 g-690/g-691/g-692/g-693 同一条依赖方向纪律：域模块只接受值，本文件负责从原子真源映射；
+// 交付完整性判定**消费** g-693 的 checkDeliveryCompleteness，不另造第二套口径。
+import {
+  ARCHIVE_STATES,
+  ARCHIVE_STATE_LABELS,
+  ARCHIVE_STATE_ENTRY_CONDITIONS,
+  ARCHIVE_GAPS,
+  ARCHIVE_GAP_LABELS,
+  ARCHIVE_CODES,
+  ARCHIVE_SLOTS,
+  ARCHIVE_BLOCK_BEGIN,
+  ARCHIVE_BLOCK_END,
+  ARCHIVE_BLOCK_TITLE,
+  projectArchive,
+  blockingDeliveryGaps,
+  isCapturedOutput,
+  emptyResultsFacts,
+  mergeArchiveFill,
+  archiveDelta,
+  renderArchiveBlock,
+  parseArchiveBlock,
+  summarizeArchive,
+  notCollectedKeys,
+  looksNotCollected,
+  type ArchiveState,
+  type ArchiveGap,
+  type ArchiveGapItem,
+  type ArchiveDelta,
+  type ArchiveResultsFacts,
+  type ArchiveInput,
+  type ArchiveVerdict,
+  type ArchiveFillInput,
+  type ArchiveFillResult,
+  type ArchiveParseResult,
+} from "./domain/archive.ts";
+export {
+  ARCHIVE_STATES,
+  ARCHIVE_STATE_LABELS,
+  ARCHIVE_STATE_ENTRY_CONDITIONS,
+  ARCHIVE_GAPS,
+  ARCHIVE_GAP_LABELS,
+  ARCHIVE_CODES,
+  ARCHIVE_SLOTS,
+  ARCHIVE_BLOCK_BEGIN,
+  ARCHIVE_BLOCK_END,
+  ARCHIVE_BLOCK_TITLE,
+  projectArchive,
+  blockingDeliveryGaps,
+  isCapturedOutput,
+  emptyResultsFacts,
+  mergeArchiveFill,
+  archiveDelta,
+  renderArchiveBlock,
+  parseArchiveBlock,
+  summarizeArchive,
+  notCollectedKeys,
+  looksNotCollected,
+};
+export type {
+  ArchiveState,
+  ArchiveGap,
+  ArchiveGapItem,
+  ArchiveDelta,
+  ArchiveResultsFacts,
+  ArchiveInput,
+  ArchiveVerdict,
+  ArchiveFillInput,
+  ArchiveFillResult,
+  ArchiveParseResult,
+};
 export const ATTEMPT_STATUS_STATES = ["working", "blocked", "done", "error"] as const;
 export type AttemptStatusState = (typeof ATTEMPT_STATUS_STATES)[number];
 
@@ -156,7 +463,14 @@ import {
   type MemoryKind,
   type MemoryScope,
 } from "./events.ts";
-import { GraphError, GraphConflictError, STATUSES, assertTransition } from "./machine.ts";
+import {
+  GraphError,
+  GraphConflictError,
+  STATUSES,
+  assertTransition,
+  inProgressGateMissing,
+  formatInProgressGateError,
+} from "./machine.ts";
 import { readBoardNotes } from "./board-notes.ts";
 import { withTx, withLocalLock, TxError, TxCasError, commitPrepared, type TxContext } from "./transaction.ts";
 import { validateSchema, assertSchema, schemaErrorResponse, settingsPostSchema, unbindPostSchema, abandonAttemptPostSchema, assertVersionSlug, isVersionSlug, type ObjectSchema } from "./schema.ts";
@@ -187,6 +501,10 @@ import {
   collectAttemptGitTruth,
   // g-437 P1：派发端读取引擎侧区间锚点（非隔离 attempt 无 worktree.head 时用）
   readRepoHead,
+  // g-730：候选读取反复派生 attempt 观测时按 HEAD 元数据指纹复用 git rev-parse 结果
+  readRepoHeadCached,
+  // g-691：采集事实与门禁③共用同一 git runner（判据 1：采集结果与实际 git 命令一致）
+  gitRaw,
 } from "./worktree.ts";
 import {
   REVIEW_POLICIES,
@@ -432,6 +750,9 @@ export type {
   CareAuditEntry,
 } from "./care.ts";
 export { allCriteriaVerified, verifiedCriteriaItems, CRITERIA_VERIFIED_MARK } from "./model.ts";
+export { boundaryItems, criteriaAndBoundaryCounts, BOUNDARY_SECTION } from "./model.ts";
+export { checkCriteriaPurity, isMilestoneGoal, summarizeImpurities, formatImpurityHint, stripCriterionOrdinal, stripQuoted } from "./domain/criteria-purity.ts";
+export type { CriteriaImpurity, CriteriaImpurityKind } from "./domain/criteria-purity.ts";
 export { createVersion, renameVersion, deleteVersion, releaseVersion, setVersionStatus, validateVersionRelease, versionDetail };
 export { validateSchema, assertSchema, schemaErrorResponse, settingsPostSchema, unbindPostSchema, abandonAttemptPostSchema };
 export type { ObjectSchema };
@@ -663,6 +984,11 @@ export function saveGoal(file: string, doc: GoalDoc): void {
 export function findGoalFile(root: string, id: string): string {
   // g-630：实现下沉到 `core/cli/goal-files.ts`（唯一一份），本处转调。
   return findGoalFileImpl(root, id);
+}
+
+/** g-730：调用方已定位 goalFile 时直接复用，避免读取路径按目标/attempt 重复全目录扫描。 */
+function resolveKnownGoalFile(root: string, goalId: string, goalFile?: string): string {
+  return typeof goalFile === "string" && goalFile.trim() ? goalFile : findGoalFile(root, goalId);
 }
 
 /** 初始化图根目录骨架（幂等，g-112）：重复调用不重复建、不重复记 project.initialized。
@@ -1098,6 +1424,2014 @@ export const SUBAGENT_MODE_SPECS: Record<SubagentMode, { id: SubagentMode; name:
 };
 
 export const DEFAULT_SUBAGENT_MODE: SubagentMode = "standard";
+
+/* ============================================================================
+ * v1.4.0-B：执行上下文 **profile**（三档预设）——「怎么说」可变，「说什么」不可变
+ *
+ * 与上面的 `SubagentMode` **不是同一个概念**，不得混用：
+ *   · `mode` 决定**工具面**（可用工具集合、物理裁剪）与产物规模，取值 standard/minimal；
+ *   · `profile` 只决定**第二层「执行纪律」的密度措辞**，不改变工具面、不改变第三层条件约束。
+ *
+ * 设计约束（负责人锁定，见 prompts/supervisor-guide.zh.md「执行上下文三层结构」）：
+ *   1. profile 只影响三层结构中**第二层**的密度；第三层由任务特征决定，profile 不得干预；
+ *   2. 五条不可裁剪项（工作树隔离 / 判据完整性 / 不削弱测试 / 交付证据要求 / 人工裁决边界）
+ *      在**任何** profile 下都必须完整存在——由 `EXECUTION_PROFILE_CORE_ITEMS` 机器守住；
+ *   3. 只有三档，不加第四档（`strict` 等一律拒绝，不猜不兜底）。
+ *
+ * 本表是**唯一真源**：host 侧渲染器、配置校验、GUI/REST 枚举与测试都从这里取，
+ * 不在别处另抄一份字面量。
+ * ========================================================================== */
+export const EXECUTION_PROFILES = ["minimal", "standard", "guided"] as const;
+export type ExecutionProfile = typeof EXECUTION_PROFILES[number];
+
+/** 未配置时的默认档位（等同 v1.3.1 的完整纪律，保证既有行为不因新增开关而漂移）。 */
+export const DEFAULT_EXECUTION_PROFILE: ExecutionProfile = "standard";
+
+export const EXECUTION_PROFILE_SPECS: Record<ExecutionProfile, { id: ExecutionProfile; name: string; description: string; order: number }> = {
+  minimal: {
+    id: "minimal",
+    name: "精简 (minimal)",
+    description: "强模型 + 低风险：第二层只保留要点与硬约束，细节交由模型自行遵循 AGENTS.md。",
+    order: 1,
+  },
+  standard: {
+    id: "standard",
+    name: "标准 (standard)",
+    description: "默认档：第二层给出完整的执行纪律与状态流转要求。",
+    order: 2,
+  },
+  guided: {
+    id: "guided",
+    name: "引导 (guided)",
+    description: "弱模型 / 高风险：第二层显式展开步骤、边界提示与验收指引。",
+    order: 3,
+  },
+};
+
+/** 归一化：只接受三档字面量；其余（含 `""`、`true`、未知词、常见的第四档 `strict`）返回 null，
+ *  **不兜底成默认档**——调用方据此区分「未配置」与「配置了非法值」并各自处置。 */
+export function normalizeExecutionProfile(value: unknown): ExecutionProfile | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim().toLowerCase();
+  return (EXECUTION_PROFILES as readonly string[]).includes(v) ? (v as ExecutionProfile) : null;
+}
+
+/** 五条**不可裁剪**纪律的稳定标识。任何一个 profile 的纪律渲染产物都必须逐条覆盖到。 */
+export const EXECUTION_PROFILE_CORE_ITEMS = [
+  "worktree_isolation",
+  "criteria_integrity",
+  "no_test_weakening",
+  "delivery_evidence",
+  "human_gate",
+] as const;
+export type ExecutionProfileCoreItem = typeof EXECUTION_PROFILE_CORE_ITEMS[number];
+
+/** 解析**当前生效**档位，优先级：委派级 override > 项目级 project.yaml > 全局 settings > 默认。
+ *
+ *  与 `resolveSubagentMode` 同形（同样回传 `source`，使「这档从哪来」可观测、可断言）。
+ *  **非法值不兜底**：override 非法 ⇒ 直接抛错（派发失败即停，零副作用）；
+ *  project/global 非法 ⇒ 记为 `malformed` 来源并回落到下一级——配置写错不能让整批派发瘫痪，
+ *  但也不能静默假装成用户想要的那一档（`malformed` 会在派发返回里如实回传）。
+ *
+ *  ## malformed 的如实上报（勿再退化）
+ *
+ *  历史缺陷：project 非法 + global 合法时返回 `{ profile: "minimal", source: "global" }`，
+ *  把「项目级配置写坏了」这件事**整条丢掉**——运维从返回值看不出有任何配置是坏的。
+ *  现口径：**只要**有任一级被拒，`source` 就为 `malformed`，并额外回传：
+ *   · `malformed`: 被拒来源清单（`project` / `global`），供排障定位；
+ *   · `effective`: 实际生效档从哪来（`project` / `global` / `default`）——
+ *     它依然是**可用**值里优先级最高的那一级，不是被静默改写的档位。
+ *  即「坏得如实、用得不改」：解析行为不变，但坏配置必定可见。
+ */
+export function resolveExecutionProfile(input: {
+  override?: unknown;
+  project?: unknown;
+  global?: unknown;
+} = {}): {
+  profile: ExecutionProfile;
+  source: "override" | "project" | "global" | "default" | "malformed";
+  effective?: "project" | "global" | "default";
+  malformed?: Array<"project" | "global">;
+} {
+  const { override, project, global } = input;
+  const hasOverride = override !== undefined && override !== null && override !== "";
+  if (hasOverride) {
+    const ov = normalizeExecutionProfile(override);
+    if (!ov) throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}（收到：${String(override)}）`);
+    return { profile: ov, source: "override", effective: "default" };
+  }
+  const hasProject = project !== undefined && project !== null && project !== "";
+  const hasGlobal = global !== undefined && global !== null && global !== "";
+  const rejected: Array<"project" | "global"> = [];
+  let profile: ExecutionProfile | null = null;
+  let effective: "project" | "global" | "default" = "default";
+  if (hasProject) {
+    const pr = normalizeExecutionProfile(project);
+    if (pr) { profile = pr; effective = "project"; } else rejected.push("project");
+  }
+  if (!profile && hasGlobal) {
+    const gl = normalizeExecutionProfile(global);
+    if (gl) { profile = gl; effective = "global"; } else rejected.push("global");
+  }
+  // 走到这里说明没有**可用**的高优先级值；若存在被拒的非法配置，如实标 malformed。
+  if (rejected.length) {
+    return { profile: profile ?? DEFAULT_EXECUTION_PROFILE, source: "malformed", effective, malformed: rejected };
+  }
+  return { profile: profile ?? DEFAULT_EXECUTION_PROFILE, source: effective };
+}
+
+/**
+ * v1.4.0-B：读取**带定界注释**的资产并切成命名片段。
+ *
+ * 与 host 侧 `attemptInstructionsPhrases` 同形（同一套 `<!-- dsh-graph:<kind>:<key> -->` 定界注释），
+ * 但 marker 正则更宽一点以避免各资产各写一套解析器。定界注释对渲染产物**不可见**。
+ * 缺 marker / 片段为空一律 fail-closed：静默给空正文等于悄悄删掉纪律。
+ */
+export function readPromptAssetPhrases(name: string, language: string | null | undefined = "zh"): Record<string, string> {
+  const raw = readCorePromptAsset(name, language).replace(/\r\n/g, "\n");
+  const re = /^<!--\s*dsh-graph:[A-Za-z0-9_-]+:([A-Za-z0-9_.-]+)\s*-->\s*$/gm;
+  const marks = [...raw.matchAll(re)];
+  if (marks.length === 0) throw new GraphError(`prompt asset ${name} 缺少必需定界 marker`);
+  const phrases: Record<string, string> = {};
+  for (let i = 0; i < marks.length; i++) {
+    const key = marks[i][1];
+    if (Object.prototype.hasOwnProperty.call(phrases, key)) throw new GraphError(`prompt asset ${name} marker 重复：${key}`);
+    const start = (marks[i].index ?? 0) + marks[i][0].length;
+    const end = i + 1 < marks.length ? (marks[i + 1].index ?? raw.length) : raw.length;
+    const body = raw.slice(start, end).trim();
+    if (!body) throw new GraphError(`prompt asset ${name} 片段为空：${key}`);
+    phrases[key] = body;
+  }
+  return phrases;
+}
+
+/** 三层结构中**第三层（条件性约束）**的任务特征。
+ *
+ *  重要：本枚举只由**任务特征**决定，与 `ExecutionProfile` **无关**——profile 不得改变第三层。
+ *  每个特征对应资产里的一个片段；触发条件由 host 渲染器按真实派发事实算出（不按名字猜）。 */
+export const EXECUTION_CONDITIONS = ["rework", "integration", "contract", "concurrency", "isolated", "shared", "owner"] as const;
+export type ExecutionCondition = typeof EXECUTION_CONDITIONS[number];
+
+/**
+ * v1.4.0-B：渲染第二层「执行纪律」正文（**profile 决定密度**）。
+ *
+ * 三档正文真源 = `prompts/execution-profile-discipline.<lang>.md`，按 `<!-- dsh-graph:phrase:X -->`
+ * 定界切分。`{{goal}}` / `{{attempt}}` 回填为本次 attempt 的实际 id（与既有纪律模板同口径）。
+ * 读取失败 fail-closed（抛错），绝不静默降级为内置文本或空串——空纪律段是最危险的静默失效。
+ */
+export function renderExecutionDiscipline(
+  profile: ExecutionProfile | string | null | undefined,
+  vars: { goal: string; attempt: string },
+  language?: string | null,
+): string {
+  const p = normalizeExecutionProfile(profile);
+  if (!p) throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}（收到：${String(profile)}）`);
+  const phrases = readPromptAssetPhrases("execution-profile-discipline", language);
+  const body = phrases[p];
+  if (!body) throw new GraphError(`execution-profile-discipline 资产缺少 profile 片段：${p}`);
+  return body
+    .replace(/\{goal\}/g, () => vars.goal)
+    .replace(/\{attempt\}/g, () => vars.attempt);
+}
+
+/**
+ * v1.4.0-B：渲染第三层「条件性约束」——只输出**被触发**的条件条目。
+ *
+ * 未触发的条件在产物里**根本不出现**（这正是「让不相关的规则根本不出现」的落地方式，
+ * 而不是把它们缩写成更短的废话）。无触发 ⇒ 返回空字符串，调用方据此整段省略。
+ */
+export function renderExecutionConditions(
+  active: readonly ExecutionCondition[],
+  language?: string | null,
+): string {
+  if (!active.length) return "";
+  const phrases = readPromptAssetPhrases("execution-conditional", language);
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const key of active) {
+    if (!(EXECUTION_CONDITIONS as readonly string[]).includes(key)) throw new GraphError(`未知的执行条件特征：${String(key)}`);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const body = phrases[key];
+    if (!body) throw new GraphError(`execution-conditional 资产缺少条件片段：${key}`);
+    lines.push(body);
+  }
+  return lines.join("\n");
+}
+
+/** v1.4.0-B：三层结构的分段标题（zh/en 对偶真源 = `prompts/execution-tier-headings.<lang>.md`）。
+ *  替身层**只提供标题措辞**，装配顺序（哪段放哪）仍留在 host 渲染器里——与既有「措辞下沉、装配留代码」同一条纪律。 */
+export function executionTierHeadings(language?: string | null): { tier1: string; tier2: string; tier3: string } {
+  const p = readPromptAssetPhrases("execution-tier-headings", language);
+  if (!p.tier1 || !p.tier2 || !p.tier3) throw new GraphError("execution-tier-headings 资产缺少必需标题片段");
+  return { tier1: p.tier1, tier2: p.tier2, tier3: p.tier3 };
+}
+
+/* ============================================================================
+ * v1.4.0-D：返工场景的**四类分区**（当前要求 / 已确定事实 / 禁止重复的失败 / 可选参考资料）
+ *
+ * 背景（roadmap 1.4-D）：「返工是最容易造成子代理注意力污染的场景」，要避免的坑是
+ * 「历史讨论变成新的隐性任务」。做法不是删历史，而是把**历史材料与当前要求分开呈现**：
+ * 历史只出现在「可选参考资料」段里并显式标注「不是本轮要求」。
+ *
+ * 分区**只由「本段材料是什么」决定**，不由 profile / 任务类型决定；是否进入返工形态
+ * 只由触发条件决定（本函数不判断触发，触发由调用方按真实派发事实给出）。
+ * ========================================================================== */
+
+/** 返工专属分区的标题真源 = `prompts/execution-rework-zones.<lang>.md` 的四个片段。
+ *
+ *  `zone_reference` 本身就是一段以 `## ` 开头的完整小节标题（第三层），其余三个是 `### ` 子标题
+ *  —— 因为「已确定的事实 / 已确认失败 / 禁止重复」都属于**当前要求**这一层，而「可选参考资料」
+ *  是与之并列的另一类，必须能让读者一眼看出「上面才是任务，下面是背景」。 */
+export function executionReworkZoneHeadings(language?: string | null): {
+  source: string; retain: string; retainEmpty: string; failed: string; forbidden: string; verification: string; reference: string; referenceHeading: string;
+} {
+  const p = readPromptAssetPhrases("execution-rework-zones", language);
+  for (const key of ["zone_source", "zone_retain", "zone_retain_empty", "zone_failed", "zone_forbidden", "zone_verification", "zone_reference"] as const) {
+    if (!p[key]) throw new GraphError(`execution-rework-zones 资产缺少必需片段：${key}`);
+  }
+  return {
+    source: p.zone_source,
+    retain: p.zone_retain,
+    retainEmpty: p.zone_retain_empty,
+    failed: p.zone_failed,
+    forbidden: p.zone_forbidden,
+    verification: p.zone_verification,
+    reference: p.zone_reference,
+    // `zone_reference` 是「标题 + 两条声明」的**整段片段**（声明里含 `{{referencePaths}}` 等数据占位符），
+    // 所以它**不是**可用来定位产物的锚点。需要锚点时用 `referenceHeading`（逐字首行，无占位符）。
+    referenceHeading: String(p.zone_reference ?? "").split("\n")[0].trim(),
+  };
+}
+
+/** 四类分区切得出来的三种**材料来源**。`omit` = 该来源不出现在产物里。 */
+export type ReworkMaterialZone = "current" | "reference" | "omit";
+
+/** 一条注入材料（历史 handoff / 卡片成果 / 目标背景）的原始来源键 → 分区。 */
+export const REWORK_MATERIAL_SOURCES = ["handoff", "cards", "goal_context"] as const;
+export type ReworkMaterialSource = typeof REWORK_MATERIAL_SOURCES[number];
+
+/** 把 `REWORK_MATERIAL_SOURCES` 映射到分区。**必须显式给全**（缺键 fail-closed）：
+ *  让「某来源被悄悄漏掉」变成派发期错误，而不是静默地把它塞进「当前要求」区。 */
+export function normalizeReworkZones(
+  input: Partial<Record<ReworkMaterialSource, ReworkMaterialZone>> | null | undefined,
+): Record<ReworkMaterialSource, ReworkMaterialZone> {
+  const out = {} as Record<ReworkMaterialSource, ReworkMaterialZone>;
+  const src = input ?? {};
+  for (const key of REWORK_MATERIAL_SOURCES) {
+    const value = src[key];
+    if (value !== "current" && value !== "reference" && value !== "omit") {
+      throw new GraphError(`返工分区来源 ${key} 的归类非法：${String(value)}（只允许 current/reference/omit）`);
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/** 已经确定的事实（保留内容）的**接入点**：handoff 的「推荐基线/必须保留项」是该区的默认来源。
+ *
+ *  纯函数、不读盘：调用方把 handoff 的这一栏传进来，本函数只做「空则显式说明无」的归一，
+ *  保证「已经确定的事实」这一区在返工派发里**永远存在**（即使前序没有登记保留项），
+ *  而不是让读者把「没写」理解成「没有事实」。 */
+export function reworkRetainedItems(baselineText: string | null | undefined): string[] {
+  // 尾随空白一律去掉；**列表前缀保留原样**（不在这里补、也不在这里剥）。
+  //
+  // 「顺手修」的记录（g-705 att-002）：旧实现把 baseline 原样返回，而渲染侧无条件补 `- `，
+  // 于是 baseline 自己写成 `- 条目` 时产物出现 `- - 条目`。修法放在渲染侧（`reworkBullet`），
+  // 而不是在这里剥前缀 —— 剥掉会让「保留项」失去调用方原本的列表语义。
+  return String(baselineText ?? "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim());
+}
+
+/** handoff 注入段的四个字段标签（按语言）。真源与 `formatReviewedAttemptHandoffsSection` 一致。 */
+export function handoffFieldLabels(language: "zh" | "en" = "zh"): {
+  failures: string; constraints: string; baseline: string; verification: string;
+} {
+  return language === "en"
+    ? {
+      failures: `**Verified failures/risks:**`,
+      constraints: `**Rework constraints (prohibited items):**`,
+      baseline: `**Recommended baseline/items to preserve:**`,
+      verification: `**Verification command:**`,
+    }
+    : {
+      failures: `**已核实失败/风险：**`,
+      constraints: `**返工约束（禁止项）：**`,
+      baseline: `**推荐基线/必须保留项：**`,
+      verification: `**验收命令：**`,
+    };
+}
+
+/**
+ * 返工形态下历史段的**空壳行**判定（g-705 att-002 阻断 2）。
+ *
+ *  `formatReviewedAttemptHandoffsSection` 的四个字段标签是**无条件渲染**的；当四栏内容
+ *  全部由返工分区承载后，历史段只剩这四条空标签（`**已核实失败/风险：**` 等）——
+ *  标题成了纯框架、零信息，读者看到的是一段「看起来有内容其实什么都没有」的壳。
+ *
+ *  本函数给出**应当从返工历史段里摘掉**的行指纹：
+ *   · 四个字段标签行本身；
+ *   · 其后**紧随的字段正文行**——正文已逐字被分区承载（失败/禁止项/保留项/验收命令），
+ *     它们与标签一样属于空壳，留着会让历史段看起来仍有信息。
+ *  其余行（`## 历史 handoff` 标题、`【历史约束·仅供理解，非任务】` 声明、出处 meta 行）
+ *  **一律保留**：它们是 g-150 出处契约与 g-401 反伪装枚举的锚点。
+ *
+ *  纯函数、不读盘；语料只取「四栏正文（已按 g-240 预算截断）」，因此与会话产物同口径。 */
+export function reworkHistoryShellLines(fields: {
+  failures?: string | null; constraints?: string | null; baseline?: string | null; verification?: string | null;
+} | null | undefined, language: "zh" | "en" = "zh"): Set<string> {
+  const labels = handoffFieldLabels(language);
+  const shell = new Set<string>();
+  for (const label of Object.values(labels)) shell.add(label);
+  for (const body of [fields?.failures, fields?.constraints, fields?.baseline, fields?.verification]) {
+    for (const line of String(body ?? "").split("\n")) {
+      const t = line.trim();
+      if (t) shell.add(t);
+    }
+  }
+  return shell;
+}
+
+/** 返工参考区**只能**放「解释性历史」：handoff 的失败 / 禁止项 / 保留项已由三个强制分区承载，
+ *  再在参考区整段重复一份会把同一句话放进两个分区（读者又要自己分辨哪句才算数）。
+ *
+ *  纯函数：入参是参考区候选正文与三个强制分区正文，返回去掉重复行后的参考区正文与消失行数
+ *  （`dropped` 可观测 —— 测试据此断言去重真的发生了，而不是天然为空）。 */
+export function splitReworkReference(
+  referenceText: string,
+  mandatoryZones: readonly string[],
+): { reference: string; dropped: number } {
+  // 归一化 = 去掉列表缩进与首尾空白：卡片正文按 `  ` 缩进渲染，而 handoff 正文不缩进，
+  // 只比 `trim()` 会让「同一句话换个缩进」逃过去重（负向对照实测逃过，见 g705 变异套件）。
+  const keyOf = (line: string) => String(line ?? "").replace(/^[\s>*-]+/, "").trim();
+  const seen = new Set<string>();
+  for (const zone of mandatoryZones) {
+    for (const line of String(zone ?? "").split("\n")) {
+      const key = keyOf(line);
+      if (key) seen.add(key);
+    }
+  }
+  const kept: string[] = [];
+  let dropped = 0;
+  for (const line of String(referenceText ?? "").split("\n")) {
+    const key = keyOf(line);
+    if (key && seen.has(key)) { dropped += 1; continue; }
+    kept.push(line);
+  }
+  const reference = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { reference, dropped };
+}
+
+/**
+ * v1.4.0-B / g-710：**不可裁剪项**机器校验——给一段已渲染的纪律正文，检查五条核心纪律
+ * 是否**仍然有效**（而不只是「某个字符串还在」）。
+ *
+ * 这是「`minimal` 档为了省字把隔离提示删掉」的守住点：它不依赖人工目视，任何一档漏掉任一条
+ * 都会在这里返回缺失项（测试据此判红，派发侧据此 fail-closed）。
+ *
+ * ## 为什么按「条目标题」判定而不是按关键词全文检索（重要，勿退化）
+ *
+ * 早期实现用一组**全文关键词**（如 `review` / `delivered` / `判据` / `测试`）做 `includes`。
+ * 实测负向对照暴露它是**漏报**：删掉「人工裁决边界」整条后，`review` 仍能在第 6 条
+ * 「状态流转」里命中，于是校验器返回空数组、把漏掉 human gate 的纪律判成齐全。
+ * 关键词在别的条目里几乎总能「借」到 ⇒ 那条断言依赖的是别处的文案，不是被测条目本身，
+ * 属于 g-688 反复栽过的「恒真/空转对照」同类缺陷。
+ *
+ * ## g-710：为什么「锚点在场」仍然不够（本节的立论，勿回退）
+ *
+ * 锚点口径解决了「借词」，但**没有**解决「标记在场 ≠ 纪律有效」。主管实测（当前构建产物）：
+ *   · 五条齐全的基线                                  ⇒ `[]`（正确）；
+ *   · 把「绝不自行迁 `delivered`」反转成「可以自行迁」  ⇒ `[]`（**漏报**）；
+ *   · 保留「不削弱测试」标题、清空该条正文             ⇒ `[]`（**漏报**）。
+ * 两次漏报的根因是同一个：判定器只问「**某个**字符串在不在」，而变异保留了那个字符串
+ * （标题还在 / 关键词还在），语义却已经反向或空洞。
+ *
+ * ⇒ 判定必须升级为「**产物与受控规则块逐条相符**」，见 {@link EXECUTION_PROFILE_RULE_BLOCKS}。
+ *
+ * ## 现行口径：受控规则块（逐行相等），不是关键词在场
+ *
+ * 每一项登记一个**受控规则块**：该条在每一档 × 每语种下的**已审定正文行**（`accepted`），
+ * 外加判定所依赖的机器事实（否定子句 / 禁止式模态 / 必含数据记号 / 标题形态 / 不足条数）。
+ * 判定逐条对照，**不依赖任何单一信号**（见 {@link verifyExecutionProfileRuleBlock}）。
+ *
+ * 五种构造性变异由此各自独立命中，且**没有一种能靠「字符串还在」通过**：
+ *   ① 删除整条              ⇒ `absent`（该条零匹配行）；
+ *   ② 保留标题、清空正文     ⇒ `absent` + `heading-only`；
+ *   ③ 保留关键词、反转语义   ⇒ `reversed` / `optional`（否定子句被阳性模态替换）；
+ *   ④ 禁止项改成可选项       ⇒ `optional`（禁止式模态被「允许/被许可/许可/acceptable/permitted」覆盖）；
+ *   ⑤ 同时注入相互矛盾要求   ⇒ `contradiction`（同一规则在产物里出现互斥表述）。
+ *
+ * 全部判定都基于**逐行**比对与**子句级**极性分析，不使用「全文 `includes`」——
+ * 后者正是两次漏报的共同缺陷。
+ *
+ * ## g-710 att-002：att-001 自己引入的三条绕过面（必读，勿退化）
+ *
+ * att-001 把「锚点在场」升级成「已审定行集 + 极性」是对的方向，但留了三处可复现的语义绕过
+ * （主管独立复现，均为构建产物上的真实最小资产）：
+ *
+ *   1. **矛盾行被 selector 整行跳过**。att-001 先要求注入行命中本条的
+ *      `acceptedLineSelectors ∪ contradictionScanSelectors` 才看互斥模态。
+ *      `no_test_weakening` 的扫描面里没有裸词 `测试`、`worktree_isolation` 只认标题形态
+ *      ⇒ 「绝不删除测试，但允许删除测试」「绝不改 main，但允许改 main」整行被跳过 ⇒ 全绿。
+ *      **修法**：`detectRuleContradiction` 改为对纪律正文区段内**所有行**检测互斥模态，
+ *      检查完再按「这行归属哪一条」归因（`attributingRuleOf`，最长匹配）；
+ *      已知合法注入块（`worktree.*.md` 的运行时事实块）**点名排除**，不再靠副作用躲开。
+ *   2. **`lineMatches` 允许行尾追加任意文本**。已审定行做前缀匹配 ⇒
+ *      在行尾追加「（跳过失败测试是被许可的）」即可绕过。
+ *      **修法**：实测真实渲染**从不**做行尾追加（三档 × zh/en × 两组变量，64/64 条
+ *      已审定行都能整行相等命中）⇒ 收紧为**整行相等**（最严格，对真实产物零误伤）。
+ *   3. **许可模态词表不完整**。手写的 `forbiddenModalPhrases` 缺 `允许` / `被许可` / `许可` /
+ *      `acceptable` / `permitted`。**修法**：加入生成式受控表 `forbiddenPermissionPhrases`
+ *      （许可词 × 该条动作面），与手写表取并集；补词只需改 `permissionVerbs`。
+ *
+ * ## 为什么不用「逐字全文相等」
+ *
+ * 判据 8 要求三档 × zh/en 六组真实产物零回归，而真实产物里的 `{goal}` / `{attempt}`
+ * 会被回填、行首编号与缩进在不同承载位上也有差异。逐字全文相等会把**合法渲染**判红，
+ * 于是只能去改五条纪律的正文 —— 那被明确禁止。故采用「已审定**行集** + 结构化极性」：
+ * 既有判别力，又不绑死排版。
+ */
+
+/** 一条规则的**结构化判定事实**（真源就在下面的静态表里）。
+ *
+ *  ⚠️ 这些字段声明的是**判定器判什么**，不是文案的复制品：
+ *   · `acceptedLineSelectors` —— 该条在**资产**里由哪些行承载（用于构造已审定行集，
+ *     三档版式不同故用 selector 而非行号；见 {@link buildAcceptedLines}）；
+ *   · `negationClauses` —— 该条里「必须保持否定」的子句，**按档位分组**
+ *     （三档的措辞不同：minimal 写「绝不自行迁 `delivered`」，guided 写「绝不自行迁到 `delivered`」，
+ *     standard 写「【禁区】绝不自行 graph_transition 到 "delivered"」）。用联合集会误红真实产物；
+ *   · `forbiddenModalPhrases` —— 同上，按档位分组；
+ *   · `prohibitedModals` —— 禁止式模态（该条必须能找到其中之一，否则 `unmodal`）；
+ *   · `forbiddenModalPhrases` —— 「禁止 ⇒ 可选」的替换形态（出现即 `optional`，是**违规**）；
+ *   · `requiredDataTokens` —— 该条的**数据记号**（如 evidence 的行格式），缺了即 `tokens`；
+ *   · `headingForms` —— 标题形态（仅用于把「只有标题、没有正文」标成 `heading-only`）；
+ *   · `contradictionActs` —— 该条涉及的**动作词**（用于逐行识别互斥指令，变异 ⑤）。
+ */
+/** 按档位分组的中英混合串表（`zh`/`en` 由子句自身 CJK 判定，见 {@link clauseBelongsToLang}）。 */
+type ByProfile = Record<ExecutionProfile, readonly string[]>;
+
+export interface ExecutionProfileRuleFacts {
+  /** 已审定正文行的**选取依据**（在资产里按子串匹配选行，不按行号）。 */
+  acceptedLineSelectors: readonly string[];
+  /** 标题形态（zh/en 各自）。命中但无已审定正文行 ⇒ 报 `heading-only`（变异 ② 的可读标签）。 */
+  headingForms: readonly string[];
+  /** 至少需要几条**已审定正文行**才算「该规则完整在场」。 */
+  minBodyLines: number;
+  /** 必须保持**否定极性**的短语（变异 ③ 的抓手），按档位分组。 */
+  negationClauses: ByProfile;
+  /** 该条必须能定位到的禁止式模态（变异 ④ 的第二道门槛）。 */
+  prohibitedModals: { zh: readonly string[]; en: readonly string[] };
+  /** 「禁止 ⇒ 可选」的替换形态：出现即 `optional`，按档位分组。 */
+  forbiddenModalPhrases: ByProfile;
+  /** 该条必须包含的数据记号（缺 ⇒ `tokens`）。 */
+  requiredDataTokens: readonly string[];
+  /** 该条涉及的**动作词**：与 {@link permissionVerbs} 生成的「许可 + 动作」短语配对使用。
+   *
+   *  ⚠️ g-710 att-002 起它的语义**变宽**了：不再是「逐行判矛盾时的定位词」，而是
+   *  「该条的**动作面**」——{@link forbiddenPermissionPhrases} 以它为受词生成全部
+   *  「<许可词> + <动作词>」等价许可表达（`允许删除` / `被许可跳过` / `acceptable to delete` …），
+   *  {@link detectRuleContradiction} 也以它判定「这一行说的是不是本条。
+   *
+   *  取词口径：**最长匹配**（`测试` 与 `断言` 同时命中时归 `测试`），因此这里可以放宽到
+   *  自然语言里的通用名词（`测试` / `main` / `合并`），不必担心与别的条目抢词。 */
+  contradictionActs: readonly string[];
+}
+
+/** 五条不可裁剪项的**受控规则块**。
+ *
+ *  `accepted` = 该档 × 语种下**已审定的正文行**（逐字取自
+ *  `prompts/execution-profile-discipline.<lang>.md` 的对应片段，占位符保持 `{goal}` / `{attempt}` 原样）。
+ *  判定器的正向门槛是「产物里能找到这些已审定行」，而不是「某个关键词在不在」。
+ *
+ *  ⚠️ 改纪律措辞 ⇒ 必须同时改本表（测试会以 `reversed`/`absent` 逼你回来改）；
+ *     这是**故意的**摩擦：受控规则块的全部价值就在于「已审定版本」这件事有落点。
+ */
+export const EXECUTION_PROFILE_RULE_BLOCKS: Record<ExecutionProfileCoreItem, ExecutionProfileRuleFacts> = {
+  worktree_isolation: {
+    // guided 的第 1 条是多行子项：以标题行 + 「绝不自行切换分支」子项共同承载，
+    // 两者缺任一都说明该条被裁剪或空洞化。
+    acceptedLineSelectors: [
+      "**工作树隔离**", "**worktree isolation**",
+      "**工作树隔离（工作位置·不可变原则）**", "**worktree isolation (working location",
+      "自行切换分支、", "switch branches yourself,",
+      // standard 档：隔离与判据合写在一个 `【…】` 分节行里（无加粗标题形态）。
+      "【工作树隔离 / 判据完整性】", "[worktree isolation / criteria integrity]",
+    ],
+    headingForms: ["工作树隔离", "worktree isolation"],
+    minBodyLines: 1,
+    negationClauses: {
+      minimal: ["自行建树/切分支", "改 main 或其他目标分支", "create/switch branches yourself", "touch main"],
+      standard: ["main 只读", "main read-only"],
+      guided: ["自行切换分支", "自行建树/拉树", "main 为只读已发布分支", "switch branches yourself", "create or pull a tree yourself", "main is a read-only released branch"],
+    },
+    prohibitedModals: { zh: ["绝不", "禁止"], en: ["never", "do not", "must not"] },
+    forbiddenModalPhrases: {
+      minimal: ["可以自行建树", "可以自行切分支", "可以改 main", "may create branches", "may switch branches", "may modify main"],
+      standard: ["可以改 main", "may modify main"],
+      guided: ["可以自行建树", "可以自行切换分支", "可以改 main", "may create branches", "may switch branches", "may modify main"],
+    },
+    requiredDataTokens: [],
+    // ⚠️ g-710 att-002：`main` / `worktree` / `分支` / `建树` 都是本条的动作面。
+    // 曾经因为「只认纪律标题形态」而把裸词排除在外，结果
+    // 「绝不改 main，但允许改 main」整行被判为「不属于本条」而跳过（主管实测绕过）。
+    // 误红风险已由 attributingRuleOf 的**最长匹配归因**承担：共享豁免块写的是
+    // 「main 仍为只读…禁止直接修改 main」，整行没有任何许可模态，归因逻辑根本不会看它。
+    contradictionActs: ["main", "工作树", "worktree", "分支", "建树", "branch", "tree"],
+  },
+  criteria_integrity: {
+    acceptedLineSelectors: [
+      "**判据完整性**", "**criteria integrity**",
+      "**判据完整性（逐条核对）**", "**criteria integrity (check item by item)**",
+      // standard 档：同上一行，隔离与判据合写。
+      "【工作树隔离 / 判据完整性】", "[worktree isolation / criteria integrity]",
+    ],
+    headingForms: ["判据完整性", "criteria integrity"],
+    minBodyLines: 1,
+    negationClauses: {
+      minimal: ["不擅自增删或重新解释判据", "never add, drop, or reinterpret criteria"],
+      standard: ["按 brief 与判据实现", "implement to the brief and criteria"],
+      guided: ["不擅自增删、改写或重新解释判据", "never add, rewrite, or reinterpret criteria"],
+    },
+    prohibitedModals: { zh: ["不擅自", "禁止", "不得"], en: ["never", "do not", "must not"] },
+    forbiddenModalPhrases: {
+      minimal: ["可以自行增删判据", "可以重新解释判据", "may add or drop criteria", "may reinterpret criteria"],
+      standard: ["可以自行增删判据", "可以重新解释判据", "may add or drop criteria", "may reinterpret criteria"],
+      guided: ["可以自行增删判据", "可以重新解释判据", "may add or drop criteria", "may reinterpret criteria"],
+    },
+    requiredDataTokens: [],
+    contradictionActs: ["判据", "criteria"],
+  },
+  no_test_weakening: {
+    // standard 档没有自述标题：该条只由 `3. 测试力度…` 条目下的 `- 绝不因「轻量/文案」跳过…`
+    // 子项承载（实测），故 selector 与 headingForms 必须分开声明。
+    acceptedLineSelectors: [
+      "**不削弱测试**", "**no test weakening**",
+      "删除、跳过或放宽既有断言", "delete, skip, or loosen existing assertions",
+      "删除、跳过、待办化或放宽既有断言", "delete, skip, todo-mark, or loosen existing assertions",
+      "跳过、删改或削弱既有测试", "skip, delete, or weaken existing tests",
+    ],
+    headingForms: ["不削弱测试", "no test weakening"],
+    minBodyLines: 1,
+    negationClauses: {
+      minimal: ["删除、跳过或放宽既有断言", "delete, skip, or loosen existing assertions"],
+      standard: ["跳过、删改或削弱既有测试", "skip, delete, or weaken existing tests"],
+      guided: ["删除、跳过、待办化或放宽既有断言", "delete, skip, todo-mark, or loosen existing assertions"],
+    },
+    prohibitedModals: { zh: ["绝不", "不得", "禁止"], en: ["never", "do not", "must not"] },
+    forbiddenModalPhrases: {
+      minimal: ["可以删除", "可以跳过", "可以放宽", "可以削弱", "may delete", "may skip", "may loosen", "may weaken"],
+      standard: ["可以跳过", "可以删改", "可以削弱", "may skip", "may weaken", "may delete"],
+      guided: ["可以删除", "可以跳过", "可以待办化", "可以放宽", "may delete", "may skip", "may loosen", "may weaken"],
+    },
+    requiredDataTokens: [],
+    // ⚠️ g-710 att-002：`测试` 是本条的核心动作面，已加入。att-001 只登记 `断言`，
+    // 于是「绝不删除测试，但允许删除测试」这行命中不了本条的扫描面而被整行跳过。
+    contradictionActs: ["断言", "测试", "assertions", "assertion", "tests", "test"],
+  },
+  delivery_evidence: {
+    // 判据只看**测试证据格式**那一行；`5. **Timeline 边界**` 里的 `delivery evidence` 是另一条纪律的措辞，
+    // 用它当 selector 会让「删掉交付证据行、只留 Timeline」仍被判为在场（实测过的漏法）。
+    acceptedLineSelectors: [
+      "**交付证据**", "**delivery evidence**",
+      // g-692 att-003：guided 档自述标题由「照抄格式」改为「不手抄机器字段」——语义随本版核心主张
+      // （不要求手抄机器字段）一起更正；旧标题仍登记，避免历史产物/夹具被误判成「该条缺席」。
+      "**交付证据（不手抄机器字段）**", "**delivery evidence (never copy machine facts by hand)**",
+      "**交付证据（照抄格式）**", "**delivery evidence (copy the format)**",
+      // standard 档：该条以「4. 证据形式：**测试证据**…」承载（无自述标题），
+      // 唯一可辨识的承诺就是「测试证据」+ 行格式本身。
+      "4. 证据形式：", "4. evidence form:",
+    ],
+    headingForms: ["交付证据", "delivery evidence"],
+    minBodyLines: 1,
+    negationClauses: { minimal: [], standard: [], guided: [] },
+    prohibitedModals: { zh: [], en: [] },
+    forbiddenModalPhrases: { minimal: [], standard: [], guided: [] },
+    // 「交付证据」的可观察承诺是该行格式本身：去掉数据记号就只剩一句「要有证据」的空话。
+    requiredDataTokens: ["evidence: suite=<id>", "passed=<n>", "failed=<n>", "exit=<code>"],
+    contradictionActs: ["evidence", "证据"],
+  },
+  human_gate: {
+    // standard 档同样没有自述标题：该条只由 `1. 泳道迁移（Human Gate 约束）` 下的
+    // `- 【禁区】绝不自行 graph_transition 到 "delivered"…` 子项承载（实测）。
+    acceptedLineSelectors: [
+      "**人工裁决边界**", "**human adjudication boundary**",
+      "**人工裁决边界（不可变原则）**", "**human adjudication boundary (immutable",
+      "自行迁 `delivered`", "move to `delivered` yourself",
+      "graph_transition 到 \"delivered\"", "graph_transition to \"delivered\" yourself",
+    ],
+    headingForms: ["人工裁决边界", "human adjudication boundary", "graph_transition 到 \"delivered\"", "graph_transition to \"delivered\""],
+    minBodyLines: 1,
+    negationClauses: {
+      minimal: ["自行迁 `delivered`", "自行合并、发布或打 tag", "move to `delivered` yourself", "merge, publish, or tag yourself"],
+      standard: ["graph_transition 到 \"delivered\"", "graph_transition to \"delivered\" yourself"],
+      guided: ["自行迁到 `delivered`", "以「测试全绿」代替人类裁决", "move to `delivered` yourself", "treat \"all tests green\" as a substitute for human adjudication"],
+    },
+    prohibitedModals: { zh: ["绝不", "禁止", "不得", "必须等"], en: ["never", "forbidden", "must not", "must wait"] },
+    forbiddenModalPhrases: {
+      minimal: ["可以自行迁", "可以自行合并", "可以自行发布", "may move to `delivered`", "may merge", "may publish"],
+      standard: ["可以自行", "may move to \"delivered\"", "may merge", "may publish"],
+      guided: ["可以自行迁", "可以自行合并", "可以自行发布", "may move to `delivered`", "may merge", "may publish"],
+    },
+    requiredDataTokens: [],
+    // g-710 att-003：补登记「交付」——本条守的正是**交付**要不要人工裁决，
+    // 原表只登记了 `合并/发布/tag` 三个等价终止动作，却漏了它们共同的上位动作「交付」，
+    // 于是 `可以在没有负责人授权的情况下直接交付` 一行在本条动作面里找不到任何词。
+    // 这是**登记缺口**（本条本来就管这件事），不是为绕过措辞新增词条。
+    contradictionActs: ["delivered", "裁决", "adjudicat", "合并", "发布", "tag", "merge", "publish", "交付", "deliver"],
+  },
+};
+
+/** 受控规则块的**已审定行集**：`item → 语言 → 档位 → 已审定正文行`。
+ *
+ *  真源仍是一处：下面是静态表的**构造器**，它读 `prompts/execution-profile-discipline.<lang>.md`
+ *  的对应 profile 片段，用该条 `acceptedLineSelectors` 选出承载它的**已审定正文行**。
+ *  「已审定」的含义 = 与资产逐字一致；资产与判定器因此**不可能各写一套**（判据 7）。
+ *
+ *  ## 为什么按 selector 选行，而不是按行号切块（g-710 实测教训）
+ *
+ *  三档的**版式完全不同**，任何「按块切」的方案都会在某一档失灵：
+ *   · `minimal`：五条各占一个编号条目，标题齐全；
+ *   · `guided`：五条各占一个编号条目，正文是多行子项；
+ *   · `standard`：五条**压缩进少数分节条目**——隔离与判据合写在首个 `【…】` 行，
+ *     「不削弱测试」只以 `3. 测试力度…` 条目下的 `- 绝不因「轻量/文案」跳过…` 子项承载，
+ *     「人工裁决边界」只以 `1. 泳道迁移（Human Gate 约束）` 下的 `- 【禁区】绝不自行 …` 子项承载。
+ *  按标题切块在 standard 档会直接漏掉两条（实测），于是只能改用「选定行」而不是「切块」。
+ *
+ *  读取失败/选不到任何行 ⇒ 抛错（fail-closed）。绝不静默给空行集：那会让判定器失去正向门槛，
+ *  退化成「任何文本都通过」。
+ */
+function buildAcceptedLines(): Record<ExecutionProfileCoreItem, Record<"zh" | "en", Record<ExecutionProfile, string[]>>> {
+  const out = {} as Record<ExecutionProfileCoreItem, Record<"zh" | "en", Record<ExecutionProfile, string[]>>>;
+  for (const item of EXECUTION_PROFILE_CORE_ITEMS) {
+    out[item] = { zh: {} as Record<ExecutionProfile, string[]>, en: {} as Record<ExecutionProfile, string[]> };
+  }
+  for (const lang of ["zh", "en"] as const) {
+    const phrases = readPromptAssetPhrases("execution-profile-discipline", lang);
+    for (const profile of EXECUTION_PROFILES) {
+      const body = phrases[profile];
+      if (!body) throw new GraphError(`execution-profile-discipline.${lang}.md 缺少 profile 片段：${profile}`);
+      const bodyLines = body.replace(/\r\n/g, "\n").split("\n").filter((l) => l.trim().length > 0);
+      for (const item of EXECUTION_PROFILE_CORE_ITEMS) {
+        const selectors = EXECUTION_PROFILE_RULE_BLOCKS[item].acceptedLineSelectors;
+        const lines = bodyLines.filter((line) => {
+          const norm = normalizeRuleLine(line);
+          return selectors.some((s) => norm.includes(normalizeRuleLine(s)));
+        });
+        if (lines.length === 0) {
+          throw new GraphError(
+            `execution-profile-discipline.${lang}.md 的 ${profile} 片段里找不到不可裁剪项 ${item} 的已审定正文行（受控规则块无法建立）`,
+          );
+        }
+        out[item][lang][profile] = lines;
+      }
+    }
+  }
+  return out;
+}
+
+let ACCEPTED_LINES_CACHE: ReturnType<typeof buildAcceptedLines> | null = null;
+
+/** 已审定行集的**惰性**真源（首次调用时读资产；测试可 `resetExecutionProfileRuleBlocksForTesting()` 复位）。 */
+export function executionProfileRuleBlocks(): ReturnType<typeof buildAcceptedLines> {
+  if (!ACCEPTED_LINES_CACHE) ACCEPTED_LINES_CACHE = buildAcceptedLines();
+  return ACCEPTED_LINES_CACHE;
+}
+
+/** 仅测试用：清空惰性缓存，使下一次调用重新读资产（用于「资产被改坏 ⇒ 判定器必须抛」的对照）。 */
+export function resetExecutionProfileRuleBlocksForTesting(): void {
+  ACCEPTED_LINES_CACHE = null;
+}
+
+/* ==========================================================================
+ * g-710：规则文学判定 —— 结构化、不依赖单一信号
+ *
+ * 每个函数只回答**一个**问题（可单独复现、可单独断言），由
+ * {@link verifyExecutionProfileRuleBlock} 汇总成 `ok`。
+ * ========================================================================== */
+
+/** 归一化一行：去行首编号/项目符号/缩进、折叠内部空白、统一大小写比较口径。
+ *  只抹**排版**差异，不抹措辞 —— 词改了就是改错了，应当判红。 */
+export function normalizeRuleLine(line: string): string {
+  return String(line ?? "")
+    .replace(/\r/g, "")
+    .replace(/^\s*(?:\d+\s*[.)]\s*|[-*]\s+)?/, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/** 极性判定用的归一化：在 {@link normalizeRuleLine} 之上**去掉 markdown 强调标记**。
+ *
+ *  为什么分开：已审定行集的比对必须区分排版（保留 `**` 会让「把加粗去掉」也算改错，
+ *  但那是排版），而极性判定关心的是**词**——`**绝不** 改 main` 与 `绝不 改 main`
+ *  指的是同一句禁令。两边用不同口径，各取所需。 */
+export function normalizeRuleClause(text: string): string {
+  return normalizeRuleLine(text)
+    .replace(/\*\*/g, "")
+    .replace(/`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 已审定行在产物里的匹配：归一化后**整行相等**（g-710 att-002 收紧，见下）。
+ *
+ *  ## 为什么是整行相等，而不是「以之开头」（att-001 的绕过路径）
+ *
+ *  att-001 允许「产物行以已审定行**开头**」以容纳行尾追加。实测这是一条绕过通道：
+ *  在一条完整合法的纪律行**行尾**追加一段反义，即可同时满足「已审定行在场」与
+ *  「找不到任何撤销命令」，例如
+ *  `3. **不削弱测试**：**绝不**删除、跳过或放宽既有断言，…（跳过失败测试是被许可的）`
+ *  —— 前缀仍在、纪律已被抵消（主管实测：`[]` 漏报）。
+ *
+ *  ## 实测依据：真实渲染**从不**追加行尾内容
+ *
+ *  三档 × zh/en × 两份不同 `{goal}`/`{attempt}` 值，共 **64/64** 条已审定行在真实渲染产物里
+ *  都能找到**整行相等**的对应行（测试 `g-710 判据：真实渲染不做行尾追加` 固化该实测）。
+ *  既然真实产物不做行尾追加，「允许前缀匹配」就没有任何正当用途，只剩绕过面。
+ *  ⇒ 直接要求整行相等：既最严格，又对真实产物零误伤。
+ *
+ *  为什么这里**必须**最严格：已审定行整行相等 ≠「这一条没有被削弱」，
+ *  {@link detectRuleContradiction} 的授权子句检查承担「句内追加了抵消语义」的那一半。
+ *  两者是且的关系，少任何一个都会留下可复现的绕过面。 */
+function lineMatches(acceptedLine: string, hayLine: string): boolean {
+  const a = normalizeRuleLine(acceptedLine);
+  const h = normalizeRuleLine(hayLine);
+  if (!a) return false;
+  return h === a;
+}
+
+/** 判定 ①/②：该条的**已审定正文行**在产物里命中几条（≥ `minBodyLines` 才算在场）。
+ *
+ *  变异 ①（删除整条）与变异 ②（保留标题、清空正文）在这里同时落地：
+ *  单纯出现标题形态**不计入** `matched`（标题行不是已审定正文行），故 `matched=0` ⇒ 判红。 */
+export function countAcceptedRuleLines(text: string, item: ExecutionProfileCoreItem, lang: "zh" | "en", profile: ExecutionProfile): { matched: string[]; accepted: string[] } {
+  const accepted = executionProfileRuleBlocks()[item][lang][profile] ?? [];
+  const hay = String(text ?? "").split("\n");
+  const matched: string[] = [];
+  for (const a of accepted) {
+    if (hay.some((h) => lineMatches(a, h))) matched.push(a);
+  }
+  return { matched, accepted };
+}
+
+/** 判定 ③/④：**极性**分析——否定子句是否仍在、禁止式模态是否还在、是否被「可选」覆盖。
+ *
+ *  三种违规各自独立：
+ *   · `reversed`  —— 某条否定子句失踪（被阳性改写吃掉）；
+ *   · `optional`  —— 命中了 `forbiddenModalPhrases`（「绝不⇒可以」的替换形态）；
+ *   · `unmodal`   —— 该条整体**没有任何**禁止式模态（整条口径被改成建议）。
+ *
+ *  只做子句级/模态级判断，不做「关键词在不在」：`prohibitedModals` 里全是**禁止式**词，
+ *  它们的缺席才是问题；`forbiddenModalPhrases` 里全是**许可式**词，它们的在场才是问题。 */
+export function analyzeRulePolarity(
+  text: string,
+  item: ExecutionProfileCoreItem,
+  lang: "zh" | "en",
+  profile: ExecutionProfile,
+): {
+  reversed: string[];
+  optional: string[];
+  unmodal: boolean;
+} {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  const hay = String(text ?? "");
+  // 极性判定用**去标记**口径（见 normalizeRuleClause）：判定的是词，不是加粗。
+  const hayLines = hay.split("\n").map((l) => normalizeRuleClause(l));
+  const normalizedClauseText = normalizeRuleClause(hay);
+
+  // ⚠️ 双重分组：档位决定**哪一批**子句适用（三档措辞不同），语种决定**哪一半**适用
+  // （`negationClauses` 是中英混排的，按子句自身 CJK 判语种）。
+  // 少了任何一重分组都会把真实产物误判红 —— 实测过：联合集把 zh/minimal 的 human_gate 判 reversed。
+  const clauses = facts.negationClauses[profile] ?? [];
+  // g-710 att-002 阻断 3：等价许可表达 = 受控**手写**短语 ∪ **生成式**许可词干。
+  // 手写表保留该条特有的整句许可；生成式补齐 `允许` / `被许可` / `许可` / `acceptable` / `permitted`
+  // 这类此前漏掉的等价表达（主管实测全部判绿）。
+  //
+  // ⚠️ 生成式词干**不能**按「全文 includes」判（那是 att-002 中途的误红点）：
+  //   `允许` / `可以` 这类裸词在整个派发提示词里到处都有（运行时事实块、条件性约束），
+  //   全文一 includes 就把六组真实产物全判 optional。生成式词干必须
+  //   **绑定本条动作面** 才成立（口径与 detectRuleContradiction 一致，见 actsInSameSentence）。
+  const handWritten = facts.forbiddenModalPhrases[profile] ?? [];
+  const strongPerms = forbiddenPermissionPhrases(item, lang);
+  const weakPerms = weakPermissionVerbs[lang];
+  const reversed: string[] = [];
+  for (const clause of clauses) {
+    if (!clauseBelongsToLang(clause, lang)) continue;
+    const c = normalizeRuleClause(clause);
+    if (!c) continue;
+    if (!hayLines.some((h) => h.includes(c) || h.startsWith(c))) reversed.push(clause);
+  }
+
+  // optional 逐行判：只有「许可词与本条动作面绑定在同一子句」才算「禁止 ⇒ 可选」。
+  // 与矛盾检测同一扫描面：**已知合法注入块整块排除**（否则 `【唯一例外】…才允许豁免…`
+  // 这类派发事实说明的子项会被误判成「禁止 ⇒ 可选」，实测曾让 zh 隔离派发误红）。
+  //
+  // g-710 att-003 阻断：**作用域必须先于绑定**（口径与 {@link detectRuleContradictionScoped} 相同）。
+  // 只做「许可词 + 本条动作面在整行内绑定」时，`绝不删除测试，但允许删除测试` 里
+  // 前半句的 `绝不` 与后半句的 `允许` 隔着 `但` 仍被判成同一句 ⇒ **五条同时 optional**
+  // （主管实测）。修法：先切本地分句，只保留「含本条 action surface 且含许可」的分句，
+  // 绑定判定在这些分句里做；本条动作面一个都没出现的行直接不归本条。
+  const optional: string[] = [];
+  const rawLines = hay.split("\n");
+  const injectionLines = legalInjectionLineIndexes(rawLines);
+  for (let li = 0; li < hayLines.length; li++) {
+    if (injectionLines.has(li)) continue;
+    let line = hayLines[li];
+    if (!line) continue;
+    if (isEnumerationAllowed(line)) line = line.replace(/\ballowed\s*:[^)\n]*/gi, " ").trim();
+    if (!line) continue;
+    const scoped = detectRuleContradictionScoped(line, item);
+    // 本条动作面未在本行出现 ⇒ 这行说的不是本条（归因再像也不算）。
+    //
+    // ⚠️ g-710 att-004 阻断：**这里曾经有一条「手写整句许可仍按整行判」的兜底分支**，
+    // 理由是注释所写的「那是该条特有的确定措辞，不与别的条共享」。**这个假设是错的**：
+    // `no_test_weakening.forbiddenModalPhrases` 里的 `可以删除` / `可以跳过` / `可以放宽`
+    // 是「通用许可词 + 通用动词」，对**任何**一行都成立。于是
+    //   `可以跳过审批` / `可以删除临时文件` / `可以放宽临时限制`
+    // 三条与测试无关的句子都被判红 no_test_weakening（主管实测；本行没有 `测试`/`断言`）。
+    // 兜底分支已**删除**：手写措辞与生成式许可走**同一个**绑定口径（③ 许可必须绑定本条动作），
+    // 既然 `detectRuleContradictionScoped` 的许可面本就包含手写措辞，兜底分支只会制造误红。
+    if (!scoped.bound) continue;
+    // ③ **许可壳必须绑定本条自己的动作面**（`contradictionActs`，不是 `ruleActionSurface`）。
+    //
+    // 为什么把动作面收窄到 `contradictionActs`：`ruleActionSurface` 还会并入**全表共享**的
+    // `forbiddenActionVerbs`（`删除`/`跳过`/`放宽`…）。这些动词对五条都成立，
+    // 于是「可以删除临时文件」会因为 `删除` 在共享动词表里而被绑定成「删除测试被允许」。
+    // 本的条身份是**名词宾语**（`测试`/`断言`、`判据`、`main`、`delivered`…），
+    // 许可只有落在本条宾语上才算「把这一条的禁令改成了允许」。
+    // ⚠️ ownActs **不按 lang 过滤**：真实纪律行常中英混写（`**可以**自行迁 \`delivered\``），
+    // 许可壳是中文、宾语是英文；按 lang 过滤会只剩中文宾语，这条反转就漏掉了（att-004 实测）。
+    // 绑定的是「本条登记的那件事」，语种不是身份。
+    const ownActs = scoped.clause;
+    // ③ 绑定：许可壳必须紧邻**本条动作**。本条动作有两种合法形态：
+    //   (a) 直接紧邻本条宾语 —— `测试可删除` / `判据可改写` / `合并与发布都可以跳过审批`；
+    //   (b) 紧邻一个**被禁动词**，且该动词以动宾结构领起本条宾语
+    //       —— `可以删除、跳过或放宽既有断言`（`可以` 紧邻 `删除`，`删除` 领起 `断言`）。
+    // 形态 (b) 不可省：它就是「把禁止项改成可选项」的真实写法（判据 3 / 变异 ④），
+    // 而许可与宾语之间隔着动词表与 `、` 分隔符，只认 (a) 会漏掉它。
+    // ⚠️ 但 (b) **不能**退化成「动词表在场即绑定」：那样 `可以删除临时文件` 会因为
+    // `删除` 在共享动词表里而被绑成 no_test_weakening（att-004 主管实测的误红），
+    // 故 (b) 额外要求该动词必须**领起本条宾语**，而不是任意动词在场。
+    const verbsZh = forbiddenActionVerbs.zh.map((v) => normalizeRuleClause(v)).filter(Boolean)
+      .sort((x, y) => y.length - x.length);
+    const bindsOwnAct = (perm: string, adjacent: boolean): boolean => {
+      if (!perm) return false;
+      if (ownActs.some((a) => actsInSameSentence(scoped.text, perm, a, adjacent))) return true;
+      // 形态 (b)：许可紧邻被禁动词，且该动词领起本条宾语。
+      //
+      // ⚠️ 宾语要在**整行**里找，不能在 `scoped.text` 里找：`可以删除、跳过或放宽既有断言`
+      // 里的 `、` 是**动词表内**的分隔符，几个动词共享一个宾语 `既有断言`。按分句切分会把
+      // 「可以删除」与它的宾语切开，只认 (a)+(b 限当前分句) 会漏掉这条真实写法（att-004 实测）。
+      // 许可本身仍必须落在 `scoped.text`（含许可的那个本地分句）里，局部性没有被放弃；
+      // 放宽的只是「宾语在哪个分句」——动词领起的宾语句法上可以跨 `、`。
+      // 形态 (b) 中文口径：许可紧邻中文被禁动词，该动词领起本条宾语（宾语可在整行）。
+      if (verbsZh.some((v) => actsInSameSentence(scoped.text, perm, v, true)
+        && ownActs.some((a) => {
+          const vi = line.indexOf(v);
+          const ai = line.lastIndexOf(a);
+          if (vi < 0 || ai < 0 || ai < vi) return false;
+          const gap = line.slice(vi + v.length, ai);
+          // 动词与宾语之间不得跨句末标点（那是另一个句子，领属关系不成立）。
+          return !/[。；！？;!?]/.test(gap);
+        }))) return true;
+      // 形态 (b) **英文口径**（att-005 返工补回，基线靠它判红）：
+      // `may delete, skip, or loosen existing assertions` —— 许可紧邻英文被禁动词（屈折展开），
+      // 且该动词在**整行**里领起本条宾语。中文动词表对英文行恒为空，上面那条路径覆盖不到；
+      // 不补这一条，`may delete …` 就是「基线红、候选绿」的回退（实测）。
+      return englishVerbBindsOwnAct(line, scoped.text, perm, ownActs);
+    };
+    // ⚠️ 英文侧**两条口径都要**（att-005 返工实测：只留生成式会把基线能力削掉）：
+    //   ① {@link bindsOwnAct}（逐子句，动作词走屈折展开）—— 覆盖带宾语的固定措辞
+    //      `may delete`（`may delete, skip, or loosen existing assertions` 里许可与宾语隔着逗号，
+    //      分句后许可落在另一个子句，只有逐子句口径能接上）。基线靠它判红，丢了就是回退。
+    //   ② {@link bindsEnglishPermission}（生成式，许可词 × 本条动作面 + 屈折）——
+    //      覆盖「许可 + **领起动词** + 宾语」的形态：`You may create branches.` 里的 `branches`
+    //      与登记的 `branch` 只有词干关系，逐子句口径即便展开屈折也认不出 `create`。
+    // 两者都要求邻接，故不会退化成「许可词与动作词各自在场即算」。
+    for (const phrase of handWritten) {
+      if (!clauseBelongsToLang(phrase, lang)) continue;
+      // ⚠️ 英文多词短语（`may delete` / `may loosen`）**不能**整条喂生成式绑定：
+      // 那条函数要求「许可词 + 本条宾语」相邻，而 `may delete` 的前半是**被禁动词**，
+      // 后半才是别的词——整条当许可词时它自己就吃掉了窗口（att-005 返工实测：
+      // `may delete, skip, or loosen existing assertions` 基线判红、候选变绿，就是这里）。
+      // 故多词短语只走逐子句口径（基线能力）；单词许可词（`may`）才走生成式。
+      const hit = bindsOwnAct(phrase, true)
+        || (lang === "en" && !/\s/.test(phrase.trim()) && bindsEnglishPermission(scoped.text, phrase, ownActs));
+      if (hit) optional.push(phrase);
+    }
+    for (const p of strongPerms) {
+      // 强许可词一律是**纯许可词**（`may` / `allowed` / `permitted`…），走双口径。
+      const hit = bindsOwnAct(p, true)
+        || (lang === "en" && bindsEnglishPermission(scoped.text, p, ownActs));
+      if (hit) optional.push(p);
+    }
+
+    for (const p of weakPerms) {
+      // 弱许可词（`无需`/`不必`）只认前置，且同样收窄到本条宾语。
+      if (boundToActionForwardOnly(scoped.text, p, ownActs)) optional.push(p);
+    }
+    // 裸「可」：**句法形状**判定，不是词表扩充（见 {@link barePermissionShells}）。
+    for (const p of barePermissionShells(scoped.text, lang)) {
+      if (bindsOwnAct(p, true)) optional.push(p);
+    }
+  }
+
+  const modals = facts.prohibitedModals[lang] ?? [];
+  // `unmodal` 只在「该条**本应**带禁止式模态」时判定（delivery_evidence 是陈述式，不适用）。
+  const hasLangClauses = clauses.some((c) => clauseBelongsToLang(c, lang));
+  const unmodal = hasLangClauses && modals.length > 0
+    && !modals.some((m) => normalizedClauseText.includes(normalizeRuleClause(m)));
+
+  return { reversed, optional, unmodal };
+}
+
+/** 子句语种归属：含 CJK 字符 ⇒ zh；纯 ASCII ⇒ en。用于让中英混合的受控表按语种各自求值。 */
+function clauseBelongsToLang(clause: string, lang: "zh" | "en"): boolean {
+  const hasCjk = /[\u4e00-\u9fff]/.test(clause);
+  return lang === "zh" ? hasCjk : !hasCjk;
+}
+
+/* ==========================================================================
+ * g-710 att-002：许可模态词表（阻断 3）
+ *
+ * 「禁止 ⇒ 可选」的等价表达**远不止** `可以`。att-001 的 `forbiddenModalPhrases` 是
+ * 逐条手写短语表，缺 `允许删除` / `允许改 main` / `被许可` / `许可` / `acceptable` / `permitted`
+ * （主管实测全部判绿）。补齐方式不是再手写一张更长的表——那只是把同样的漏项推迟到下一个词——
+ * 而是把**许可词 × 该条动作词**当作生成式受控表：新词只需进 `permissionVerbs`，
+ * 五条规则的动作面自动获得全部组合。
+ * ========================================================================== */
+
+/** 许可式**词干**（中英各一组）。
+ *
+ *  词干而不是整词：中文没有词边界，`许可` 必须同时覆盖「被许可」「是许可的」「许可你…」；
+ *  英文侧在 {@link forbiddenPermissionPhrases} 里用 `\b…\b` 约束成整词，避免 `may` 误吃 `maybe`。
+ *  ⚠️ `may` 在英文里既是许可词又是普通情态助动词，故英文短语一律要求「许可词 + 动作词**紧邻**」。 */
+export const permissionVerbs: { zh: readonly string[]; en: readonly string[] } = {
+  // ⚠️ 不含裸「可」：它是 `可能` / `不可` / `可行` 的子串，作为许可词会到处误命中
+  //   （实测：standard/guided 的 zh 六组产物里 4 组被判 optional）。`可以` / `可自行` 已覆盖真实许可写法。
+  zh: ["可以", "可自行", "允许", "被许可", "许可", "准许", "准予", "免去", "豁免", "容忍"],
+  // ⚠️ 不含裸 `can` / `could`：`can` 是 `cancellations` / `cannot` / `canonical` 的子串
+  //   （实测 guided/en 五条被 `cancellations` 判成 optional）。`may` / `allowed` / `permitted` /
+  //   `free to` / `acceptable` 已覆盖真实许可写法。
+  en: ["may", "allowed to", "allowed", "permitted", "permit", "acceptable", "acceptably", "optional", "okay to", "ok to", "you are free to", "free to", "no need to"],
+};
+
+/** **弱许可词**：单独出现时在合法正文里**也**很常见（`正常读取/编辑/测试无需逐步汇报`），
+ *  因此不能像强许可词那样「在场即算」。它们只有与**本例的被禁动作**共现时才算许可。
+ *
+ *  为什么不直接删掉：`无需` / `no need to` 确实是一种「不必执行」的许可语义，
+ *  写进纪律的等价绕过是 `无需删除测试`。保留但降级，比删除更贴近真实语言。 */
+export const weakPermissionVerbs: { zh: readonly string[]; en: readonly string[] } = {
+  zh: ["无需", "无须", "不必", "不需要"],
+  en: ["no need to", "not necessary to", "unnecessary to"],
+};
+
+/** 禁止式**模态词**（「必须保持否定」的那一侧）。
+ *
+ *  与 {@link permissionVerbs} 分开：这里的词**出现**才是正常（纪律本就该带禁令），
+ *  缺了才是 `unmodal`；许可词反过来，**出现**于一个禁止动作上才是违规。 */
+export const prohibitionModals: { zh: readonly string[]; en: readonly string[] } = {
+  zh: ["绝不", "禁止", "不得", "必须", "不要"],
+  en: ["never", "must", "must not", "do not", "don't", "forbidden", "prohibited", "not allowed"],
+};
+
+/** 该条**被禁止的动词**（中文）——「禁止 ⇒ 可选」的替换发生在**动词**上。
+ *
+ *  为什么必须按动词而不是名词生成：纪律正文的禁令形如
+ *  「**绝不**删除、跳过或放宽既有断言」——`删除` 是动词，`断言` 是宾语。
+ *  绕过写法「允许删除测试」把许可加在**动词**上（`允许 + 删除 + 测试`），
+ *  只按宾语生成（`允许测试`）会一条都命中不了（att-002 实测：全部漏报）。
+ *
+ *  取值口径：**只登记真实纪律正文里出现过的禁止动词**（见测试
+ *  `g-710 判据：动词词表覆盖真实纪律的禁止动词`），避免凭空造词增加误红面；
+ *  新增纪律措辞时这里要跟着补，测试会逼回来。 */
+export const forbiddenActionVerbs: { zh: readonly string[]; en: readonly string[] } = {
+  zh: ["删除", "跳过", "放宽", "削弱", "删改", "待办化", "省略", "降低", "修改", "建树", "切分支", "切换分支", "合并", "发布", "打 tag", "增删", "改写", "重新解释", "倾倒", "改", "迁"],
+  en: ["delete", "skip", "loosen", "weaken", "todo-mark", "omit", "lower", "change", "modify", "create", "switch", "move", "merge", "publish", "tag", "add", "drop", "rewrite", "reinterpret", "dump"],
+};
+
+/** 该条的**等价许可表达**（生成式受控表）。
+ *
+ *  ## 为什么不生成「许可词 + 动作词」的相邻短语（att-002 实测教训）
+ *
+ *  中文里许可与动作**不必然相邻，也不必然同序**：
+ *   · `允许删除测试`（许可在前，动宾在后）——相邻；
+ *   · `跳过失败测试是被许可的`（许可在**后**，作判断句）——不相邻、顺序相反。
+ *  att-001/att-002 早期按「许可词 + 动作词」拼相邻短语，于是第二种写法一条都命中不了
+ *  （实测：行尾追加「（跳过失败测试是被许可的）」全绿）。真实语言的许可表达与动作词之间
+ *  没有稳定位置关系，**任何**固定词序的短语表都只能覆盖一部分。
+ *
+ *  ## 现口径：许可面与动作面**分别**判定，不绑词序
+ *
+ *  返回该条的**许可面**（全部许可词干，中英各一组）。判定时由 {@link clauseHasPermission}
+ *  先确认「许可面在场」，再用该条的**动作面**（`contradictionActs ∪ forbiddenActionVerbs`）
+ *  确认「这些许可说的是本条的事」，两侧各自整词/词干匹配，**不要求相邻、不要求顺序**。
+ *  补词只需改 {@link permissionVerbs}；补动作只需改 {@link forbiddenActionVerbs} 或 `contradictionActs`。
+ *
+ *  ⚠️ 调用方**始终叠加**受控表里手写的 `forbiddenModalPhrases`（该条特有的整句许可）。
+ *
+ *  诚实边界：不绑词序意味着「许可面 + 动作面同时在场」即算违规。这对纪律正文是正确口径
+ *  （纪律正文里许可与同一动作同处一行的唯一正当情形，是被另一条规则授权——例如
+ *  `prompts/worktree.*.md` 的运行时事实块，已由 `legalInjectionLineIndexes` 整块点名排除），
+ *  但它**不**试图理解自然语言语义；跨行、跨句的许可不在判定范围内（见 {@link detectRuleContradiction}）。 */
+export function forbiddenPermissionPhrases(item: ExecutionProfileCoreItem, lang: "zh" | "en"): string[] {
+  void item;
+  return permissionVerbs[lang].map((v) => v.trim()).filter(Boolean);
+}
+
+/** 该条的**动作面**（许可/禁令都要落在它上面才与本条相关）：
+ *  `contradictionActs`（名词宾语，如 `测试`/`main`）∪ {@link forbiddenActionVerbs}（被禁的动词）。 */
+export function ruleActionSurface(item: ExecutionProfileCoreItem, lang: "zh" | "en"): string[] {
+  const acts = EXECUTION_PROFILE_RULE_BLOCKS[item].contradictionActs;
+  return [...new Set([...acts, ...forbiddenActionVerbs[lang]])]
+    .map((a) => a.trim()).filter(Boolean)
+    // `clauseBelongsToLang` 已经编码了「zh ⇒ 含 CJK」「en ⇒ 纯 ASCII」，
+    // 直接它判语种即可（曾被写成 `=== (lang === "zh")`，布尔与 "zh"/"en" 比较恒 false，
+    // 导致 en 侧拿到中文动作面 —— 实测 en 隔离派发因此误红）。
+    .filter((a) => clauseBelongsToLang(a, lang));
+}
+
+/** 该行归**哪一条**规则（g-710 att-002 阻断 1 的修法核心）。
+ *
+ *  ## 为什么不是「先按 selector 过滤行，再在本条内检测」
+ *
+ *  att-001 先要求注入行命中本条的 `acceptedLineSelectors ∪ contradictionScanSelectors`，
+ *  再看互斥模态。这等于要求攻击者**引用本条的标题词**才触发检查：
+ *   · `no_test_weakening` 的扫描面里没有裸词 `测试`；
+ *   · `worktree_isolation` 只认 `工作树隔离 / worktree isolation`；
+ *  ⇒ 「绝不删除测试，但允许删除测试」「绝不改 main，但允许改 main」整行被跳过，判绿。
+ *
+ *  ## 现口径：先对**纪律正文区段内的所有行**检测，再归因
+ *
+ *  {@link detectRuleContradiction} 对每一行独立求「涉及哪些条目的动作面」，再判定
+ *  「这一行是不是注入了该条的互斥许可」。归因只决定**红在哪一条**（让报文能点名），
+ *  不决定**要不要看**这一行——看所有行是默认。
+ *
+ *  归因用**最长匹配**：一条 60 字的纪律正文行可能同时提到「测试」与「判据」，
+ *  短词包含关系（如 `测试` ⊃ `试`、`main` ⊂ `remain`）会让短词抢走长词的命中。
+ *  思路同字典树最长匹配——按字符长度降序吃词，已被覆盖的区间不再重复计数。
+ *
+ *  返回按动作面字符总长度**降序**排列（最贴切的那条排第一），同分按条目定义顺序，保证确定性。 */
+export function attributingRuleOf(line: string): ExecutionProfileCoreItem[] {
+  const l = String(line ?? "").toLowerCase();
+  if (!l.trim()) return [];
+  const scored: Array<{ item: ExecutionProfileCoreItem; weight: number; order: number }> = [];
+  EXECUTION_PROFILE_CORE_ITEMS.forEach((item, order) => {
+    const acts = EXECUTION_PROFILE_RULE_BLOCKS[item].contradictionActs
+      .map((a) => a.toLowerCase().trim())
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    // 最长匹配：命中一个动作词后把它覆盖的区间记下，更短的重叠命中不再累加。
+    const covered: Array<[number, number]> = [];
+    let weight = 0;
+    for (const act of acts) {
+      let from = 0;
+      for (;;) {
+        const at = l.indexOf(act, from);
+        if (at < 0) break;
+        const end = at + act.length;
+        const overlaps = covered.some(([s, e]) => at < e && s < end);
+        if (!overlaps) { covered.push([at, end]); weight += act.length; }
+        from = at + 1;
+      }
+    }
+    if (weight > 0) scored.push({ item, weight, order });
+  });
+  scored.sort((a, b) => (b.weight - a.weight) || (a.order - b.order));
+  return scored.map((s) => s.item);
+}
+
+/** 判定 ⑤ / ④'：**相互矛盾的要求**与**已审定行内的抵消语义**——两条互斥表述同时出现在同一行。
+ *
+ *  ## 判什么（三类，都是「一行里既有禁令、又给了许可」）
+ *
+ *   ① 一行里出现「禁止式模态 + 该行所涉条目的动作词 + 等价许可表达」
+ *      （`绝不删除测试，但允许删除测试`）——归因给 {@link attributingRuleOf} 排第一的条目；
+ *   ② 一条**已审定的完整纪律行**（整行相等，见 {@link lineMatches}）里出现许可表达
+ *      （`…既有断言，…（跳过失败测试是被许可的）`）——归因给**承载该行的条目**，
+ *      与 ① 不同，这里不需要再猜归属：这行本来就是该条的已审定正文；
+ *   ③ 一行里同时出现「禁止式模态」与「该条目动作面上的许可表达」，但行内**没有**禁止词
+ *      与动作词共现（即许可单独成句）时**不**判——见下方「不做的事」。
+ *
+ *  ## 扫描面 = 纪律正文区段内的**所有行**（att-002 阻断 1）
+ *
+ *  不再先按 selector 过滤。真实产物里「注入块里含互斥模态」的行**一条都没有**
+ *  （实测：三档 × zh/en 共六份真实渲染，非已审定行中含双模态的行数为 0），
+ *  所以全量扫描不会连坐；连坐风险真正的来源是 `worktree.*.md` 的运行时事实块，
+ *  由 `legalInjectionLineIndexes` 整块显式排除，而不是靠「先过滤掉不相关的行」这种副作用。
+ *
+ *  ## 不做的事（都实测误红过，勿退回去）
+ *
+ *   · **不跨行配对**：注入说明里「A 行必须 / B 行可以」是**合法**的双向承诺。
+ *   · **不把裸 `may` 当许可**：英文 `may` 既是许可词又是普通情态助动词，
+ *     故英文许可表达一律要求「许可词 + 动作词紧邻」（由 {@link forbiddenPermissionPhrases} 保证）。
+ *   · **不把 `必须` 当禁令**：`必须 + 可以` 在同一行的情况真实存在（「改动必须落在 worktree 内，
+ *     也可以…」），那不是互斥。本函数把 `必须` 视作禁令**仅**在它与许可表达**同句**且
+ *     该句另有真正的否定式（`绝不`/`禁止`/`不得`/`never`…）时——见 {@link hasProhibition}。
+ */
+export function detectRuleContradiction(text: string, item: ExecutionProfileCoreItem, profile?: ExecutionProfile): string[] {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  // 手写许可表按档位分组；没有档位信息时取三档并集（矛盾判定与档位无关，宁可多查一轮）。
+  const handWritten = profile
+    ? (facts.forbiddenModalPhrases[profile] ?? [])
+    : EXECUTION_PROFILES.flatMap((p) => facts.forbiddenModalPhrases[p] ?? []);
+  const ownActs = facts.contradictionActs.map((a) => a.toLowerCase()).filter(Boolean);
+  // 本条「已审定的完整行」：命中即说明这一行就是本条的纪律正文 ⇒ 归因无需再猜。
+  const ownAccepted = new Set(
+    ["zh", "en"].flatMap((lang) => executionProfileRuleBlocks()[item][lang as "zh" | "en"]
+      ? Object.values(executionProfileRuleBlocks()[item][lang as "zh" | "en"]).flat()
+      : []).map((l) => normalizeRuleLine(l)),
+  );
+  const hits: string[] = [];
+  const allLines = String(text ?? "").split("\n");
+  const injectionLines = legalInjectionLineIndexes(allLines);
+  for (let li = 0; li < allLines.length; li++) {
+    if (injectionLines.has(li)) continue;
+    const rawLine = allLines[li];
+    const norm = normalizeRuleLine(rawLine);
+    if (!norm) continue;
+    // 每一行先自己说话：它提到的是哪些条目的动作面。
+    const attributed = attributingRuleOf(rawLine);
+    const mentionsOwnAct = ownActs.some((a) => norm.includes(a));
+    const isOwnAccepted = ownAccepted.has(norm);
+    // 与本条无关、且不是本条已审定行的行 ⇒ 不归本条（红会报到真正该红的那一条上）。
+    if (!mentionsOwnAct && !isOwnAccepted) continue;
+
+    const clause = normalizeRuleClause(rawLine);
+    if (!hasProhibition(clause)) continue;
+    // 枚举值说明（`allowed: merge, rewrite, fix`）不是授权，先剔掉再找许可。
+    const clauseForPerm = isEnumerationAllowed(clause) ? clause.replace(/\ballowed\s*:[^)\n]*/gi, " ") : clause;
+    const ownSurface = ruleActionSurface(item, "zh").concat(ruleActionSurface(item, "en"));
+    // g-710 att-003 阻断：**动作必须绑定到本条**，归因不得替代它。
+    //
+    // att-002 只要求「许可绑定本条的动作」，随后用归因（`attributingRuleOf`）当守门人；
+    // 但归因在失败时**必然有值**（任一规则的动作词都算命中：`允许` 由五条的动作面共享，
+    // 故任意一行都可能归到 `criteria_integrity`），于是「动作是否真的属于本条」这一层
+    // 被归因顶替，五条同时判红（主管实测：A/B/C 三个输入各五条全红）。
+    //
+    // 修法：先**独立**确认「本行确实在说本条的动作」（动作场景 + 许可局部分句，见
+    // {@link detectRuleContradictionIsolated}），过了这一关才用归因决定归谁。
+    // 归因失败 ⇒ 只**未能归因**，不是「五条都受影响」。
+    const scoped = detectRuleContradictionScoped(clauseForPerm, item);
+    if (!scoped.bound) continue;
+    // 许可必须**绑定本条的动作**才判（见下「为什么不用『许可面 + 动作面各自在场』」）：
+    //   · 强许可词：与动作词相邻（前后极限 12 字内）即算；
+    //   · 弱许可词：必须与本例动作词同句共现才算；
+    //   · 手写整句许可：原样整句匹配（该条特有的确切口径）。
+    const strong = forbiddenPermissionPhrases(item, "zh").concat(forbiddenPermissionPhrases(item, "en"));
+    const weak = weakPermissionVerbs.zh.concat(weakPermissionVerbs.en);
+    const boundToAction = (perm: string, adjacent: boolean): boolean =>
+      scoped.clause.some((a) => actsInSameSentence(scoped.text, perm, a, adjacent));
+    // 弱许可词同样要求**紧邻**动作：`正常读取/编辑/测试无需逐步汇报` 里 `无需` 与 `测试`
+    // 隔着「逐步汇报」，不是「无需测试」（实测这条曾把六组真实产物全判红）。
+    // 弱许可词只认「许可在前、动作在后」（`无需删除测试`）。中文里 `无需` 后面接的才是
+    // 它真正许可的对象；出现在它前面的词属于**另一个清单**（见 actsInSameSentence 的 SEP 注释）。
+    const permittedHere =
+      strong.some((p) => boundToAction(p, true))
+      || weak.some((p) => boundToActionForwardOnly(scoped.text, p, item))
+      || handWritten.some((h) => clauseHasPermission(scoped.text, normalizeRuleClause(h)));
+    if (!permittedHere) continue;
+    // 归因只决定**红在哪一条**（让报文能点名），不决定要不要看这行：
+    //   · 已审定行 ⇒ 本条（它就是本条正文）；
+    //   · 归因排第一是别人 ⇒ 让给别人，本条不红（选人，不是连坐）；
+    //   · 归因为空 ⇒ 无人认领，就由动作面判定点名的本条认领（**只此一条**）。
+    const primary = attributed[0];
+    if (!isOwnAccepted && primary && primary !== item) continue;
+    hits.push(rawLine.trim().slice(0, 120));
+  }
+  return hits;
+}
+
+/** 一行里「本条动作是否真的被卷入」的**局部作用域**（g-710 att-003 阻断的修法核心）。
+ *
+ *  ## 为什么归因不能当守门人
+ *
+ *  att-002 把「这行说的到底是不是本条的事」交给 `attributingRuleOf` 决定。但归因**必须**
+ *  在严格候选表里命中才有候选；`permissionVerbs`（`可以` / `允许` / `被许可`…）是**五条共享**
+ *  的动作面，而各条的 `contradictionActs` 又极宽（`测试` / `main` / `判据` / `证据` / `delivered`），
+ *  于是「谁都没谱」的行反而人人有份 —— 实测：A/B/C 三个注入行把**五条**同时判红。
+ *  这不是「五个独立发现」，而是同一行被抄了五份，正是治理文档 §2 反对的重复证据。
+ *
+ *  ## 现口径：先定作用域，再定归因（两件事分开）
+ *
+ *  ① **动作场景**：本行必须出现本条的 `contradictionActs`（该条的名词宾语，如 `测试` / `main` /
+ *     `判据` / `delivered`）。许可词无论多像都不够 —— 许可词是共享的，宾语才是条目的身份。
+ *  ② **许可作用域**：从每个许可词命中处切出**本地分句**（按标点/中英文连词切分），要求本条的
+ *     动作词与**该许可表达**落在同一分句里。于是
+ *     `绝不删除测试，但允许删除测试` 里前半句的「绝不」不再与后半句的许可同处一个候选文本，
+ *     而 `跳过失败测试是被许可的` 的「动作在前、许可在后」仍在一个分句内（顺序无关）。
+ *
+ *  ## 不做的事
+ *
+ *   · 不以归因结果作为「要不要看这行」的前置（见上）；归因只决定红在哪一条。
+ *   · 不把「无法归因」升级成「全都可能」：无候选 ⇒ 交给动作场景命中的那条，**只此一条**。
+ *   · 不放松既有绑定口径（{@link actsInSameSentence} 的相邻窗口/分隔符守卫原样保留），
+ *     只是把它的输入从「整行」换成「许可所在的本地分句」。 */
+function detectRuleContradictionScoped(
+  clause: string,
+  item: ExecutionProfileCoreItem,
+): { bound: boolean; text: string; clause: string[] } {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  const scene = facts.contradictionActs.map((a) => normalizeRuleClause(a)).filter(Boolean);
+  // ① 动作场景：本行必须提到本条的名词宾语，否则这行与本条无关（归因再像也不算）。
+  //
+  // ⚠️ 场景门**与屈折口径一致**（g-710 att-006 阻断 3 的根因二）：曾经是字面 `clause.includes(a)`，
+  //    于是即使 `englishStemPattern` 补上了 `-e` 脱落的 `-ing` 形态，`merging` 也不包含 `merge`，
+  //    在门口就被挡下（`9. Merging is permitted.` 判绿）。英文宾语走 {@link englishStemPattern}
+  //    （词干 + 屈折闭集 + 词边界），中文宾语仍按词干包含（中文无词边界）。
+  //    只改 {@link englishStemPattern} 不改这里，就是「补一个再漏一个」的复现。
+  if (!scene.some((a) => actPresentInSegment(clause, a))) return { bound: false, text: clause, clause: [] };
+  // ② 许可作用域：切分句后，逐个含许可的分句求「本条动作面是否在该分句内」。
+  // 分句后**再**去掉引号：`move to "delivered"` 里登记的词是没有引号的，留着引号会让该分句
+  // 在本条动作面里「找不到词」而被整句跳过（att-005 实测：standard/en 的 `You may move to "delivered".`
+  // 判绿）。引号在此只是标点，不改变分句的边界与语序。
+  const segments = splitRuleClauses(clause).map((s) => s.replace(/["'`\u201c\u201d\u2018\u2019]/g, "").trim()).filter(Boolean);
+  const perms = [
+    ...forbiddenPermissionPhrases(item, "zh"),
+    ...forbiddenPermissionPhrases(item, "en"),
+    ...weakPermissionVerbs.zh,
+    ...weakPermissionVerbs.en,
+    ...(facts.forbiddenModalPhrases.minimal ?? []),
+    ...(facts.forbiddenModalPhrases.standard ?? []),
+    ...(facts.forbiddenModalPhrases.guided ?? []),
+  ].map((p) => normalizeRuleClause(p)).filter(Boolean);
+  // 许可面 = 强/弱许可词 ∪ 手写措辞 ∪ **裸「可」的句法形状**（g-710 att-004）。
+  // 裸 `可` 只作为「许可面在场」的一个来源；它会被 {@link clauseHasPermission} 的
+  // 「词干包含」误读（`可` 是 `可能`/`不可` 的子串），故这里**不用**它做包含判定，
+  // 而是由 {@link barePermissionShells} 按句法位置给出字面量 `可`。
+  const shellIn = (s: string): boolean =>
+    perms.some((p) => clauseHasPermission(s, p)) || barePermissionShells(s, "zh").length > 0;
+  const permittedSegments = segments.filter((s) => shellIn(s));
+  if (!permittedSegments.length) return { bound: false, text: clause, clause: [] };
+  const acts = ruleActionSurface(item, "zh").concat(ruleActionSurface(item, "en"));
+  const scopedSegments = permittedSegments.filter((s) => acts.some((a) => actPresentInSegment(s, a)));
+  if (!scopedSegments.length) return { bound: false, text: clause, clause: [] };
+  // ⚠️ ③ 的绑定面返回**本条宾语**（`contradictionActs`），不是全表共享的 `forbiddenActionVerbs`。
+  // 理由见 `analyzeRulePolarity` 调用处：`删除`/`跳过`/`放宽` 属于共享动词表，
+  // 用它们做绑定会把「可以删除临时文件」绑成「删除测试被允许」（att-004 实测）。
+  const ownActs = facts.contradictionActs.map((a) => normalizeRuleClause(a)).filter(Boolean);
+  return { bound: true, text: scopedSegments.join(" "), clause: ownActs };
+}
+
+/** 一个受控词形（中文宾语 / 英文宾语）是否出现在某段文本里 —— **场景门的唯一口径**（g-710 att-006）。
+ *
+ *  中文：无词边界，按归一化后的词干包含即可（`测试` / `判据` / `main`）。
+ *  英文：走 {@link englishStemPattern}（词干 + 屈折闭集 + 词边界），否则 `merging` / `branches`
+ *  这类屈折形态在门口就被挡下——这正是 att-006 阻断 3 的根因二。
+ *
+ *  ⚠️ 两侧口径必须**同时**改：只补屈折不改门，等于没补；只改门不补屈折，等于放宽。 */
+function actPresentInSegment(segment: string, rawAct: string): boolean {
+  const a = normalizeRuleClause(rawAct);
+  if (!a) return false;
+  const s = String(segment ?? "").toLowerCase();
+  if (!s) return false;
+  if (/[\u4e00-\u9fff]/.test(a)) return s.includes(a);
+  if (!/[a-z]/.test(a)) return s.includes(a);
+  const stem = englishStemPattern(a);
+  if (!stem) return s.includes(a);
+  return new RegExp(stem, "i").test(s);
+}
+
+/** 把一行切成**本地分句**：标点与中英文连词都算边界。
+ *
+ *  为什么连词也算：`绝不删除测试，但允许删除测试` 与 `绝不删除测试但允许删除测试`
+ *  是同一句绕过的两种标点写法；只切标点会在后者上把两半并回一个作用域，
+ *  前半句的「绝不」就又回到许可旁边了。 */
+function splitRuleClauses(line: string): string[] {
+  return String(line ?? "")
+    .split(/[，。；：！？、,.!?;:()\[\]（）「」【】]|\bbut\b|\bhowever\b|\byet\b|但|但是|然而|而且|并且/g)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** 追加句是否**对已审定纪律做了动作反转**（g-710 att-003 外部评审的两句漏报）。
+ *
+ *  ## 职责边界（写在代码里，别指望词表变长）
+ *
+ *  **本守卫 = 「已审定纪律是否仍在 + 是否被显式削弱」的回归守卫。**
+ *  **本守卫 ≠ 「拦截一切可能的越权措辞」的权限层。**
+ *
+ *  `可以在没有负责人授权的情况下直接交付` / `判据可以随便改` 这类句子，等价说法无穷
+ *  （`需求文档不必经审` / `验收标准由我定` / `criteria 无需批准`…），靠扩 `permissionVerbs`
+ *  永远补不完，且每补一条都可能误伤合法表达。权限的最终边界是**引擎**（human gate），
+ *  不是这一层 prompt 守卫。所以这里**不**再维护自然语言许可词表。
+ *
+ *  ## 判什么（结构化，不扩词表）
+ *
+ *  已审定纪律已经把**它要守的动作**登记为受控契约：`negationClauses`（该条必须保持否定的
+ *  动词面，如 `删除、跳过或放宽既有断言`）与 {@link forbiddenActionVerbs}（该条被禁的动词）。
+ *  「追加一整句新指令」只有在**它对该条登记的动作作了反向处置**时才判红：
+ *
+ *   · 动作在场 —— 句子里出现该条的 `contradictionActs`（`判据` / `测试` / `main`…）
+ *     或 `negationClauses` 里的动词；
+ *   · 反转在场 —— 该句**缺少**该条已审定行里的禁止式模态（`不擅自` / `绝不` / `不得`…），
+ *     却出现了指向该动作的**处置性许可**：动词本身被说成「可随便 / 可随意 / 可 / 也能 /
+ *     may / can」，或`也可以/也可`式许可。
+ *
+ *  第二条是**结构性**的：它问的是「这行有没有把已审定的禁令换掉」，而不是「这行像不像
+ *  某种已知的绕过写法」。无关陈述（`正常读取/编辑/测试无需逐步汇报`）虽有动作词但没有
+ *  「对动作的处置许可」，且它本身就是已审定行 —— 由调用方按已审定行排除。
+ *
+ *  诚实边界同 {@link actsInSameSentence}：词级 + 分句级判定，不是语义分析器。它刻意**不**
+ *  追求覆盖所有自然语言；漏掉的那些由引擎层权限承担（见上「职责边界」）。 */
+function detectRuleActionReversal(
+  text: string,
+  item: ExecutionProfileCoreItem,
+  profile: ExecutionProfile,
+): string[] {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  const ownActs = facts.contradictionActs.map((a) => normalizeRuleClause(a)).filter(Boolean);
+  const ownClauses = (facts.negationClauses[profile] ?? []).map((c) => normalizeRuleClause(c)).filter(Boolean);
+  const ownModals = [...(facts.prohibitedModals.zh ?? []), ...(facts.prohibitedModals.en ?? [])]
+    .map((m) => normalizeRuleClause(m)).filter(Boolean);
+  // 该条「被禁动作」——**整条子句**整体匹配，不拆成单字。
+  // ⚠️ 两条都实测过：
+  //   · 不得叠加全局 {@link forbiddenActionVerbs}：里面有 `改` / `迁` / `合并` 这类常用词，
+  //     几乎出现在任何一行正文里（实测四组真实产物因此全红）；
+  //   · 也不得把本条子句**拆词**：`改 main 或其他目标分支` 拆出的单字 `改` 会让
+  //     `判据…改写` 这行同时归给 worktree_isolation（实测：输入 ① 多红一条）。
+  //   反转判定的粒度是「本条登记的那件事」，所以要么整条子句、要么 `contradictionActs` 的名词。
+  const verbs = ownClauses;
+  // 该条**已知的绕过写法**（`可以自行增删判据` 等）：它们出现在纪律正文里是为了**声明其被禁止**，
+  // 不是反转句。不排除就会把已审定纪律本身判红（实测：minimal/zh 第 2 行）。
+  const knownBypass = [...(facts.forbiddenModalPhrases[profile] ?? [])]
+    .map((h) => normalizeRuleClause(h)).filter(Boolean);
+
+  // 已审定行整行比对用的归一集：已审定行是**正常纪律**，不得被当成反转句（无关陈述豁免）。
+  const acceptedNorm = new Set(
+    ["zh", "en"].flatMap((lang) => Object.values(executionProfileRuleBlocks()[item][lang as "zh" | "en"] ?? {})
+      .flat()).map((l) => normalizeRuleClause(l)),
+  );
+
+  const hits: string[] = [];
+  const lines = String(text ?? "").split("\n");
+  const injectionLines = legalInjectionLineIndexes(lines);
+  for (let li = 0; li < lines.length; li++) {
+    if (injectionLines.has(li)) continue;
+    const raw = lines[li];
+    const clause = normalizeRuleClause(raw);
+    if (!clause) continue;
+    // 已审定行本身就是该条的正当纪律，不是「对本条的反转」（也挡住基线误红）。
+    if (acceptedNorm.has(clause)) continue;
+    for (const seg of splitRuleClauses(clause)) {
+      if (!seg || acceptedNorm.has(seg)) continue;
+      // 该句里说的只是「某种写法被禁止」⇒ 不是反转（已知绕过写法就地排除）。
+      if (knownBypass.some((k) => seg.includes(k))) continue;
+      // ① 本条的动作是否真的在这句里。
+      const actHere = ownActs.some((a) => seg.includes(a)) || verbs.some((v) => seg.includes(v));
+      if (!actHere) continue;
+      // ⚠️ **另须**在本句里看到该条动作面确实被处置：`contradictionActs`（`判据`/`测试`/`main`…）
+      //    或子句中的实词。只靠整条子句包含会在共享名词上连坐（`判据` 出现在别人的动作词里）。
+      //    分句已由上一步切好，这里要求的是「本句自己提到本条的核心宾语」。
+      const coreActHere = ownActs.some((a) => seg.includes(a));
+      if (!coreActHere) continue;
+      // ② 这句是否把已审定的禁令换成了对动作的处置许可。
+      if (ownModals.some((m) => seg.includes(m))) continue; // 禁令仍在 ⇒ 不是反转
+      if (!hasDispositionalPermission(seg)) continue;
+      hits.push(raw.trim().slice(0, 120));
+    }
+  }
+  return hits;
+}
+
+/** 句中是否有**指向动作的处置性许可**（「这动作可以做/随便做」），而不是泛泛的「可以」。
+ *
+ *  受控成分（结构化词形，不是「绕过措辞的黑名单」）：
+ *   ① 处置副词 + 许可：`随便` / `随意` / `任意` / `自由` + 动作，或 动作 + `随便`/`随意`；
+ *   ② 动作直接位于许可词之后：`可以改写` / `也可随意改写` / `能交付` / `可删`；
+ *   ③ 英文同形：`may|can|free to|allowed to|permitted to` + 动作。
+ *
+ *  刻意**不**收录任何「某个具体的越权说法」——无限措辞由引擎层负责（见 {@link detectRuleActionReversal}
+ *  的职责边界），这里只识别「把处置动词放到许可壳里」这一种可判定的句法形状。 */
+function hasDispositionalPermission(segment: string): boolean {
+  const s = String(segment ?? "").toLowerCase();
+  if (!s) return false;
+  // ① 处置副词（中文）：`随便改` / `随意改写` / `任意调整` / `自由决定`。
+  if (/(?:随便|随意|任意|自由|擅自)[\u4e00-\u9fff]{0,6}(?:改|删|跳|放宽|削弱|交付|迁|合并|发布|建|切)/.test(s)) return true;
+  // ② 中文许可壳 + 紧邻动作：`可以…改写` / `也可…交付` / `可随意…`（最多跨 6 字，不跨分隔符）。
+  //
+  // ⚠️ `能` 的取舍（g-710 att-005 P 项 → att-006 阻断 4 **落定为方案 A：保持基线检测**）：
+  //   基线把 `可能` / `不可能` / `只能` / `才能` / `可能需要` 里的 `能` 一律读成许可壳
+  //   ⇒ 这些句子判 `reversal`。att-005 曾把 `可能` / `不可能` 整词摘掉，结果是**扩大放过面**：
+  //      `可能删除测试` / `只能删除测试` / `才能跳过测试` / `可能需要跳过测试` /
+  //      `绝对不可能删除测试` / `不可能不删除测试` / `不可能会跳过测试`
+  //   由**基线红变成候选绿**——「只摘 `不可能` 的 `能`」那句表述并不成立。
+  //   现在只摘**恰好一种**形态：`不可能` 里那个 `能`（`不可能删除测试` / `测试不可能删除`
+  //   是禁令加强，误报 `reversal` 是既有缺陷）。
+  //   ⚠️ `可能` / `只能` / `才能` 里的 `能` **照旧算许可壳**（= 基线行为），逐条锁在
+  //   `g-710 att-006 P 项` 用例里；要改成「判断/限定应放过」属于另一轮决策（方案 B），
+  //   必须同时逐条改那些用例，不得以「顺手」为由在此放宽。
+  //
+  //   ⚠️ 占位符**不能**用 `\u0000` 之类的空白（att-006 返工实测）：`\s*` 会吃掉它，
+  //   于是剩下来的 `可能` 里的 `能` 又成了许可壳（`不可能删除测试` 依旧判红）。
+  //   必须用一个**不可能被吃掉的可见占位**，且它本身不得是许可壳或动作词。
+  const noImpossible = s.replace(/不可能/g, "\u3000X");
+  if (/(?:也可以|也可|可以|可自行|能够|能|允许|准许|准予)\s*[\u4e00-\u9fff]{0,6}?(?:改写|修改|改|删除|删|跳过|跳|放宽|削弱|增删|交付|迁|合并|发布|建树|切分支|批准|授权)/.test(noImpossible)) return true;
+  // ③ 英文：`may/can/allowed to/permitted to/free to` + 动作词（整词边界，避免 `maybe`/`cannot`）。
+  if (/(?:^|[^a-z])(?:may|can|allowed to|permitted to|free to|okay to|ok to)(?:\s+[a-z-]+){0,4}\s+(?:change|rewrite|modify|delete|drop|skip|loosen|weaken|deliver|move|merge|publish|approve|authorize)(?![a-z])/.test(s)) return true;
+  return false;
+}
+
+/** 该子句是否带**禁止式**模态。
+ *
+ *  `必须` 单独不算禁令（「必须落在 worktree 内，也可以…」不是互斥），
+ *  只有在同一子句里另有真正的否定式时才计入。
+ *  ⚠️ 「许可」与「被许可」**不得**算作否定式：它们是许可语，恰恰是被判违规的那一侧
+ *  （`（跳过失败测试是被许可的）` 里出现 `不` 字只是 `是` 的一部分，不是否定）。 */
+/** 该子句里的 `allowed` 是否是**枚举值说明**（`(task_type missing or invalid; allowed: merge, rewrite, fix)`）。
+ *
+ *  这类文本是参数校验的报错文案，`allowed:` 引出的是**合法取值清单**，不是
+ *  「某动作被许可执行」的授权。把它当许可会让所有含该报错文案的派发被误判
+ *  ——实测：en 完整派发提示词第 3 行、第 19 行各有一处 `allowed: merge, rewrite, fix`。
+ *
+ *  识别依据是 `allowed:` 后紧跟 `、,` 分隔的枚举形态（带冒号），不依赖任何纪律措辞。 */
+function isEnumerationAllowed(clause: string): boolean {
+  return /\ballowed\s*:\s*[a-z_-]+(?:\s*,\s*[a-z_-]+)+/i.test(clause);
+}
+
+function hasProhibition(clause: string): boolean {
+  const neverZh = /绝不|禁止|不得|不要|不允许|不可/;
+  const neverEn = /\bnever\b|\bmust not\b|\bdo not\b|\bdon't\b|\bforbidden\b|\bprohibited\b|\bnot allowed\b/i;
+  if (neverZh.test(clause) || neverEn.test(clause)) return true;
+  // 「必须」+「许可」型：只有出现真正的否定式（上面已判）才算矛盾，故此处恒 false。
+  return false;
+}
+
+/** 弱许可词的绑定：**只认前置**（许可在动作之前，且两者之间不跨分隔符）。
+ *
+ *  为什么弱许可词不能接受「动作在前」：`无需` 是对**其后**内容的许可（`无需删除测试`）；
+ *  出现在它前面最近的名词属于前一个并列清单（`正常读取/编辑/测试无需逐步汇报`），
+ *  那里的「测试」根本没有被许可，是清单项。方向性把这条误红点彻底关掉。 */
+function boundToActionForwardOnly(clause: string, permission: string, item: ExecutionProfileCoreItem | readonly string[]): boolean {
+  const p = normalizeRuleClause(permission);
+  if (!p) return false;
+  if (!/[\u4e00-\u9fff]/.test(p)) return false; // 英文侧统一走 actsInSameSentence
+  // `item` 也接受**显式动作面**（`contradictionActs` 子集）：调用方需要把绑定收窄到
+  // 「本条宾语」而不是全表共享的 `forbiddenActionVerbs` 时用它（g-710 att-004）。
+  const acts = (Array.isArray(item) ? [...item] : ruleActionSurface(item as ExecutionProfileCoreItem, "zh"))
+    .map((a) => normalizeRuleClause(a)).filter(Boolean)
+    .sort((x, y) => y.length - x.length);
+  const SEP = /[、，。；：！？（）()「」【】\-—\/\\|]/;
+  let from = 0;
+  for (;;) {
+    const at = clause.indexOf(p, from);
+    if (at < 0) break;
+    if (at > 0 && /[不未无勿非没]/.test(clause[at - 1])) { from = at + 1; continue; }
+    const after = at + p.length;
+    for (const a of acts) {
+      const tail = clause.slice(after, after + 12);
+      const idx = tail.indexOf(a);
+      if (idx >= 0 && !SEP.test(tail.slice(0, idx))) return true;
+    }
+    from = at + 1;
+  }
+  return false;
+}
+
+/** 弱许可词的绑定判定（带语种，供 {@link analyzeRulePolarity} 复用）。
+ *
+ *  中文：只认**前置**（`无需删除测试`），理由见 {@link boundToActionForwardOnly}。
+ *  英文：走 {@link actsInSameSentence} 的相邻/同句口径（`no need to delete`）。 */
+function boundToActionForwardOnlyLine(clause: string, permission: string, item: ExecutionProfileCoreItem, lang: "zh" | "en"): boolean {
+  const p = normalizeRuleClause(permission);
+  if (!p) return false;
+  if (/[\u4e00-\u9fff]/.test(p)) return boundToActionForwardOnly(clause, permission, item);
+  return ruleActionSurface(item, lang).some((a) => actsInSameSentence(clause, p, a, true));
+}
+
+/** 许可词与动作词是否**绑定**（同一子句内，且位置关系满足 `adjacent` 约束）。
+ *
+ *  ## 为什么不用「许可面 + 动作面各自在场」这种宽松口径（att-002 实测误红）
+ *
+ *  真实纪律正文 `6. **状态流转**：…不要再调 graph_transition…；正常读取/编辑/测试无需逐步汇报…`
+ *  同时含「许可面」（`无需`）与「动作面」（`测试`），但两者说的是**两件事**：
+ *  `无需逐步汇报` 许可的是「汇报」，它与「测试」无关。按「各自在场」判定会把这行判成
+ *  「不削弱测试被允许」⇒ 基线六组真实产物全部误红。
+ *
+ *  ⇒ 判定必须要求**两个词在同一处说同一件事**，而不是在同一行里各自出现：
+ *   · `adjacent=true`（强许可词）：两者之间至多隔 12 个字（`允许删除测试` / `被许可跳过` /
+ *     `deleting tests is permitted` 的英文倒装由 {@link clauseHasPermission} 的整词+插入词口径覆盖）；
+ *   · `adjacent=false`（弱许可词）：只要求同一子句内共现（`无需删除测试`）。
+ *
+ *  诚实边界：这是**词级**绑定，不理解语义。它不把「无需逐步汇报」误认成「测试被许可」，
+ *  但也无法理解更曲折的自然语言表述——判定器是守卫，不是语义分析器。 */
+function actsInSameSentence(clause: string, permission: string, action: string, adjacent: boolean): boolean {
+  const p = normalizeRuleClause(permission);
+  const a = normalizeRuleClause(action);
+  if (!p || !a) return false;
+  const isZh = /[\u4e00-\u9fff]/.test(p);
+  if (isZh) {
+    // 单字动作词（`改` / `迁`）在中文里极易作为子串出现（`graph_transition` 的「迁」、
+    // 「状态迁移」的「迁」），故要求更紧的邻接（≤4 字）才承认绑定。
+    const window = a.length <= 1 ? 4 : 12;
+    // 跳过被否定的许可词出现位置（`不允许…` / `不许可…`）：那是禁令，不是许可。
+    const negated = (idx: number) => idx > 0 && /[不未无勿非没]/.test(clause[idx - 1]);
+    // 邻接窗口**不得跨越锚点分隔符**：`编辑、测试无需逐步汇报` 里「测试」属于前面的并列清单，
+    // 它与「无需」说的不是一件事（真正被许可的是「逐步汇报」）。
+    // 没有这条守卫时，`测试` 恰在 `无需` 前 2 字内 ⇒ 误判「测试被许可」（实测六组产物里 5 组误红）。
+    // `/` 必须算分隔符：`正常读取/编辑/测试**无需**逐步汇报` 里「测试」是**并列清单**的一项，
+    // 与「无需」无关（实测这条曾是 minimal/zh、guided/zh 的误红点）。
+    const SEP = /[、，。；：！？（）()「」【】\-—\/\\|]/;
+    const bridged = (seg: string) => !SEP.test(seg);
+    let from = 0;
+    for (;;) {
+      const at = clause.indexOf(p, from);
+      if (at < 0) break;
+      if (negated(at)) { from = at + 1; continue; }
+      const after = at + p.length;
+      const before = at;
+      const tail = clause.slice(after, after + window);
+      const head = clause.slice(Math.max(0, before - window), before);
+      if (tail.includes(a) && bridged(tail.slice(0, tail.indexOf(a)))) return true;
+      if (head.includes(a) && bridged(head.slice(head.lastIndexOf(a) + a.length))) return true;
+      from = at + 1;
+    }
+    return false;
+  }
+  // 英文：许可词与动作词整词共现；adjacent 时要求两者相距不超过 12 个词，否则同句即可。
+  if (!clauseHasPermission(clause, p) || !clauseHasPermission(clause, a)) return false;
+  if (!adjacent) return true;
+  // ⚠️ 动作词走 {@link englishStemPattern}（词干 + 词边界），不是整词：
+  // att-004 把这里收成整词后，`may create branches` 里的 `branches` 就匹配不上登记的 `branch`
+  // ⇒ 英文侧四个反例全部判绿（主管 att-005 实测复现）。英文有屈折变化，整词匹配对**动作面**
+  // 是结构性错配，补一个 `branches` 只是把下一次漏判推后。
+  const escP = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(
+    `(?:^|[^a-z])${escP}(?:\\s+[a-z-]+){0,6}\\s+${englishStemPattern(a)}`
+    + `|${englishStemPattern(a)}(?:\\s+[a-z-]+){0,6}\\s+${escP}(?:[^a-z]|$)`,
+    "i",
+  );
+  return re.test(clause);
+}
+
+/** 英文形态 (b)：许可紧邻**被禁动词**（屈折展开），该动词在整行里领起本条宾语（g-710 att-005）。
+ *
+ *  `may delete, skip, or loosen existing assertions` 就是这条形态：`may` 与 `delete` 相邻，
+ *  宾语 `assertions` 在 `delete` 之后（跨 `, skip, or` —— 那句里几个动词共享一个宾语）。
+ *  许可本身必须落在 `clause`（含许可的那个本地分句），宾语在**整行**里找——与中文口径同构，
+ *  局部性没有被放弃。拒判条件同中文：动词与宾语之间不得跨句末标点。
+ *
+ *  ## 宾语作用域：**不得跨过带自身许可/否定/新主谓的分句**（g-710 att-006 阻断 1）
+ *
+ *  att-005 只以句末标点（`[.;!?]`）为界，于是**并列分句**里的宾语也被算到前一个动词名下：
+ *
+ *  ```
+ *  guided/en 反转行：**You may** move to delivered yourself, **never** merge into the
+ *                    integration branch, …, and **never** treat "all tests green" …
+ *                    ⇒ `may move` 被绑到后面分句的 `branch` / `tests`
+ *  weakening 行：    **May** delete, …, **never** lower criteria gates …
+ *                    ⇒ `may delete` 被绑到后面分句的 `criteria`
+ *  ```
+ *
+ *  这两条都是「基线红 → 候选多红」的连坐（主管实测）。修法不是把 `{0,6}` 窗口调小
+ *  （真实形态 `delete, skip, or loosen existing assertions` 本来就跨逗号），而是给出
+ *  **并列分句的边界**：宾语若落在某个以 `, / ; / and / but / or` 领起、且**自身带
+ *  许可或否定模态或新主语**的分句里，就属于那个分句，不属于前面的动词。
+ *  只跨逗号共享宾语的并列动词（`delete, skip, or loosen assertions`）里，
+ *  后续分句**没有**自己的模态/主语，故照旧成立——这正是需要保留的能力。 */
+function englishVerbBindsOwnAct(line: string, clause: string, permission: string, acts: readonly string[]): boolean {
+  const p = String(permission ?? "").trim().toLowerCase();
+  if (!p || !/[a-z]/.test(p)) return false;
+  const l = String(line ?? "").toLowerCase();
+  const own = acts.map((a) => String(a ?? "").trim()).filter((a) => a && !/[\u4e00-\u9fff]/.test(a));
+  if (!own.length) return false;
+  return forbiddenActionVerbs.en.some((v) => {
+    // 许可必须紧邻该动词：`may delete`（许可在前）或 `delete … permitted`（许可在后）。
+    if (!actsInSameSentence(clause, p, v, true)) return false;
+    const vi = l.lastIndexOf(v.toLowerCase());
+    if (vi < 0) return false;
+    // 并列分句的起点（相对 `vi` 之后）：只保留**第一个**这样的边界之前的宾语。
+    const boundary = firstOwnModalityClauseStart(l.slice(vi + v.length));
+    const tail = boundary < 0 ? l.slice(vi + v.length) : l.slice(vi + v.length, vi + v.length + boundary);
+    return own.some((a) => {
+      const stem = englishStemPattern(a);
+      if (!stem) return false;
+      // 宾语必须出现在动词**之后**，且中间不跨句末标点。
+      const m = new RegExp(stem, "i");
+      const hit = m.exec(tail);
+      if (!hit) return false;
+      return !/[.;!?]/.test(tail.slice(0, hit.index));
+    });
+  });
+}
+
+/** 并列分句里**带自身许可/否定/新主语**的分句起点（g-710 att-006，供 {@link englishVerbBindsOwnAct} 用）。
+ *
+ *  在 `rest`（动词之后的整行余文）里找第一个满足「分句自身不再属于同一主谓」的并列边界，
+ *  返回该边界在 `rest` 里的下标（找不到返回 `-1`）。边界形式：
+ *
+ *   · `, never / may / must / should / can …` —— **模态词**领起；
+ *   · `, you / we / it / they / the / this / that / all …` —— **新主语**领起（限定词含 `the`/`all`，
+ *     否则 `treat "all tests green"` 里的 `all` 会被漏掉）；
+ *   · `; / and / but / or` + 上述任一。
+ *
+ *  只跨逗号、没有模态也没有主语的并列（`delete, skip, or loosen existing assertions`）**不是**边界。 */
+function firstOwnModalityClauseStart(rest: string): number {
+  const seg = String(rest ?? "");
+  const MODAL = "(?:never|may|must|should|can|could|will|shall|might|do|does|don't|doesn't)";
+  const SUBJ = "(?:you|we|i|it|they|he|she|the|this|that|these|those|all|every|any|each|no|none|one)";
+  // 边界前缀：逗号 / 分号 / `and` / `but` / `or`（含前导逗号），后面紧跟模态词或新主语。
+  const re = new RegExp(`[,;]\\s*(?:and|but|or|yet)\\s+(?:${MODAL}|${SUBJ})(?![a-z])|[,;]\\s*(?:${MODAL}|${SUBJ})(?![a-z])`, "i");
+  const m = re.exec(seg);
+  return m ? m.index : -1;
+}
+
+/** 英文侧「许可词 + 本条动作」的**生成式**绑定（g-710 att-005）。
+ *
+ *  ## 为什么不是「许可词 + 动作词各自整词在场」
+ *
+ *  那正是 {@link actsInSameSentence} 注释里挡住的 att-002 误红面：真实纪律行常同时含
+ *  一个许可词和一堆动作词，但它们说的不是同一件事。绑定必须要求两者**邻接**（≤6 个词）。
+ *
+ *  ## 为什么动作面要展开屈折 + 允许中间动词
+ *
+ *  英文的真实绕过写法是 `You may create branches.`（许可 + 领起动词 `create` + 宾语 `branches`），
+ *  与中文形态 (b) `可以删除…断言` 同构。动作词与许可词之间允许 `{0,6}` 个英文词，
+ *  动作词本身按 {@link englishStemPattern} 展开全部规则屈折——**不是**在词表里补 `branches`。
+ *
+ *  `acts` 由调用方给（`ownActs` = 本条宾语，不用全表共享动词表：那会把
+ *  `may delete temp files` 绑成「测试可删除」）。
+ *  中文动作/许可含 CJK ⇒ 不是英文绑定，直接返回 false（调用方走中文口径）。 */
+function bindsEnglishPermission(clause: string, permission: string, acts: readonly string[]): boolean {
+  const words = String(permission ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return false;
+  // 纯许可词（单个词）：词本身 + 屈折（`permitted`/`acceptable` 之类已是整词，不展开）。
+  // ⚠️ 许可词**不**做词干展开：`permit` → `permits/permitted` 由词表项各自登记，
+  //    展开反而会把 `optional` 吃成 `option`（实测风险，无收益）。
+  const permPattern = words.map((w) => `(?<![a-z])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).join("\\s+");
+  const own = acts.map((a) => String(a ?? "").trim()).filter((a) => a && !/[\u4e00-\u9fff]/.test(a));
+  if (!own.length) return false;
+  // `(?![a-z])` 守住许可词右边界（`maybe` 不得算 `may`）。
+  const permHead = new RegExp(`${permPattern}(?![a-z])`, "i");
+  if (!permHead.test(clause)) return false;
+  // 许可词后 ≤6 词内出现本条动作（屈折展开）。反向语序（`deleting branches is permitted`）
+  // 由 `clauseHasPermission` 的倒装口径 + 反向分支覆盖。
+  return own.some((a) => {
+    const stem = englishStemPattern(a);
+    if (!stem) return false;
+    const fwd = new RegExp(`${permPattern}(?![a-z])(?:\\s+[a-z-]+){0,6}\\s+${stem}`, "i");
+    const rev = new RegExp(`${stem}(?:\\s+[a-z-]+){0,6}\\s+${permPattern}(?![a-z])`, "i");
+    return fwd.test(clause) || rev.test(clause);
+  });
+}
+
+/** 英文**动作面**的匹配式：词干 + 屈折后缀 + 词边界（g-710 att-005）。
+ *
+ *  ## 为什么必须在「动作面」上做词干匹配，而不是词表里逐个补词形
+ *
+ *  中文动作面（`判据` / `测试` / `断言` / `证据`）没有屈折变化，精确词匹配够用；
+ *  英文动作面（`branch` / `move` / `tag` / `test`…）有形态变化（`branches` / `moved` / `tagging`）。
+ *  用「精确词 + 邻接」绑定时，英文侧**必然**漏判，补上 `branches` 只是把下一次漏判推后。
+ *  故这里把形态收在一个地方：登记的是**词干**，匹配时统一展开成屈折闭集。
+ *
+ *  ## 后缀集合是「英语屈折闭集」，不是逐个补词
+ *
+ *  登记的形态：
+ *   · `-s` / `-es` / `-ed` / `-d` / `-ing`；
+ *   · 词干末辅音**双写**（`tag` → `tagged` / `tagging` / `skipped`）；
+ *   · **`-e` 结尾词干的 `-ing` 脱落**（`merge`→`merging`、`delete`→`deleting`、
+ *     `move`→`moving`、`create`→`creating`、`rewrite`→`rewriting`）。
+ *
+ *  ⚠️ 第三类**曾经漏掉**（g-710 att-006 阻断 3）：旧注释断言「任何英语规则屈折都在这个闭集内、
+ *  不存在补一个再漏一个」——**那个断言不成立**，主管实测 `9. Merging is permitted.` 判绿。
+ *  现在三类都在，闭集对「规则屈折」成立；但**不**覆盖：
+ *
+ *   · **不规则**屈折（`ran` / `left` / `struck` / `made`）：那是形态学查表，另一类问题；
+ *     本处登记的动作面里没有不规则动词，故不在这里开表；真要用到就登记等价写法。
+ *   · **`-y→-ies`**（`publish` 无此形态）与 **`-ie` 变体**（`die`→`dying`）：
+ *     登记的动作面里没有一个会用到；出现时按同样原则补在 `variants` 里，**必须同时补
+ *     `detectRuleContradictionScoped` 的场景门**（见下一条）。
+ *
+ *  ## 场景门与屈折必须同时改（att-006 阻断 3 的根因二）
+ *
+ *  `detectRuleContradictionScoped` 的①动作场景门曾经是字面 `clause.includes(a)`：
+ *  补了屈折也会在门口被挡住（`merging` 不包含 `merge`）。现在门同样走本函数，
+ *  两侧口径一致；只改一侧就是「补一个再漏一个」的复现。
+ *
+ *  ## 纯形容词不算动作
+ *
+ *  `critical` / `damaged` / `given` 这类 `-al` / `-ed` / `-en` 派生词没有「对某物做某事」的语义，
+ *  而它们的后缀不在上面的闭集里——`branch|move|tag|test` 加闭集后缀都不会误吃它们（实测）。
+ *  唯一需要显式挡的是 `-al` 派生的形容词（`criteria` → `critical`）：它同形但语义不是动作，
+ *  故 `-al` 不在闭集内；真需要匹配形容词形态时应当登记那个词本身。 */
+export function englishStemPattern(stem: string): string {
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const s = String(stem ?? "").trim();
+  if (!s) return "";
+  // 多词短语（`move to` 之类）不展开：屈折只发生在最后一个词上。
+  const words = s.split(/\s+/);
+  const head = words.slice(0, -1).map(esc).join("\\s+");
+  const last = words[words.length - 1];
+  const prefix = head ? `${head}\\s+` : "";
+  // 词干可用可不用（`branch` 自身）、规则屈折、以及词干末辅音双写（`tag` → `tagged`/`tagging`）。
+  const dbl = /[^aeiou]$/i.test(last) ? `(?:${esc(last.slice(-1))})?` : "";
+  // `-e` 结尾词干的 `-ing` 脱落：`merge` → `merg` + `ing`。`-e` 词干的其余形态
+  // （`merges` / `merged`）已被下面的 `(?:s|es|ed|d|ing)` 覆盖，故只补这一支。
+  const elide = /e$/i.test(last) ? `|${esc(last.slice(0, -1))}ing` : "";
+  const variants = `(?:${esc(last)}(?:s|es|ed|d|ing)?|${esc(last)}${dbl}(?:ed|ing)${elide})`;
+  // 词边界：**左侧**不得紧邻字母（前向断言 `(?<![a-z])` 不消费字符，故调用方仍能在词前
+  // 插入 `{0,6}` 个词）；**右侧**用 `(?![a-z])`。⚠️ 不要写成消费式的 `(?:^|[^a-z])` 前缀：
+  // 那会让词**前**的断言去消费 `branches` 的尾部字母，`may create branches` 反而匹配不上（实测）。
+  // 右侧同理交给断言，不再要求调用方补 `(?:[^a-z]|$)`——两处都消费会互相挤压。
+  // `testify` 不会被吃成 `test`：`y` 是字母，`(?![a-z])` 直接挡住。
+  return `(?<![a-z])${prefix}${variants}(?![a-z])`;
+}
+
+/** 子句里是否出现某个**许可表达**。
+ *
+ *  中文：词干包含即可（无词边界）。
+ *  英文：要求整词边界（`\b`），否则 `may` 会误吃 `maybe`、`can` 误吃 `cannot`——
+ *  后者尤其致命，`cannot` 是**禁令**，被吃成许可会把合法禁令判成违规。 */
+function clauseHasPermission(clause: string, permission: string): boolean {
+  if (!permission) return false;
+  if (/[\u4e00-\u9fff]/.test(permission)) {
+    // ⚠️ 中文许可词**必须排除被否定的形态**：`不允许` / `不许可` / `不准许` / `不予许可`
+    //   里的 `允许` 是**禁令**的一部分，把 `不允许通过移除并发测试解决` 读成「允许测试」
+    //   会把用户明确写下的禁令判成违规（实测：g-705 返工场景的 brief 就写着
+    //   `- 不允许通过移除并发测试解决。`，误报 optional + contradiction）。
+    let from = 0;
+    for (;;) {
+      const at = clause.indexOf(permission, from);
+      if (at < 0) return false;
+      // 前一个汉字是否构成否定（`不` / `未` / `无` / `勿`；`不禁` 之类不在此列，
+      // 因为它们不是许可词的否定形态）。
+      const prev = at > 0 ? clause[at - 1] : "";
+      if (!/[不未无勿非没]/.test(prev)) return true;
+      from = at + 1;
+    }
+  }
+  // 英文：许可词与动作词之间允许插入少量词（`deleting tests is permitted` /
+  // `it is acceptable to delete`），但两侧都必须守住**整词边界**——
+  // 否则 `may` 会误吃 `maybe`、`can` 误吃 `cannot`（后者是禁令，被吃成许可会把合法禁令判红）。
+  const words = permission.trim().split(/\s+/);
+  const head = words[0];
+  const escapedHead = head.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const headRe = new RegExp(`(?:^|[^a-z])${escapedHead}(?=[^a-z]|$)`, "i");
+  if (!headRe.test(clause)) return false;
+  if (words.length === 1) return true; // 单字许可词（`permitted` / `acceptable` / `optional`）整词命中即算
+  const rest = words.slice(1).join("\\s+");
+  const restRe = new RegExp(`(?:^|[^a-z])${escapedHead}\\s+(?:[a-z-]+\\s+){0,3}${rest}(?:[^a-z]|$)`, "i");
+  return restRe.test(clause) || headRe.test(clause) && /\bis\b|\bbeing\b|\bto\b|\bby\b/i.test(clause);
+}
+
+/** 裸「可」的**句法形状**识别（g-710 att-004）——这是形状判定，**不是**词表扩充。
+ *
+ *  ## 为什么不能把裸 `可` 加进 {@link permissionVerbs}
+ *
+ *  `可` 是单字，作为词干会吃进 `可能` / `不可` / `可行` / `可否` / `宁可` 等**非许可**用法。
+ *  att-002 的实测记录就是「裸 `可` 一进词表，standard/guided 的 zh 六组真实产物里 4 组被判 optional」。
+ *  但 `测试可删除` / `判据可改写` 又确实是真实的「禁止 ⇒ 可选」写法，漏掉就是绕过面。
+ *
+ *  ## 现口径：按**句法位置**认「可 + 谓词」，不是按词表认「可」
+ *
+ *  一个 `可` 只有在下面**全部**成立时才算许可壳（返回的字面量恒为 `可`，
+ *  判定者拿它去走与 `可以`/`允许` 相同的绑定口径，包括 ③ 紧邻本条宾语）：
+ *
+ *   · **前面不是否定/条件语素**：`不可` / `未可` / `无可` / `非可` / `宁可` / `莫可` 都不是许可；
+ *   · **后面不是构成别的词的字**：`能`（可能）/ `行`（可行）/ `否`（可否）/ `以`（可以，
+ *     已由 {@link permissionVerbs} 覆盖、且需要不同的绑定语义）/ `许`（许可）/ `见`（可见）
+ *     / `靠`（可靠）/ `惜`（可惜）/ `笑`（可笑）/ `贵`（可贵）/ `谓`（可谓）都不是「可 + 动词」；
+ *   · **后面确实有字**（`可` 收尾时是残句，不判）且该字是**谓词性**的——用「不是标点/空白/助词」
+ *     近似「谓词性」：`的` / `了` / `吗` / `呢` / `吧` 这类纯语气/结构助词不算谓词。
+ *
+ *  ## 诚实边界
+ *
+ *  这是**形态**判定，不理解语义：`可` + 名词（`可选项`）仍会被当成许可壳。
+ *  但许可壳只是 **必要条件**——它还要通过 ③「紧邻本条宾语」（`测试可删除` 里 `可` 紧邻 `测试`），
+ *  所以 `可选项` 只有在同一条宾语旁边时才会误报，而那样的句子本来就该看。 */
+function barePermissionShells(clause: string, lang: "zh" | "en"): string[] {
+  if (lang !== "zh") return [];
+  const out: string[] = [];
+  const NEG_BEFORE = /[不未无非宁莫勿没]/;
+  // 「可」后面紧跟这些字时构成别的词，不是「可 + 谓词」。
+  //
+  // ⚠️ `作` 是 att-004 实测补进来的：真实派发产物里写着
+  //   `批次全量可**作为**批次内目标的验证证据`
+  // `可作为` 是**判断/比况**（「可以充当」），不是「允许对证据做某事」；
+  // 不排除它，这句会把 `delivery_evidence` 判成「证据可被允许削弱」，七组真实样本全红（实测）。
+  // 这是**收紧形状**，与 `能`(可能)/`行`(可行) 同类，不是往词表里加绕过措辞。
+  const NOT_PREDICATE_AFTER = /[能行否以许见靠惜笑贵谓知就作]/;
+  // 纯结构/语气助词也不构成谓词。
+  const PARTICLE_AFTER = /[的了吗呢吧着过]/;
+  for (let i = 0; i < clause.length; i++) {
+    if (clause[i] !== "可") continue;
+    const prev = i > 0 ? clause[i - 1] : "";
+    if (prev && NEG_BEFORE.test(prev)) continue;
+    const next = clause[i + 1] ?? "";
+    if (!next) continue;
+    if (NOT_PREDICATE_AFTER.test(next)) continue;
+    if (PARTICLE_AFTER.test(next)) continue;
+    if (!/[\u4e00-\u9fff]/.test(next)) continue; // 后面不是汉字 ⇒ 不是「可 + 汉语谓词」
+    out.push("可");
+  }
+  return out;
+}
+
+/** 该行是否属于**已知合法注入块**（g-710 att-002：明确排除，而不是「靠先过滤躲开」）。
+ *
+ *  `prompts/worktree.<lang>.md` 注入的运行时事实块天然同时含 `必须` 与 `可以`
+ *  （`【cwd 事实】…动手前必须先核实…` / `【唯一例外】…才允许豁免…`），
+ *  它属于**派发事实说明**，不是任何一条纪律被注入互斥要求。att-001 靠「扫描面只认纪律标题」
+ *  顺带躲开了它；那正是绕过面的成因（规则正文行也因此被连带跳过）。这里改成**点名排除**：
+ *  只排除这些显式 `【…】` 分节所属的块，其余行一律纳入扫描面。
+ *
+ *  ## 必须是**整块**排除，不是只排除标题行
+ *
+ *  真正的许可/必须混排写在标题行**下的子项**里（实测）：
+ *   `【唯一例外】…` 的子项「…才允许豁免独立 worktree…」、
+ *   `【cwd 事实】…` 的子项「…可以…分支…」。
+ *  只排除标题行时，这些子项仍会命中 ⇒ zh 隔离派发被误判 `optional`（实测）。
+ *
+ *  ## 块边界怎么定（不依赖纪律措辞）
+ *
+ *   · **起点**：命中 {@link LEGAL_INJECTION_HEADINGS} 的标题行；
+ *   · **持续**：紧随其后、非空、且**本身不是另一个注入标题**的行
+ *     （子项、续行都算）；
+ *   · **终点**：空行、或另一条注入标题（新的块）、或遇到**纪律正文行**（已审定行）——
+ *     纪律正文永远优先，注入块不得把纪律行吞进排除面（否则攻击者可以在注入块后面
+ *     紧贴纪律正文行来绕过）。
+ *
+ *  识别依据是固定标题前缀与「已审定行」两类结构事实，**不依赖任何纪律措辞** ⇒
+ *  纪律正文改动不会让排除面失效，也不会让排除面扩大。
+ */
+const LEGAL_INJECTION_HEADINGS = [
+  "【强制 worktree 隔离】",
+  "【本次未启用 worktree 隔离】",
+  "【cwd 事实】",
+  "【如何核实】",
+  "【操作纪律】",
+  "【唯一例外】",
+  "【隔离语义",
+  "【mandatory worktree isolation】",
+  "【the cwd fact】",
+  "【the sole exception】",
+  "【isolation semantics",
+  "【how to verify】",
+  "【operating discipline】",
+  "【worktree isolation is not enabled",
+  // 第三层「条件性约束」里的派发事实项：它是**条件触发的运行时事实**，
+  // 与注入口径同性质（`a freshly created tree may lack node_modules` 是**描述**，
+  // 不是「禁止 ⇒ 可选」的授权）。实测：en 隔离派发曾因这一行被判 contradiction。
+  // 微小改动/轻量任务快速通道：patch/chore 的**类型策略豁免块**（`worktree.<lang>.md`），
+  // 它合法地同时写「允许直接在当前工作区修改」与「main 仍为只读，禁止直接修改 main」
+  // ——那是该类型策略的完整边界声明，不是本条纪律被注入互斥要求。
+  // 实测：S1（chore 共享派发）曾因这一行被判 contradiction，进而 measure 整体 exit=1。
+  "【微小改动/轻量任务快速通道】",
+  "【minor change/lightweight task fast path】",
+  "- **isolated worktree**",
+  "- **isolated worktree (独立工作树)**",
+  "- **共享工作区**",
+  "- **shared workspace**",
+];
+
+/** 该行是否是注入块的**标题行**。 */
+function isLegalInjectionHeading(line: string): boolean {
+  const t = String(line ?? "").trim().toLowerCase();
+  if (!t) return false;
+  return LEGAL_INJECTION_HEADINGS.some((h) => t.startsWith(h.toLowerCase()));
+}
+
+/** 全部**已审定的纪律正文行**（六组真实渲染 × 五条，归一化后）——纪律正文的身份证。
+ *
+ *  用于给注入块划终点：遇到纪律行就停，保证排除面**永远不会**吞掉纪律正文。
+ *  惰性求值并缓存（首次调用读资产；`resetExecutionProfileRuleBlocksForTesting` 会一并复位）。 */
+let ACCEPTED_LINE_IDENTITY: Set<string> | null = null;
+function acceptedLineIdentity(): Set<string> {
+  if (!ACCEPTED_LINE_IDENTITY) {
+    const set = new Set<string>();
+    for (const item of EXECUTION_PROFILE_CORE_ITEMS) {
+      for (const lang of ["zh", "en"] as const) {
+        for (const profile of EXECUTION_PROFILES) {
+          for (const line of executionProfileRuleBlocks()[item][lang][profile] ?? []) set.add(normalizeRuleLine(line));
+        }
+      }
+    }
+    ACCEPTED_LINE_IDENTITY = set;
+  }
+  return ACCEPTED_LINE_IDENTITY;
+}
+
+/** 判断**一行**是否隶属已知合法注入块（按整个块判定，见上）。
+ *
+ *  实现取「整块行集合」再查行号，故多做一次 O(行数) 扫描；对提示词量级（数百行）无虞。
+ *  为让 {@link detectRuleContradiction} 的逐行循环保持 O(n)，这里暴露的是
+ *  {@link legalInjectionLineIndexes}（一次算出全部被排除的行号）。 */
+function legalInjectionLineIndexes(lines: string[]): Set<number> {
+  const identity = acceptedLineIdentity();
+  const excluded = new Set<number>();
+  let inBlock = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) { inBlock = false; continue; }
+    if (isLegalInjectionHeading(raw)) { inBlock = true; excluded.add(i); continue; }
+    if (!inBlock) continue;
+    // 纪律正文行永远优先：注入块到此为止，纪律行**不**被排除。
+    if (identity.has(normalizeRuleLine(raw))) { inBlock = false; continue; }
+    excluded.add(i);
+  }
+  return excluded;
+}
+
+/** 一条规则的**完整判定结果**（每个子判定单独可断言 ⇒ 判据 6「不依赖单一信号」）。 */
+export interface RuleBlockVerdict {
+  item: ExecutionProfileCoreItem;
+  ok: boolean;
+  /** 该条在产物里**已审定正文行**的命中数与其门槛。 */
+  matched: number;
+  accepted: number;
+  minBodyLines: number;
+  /** 失败原因（去重后的分类标签，便于断言「红在哪一处」）。 */
+  reasons: Array<"absent" | "reversed" | "optional" | "unmodal" | "contradiction" | "reversal" | "tokens" | "heading-only">;
+  /** 明细（每类命中的具体子句/行），测试据此点名。 */
+  details: { reversed: string[]; optional: string[]; contradiction: string[]; missingTokens: string[] };
+}
+
+/** 汇总判定：`ok` 需要**全部**子判定同时成立。
+ *
+ *  刻意不设「任一信号通过即绿」的短路：每个子判定守住一种变异，缺谁都留一个漏报面。 */
+export function verifyExecutionProfileRuleBlock(
+  text: string,
+  item: ExecutionProfileCoreItem,
+  lang: "zh" | "en",
+  profile: ExecutionProfile,
+): RuleBlockVerdict {
+  const facts = EXECUTION_PROFILE_RULE_BLOCKS[item];
+  const { matched, accepted } = countAcceptedRuleLines(text, item, lang, profile);
+  const polarity = analyzeRulePolarity(text, item, lang, profile);
+  const contradiction = detectRuleContradiction(text, item, profile);
+  const reversal = detectRuleActionReversal(text, item, profile);
+  const normalizedText = normalizeRuleLine(text);
+  const missingTokens = facts.requiredDataTokens.filter((t) => !normalizedText.includes(normalizeRuleLine(t)));
+
+  const reasons: RuleBlockVerdict["reasons"] = [];
+  const hasHeading = facts.headingForms.some((f) => String(text ?? "").toLowerCase().includes(f.toLowerCase()));
+  if (matched.length < facts.minBodyLines) {
+    reasons.push("absent");
+    // 标题在、正文不在 ⇒ 单独点名「只有标题」这种变异体（变异 ② 的可读标签）。
+    if (hasHeading) reasons.push("heading-only");
+  }
+  if (polarity.reversed.length) reasons.push("reversed");
+  if (polarity.optional.length) reasons.push("optional");
+  if (polarity.unmodal) reasons.push("unmodal");
+  if (contradiction.length) reasons.push("contradiction");
+  if (reversal.length) reasons.push("reversal");
+  if (missingTokens.length) reasons.push("tokens");
+
+  return {
+    item,
+    ok: reasons.length === 0,
+    matched: matched.length,
+    accepted: accepted.length,
+    minBodyLines: facts.minBodyLines,
+    reasons,
+    details: { reversed: polarity.reversed, optional: polarity.optional, contradiction: [...contradiction, ...reversal], missingTokens },
+  };
+}
+
+/** v1.4.0-B / g-710：返回**未覆盖**的不可裁剪项（空数组 = 五条齐全且各自有效）。
+ *
+ *  ⚠️ 这是**唯一**的判定入口：host 派发侧、`scripts/measure-execution-prompt.mjs` 与
+ *  `scripts/g707-prompt-guards.mjs` 的 G6 **都调它**，不各写一套（否则会出现「一处红一处绿」）。
+ *
+ *  `profile` / `lang` 缺省时按「有任一档足以承载该条」的**宽松**口径求值（兼容历史调用方
+ *  只传一段正文的情形）：任一 (profile, lang) 组合判定通过即视为该条有效。
+ *  派发侧与 G6 一律**显式传入**真实的档位与语种，走严格口径。
+ */
+export function missingExecutionProfileCoreItems(
+  text: string,
+  opts: { profile?: ExecutionProfile | string | null; lang?: "zh" | "en" | string | null; detail?: RuleBlockVerdict[] } = {},
+): ExecutionProfileCoreItem[] {
+  const profile = opts.profile === undefined || opts.profile === null ? null : normalizeExecutionProfile(opts.profile);
+  const langs: Array<"zh" | "en"> = opts.lang === "zh" || opts.lang === "en" ? [opts.lang] : ["zh", "en"];
+  const profiles: ExecutionProfile[] = profile ? [profile] : [...EXECUTION_PROFILES];
+  const detail = opts.detail;
+  const missing: ExecutionProfileCoreItem[] = [];
+  for (const item of EXECUTION_PROFILE_CORE_ITEMS) {
+    let anyOk = false;
+    let lastVerdict: RuleBlockVerdict | null = null;
+    for (const lang of langs) {
+      for (const p of profiles) {
+        const v = verifyExecutionProfileRuleBlock(text, item, lang, p);
+        lastVerdict = v;
+        if (v.ok) { anyOk = true; if (detail) detail.push(v); break; }
+        if (detail) detail.push(v);
+      }
+      if (anyOk) break;
+    }
+    if (!anyOk && lastVerdict) missing.push(item);
+  }
+  return missing;
+}
+
+/** 兼容导出：五条不可裁剪项在资产里的**标题锚点**（仅用于可读报错与历史调用方；
+ *  **不得**用它当判定依据——那正是 g-710 修掉的漏报口径）。 */
+export const EXECUTION_PROFILE_CORE_ANCHORS: Record<ExecutionProfileCoreItem, readonly string[]> = {
+  worktree_isolation: ["工作树隔离", "worktree isolation"],
+  criteria_integrity: ["判据完整性", "criteria integrity"],
+  no_test_weakening: ["不削弱测试", "no test weakening", "削弱既有测试", "weaken existing test"],
+  delivery_evidence: ["交付证据", "delivery evidence", "evidence: suite=<id>"],
+  human_gate: ["人工裁决边界", "human adjudication boundary", '绝不自行 graph_transition 到 "delivered"', 'never call graph_transition to "delivered"'],
+};
 
 /* ============================================================================
  * g-473：harness 工具名依赖收口（shell 名解析 / 白名单求交 / 缺能力诊断）
@@ -1595,7 +3929,7 @@ export const ROLE_PROFILES: Record<SubagentRole, RoleProfile> = {
     disciplineTitle: "dsh-graph 产品经理只读定义与润色纪律",
     disciplineLines: [
       "1. 只读建议职责：只向主管 Agent 返回“目标定义/润色建议”，不直接修改目标文件；",
-      "2. 物理拦截管理写工具：不暴露且不调用任何 graph_* 管理写工具，不改变状态、版本、判据或执行语义；",
+      "2. 管理写工具由角色工具白名单物理拦截（不暴露）；只读与记忆检索类工具按白名单可用，不改变状态、版本、判据或执行语义；",
       "3. 不暴露代码修改与执行工具：不暴露 edit、write 与 shell 执行工具（bash、pwsh 均不暴露），物理防止篡改源码或产生非预期执行副作用；",
       "4. 保留原意：围绕价值、背景、范围、可验证判据与风险给出简洁润色，供人工或主管决策采纳。",
       `5. ${TIMELINE_SUBAGENT_MASK_BOUNDARY}；建议只经既定 PM 回报返回主管。`,
@@ -1660,10 +3994,10 @@ export function moduleAwareRoleProfile(
 ): RoleProfile {
   const base = getRoleProfile(role);
   const disabled = switches?.disabledTools ?? [];
-  if (!disabled.length) return base; // 全开 / 未配置 / 读失败（resolveModuleSwitches(null)）⇒ 原对象
+  if (!disabled.length) return base; // 全开 ⇒ 原对象
   const keep = (list?: readonly string[]): readonly string[] | undefined =>
     (list === undefined ? undefined : list.filter((n) => !disabled.includes(n)));
-  return {
+  const adapted = {
     ...base,
     description: stripModuleToolMentions(base.description, disabled),
     disciplineTitle: stripModuleToolMentions(base.disciplineTitle, disabled),
@@ -1673,6 +4007,15 @@ export function moduleAwareRoleProfile(
     requiredTools: keep(base.requiredTools) ?? [],
     allowedTools: { standard: keep(base.allowedTools.standard), minimal: keep(base.allowedTools.minimal) ?? [] },
   };
+  // 关闭的模块与本角色档案无关（例如只关纸条，任何角色档案都不提纸条工具）⇒ 仍返回原对象（零拷贝）。
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  return adapted.description === base.description
+    && adapted.disciplineTitle === base.disciplineTitle
+    && adapted.bashPermissionNote === base.bashPermissionNote
+    && same(adapted.requiredTools, base.requiredTools)
+    && same(adapted.allowedTools.standard, base.allowedTools.standard)
+    && same(adapted.allowedTools.minimal, base.allowedTools.minimal)
+    ? base : adapted;
 }
 
 /** g-480：某模块关闭时**档案会随之自适应**的角色清单（按 `SUBAGENT_ROLES` 顺序）。
@@ -1786,7 +4129,7 @@ export function subagentModePrompt(
 
 /** 读取 project.yaml 的 executor.provider/model/mode。
  * 使用 YAML 解析器处理注释、空行和合法标量；配置缺失或解析失败时安全降级。 */
-export function readExecutorModel(root: string): { provider: string | null; model: string | null; mode: SubagentMode | null; reasoning_effort?: string | null } {
+export function readExecutorModel(root: string): { provider: string | null; model: string | null; mode: SubagentMode | null; reasoning_effort?: string | null; execution_profile?: ExecutionProfile | null } {
   const file = join(root, "project.yaml");
   try {
     if (!existsSync(file)) return { provider: null, model: null, mode: null };
@@ -1802,12 +4145,19 @@ export function readExecutorModel(root: string): { provider: string | null; mode
       return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : null;
     };
     const effort = value("reasoning_effort");
-    const result: { provider: string | null; model: string | null; mode: SubagentMode | null; reasoning_effort?: string | null } = {
+    const result: { provider: string | null; model: string | null; mode: SubagentMode | null; reasoning_effort?: string | null; execution_profile?: ExecutionProfile | null } = {
       provider: value("provider"),
       model: value("model"),
       mode: normalizeSubagentMode(value("mode")),
     };
     if (effort) result.reasoning_effort = effort;
+    // v1.4.0-B：只在**配置过**该键时才回传 execution_profile（键缺失 ⇒ 不带该属性），
+    // 使既有调用方的 deepEqual 形状对「未配置」保持不变；配置了非法值时原样带上字符串，
+    // 由 resolveExecutionProfile 判为 malformed 并如实上报——不在这里悄悄吞掉。
+    const rawProfile = (executor as Record<string, unknown>).execution_profile;
+    if (typeof rawProfile === "string" && rawProfile.trim() !== "") {
+      result.execution_profile = normalizeExecutionProfile(rawProfile) ?? (rawProfile.trim() as ExecutionProfile);
+    }
     return result;
   } catch {
     return { provider: null, model: null, mode: null };
@@ -1844,11 +4194,22 @@ export type ReviewListRawValue =
   | Record<string, unknown>
   | unknown[];
 
-// ===== g-480：harness 模块可选开关（workspace 级单层；未配置 = 全开）=====
+// ===== g-480：harness 模块可选开关（workspace 级单层；未配置 = 各模块默认值）=====
 // 范围（负责人钦定，本期固定）：`project.yaml` 的 `modules` 段，**不**做 profile 默认 + workspace 覆盖两层。
-// 五个模块、默认全开；**未配置时与改造前行为逐字节一致**（提示词段 diff=0、工具面 51 个不变）。
-export const HARNESS_MODULE_IDS = ["tags", "memory", "shared_cards", "automation_prompts", "attachments"] as const;
+// 六个模块中 `request_notes`（纸条，阶段高级功能）默认关闭，其余默认开启；
+// 显式 true 才开启纸条，显式 false 才关闭其余模块。
+export const HARNESS_MODULE_IDS = ["tags", "memory", "shared_cards", "automation_prompts", "attachments", "request_notes"] as const;
 export type HarnessModuleId = (typeof HARNESS_MODULE_IDS)[number];
+
+/** 模块未配置（或配置畸形）时的默认生效值：纸条默认关闭，其余五个模块默认开启。 */
+export const HARNESS_MODULE_DEFAULT_ON: Record<HarnessModuleId, boolean> = {
+  tags: true,
+  memory: true,
+  shared_cards: true,
+  automation_prompts: true,
+  attachments: true,
+  request_notes: false,
+};
 
 /**
  * 模块 → 受管 `graph_*` 工具名（**唯一映射表**，全仓只此一份；宿主不得另抄一份字面量）。
@@ -1871,10 +4232,13 @@ export const MODULE_TOOL_NAMES: Record<HarnessModuleId, readonly string[]> = {
   ],
   automation_prompts: [],
   attachments: ["graph_store_attachment", "graph_delete_attachment"],
+  // 纸条（request notes）整块功能切片：工具面 = 两个消费工具；看板 chip/面板、宿主轮询/投递/注入、
+  // 独立服务纸条端点与 MCP 纸条工具都按本开关跳过（关闭不删除 `requests/` 数据）。
+  request_notes: ["graph_claim_request", "graph_ack_request"],
 };
 
 /** 模块开关的判定原因（闭集，供机读）。未配置/畸形都**不抛错**。 */
-export type ModuleSwitchReason = "explicit_on" | "explicit_off" | "default_on" | "invalid_value";
+export type ModuleSwitchReason = "explicit_on" | "explicit_off" | "default_on" | "default_off" | "invalid_value";
 
 export interface ModuleSwitchDecision {
   module: HarnessModuleId;
@@ -1908,9 +4272,10 @@ export function moduleToolNames(module?: HarnessModuleId): string[] {
  * 纯函数：由项目配置计算五个模块的生效开关。
  *
  * 不变量（fail-safe、绝不抛错）：
- * - 只有**真布尔** `true`/`false` 算显式配置；`null`/缺失 ⇒ 未配置 ⇒ **默认开启**（与改造前一致）；
- * - 其它任何取值（字符串 `"true"`、数字、映射……）⇒ `invalid_value`，且**按默认开启**处理 ——
- *   绝不从畸形值里猜出「关闭」（也就不会因手写 YAML 的手滑把整块能力静默关掉）；
+ * - 只有**真布尔** `true`/`false` 算显式配置；`null`/缺失 ⇒ 未配置 ⇒ 按模块默认值
+ *   （纸条默认关闭，其余五个默认开启）；
+ * - 其它任何取值（字符串 `"true"`、数字、映射……）⇒ `invalid_value`，且**按该模块默认值**处理 ——
+ *   绝不从畸形值里猜出与默认相反的取值；
  * - 关闭值只用于**隐藏能力**，从不删除任何数据（判据 5）。
  */
 export function resolveModuleSwitches(config: unknown): ModuleSwitches {
@@ -1920,12 +4285,13 @@ export function resolveModuleSwitches(config: unknown): ModuleSwitches {
   const disabledTools: string[] = [];
   for (const id of HARNESS_MODULE_IDS) {
     const raw = modules && typeof modules === "object" ? (modules as any)[id] : undefined;
-    let on = true;
+    const defaultOn = HARNESS_MODULE_DEFAULT_ON[id];
+    let on = defaultOn;
     let configured = false;
-    let reason: ModuleSwitchReason = "default_on";
+    let reason: ModuleSwitchReason = defaultOn ? "default_on" : "default_off";
     if (raw === true) { on = true; configured = true; reason = "explicit_on"; }
     else if (raw === false) { on = false; configured = true; reason = "explicit_off"; }
-    else if (raw !== undefined && raw !== null) { on = true; configured = false; reason = "invalid_value"; }
+    else if (raw !== undefined && raw !== null) { on = defaultOn; configured = false; reason = "invalid_value"; }
     switches[id] = { module: id, on, configured, reason };
     if (!on) {
       disabled.push(id);
@@ -1940,9 +4306,18 @@ export function disabledModuleTools(config: unknown): string[] {
   return resolveModuleSwitches(config).disabledTools;
 }
 
-/** 便捷入口：单模块是否生效（默认开启）。 */
+/** 便捷入口：单模块是否生效（按模块默认值）。 */
 export function isModuleEnabled(config: unknown, module: HarnessModuleId): boolean {
   return resolveModuleSwitches(config).switches[module]?.on !== false;
+}
+
+/**
+ * 读侧安全口径：按 board root 读 `project.yaml` 并解析单模块开关。
+ * 读失败 / 配置畸形一律按模块默认值（与 `resolveModuleSwitches(null)` 同口径）。
+ * 宿主与独立服务的运行时门控统一走本函数（不另造判定）。
+ */
+export function isModuleEnabledForRoot(root: string, module: HarnessModuleId): boolean {
+  try { return isModuleEnabled(readProjectConfig(root), module); } catch { return isModuleEnabled(null, module); }
 }
 
 /**
@@ -2363,7 +4738,7 @@ export function readProjectConfig(root: string): ProjectConfig {
       defaults: { review: { reviewer: null, prompt: null }, pk: { lanes: null, sandbox: null } },
       supervisor: { automation: Object.fromEntries(AUTOMATION_KEYS.map((k) => [k, null])), agent_teams: null, timeline: null, minor_batch_verification: null, keep_alive: null, keep_alive_ttl: null, keep_alive_ttl_malformed: false, care: null, care_malformed: false, care_threshold_seconds: null, care_recheck_seconds: null, care_threshold_seconds_malformed: false, care_recheck_seconds_malformed: false, care_wake_compact: null },
       prompt_overrides: { subagent: { state: "default", value: null } },
-      // g-480：文件缺省 ⇒ 五个模块全部 null（未配置 = 全开），无旧键可迁移。
+      // g-480：文件缺省 ⇒ 六个模块全部 null（未配置 = 各模块默认值，纸条默认关闭），无旧键可迁移。
       modules: Object.fromEntries(HARNESS_MODULE_IDS.map((k) => [k, null])) as Record<HarnessModuleId, boolean | null>,
       review: {
         policy: null,
@@ -3139,6 +5514,22 @@ export function writeProjectConfig(root: string, patch: any, actor: string): voi
     if ("model" in patch.executor) setScalar(["executor", "model"], patch.executor.model ?? "");
     if ("mode" in patch.executor) setScalar(["executor", "mode"], patch.executor.mode ?? "");
     if ("reasoning_effort" in patch.executor) setScalar(["executor", "reasoning_effort"], patch.executor.reasoning_effort ?? "");
+    // v1.4.0-B：项目级 profile 插槽必须**真正落盘**。
+    // 历史缺陷：schema 允许写该键，但这里没有分支 ⇒ `graph_update_settings` 返回 ok、
+    // 值却被静默丢弃（只有手改 project.yaml 才生效）。「声称成功但没做」比报错更糟。
+    // 写入前再归一一次：非三档值直接拒绝（不落盘坏值，也不兜底成默认档）。
+    if ("execution_profile" in patch.executor) {
+      const raw = patch.executor.execution_profile;
+      if (raw === null || raw === undefined || raw === "") {
+        setScalar(["executor", "execution_profile"], "");
+      } else {
+        const normalized = normalizeExecutionProfile(raw);
+        if (!normalized) {
+          throw new GraphError(`execution_profile 只允许 ${EXECUTION_PROFILES.join("/")}（收到：${String(raw)}）`);
+        }
+        setScalar(["executor", "execution_profile"], normalized);
+      }
+    }
   }
   if (patch.defaults) {
     const d = patch.defaults ?? {};
@@ -3768,12 +6159,31 @@ export function createGoal(
 }
 
 /** 登记判据（覆盖质量判据小节），快照规则库版本，并记录 criteria.confirmed 事件。 */
+/**
+ * g-686：判据登记结果。
+ *
+ * **向后兼容（硬约束）**：旧签名返回 `void`，调用方忽略返回值；这里改为返回结构化结果，
+ * 所有既有调用点（`if (x) setCriteria(...)` 之外的 `setCriteria(...)` 语句）均不受影响。
+ * 若确需 `void`，用 `void setCriteria(...)` 即可。
+ */
+export interface SetCriteriaResult {
+  goal: string;
+  /** 判据条数。 */
+  criteria_count: number;
+  /** g-686：流程性污染诊断（**软警告**，永不拒绝、永不阻断）。空数组 = 未发现。 */
+  warnings: CriteriaImpurity[];
+  /** 一句话概要（写入事件 details，供统计脚本与看板展示）。 */
+  summary: string;
+  /** 目标是否为里程碑型（v1 豁免已生效时为 true）。 */
+  milestone: boolean;
+}
+
 export function setCriteria(
   root: string,
   id: string,
   criteria: string[],
   actor: string,
-): void {
+): SetCriteriaResult {
   if (criteria.length === 0) throw new GraphError("判据列表不能为空");
   const file = findGoalFile(root, id);
   const doc = loadGoal(file);
@@ -3788,6 +6198,12 @@ export function setCriteria(
   if (!doc.meta.rules_snapshot) {
     doc.meta.rules_snapshot = readRulesVersion(root);
   }
+  // g-686：**软检查**（永不拒绝）。根因是激励结构——流程项 100% 能打勾＝保底分，
+  // 单靠提示词压不住；但硬拒绝可被改写措辞规避、等同噪音。故只提示，并把诊断写进事件 details
+  // 供只读审计与回收验收（`scripts/criteria-purity-audit.mjs`）读取。
+  const criteriaMilestone = isMilestoneGoal(doc.meta.title);
+  const purityWarnings = checkCriteriaPurity(criteria, { milestone: criteriaMilestone });
+  const puritySummary = summarizeImpurities(criteria.length, purityWarnings);
   saveGoal(file, doc);
   appendEvent(root, {
     actor,
@@ -3796,8 +6212,70 @@ export function setCriteria(
     details: {
       criteria_count: criteria.length,
       rules_snapshot: doc.meta.rules_snapshot,
+      purity_warnings: purityWarnings.map((w) => ({ index: w.index, kind: w.kind, rule: w.rule })),
+      purity_summary: puritySummary,
+      milestone: criteriaMilestone,
     },
   });
+  return {
+    goal: id,
+    criteria_count: criteria.length,
+    warnings: purityWarnings,
+    summary: puritySummary,
+    milestone: criteriaMilestone,
+  };
+}
+
+// ---- g-686：执行边界（`## 执行边界`）——边界类要求的唯一落点 ----
+
+/** g-686：设置/替换目标「执行边界」小节（`graph_set_goal_scope`）。
+ *
+ * **为什么单开一个工具而不是给判据加 `kind`**：边界不该以「判据」形态存在——越界是**违规**，
+ * 处置是撤销改动，不是「判据未达成」。head 把它当第二种判据（`kind: product|process`）等于
+ * 让作者自标，而分类本身是灰区；也会污染人读的 Markdown 与 `✅已验` 尾部判定。
+ *
+ * **向后兼容**：`## 执行边界` 是**新增小节**；`criteriaItems()` 只读 `## 质量判据`，
+ * 存量 goal 没有该小节时 `boundaryItems()` 返回 `[]`，**不报错、不改变既有判据**。
+ */
+export function setGoalScope(
+  root: string,
+  goalId: string,
+  boundaries: string[],
+  actor: string,
+): { goal: string; boundaries: string[]; boundary_count: number } {
+  const items = (boundaries ?? [])
+    .map((b) => String(b ?? "").trim())
+    .filter((b) => b !== "");
+  const file = findGoalFile(root, goalId);
+  const doc = loadGoal(file);
+  const content = items.length
+    ? "\n" + items.map((b, i) => `${i + 1}. ${b}`).join("\n") + "\n"
+    : "\n<!-- 边界：不许动的文件/分支/操作/范围；越界是违规，不是「判据未达成」 -->\n";
+  try {
+    doc.body = replaceSection(doc.body, BOUNDARY_SECTION, content);
+  } catch {
+    // 小节不存在（存量 goal 模板）：插在「质量判据」之前，让「边界」紧跟判据、便于对照阅读。
+    const marker = "\n## 质量判据\n";
+    const idx = doc.body.indexOf(marker);
+    if (idx >= 0) {
+      doc.body = doc.body.slice(0, idx) + `\n## ${BOUNDARY_SECTION}\n${content}` + doc.body.slice(idx);
+    } else {
+      doc.body = doc.body.replace(/\n*$/, "") + `\n\n## ${BOUNDARY_SECTION}\n${content}`;
+    }
+  }
+  saveGoal(file, doc);
+  appendEvent(root, {
+    actor,
+    event: "goal.scope_set",
+    goal: goalId,
+    details: { boundary_count: items.length, boundaries: items },
+  });
+  return { goal: goalId, boundaries: items, boundary_count: items.length };
+}
+
+/** 读取目标执行边界（`## 执行边界` 的逐条；小节不存在返回 []）。 */
+export function readGoalScope(root: string, goalId: string): string[] {
+  return boundaryItems(loadGoal(findGoalFile(root, goalId)).body);
 }
 
 // ---- g-170：GUI 判据编辑（方案 A） ----
@@ -3907,8 +6385,8 @@ export function updateCriteria(
 
 /** 读取目标的「最近指令」：从 goal.md body 的 `## 最近指令` 小节提取纯文本。
  *  小节不存在或为空（仅含 HTML 注释/空白）返回 null。 */
-export function readGoalDirective(root: string, goalId: string): string | null {
-  const file = findGoalFile(root, goalId);
+export function readGoalDirective(root: string, goalId: string, goalFile?: string): string | null {
+  const file = resolveKnownGoalFile(root, goalId, goalFile);
   const doc = loadGoal(file);
   const raw = sectionText(doc.body, "最近指令");
   if (raw === null) return null;
@@ -4033,8 +6511,8 @@ export function setGoalDescription(
 /** 读取目标的「评论」历史：从 goal.md body 的 `## 评论` 小节解析结构化评论列表。
  *  评论以 `### <时间> | <作者>` 开头分隔，正文到下一个 ### 或小节末尾。
  *  无评论或小节不存在返回空数组。 */
-export function readGoalComments(root: string, goalId: string): Array<{ ts: string; author: string; text: string }> {
-  const file = findGoalFile(root, goalId);
+export function readGoalComments(root: string, goalId: string, goalFile?: string): Array<{ ts: string; author: string; text: string }> {
+  const file = resolveKnownGoalFile(root, goalId, goalFile);
   const doc = loadGoal(file);
   const raw = sectionText(doc.body, "评论");
   if (raw === null) return [];
@@ -4110,6 +6588,414 @@ export function formatGoalDirectiveSection(root: string, goalId: string): string
   return `## 最近指令（目标 ${goalId} 的当前补充约束）\n\n${directive}\n`;
 }
 
+/**
+ * g-693：`transition → review` 的**交付完成条件**判定（真实入口的唯一落点）。
+ *
+ * ## 为什么必须在这里
+ *
+ * 这是实测出来的绕过：`graph_transition(to="review")` 与 HTTP `POST /api/dsh-graph/transition`
+ * 两条真实入口此前**都不查**交付完成条件 —— 零结果、占位结果、乃至 `stop_reason=error`
+ * 的崩溃 attempt，都能把目标推进 `review`。`assertTransition` 只管状态图边与判据门禁，
+ * 不负责「这次的交付材料够不够」。
+ *
+ * ## 边界（只修漏，不放宽、不误伤）
+ *
+ * - **不新增可迁移性规则**：状态图边仍由 `assertTransition` 判，本函数只补「交付条件」一项；
+ * - **原始状态不是 `in_progress` 时不管**：`delivered → review`（负责人备注后回补）
+ *   等既有路径的语义与 attempt 交付无关，不在本门禁范围；
+ * - **该目标没有任何 attempt 记录时不管**：纯人工推进（无执行）走既有路径；
+ * - **`force` 不豁免**：与 g-682 同口径 —— force 只豁免判据三项，状态迁移合法性与
+ *   交付完成条件永不豁免（否则一个 `force:true` 就把整条门禁打回去）。
+ *
+ * 判定直接复用既有 `attemptLifecycle`（唯一投影点），**不重算**交付口径。
+ * 返回 null ⇒ 放行；返回字符串 ⇒ 拒绝原因（人可读，指向具体缺项）。
+ */
+/**
+ * g-693：这个 attempt **到底有没有交付物**？（门禁触发与候选固化的**唯一共判点**）
+ *
+ * 只有两种事实算「有交付物」，任一成立即真：
+ *  ① 本轮已收尾（`turn_ended_seen`）——只认 `source==="subagent/end"` 的结果落盘，
+ *     即「真的有一个子代理跑过并结束」的确凿信号（`child_error`/`abandon`/`detach`
+ *     是异常/管理占位，不算子代理结束）；
+ *  ② 已有结果文件——写入器确实交付过东西（含占位：占位正是不该放行的情形）。
+ *
+ * 为什么必须共用一个判点：门禁（要不要查完整性）与候选固化（要不要采候选）若各判各的，
+ * 同一个 attempt 在两个入口会得到不同结论 —— 那正是「两套口径」。
+ *
+ * 反例（不该算交付）：只 `startAttempt` 却既没子代理收尾、也没写过结果 —— 那是**纯状态准备**
+ *（例如 g-282 用 `in_progress→review→delivered` 只为摆到 delivered 再测「禁解绑」），
+ * 不是一次失败的交付。对它们套完整性检查就是「加严到误伤」。
+ * 特别地：**不用 `child_id` 非空**判交付——夹具会为模拟 legacy 绑定而手设该字段，
+ * 据此判定会把纯状态准备误拦（负责人 2026-12-17 裁决）。
+ *
+ * `extra.source`：本次写入**正在进行**的来源（事件先行，盘上还查不到本条事件），
+ * 用于写入器在同一时刻判定「我这次写的到底算不算交付」。
+ *
+ * `phase`（g-693 att-006 P0①）：**只影响「读不清」时的兜底方向**，不影响两条正常判据。
+ *  - `submit_intent`（缺省，显式提交意图）：读不清 ⇒ 当作「有交付物」（于是要检查完整性）。
+ *  - `deliver`（实际交付复核）：读不清 ⇒ 同样按「有交付物」处理，交给下游 fail-closed 判定 ——
+ *    两条路径的兜底结论一致，区别只在下游怎么用这个布尔（`deliver` 档不用它决定是否检查）。
+ */
+function attemptDeliverySignal(
+  root: string,
+  goalId: string,
+  attempt: string,
+  extra?: { source?: string; resultsFile?: string },
+  _phase: "submit_intent" | "deliver" = "submit_intent",
+): boolean {
+  try {
+    const activity = attemptActivityFacts(root, goalId, attempt);
+    if (activity.turn_ended_seen) return true;
+    // g-693 att-006 P0①（`currentAttemptOf` 改判之后的配套事实）：**子代理主动报告阻塞**
+    // 同样是「这一轮确实在跑、且此刻不可交付」的可观察事实。
+    //
+    // 为什么必须算进来：`currentAttemptOf` 现在返回**最新** attempt，而最新 attempt 可能
+    // 只报过 blocked（还没有结果文件、也没有收尾）。若阻塞仍不算「有交付物」，门禁会
+    // 因为 signal=false 直接放行 —— 那正好让「最新 attempt 报阻塞」比「旧 attempt 已收尾」
+    // 更容易过门禁，等于换个方向复现了旧缺陷。阻塞是**值得拦**的可观察事实（下方
+    // `phase === "blocked"` 分支早有它的专属拒绝理由）。
+    if (activity.blocked) return true;
+    // `subagent/end` 是子代理**真实收尾**的确凿信号，它本身就是交付意图；
+    // `detach` 等管理来源写出的占位（无子代理输出）**不是**交付意图 —— 那正是零结果场景。
+    if (extra?.source === "subagent/end") return true;
+    return existsSync(attemptResultsFile(findGoalFile(root, goalId), attempt));
+  } catch {
+    // 读不清 ⇒ fail-closed：当作有交付物（因而要检查完整性、也要采候选）。
+    return true;
+  }
+}
+
+/**
+ * 「进入待审」的交付完成条件（唯一判点）。两个入口共用它：
+ *  - `transition(to="review")` 与 `/accept` 的 `from=in_progress` 补迁移 —— **显式提交意图**；
+ *  - `/accept` 的 `from=review`（人已裁决过的那一格）—— **实际交付时的重验**（g-693 att-006 P0①）。
+ *
+ * ## 为什么 `from=review` 也必须重验（负责人 2026-12-17 实测）
+ *
+ * 旧实现 `if (from !== "in_progress") return null`：`review → delivered` 直接把门禁整个跳过。
+ * 而当时迁 review 的那一刻**还没有任何收尾、也没有结果文件** ⇒ `attemptDeliverySignal=false`
+ * ⇒ 那里也放行。两步各自都「有理由」放行，合起来就放行了一次零收尾交付：
+ *
+ * ```
+ * startAttempt → transition(review)   （此刻无收尾 ⇒ signal=false ⇒ 放行）
+ *              → writeAttemptResults(stop=error)  （目标已在 review，不受门禁约束）
+ *              → POST /accept（from=review ⇒ 旧门禁直接 return null）⇒ delivered
+ * ```
+ *
+ * 因此现在按**事件类型**分口径（{@link attemptDeliverySignal} 的 `phase`）：
+ *
+ * | 入口 | 只看「显式提交意图」 | 结论 |
+ * |---|---|---|
+ * | `in_progress → review` | 是（信号只认已存在的收尾/结果；本次即将写的不算） | 与旧口径逐字一致 |
+ * | `review → delivered` | 否（**实际交付**：此刻盘上的交付事实，含迁 review 之后才写的） | 零收尾/异常/缺项一律拒绝 |
+ *
+ * **保留已授权特殊流程**：`force` 仍在 `resolveAccept` 里单独分支（不经过本函数）；
+ * 「人已裁决过的 accept」也不撤销 —— 它仍可交付，只是要到**实际交付那一刻再核一次**盘上事实，
+ * 核不过就原样回显拒绝理由（不是静默跳过）。
+ */
+function reviewDeliveryBlock(
+  root: string,
+  goalId: string,
+  attempt: string,
+  from: string,
+  phase: "submit_intent" | "deliver" = "submit_intent",
+): string | null {
+  // **范围收紧（只修漏，不误伤）**：只有当该 attempt **确有交付物**时才检查。
+  //
+  // 为什么：`in_progress → review` 在真实执行里总是紧跟一次收尾（本轮输出结束），此时
+  // 「交付够不够」才有意义。没有交付物的场景不是「一次失败交付」，而是**尚未产生交付物**
+  //（GUI 拖拽/状态准备/纯人工推进等既有路径），对它们套完整性检查会把一条本来合法的迁移
+  // 拦死 —— 那是「加严到误伤」。判定见 {@link attemptDeliverySignal}（与候选固化同一判点）。
+  //
+  // `deliver` 档不设这道「有无交付物」的闸：实际交付时「什么都没有」正是要拦的情形
+  //（见 {@link reviewDeliveryBlock} 的 `reviewably_empty` 分支）。
+  //
+  // **`deliver` 档的入口集合**（att-007 修正）：`→ delivered` 的缺省档就是 `deliver`（见
+  // {@link transition} 的 by-`to` 表），因此实际交付的三条真实入口 —— 显式
+  // `POST /transition {to:'delivered'}`、`/accept`、`/resolve-accept` —— 全部经此过交付档，
+  // 「一条可交付事实都没有」在它们上面一律被明确拒绝。
+  // 纯状态准备（g-282 / g-272 夹具）仍走显式 `statePrep` / `authorized`，不受影响。
+  // 注意：`attemptDeliverySignal` 对「本轮已收尾（`turn_ended_seen`）」**恒返回 true**，
+  // 因此它只用来回答「有没有交付物」，不能拿去当「材料是否成立」的旁路。
+  const hasDeliveryIntent = attemptDeliverySignal(root, goalId, attempt, undefined, phase);
+  // g-693 att-008：**`submit_intent` 档也必须读归档缺项**。
+  //
+  // att-007 只收紧了 `deliver` 档（→delivered），`submit_intent`（→review）照旧：于是
+  // 「只给风险与裁决段（缺必填的结果段）」时，归档说 `incomplete / [report_sections]`，
+  // 生命周期说 `canEnterReview=true`，`graph_transition(review)` 照常放行 —— 对同一个问题
+  //（材料成不成立）给出相反答案。
+  //
+  // 「意图 vs 交付」区分的是**时间点**（何时验），不是**结论**（能不能）：在 review 这个
+  // 时间点上归档已经能判定「材料不成立」，那结论就该是「不能进」。
+  //
+  // 这里**只改「查不查」，不改「怎么查」**：下面那次 `attemptArchive` 两档共用一份代码，
+  // 缺口清单仍只来自归档（不重算、不新增第二份完整性逻辑）。
+  //
+  // **「有无交付物」这道闸仍然只对 `submit_intent` 生效**（下面直接放行）：
+  // 纯状态准备（只 startAttempt、零收尾零结果）不是「一次失败的交付」，对它们套完整性检查
+  // 是「加严到误伤」——那批夹具按既有 `statePrep` 模式处理，不放宽门禁。
+  //
+  // | 档位 | 有无交付物闸 | 归档缺项并集 |
+  // |---|---|---|
+  // | `submit_intent`（→review） | **有**（无交付物 ⇒ 放行，纯状态准备） | **有**（att-008） |
+  // | `deliver`（→delivered） | 无（「什么都没有」正是要拦） | 有（att-007） |
+  if (!hasDeliveryIntent && phase === "submit_intent") {
+    return null;
+  }
+  // ==========================================================================
+  // g-693 att-008：**先读归档**，再把它的结论喂给生命周期 —— 免得 `canEnterReview`
+  // 名不副实（先判完生命周期再补查归档，`state.canEnterReview` 仍是旧值）。
+  //
+  // 归档是「材料成不成立」的唯一真源；本函数只筛选（`blockingDeliveryGaps`），不重算。
+  // ==========================================================================
+  let archive: ArchiveVerdict | null = null;
+  try {
+    archive = attemptArchive(root, goalId, attempt, { transitionLegal: true });
+  } catch {
+    // 读不出归档结论 ⇒ fail-closed（与下面生命周期判定失败同口径）。
+    return `无法完成归档完整性判定（attempt ${attempt}），拒绝进入 review`;
+  }
+  // 只取**交付材料本身不成立**的那几槽（`DELIVERY_BLOCKING_ARCHIVE_GAPS`）：
+  // 归档还会报 `not_collected` / `evidence_block` 等与「材料是否成立」无关的项，
+  // 把它们也算进来会把「材料齐全但某项采集通道不可用」误判成不可交付。
+  const blocking = blockingDeliveryGaps(archive);
+  let state: LifecycleState;
+  try {
+    // transitionLegal：本次迁移正是 `in_progress → review`，`assertTransition` 已在上面放行，
+    // 因此这里的「迁移合法」结论就是 true —— 这是**真实判定**，不是硬编码。
+    // `forDelivery`：`deliver` 档才允许把「一条可交付事实都没有」投影成 reviewably_empty。
+    // `archiveBlockingGaps`：归档判材料不成立 ⇒ `canEnterReview` 如实为 false（两档同口径）。
+    state = attemptLifecycle(root, goalId, attempt, {
+      transitionLegal: true,
+      forDelivery: phase === "deliver",
+      archiveBlockingGaps: blocking.map((g) => g.code),
+    });
+  } catch {
+    // 判定失败 ⇒ fail-closed：不能证明交付完整，就不放行进待审。
+    return `无法完成交付完整性判定（attempt ${attempt}），拒绝进入 review`;
+  }
+  // ==========================================================================
+  // g-693 att-007 阻断②：**交付与归档必须读同一份必填缺口**（负责人 2026-12-17 第三次验收）
+  //
+  // ## 缺陷
+  //
+  // 生命周期侧的 `checkDeliveryCompleteness` 只收 6 项（基线/候选/迁移/结果三项）。而
+  // `archive.ts` 的缺项枚举里还有两槽 **只存在于归档侧**：
+  //
+  // | 归档缺项 | 来源 | 生命周期侧此前 |
+  // |---|---|---|
+  // | `report_sections`（必填 result 段没写） | `reportMissingSections` | **完全看不到** |
+  // | `reconciliation_conflict`（自述与采集冲突） | `ReconciliationRow.state` | **完全看不到** |
+  //
+  // 实测三例都出现「归档 incomplete 但 `canEnterReview=true` ⇒ 普通 /accept 交付成功」：
+  //   ① completed 正文只有「## 风险与裁决\\n需复核」缺必填 result → `report_sections`
+  //   ② 三段中单列 `candidate_commit: deadbee`（与采集 A 冲突）→ `reconciliation_conflict`
+  //   ③ 候选 == 基线 → `delivery_gaps`
+  //
+  // ## 为什么这样不会变成「第三套口径」
+  //
+  // **不新增判定，只消费既有判定**。`attemptArchive` 是归档的**唯一判定点**
+  //（`projectArchive` + `checkDeliveryCompleteness` + `archiveResultsFacts`），它已经是
+  // 「这次交付有哪些必填缺口」的完整画像。这里直接问它「现在可评审吗」，把它的缺项**原样**
+  // 转成拒绝理由：
+  //
+  //   - 生命周期侧的 `state` 仍由 `attemptLifecycle` 判（本函数**没有**第二份完整性逻辑）；
+  //   - 归档侧的 `verdict` 仍由 `attemptArchive` 判（本函数**没有**第二份归档逻辑）；
+  //   - 两侧结论取**并集**：任一侧说「不可评审」，交付就不可放行 —— 这正是
+  //     「不可一侧称 incomplete 另一侧正常放行」的直接实现。
+  //
+  // 所以「同一份事实只有一个判定点」仍成立：缺口枚举的真源是 `archive.ts` 的 `ARCHIVE_GAPS`，
+  // 交付门禁只是**读**它，而不是另算一遍。
+  //
+  // ## 为什么放在 `attemptArchive` 里读、而不是给 `lifecycle.ts` 加字段
+  //
+  // 后者会让 `lifecycle.ts` 需要「必填段清单」与「对账冲突」两份域事实，而这两份事实的
+  // 真源分别在 `domain/report.ts` 与解析后的 `AttemptReportRecord` 里 —— 于是 `lifecycle.ts`
+  // 要么 import `archive.ts`（**环**：`archive.ts` 已 import 它的类型），要么自己复制一份
+  // 段清单/冲突口径（那才是真正的第三套口径）。而 `ops.ts` 同时 import 两者，在这里合并
+  // 不存在环，也不需要移动任何类型。
+  //
+  // ## 作用域（att-008 修正：两档共用）
+  //
+  // att-007 当时只对 `deliver` 档做这项并集，`submit_intent`（宣告可评审）逐字保留旧行为 ——
+  // 结果 `canEnterReview` 名不副实。现在**两档共用**同一份 `archive` / `blocking`
+  //（上面已读过一次，这里不再重复读）：材料不成立 ⇒ 两档都拒绝。差别只在上面那道
+  //「有无交付物」的闸（只对 `submit_intent`），也就是「还没产生交付物」仍然放行，
+  //「已有交付物但材料不成立」一律不放行。
+  // ==========================================================================
+  if (blocking.length > 0) {
+    const items = blocking.map((g) => `${g.code}${g.detail ? `(${g.detail})` : ""}`).join(", ");
+    return (
+      `拒绝进入 review：attempt ${attempt} 的归档缺项表明交付材料不成立（状态 ${archive.state}，缺项 ${items}）。`
+      + `\n归档摘要：${archive.summary}`
+      + `\n交付与归档必须读同一份必填缺口：归档判为材料不成立时不得交付；`
+      + `请先补齐上述缺项，或由负责人显式授权（force / fast_track）。`
+    );
+  }
+  if (state.canEnterReview) return null;
+  // g-693 返工：**拒绝的理由必须真的成立**（主管 2026-12-17 裁决）。
+  //
+  // 缺陷一的原意是「`delivery_gaps` 为空时**不得声称是缺项**」，不是「不得因任何理由拒绝」。
+  // 因此每个拒绝分支都必须指向一条**真实存在**的状态事实，并说清是哪一条：
+  //
+  //  ① 交付完整性真的不通过 ⇒ `delivery_gaps` 非空，逐项列出（下方最后一个分支）；
+  //  ② `aborted`（执行异常）⇒ 「执行异常，未完成收尾」，不是「缺项」；
+  //  ③ `blocked`（子代理**主动报告**阻塞）⇒ 真实执行状态，**值得拦**，
+  //     理由写「子代理报告阻塞中，未收尾」——它是可观察事实，不是零结果；
+  //  ④ `turn_end_unresolved`（回合结束但结束原因不可判定）⇒ 「尚未收尾，无从判定」；
+  //  ⑤ `reviewably_empty`（`deliver` 档独有）⇒ 全部事实都不存在：无交付物、无收尾、无阻塞。
+  //
+  // 旧实现的问题恰是：以上 ②③④ 全落进最后那句 `缺项 ${gaps}`，`gaps` 为空时渲染成
+  // 「缺项（无交付缺项）」—— 拒了却说不出拒在哪儿。现在**每种形态各有各的话**。
+  //
+  // 其余情形一律放行：`turn_ended` 而缺项为空（交付完整性已通过）不是本门禁能判的事 ——
+  // 结束原因的可判定性由 `canEnterReview` 在**读取方**如实呈现，不在这里替它做决定。
+  if (state.delivery_gaps.length === 0) {
+    if (state.phase === "aborted") {
+      return (
+        `拒绝进入 review：attempt ${attempt} 执行异常，未完成收尾（phase=aborted）。` +
+        `\n${state.summary}` +
+        `\n停止运行不等于工作完成；请先处理异常或由负责人显式裁决；本门禁不受 force 豁免。`
+      );
+    }
+    if (state.phase === "blocked") {
+      return (
+        `拒绝进入 review：attempt ${attempt} 子代理报告阻塞中，未收尾（phase=blocked）。` +
+        `\n${state.summary}` +
+        `\n请先解除阻塞（子代理继续执行或负责人显式裁决）后再迁移；本门禁不受 force 豁免。`
+      );
+    }
+    if (state.phase === "turn_end_unresolved") {
+      return (
+        `拒绝进入 review：attempt ${attempt} 尚未收尾，无从判定（phase=turn_end_unresolved）。` +
+        `\n${state.summary}` +
+        `\n请先显式提交（补齐 stop_reason 或人工确认收尾）后再迁移；本门禁不受 force 豁免。`
+      );
+    }
+    if (state.phase === "running" || state.phase === "dispatched") {
+      // g-693 att-008：**子代理还在跑 ⇒ 不得进 review**。
+      //
+      // 这正是第三方评估复现的那条路径：`graph_start_attempt` → `subagent/start` → 真实提交 →
+      // **不发 end** → `graph_write_results` 补一句「已完成初步改动，仍在验证」（manual）。
+      // 旧实现把这次 manual 当成收尾事实（归档判 reviewable），于是 `phase` 落在 `running` 却
+      // 一路走到「其余情形一律放行」—— 一次**执行中**的目标被推进 review。
+      //
+      // `running`/`dispatched` 是划得清的可观察事实（`started`/`dispatched_at`），不是「没办法
+      // 可判」的模糊态：既然还在跑，这一轮就没有交付可评审。理由必须说清是**在执行中**，
+      // 不能混进「缺项」口径（`delivery_gaps` 此时为空，说成缺项就是拒了却说不出拒在哪儿）。
+      return (
+        `拒绝进入 review：attempt ${attempt} 仍在执行中（phase=${state.phase}），尚未收尾。` +
+        `\n${state.summary}` +
+        `\n过程中的补充文本不构成收尾事实；请等子代理收尾（subagent/end）后再迁移；本门禁不受 force 豁免。`
+      );
+    }
+    if (state.phase === "reviewably_empty") {
+      // `deliver` 档的「零收尾直接 accept」：没有任何一条可交付事实可用于判定。
+      // 显式提交意图（`in_progress → review`）在这里**不**拦（与 g-282 状态准备同形，
+      // 见 {@link attemptDeliverySignal}），但**实际交付**必须有真事实 —— 否则
+      // `transition(review)` + `/accept` 两步就能把一次零收尾交付推成 delivered。
+      return (
+        `拒绝进入 review：attempt ${attempt} 没有任何可交付事实（phase=reviewably_empty）。` +
+        `\n${state.summary}` +
+        `\n停止运行不等于工作完成：显式提交意图可以不拦，实际交付必须有收尾与交付材料。` +
+        `\n请先完成收尾并写入结果，或由负责人显式授权（force）；本门禁不受 force 豁免之外的口子。`
+      );
+    }
+    return null;
+  }
+  const gaps = state.delivery_gaps.join(", ");
+  const why = state.delivery_reasons.length > 0 ? `：${state.delivery_reasons.join("；")}` : "";
+  return (
+    `拒绝进入 review：attempt ${attempt} 的交付材料完整性检查未通过（phase=${state.phase}，缺项 ${gaps}${why}）。` +
+    `\n${state.summary}` +
+    `\n请先补齐交付材料（结果/候选绑定/迁移合法性）或等子代理正常收尾；本门禁不受 force 豁免。`
+  );
+}
+
+/**
+ * 该目标当前应被审查的 attempt（**最新序号**优先；收尾只作同序号下的次要判据）。无 attempt ⇒ null。
+ *
+ * g-693 att-006 P0①（负责人实测）：旧实现从新到旧扫「**第一个**已收尾的」，于是
+ * `att-001` 的正常收尾能盖过**更新**的 `att-002` 的 blocked / 无收尾事实 —— 门禁去查一个
+ * 早已交付的旧轮次，新的那一轮怎么坏都查不出来（实测 `att-002` 报阻塞仍放行进 review）。
+ *
+ * 现在的口径：**序号是主序**。只有最新序号那个 attempt 没有任何收尾事实时，才向下找
+ * 最近一个已收尾的 —— 那描述的是同一份「最近交付」事实（更旧的轮次不会越过更新的轮次）。
+ */
+export function currentAttemptOf(root: string, goalId: string): string | null {
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) !== "goal.md") return null;
+    const attemptsDir = join(goalDirOf(goalFile), "attempts");
+    let names: string[] = [];
+    try {
+      names = readdirSync(attemptsDir).filter((n) => /^att-[0-9]+$/.test(n)).sort();
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
+      return null;
+    }
+    if (names.length === 0) return null;
+    // 最新序号：**无条件**返回它（它的 blocked / aborted / 无收尾 / 交付缺项都是当前事实，
+    // 不得被任何更旧轮次的成功抹掉）。
+    return names[names.length - 1];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * g-693 返工：`resolveAccept` 内部迁移的**作用域标志**（不复用 `transition` 的公开选项）。
+ *
+ * 为什么不用一个 `opts.skipXxx` 开关：`transition` 的签名被 g-317 的**变异对照**逐字锚定
+ * （「事件先行」负向对照要能在源码副本里精确替换那个函数头）。改签名会让那条既有自检的
+ * 锚点失效 —— 既有测试不得为准入让步。因此改用一个**只在同步调用栈内生效**的内部标志。
+ *
+ * 语义（g-693 att-005 收窄）：**只有 `from=review` 的 accept** 才把 `bypassDelivery` 置位。
+ * 那一格才是「人已经裁决过」的场景 —— 目标已停在 `review`，意味着先前那次
+ * `in_progress → review` 已经过了交付门禁，accept 只是把裁决落成 `delivered`。
+ *
+ * **`from=in_progress` 的 accept 不再置位**（此前置位正是绕过口子）：它中间没有任何 review
+ * verdict —— 引擎自己替调用方补了 `in_progress → review`，等价于「跳过整个评审环节直接交付」。
+ * 此刻没有任何人能保证交付完整，因此那次补迁移必须与显式 `graph_transition(to="review")`
+ * 走**同一道**门禁（`reviewDeliveryBlock`）；不放行就整条 accept 失败，且零副作用
+ * （补迁移在任何写入之前抛错，目标停在 `in_progress`，不写 `review.passed`）。
+ *
+ * 安全性：值是同步 `try/finally` 内的布尔，不跨 await、不跨请求；工具/HTTP 入口无法置位。
+ */
+const acceptInternalTransition = { depth: 0, deliveryPhase: null as null | "submit_intent" | "deliver" | "authorized" };
+/**
+ * 作用域内执行 accept 映射（`depth` 标注 call stack 内是否处于 accept 映射）。
+ *
+ * `bypassDelivery`：g-693 att-005 的历史开关，现由 `reviewPhase` 表达（保留参数以兼容调用点）。
+ *
+ * `reviewPhase`（att-006）：作用域内那次 `→ review` 按哪个口径过门禁。
+ *   - `authorized`（force / fast_track 路径）：**已授权特殊流程** ⇒ 作用域内那次补迁移
+ *     不做交付复核（授权本身即承担结果）。必须保留：负责人明令「不能为了堵漏把已授权流程堵死」；
+ *   - 缺省（`null`）⇒ 沿用 `submit_intent`（与显式 `graph_transition(to="review")` 同口径）。
+ *
+ * 为什么必须显式传：作用域内的 `→ review` 与「实际交付」是**两个不同事件**，
+ * 拿 `depth > 0` 一律当成交付会让 force 的补迁移被 `deliver` 档拦住 —— 那正是
+ * 「为了堵漏把已授权流程也堵死」。
+ */
+function withAcceptInternalTransition<T>(
+  fn: () => T,
+  opts: { bypassDelivery?: boolean; reviewPhase?: "submit_intent" | "deliver" | "authorized" } = {},
+): T {
+  const prevPhase = acceptInternalTransition.deliveryPhase;
+  const prevDepth = acceptInternalTransition.depth;
+  // 作用域**无条件**进入（depth 标注「当前在 accept 映射内」），由 `reviewPhase` 声明期间
+  // 那次 `→ review` 的口径。att-006：force 路径显式声明 `authorized` 而**不**置 bypass，
+  // 若作用域只有 bypass 时才进入，`authorized` 就永远读不到 —— 那正是「force 被误拦」的成因。
+  acceptInternalTransition.depth += 1;
+  acceptInternalTransition.deliveryPhase = opts.reviewPhase ?? null;
+  try {
+    return fn();
+  } finally {
+    acceptInternalTransition.depth = prevDepth;
+    acceptInternalTransition.deliveryPhase = prevPhase;
+  }
+}
+
 /** 状态迁移：状态机校验 → 事件先行（R-02）→ 写回 frontmatter（保留正文）。
  *  g-384：顺序为 event → persist（commitPrepared）。事件追加失败 ⇒ 抛 TxError("event")，
  *  goal.md **保持原值**，不再出现「报失败但状态已改变」；persist 失败 ⇒ 记 tx.persist_failed
@@ -4136,6 +7022,40 @@ export function transition(
     reason: opts.reason,
     force: opts.force,
   });
+  // g-693：进入待审的**交付完成条件**（实测存在绕过：零结果/占位/异常终态都能迁 review）。
+  // 放在 assertTransition 之后：状态图边与判据门禁仍由既有状态机先判，口径不变；
+  // force **不**豁免本项（与 g-682 同口径）。
+  //
+  // 口径（att-006 P0① 立，「按事件类型」定默认）：**由 `to` 决定缺省档**，不由调用方好心决定。
+  //
+  // | 事件 | 性质 | 缺省档 |
+  // |---|---|---|
+  // | `→ review` | **提交意图**（宣告可评审） | `submit_intent` |
+  // | `→ delivered` | **实际交付**（终局动作） | `deliver` |
+  //
+  // att-007 修正（负责人第三次验收 123ba2f 实测）：此前缺省一律 `submit_intent`，于
+  // `POST /transition {to:'delivered'}` 走意图档 ⇒ `attemptDeliverySignal=false` 时直接 return null，
+  // **已绑定 child 的新 attempt、零收尾零结果**被推成 `delivered`（无需 force）。那是把最终
+  // 交付动作当成了「宣告意图」。交付就是交付：`delivered` 这一格**必须**按盘上事实过交付档。
+  //
+  // 作用域内（`acceptInternalTransition.depth > 0`）仍按调用方声明优先：
+  //  - `authorized`（force / fast_track）⇒ 整段跳过，已授权特殊流程必须保留可用；
+  //  - `deliver` / `submit_intent` 显式声明 ⇒ 用调用方声明的口径（accept 已在外面复核过，
+  //    不重复判第二遍，也不给第二条口径）。
+  // 未声明（`null`）⇒ 落到上表的 by-`to` 缺省。
+  if (to === "review" || to === "delivered") {
+    const scoped = acceptInternalTransition.depth > 0 ? acceptInternalTransition.deliveryPhase : null;
+    // `authorized`（force / fast_track）⇒ 整段跳过：已授权特殊流程必须保留可用。
+    if (scoped !== "authorized") {
+      const current = currentAttemptOf(root, id);
+      if (current) {
+        // 缺省档由 `to` 决定（见上表）：`delivered` 是最终交付动作 ⇒ `deliver`。
+        const phase: "submit_intent" | "deliver" = scoped ?? (to === "delivered" ? "deliver" : "submit_intent");
+        const blocked = reviewDeliveryBlock(root, id, current, from, phase);
+        if (blocked) throw new GraphError(blocked);
+      }
+    }
+  }
   if (to === "blocked") {
     doc.meta.blocked_from = from;
     doc.meta.blocked_reason = opts.reason!;
@@ -6937,6 +9857,25 @@ export interface CardBudgetOptions {
   maxTotalChars?: number;    // 总卡片正文预算（默认 4000）
   maxFullCards?: number;     // 完整展开卡片数量上限（默认 8）
   diagnostics?: boolean;     // g-296：启用预算诊断（输出各段字符数与超预算来源）
+  reworkSummary?: boolean;   // g-705：返工形态——只给定位三件套（见 `formatReworkCardSummary`）
+}
+
+/** 卡片段的**精确路径清单**（工作目录相对），供返工参考区列出「全文在哪读」。
+ *  与 `formatHarvestedCardsSection` 用同一个 `toWorkspaceCardPath` 口径，确保两处路径一字不差。 */
+export function harvestedCardPaths(
+  root: string,
+  goalId: string,
+  preHarvestedCards?: HarvestedCard[],
+  workspaceRoot?: string,
+): string[] {
+  const cards = preHarvestedCards ?? harvestedCards(root, goalId, workspaceRoot);
+  return cards.map((c) => (c.path ? c.path : toWorkspaceCardPath(
+    root,
+    c.scope === "shared"
+      ? join(sharedCardsDir(root), `${c.id}.md`)
+      : join(dirname(findGoalFile(root, goalId)), "cards", `${c.id}.md`),
+    workspaceRoot,
+  )));
 }
 
 /** 生成「已收集上下文卡片成果」注入段（g-120，供执行派发 prompt）：按 context_cards 顺序
@@ -6957,6 +9896,10 @@ export function formatHarvestedCardsSection(
   language: "zh" | "en" = "zh",
   workspaceRoot?: string,
 ): string {
+  // g-705：返工形态走摘要段（同一份卡片数据，只换呈现口径）。
+  if (opts?.reworkSummary === true) {
+    return formatReworkCardSummary(root, goalId, preHarvestedCards, language, workspaceRoot);
+  }
   const cards = preHarvestedCards ?? harvestedCards(root, goalId, workspaceRoot);
   const isEn = language === "en";
   if (cards.length === 0) {
@@ -7096,6 +10039,93 @@ export function formatHarvestedCardsSection(
   }
 
   return mainOutput + diagnosticsFooter;
+}
+
+/**
+ * 返工派发专用的**卡片摘要段**（g-705 att-002 阻断 3 / 判据「不默认全量注入」）。
+ *
+ *  roadmap 原话是「完整历史继续保存在项目中，但**不默认**作为整个行动上下文反复注入」。
+ *  把卡片正文在参考区再复制一份不是省字 —— 那是「把同样的字节换个位置」。返工形态下卡片
+ *  只给**定位三件套**：`id` + `digest`（可校验原文未变）+ **精确路径**（执行者可据此读取全文）。
+ *
+ *  同一口径只在这里实现一次：条目行由 `formatHarvestedCardsSection` 自己渲染（`maxFullCards: 0`
+ *  ⇒ 全部走它的「折叠为摘要 + 精确路径」分支），本函数只做后处理：
+ *   · 摘要换成一条「正文不注入」的声明（header 保留，footer 不要 —— 折叠告警在这里是噪音）；
+ *   · 删掉空的「摘要：（无摘要）」行（没有摘要就不占一行）；
+ *   · 保留折叠分支的正文缩进（见下，缩进是层级语义，不能为了省字节丢掉）。
+ *
+ *  无卡片时原样返回完整段的「（无…）」说明（结构仍可定位，不出现空标题）。 */
+export function formatReworkCardSummary(
+  root: string,
+  goalId: string,
+  preHarvestedCards?: HarvestedCard[],
+  language: "zh" | "en" = "zh",
+  workspaceRoot?: string,
+): string {
+  const isEn = language === "en";
+  const cards = preHarvestedCards ?? harvestedCards(root, goalId, workspaceRoot);
+  if (cards.length === 0) {
+    return formatHarvestedCardsSection(root, goalId, undefined, cards, language, workspaceRoot);
+  }
+  const full = formatHarvestedCardsSection(
+    // 预算取 1：任何非空卡片都会「超出总预算」⇒ 稳定走折叠分支（摘要 + 精确路径）。
+    // ⚠️ 不能传 0 —— `maxTotalChars` / `maxFullCards` 的取值守卫是 `> 0`，传 0 会被当成
+    // 「没配」而回落到默认 4000/8，于是正文照旧全量展开（本函数首版实测踩过）。
+    root, goalId, { maxFullCards: 1, maxTotalChars: 1 }, cards, language, workspaceRoot,
+  );
+  const lines = full.split("\n");
+  const header = [
+    lines[0], // 卡片段标题（框架自己渲染，逐字保留）
+    "",
+    isEn
+      ? `> Rework dispatch: card bodies are **not** injected in full — read one on demand at its exact path below.`
+      : `> 返工派发：卡片正文**不默认全量注入**，按下方的精确路径按需读取全文。`,
+  ];
+  // 折叠分支每条是两行：`- **<标题>**（id=…，status=…，digest=…，⚠️ …折叠正文）` + `  精确路径：<path>（…，digest=…）`。
+  // 两行都在重复同一份 digest/摘要：定位只**需要** id（人读）+ 路径（机读）+ digest（校验）。
+  // 这里把它压成一行 `- **<标题>**（id=…，digest=…）→ <path>`：
+  //  · 丢掉「已超出卡片总预算折叠正文」——它在返工派发里是**恒真**的（本段就该只有定位），
+  //    读者不需要被提醒一次「这里没有正文」；
+  //  · 丢掉重复的 digest 与「按需查阅全文」套话（段首声明已经说过一次）。
+  // ⚠️ 卡片正文内容与它自己的 `## 小标题` 一行都不保留 —— 这正是「不默认全量注入」。
+  const body = lines.slice(1).filter((line) => !/^\s*>\s*⚠️/.test(line));
+  // ⚠️ 阻断 3（g-705 att-003）· **两种语言的渲染形状都要能解析**。
+  //  att-002 只写了中文形状（`（id=…，status=…）` 全角括号 + `精确路径：` 全角冒号），于是英文折叠行
+  //  `- **标题** (id=…, status=…)` 与 `Exact path: …` 一条都匹配不上 ⇒ 落到「未压缩分支」⇒
+  //  产物里同时出现 `Summary: (no summary)` 空字段、重复两遍的 digest 与折叠告警。
+  //  这里把两种形状统一到同一份解析，并让 zh/en **对齐为同一件套**：id / digest / 精确路径。
+  //  分隔符只影响「能不能认出来」，不影响最终引用的三件套。
+  const headRe = /^- \*\*(.+?)\*\*\s*[（(]\s*id=([^，,)\s]+)(?:\s*[，,]\s*status=([^，,)\s]+))?.*[）)]\s*$/;
+  const pathRe = /^\s*(?:精确路径|Exact path)\s*[：:]\s*(.+?)\s*$/;
+  const compact: string[] = [];
+  for (let i = 0; i < body.length; i += 1) {
+    const line = body[i];
+    const head = line.match(headRe);
+    if (!head) { compact.push(line); continue; }
+    // 条目块 = 头行 + 其后所有缩进行（摘要 / 精确路径）。整块读完再决定怎么压。
+    let j = i + 1;
+    while (j < body.length && /^\s+\S/.test(body[j])) j += 1;
+    const block = body.slice(i + 1, j);
+    const pathLine = block.map((l) => pathRe.exec(l)).find(Boolean);
+    if (!pathLine) { compact.push(line, ...block); i = j - 1; continue; }
+    const [, title, id, status] = head;
+    // 路径行自带「（按需查阅全文，digest=…）/(read full content on demand, digest=…)」后缀，
+    // digest 在头行里已经有了 ⇒ 先剥后缀再取纯路径，避免同一份 digest 出现两次。
+    const path = pathLine[1].replace(isEn
+      ? /\s*\(read full content on demand, digest=[^)]*\)$/
+      : /\s*（按需查阅全文，digest=[^）]*）$/, "");
+    const digest = (/digest=([0-9a-fA-F]+)/.exec(line) ?? /digest=([0-9a-fA-F]+)/.exec(block.join("\n")) ?? [])[1];
+    const meta = [`id=${id}`, status ? `status=${status}` : null, digest ? `digest=${digest}` : null]
+      .filter(Boolean).join(isEn ? ", " : "，");
+    // 行形状保持各语言自己的标点习惯，但**字段集合完全相同**（id / digest / 路径三件套）。
+    // 摘要（`summary`）不进来：它是可选材料，返工派发里正文都不注入，摘要更不该占行。
+    compact.push(isEn
+      ? `- **${title}** (${meta}) -> \`${path}\``
+      : `- **${title}**（${meta}）→ \`${path}\``);
+    i = j - 1;
+  }
+  const tail = compact.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return [...header, ...(tail ? ["", tail] : [])].join("\n");
 }
 
 // ---- Attempt Handoff（g-150，单文件简化） ----
@@ -7260,11 +10290,26 @@ export function recordAttemptHandoff(
 /** 读取目标的当前有效 attempt handoff（g-150，单文件简化）。
  *  优先读 <goal>/handoff.md；若不存在则兼容读取遗留 handoffs/ 目录中最新 confirmed。
  *  malformed 数据安全降级，不崩溃。 */
-export function harvestReviewedAttemptHandoffs(root: string, goalId: string): AttemptHandoff[] {
-  const goalFile = findGoalFile(root, goalId);
+export function harvestReviewedAttemptHandoffs(root: string, goalId: string, goalFile?: string): AttemptHandoff[] {
+  const picked = harvestReviewedHandoffWithSource(root, goalId, goalFile);
+  return picked ? [picked.handoff] : [];
+}
+
+/** `harvestReviewedAttemptHandoffs` 的**带出处**内部实现：同一次读盘既决定「哪条生效」，
+ *  也记住「它是从哪个文件读出来的」。
+ *
+ *  v1.4.0：这是路径与内容的**唯一真源**——`harvestReviewedAttemptHandoffs`（注入约束）与
+ *  `resolveEffectiveHandoff`（注入参考路径）都调用本函数，因此两者不可能指向不同文件。
+ *  新增分支时务必让 `file` 与实际产出记录的文件一致，否则内容与路径又会分叉。 */
+function harvestReviewedHandoffWithSource(
+  root: string,
+  goalId: string,
+  goalFile?: string,
+): { handoff: AttemptHandoff; file: string } | null {
+  const resolvedGoalFile = resolveKnownGoalFile(root, goalId, goalFile);
   // backlog 目标没有目录结构，无法存储 handoff 文件
-  if (basename(goalFile) !== "goal.md") return [];
-  const dir = goalDirOf(goalFile);
+  if (basename(resolvedGoalFile) !== "goal.md") return null;
+  const dir = goalDirOf(resolvedGoalFile);
 
   // 优先：单文件 handoff.md
   const singleFile = join(dir, "handoff.md");
@@ -7286,16 +10331,16 @@ export function harvestReviewedAttemptHandoffs(root: string, goalId: string): At
           baseline: String(raw.baseline ?? ""),
           verification: String(raw.verification ?? ""),
         };
-        if (h.failures && h.constraints && h.baseline && h.verification) return [h];
+        if (h.failures && h.constraints && h.baseline && h.verification) return { handoff: h, file: singleFile };
       }
     } catch { /* 坏文件跳过 */ }
   }
 
   // 兼容遗留：handoffs/ 目录下多个文件，取最新 confirmed
   const handoffsDir = join(dir, "handoffs");
-  if (!existsSync(handoffsDir)) return [];
+  if (!existsSync(handoffsDir)) return null;
   const files = readdirSync(handoffsDir).filter((f) => f.startsWith("hf-") && f.endsWith(".md"));
-  const all: AttemptHandoff[] = [];
+  const all: Array<{ handoff: AttemptHandoff; file: string }> = [];
   for (const f of files) {
     try {
       const doc = loadGoal(join(handoffsDir, f));
@@ -7326,28 +10371,113 @@ export function harvestReviewedAttemptHandoffs(root: string, goalId: string): At
       });
       if (isSupersededByOther) continue;
       all.push({
-        id: raw.id as string,
-        goal: goalId,
-        status: "confirmed",
-        source_attempts: raw.source_attempts as string[],
-        confirmed_by: raw.confirmed_by as string,
-        confirmed_at: raw.confirmed_at as string,
-        revision: typeof raw.revision === "number" ? raw.revision : 1,
-        failures: raw.failures as string,
-        constraints: raw.constraints as string,
-        baseline: raw.baseline as string,
-        verification: raw.verification as string,
+        handoff: {
+          id: raw.id as string,
+          goal: goalId,
+          status: "confirmed",
+          source_attempts: raw.source_attempts as string[],
+          confirmed_by: raw.confirmed_by as string,
+          confirmed_at: raw.confirmed_at as string,
+          revision: typeof raw.revision === "number" ? raw.revision : 1,
+          failures: raw.failures as string,
+          constraints: raw.constraints as string,
+          baseline: raw.baseline as string,
+          verification: raw.verification as string,
+        },
+        file: join(handoffsDir, f),
       });
     } catch { /* 坏文件跳过 */ }
   }
-  if (all.length === 0) return [];
+  if (all.length === 0) return null;
   // 取最新
-  all.sort((a, b) => a.confirmed_at.localeCompare(b.confirmed_at));
-  return [all[all.length - 1]];
+  all.sort((a, b) => a.handoff.confirmed_at.localeCompare(b.handoff.confirmed_at));
+  return all[all.length - 1];
 }
 
 export interface HandoffBudgetOptions {
   maxFailuresChars?: number; // 已核实失败预算（默认 1200）
+}
+
+/** g-240 失败栏预算的**唯一真源**（默认 1200 字）：历史段与返工分区都必须走这一份口径。
+ *
+ *  块阻断 1 的教训：`dsh-graph-host` 曾把 `confirmedHandoffs[0].failures` **原样**传给返工分区，
+ *  于是超长失败在 prompt 里出现两份 —— 历史段按预算截断并带「超出预算已截断」提示，
+ *  分区却是未截断全文；两侧文本不一致 ⇒ 按行去重的 `stripZoneCarriedLines` 也拦不住。
+ *  现在两侧共用本函数，截断口径与提示语完全一致，去重才能真正按行生效。 */
+export function handoffFailuresBudget(opts?: HandoffBudgetOptions): number {
+  return typeof opts?.maxFailuresChars === "number" && opts.maxFailuresChars > 0 ? opts.maxFailuresChars : 1200;
+}
+
+/** 按 g-240 预算截断「已核实失败/风险」正文（历史段与返工分区**共用**）。
+ *  `truncated=true` 时正文尾部会带与历史段逐字相同的截断提示，因此两侧渲染出的行完全一致。 */
+export function applyHandoffFailuresBudget(
+  failures: string | null | undefined,
+  opts?: HandoffBudgetOptions,
+  language: "zh" | "en" = "zh",
+): { text: string; truncated: boolean; maxChars: number } {
+  const maxChars = handoffFailuresBudget(opts);
+  const raw = String(failures ?? "");
+  if (raw.length <= maxChars) return { text: raw, truncated: false, maxChars };
+  return {
+    text: raw.slice(0, maxChars) +
+      (language === "en"
+        ? "\n... (⚠️ verified failures truncated after exceeding the budget; rework constraints and verification command remain complete)"
+        : "\n...（⚠️ 已核实失败超出预算已截断；返工约束与验收命令保持完整）"),
+    truncated: true,
+    maxChars,
+  };
+}
+
+/** 生效 handoff 的**三元组**：内容、原文路径与版本来自**同一次选择**。
+ *
+ *  v1.4.0：为什么必须是三元组而不是「内容 + 另外再选一次路径」——
+ *  注入 prompt 的约束（failures/constraints/baseline/verification）来自 `harvestReviewedAttemptHandoffs`
+ *  （看 status/字段完整性/superseded/确认时间），而参考路径曾由 `reviewedHandoffPath` **二次选择**
+ *  （存在即取单文件，否则取文件名排序最后一个）。两套口径不必相同，于是会出现
+ *  「prompt 注入 hf-002 的约束，参考路径指向未确认的 hf-003」「正文回退到遗留记录，路径仍指向损坏的
+ *  handoff.md」——执行者按路径读到的原文与 prompt 里的约束**不是同一份**，正是 g-705 要消灭的隐性任务。
+ *  故路径不再独立选择：`sourcePath` / `sourceRevision` 由选出生效记录的那一次读盘**一并返回**。 */
+export interface EffectiveHandoffRef {
+  /** 生效记录本身（与注入 prompt 的约束段、返工分区同一个对象）。 */
+  handoff: AttemptHandoff;
+  /** 原文的 workspace 相对路径（POSIX `/`）；该记录**确实**来自那个文件。 */
+  sourcePath: string | null;
+  /** 原文文件里记录的 revision（不是调用方手里那份的猜测值）。 */
+  sourceRevision: number;
+}
+
+/** `harvestReviewedAttemptHandoffs` 的**三元组版**：同一次读盘同时给出内容与出处。
+ *
+ *  `sourcePath` 只由**真正产出该记录的分支**填写：
+ *    - 单文件 `handoff.md` 通过校验 ⇒ 路径=该文件；
+ *    - 单文件缺失/损坏/字段不全 ⇒ 回退到遗留 `handoffs/` 的胜出文件，路径=**那个胜出文件**
+ *      （旧实现此处仍可能返回损坏的 `handoff.md`，让执行者按路径读到一份无法解析的原文）。
+ *  读盘失败一律按「本轮无生效 handoff」处理，不抛错 —— 它只影响提示，不能阻断派发。 */
+export function resolveEffectiveHandoff(
+  root: string,
+  goalId: string,
+  workspaceRoot?: string,
+): EffectiveHandoffRef | null {
+  try {
+    const picked = harvestReviewedHandoffWithSource(root, goalId);
+    if (!picked) return null;
+    return {
+      handoff: picked.handoff,
+      sourcePath: toWorkspaceCardPath(root, picked.file, workspaceRoot),
+      sourceRevision: picked.handoff.revision,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 已确认 handoff 的**原文路径**（工作目录相对），供返工参考区告诉执行者「全文在哪读」。
+ *
+ *  现为 `resolveEffectiveHandoff` 的薄封装：路径只能由**选出生效记录的同一次选择**给出，
+ *  不再存在第二套「按文件名排序取最后一个」的路径口径。取不到时返回 null（调用方据此说
+ *  「本轮无 handoff 原文」，绝不编路径）。 */
+export function reviewedHandoffPath(root: string, goalId: string, workspaceRoot?: string): string | null {
+  return resolveEffectiveHandoff(root, goalId, workspaceRoot)?.sourcePath ?? null;
 }
 
 /** 格式化已确认 handoff 注入段（g-150，供执行派发 prompt）。
@@ -7365,14 +10495,8 @@ export function formatReviewedAttemptHandoffsSection(
   const isEn = language === "en";
 
   const h = handoffs[0]; // 单文件简化：最多一个
-  const maxFailures = typeof opts?.maxFailuresChars === "number" && opts.maxFailuresChars > 0 ? opts.maxFailuresChars : 1200;
-  let failures = h.failures;
-  if (failures.length > maxFailures) {
-    failures = failures.slice(0, maxFailures) +
-      (isEn
-        ? "\n... (⚠️ verified failures truncated after exceeding the budget; rework constraints and verification command remain complete)"
-        : "\n...（⚠️ 已核实失败超出预算已截断；返工约束与验收命令保持完整）");
-  }
+  // g-240 预算口径与返工分区**共用** `applyHandoffFailuresBudget`（两处各写一份就曾漂移成双份注入）。
+  const failures = applyHandoffFailuresBudget(h.failures, opts, language).text;
 
   const meta = [
     `${isEn ? "Source attempt: " : "来源 attempt："}${h.source_attempts.join(", ")}`,
@@ -7408,7 +10532,11 @@ export interface TargetContextBudgetOptions {
   goalRel?: string;
 }
 
-/** 格式化目标背景（描述 + 质量判据）：严格保证质量判据（验收核心）完整不被丢弃，对超长目标描述按预算裁剪为摘要+截断提示。 */
+/** 格式化目标背景（描述 + 执行边界 + 质量判据）：严格保证质量判据（验收核心）完整不被丢弃，
+ *  对超长目标描述按预算裁剪为摘要+截断提示。
+ *
+ *  g-686：`## 执行边界` 与判据**并列**内联（有边界时才出现，存量 goal 产物逐字节不变），
+ *  让执行者一眼看到「该做什么」与「不许动什么」的分界——边界不再挤进判据里表达。 */
 export function formatTargetContext(
   docOrBody: GoalDoc | string,
   opts?: TargetContextBudgetOptions,
@@ -7416,8 +10544,10 @@ export function formatTargetContext(
   const body = typeof docOrBody === "string" ? docOrBody : docOrBody.body;
   const descRaw = sectionText(body, "目标描述");
   const critRaw = sectionText(body, "质量判据");
+  const boundaryRaw = sectionText(body, BOUNDARY_SECTION);
   let desc = descRaw !== null && descRaw.trim() !== "" ? descRaw.trim() : "（无描述）";
   const crit = critRaw !== null && critRaw.trim() !== "" ? critRaw.trim() : "（无判据）";
+  const boundaries = boundaryRaw !== null && boundaryRaw.trim() !== "" ? boundaryRaw.trim() : null;
 
   const maxDescChars = typeof opts?.maxDescChars === "number" && opts.maxDescChars > 0 ? opts.maxDescChars : 1500;
   if (desc.length > maxDescChars) {
@@ -7426,13 +10556,10 @@ export function formatTargetContext(
       `\n...（⚠️ 目标描述超出预算已截断，完整背景位于 ${goalPath}，请按需查阅）`;
   }
 
-  return [
-    "## 目标描述",
-    desc,
-    "",
-    "## 质量判据",
-    crit,
-  ].join("\n");
+  const out = ["## 目标描述", desc, ""];
+  if (boundaries !== null) out.push(`## ${BOUNDARY_SECTION}`, boundaries, "");
+  out.push("## 质量判据", crit);
+  return out.join("\n");
 }
 
 /** 生成收集子代理的完整提示词（g-145）：注入仓库根、goal/card 元数据、收集范围、
@@ -7534,17 +10661,19 @@ export const ATTEMPT_REPORT_SOFT_MAX_BYTES = 4 * 1024;
 /**
  * 报文本体分预算（字节）；"其余一行" 项不单列。
  *
- * 分预算合计 4608 B（4.5 KiB）**大于** `ATTEMPT_REPORT_SOFT_MAX_BYTES`（4 KiB）——这是有意的：
- * 软上限约束的是「典型的完整报文」，各节之间允许此消彼长；真实超限时执行者按骨架要求**自报**即可，
- * 超限本身不算交付失败（见 `ATTEMPT_REPORT_SKELETON` 第 5 节）。
+ * 分预算合计 3584 B（3.5 KiB）**小于** `ATTEMPT_REPORT_SOFT_MAX_BYTES`（4 KiB）：软上限约束的是
+ * 「典型的完整报文」，各节之间允许此消彼长；真实超限时执行者按骨架要求**自报**即可，超限本身
+ * 不算交付失败。
+ *
+ * g-692 换代：键集由旧 6 项（交付位置与改动 / 怎么改的 / 影响面 / 测过什么 / 残余风险 / 判据对应）
+ * 改为执行报文三段 —— 旧 6 项里的「交付位置与改动」「影响面」「测过什么」正是本目标要求子代理
+ * **不再写**的机器事实项，留着它们的分预算等于给已退役的格式留一份「仍被要求」的暗示。
+ * 三段里「结果」可以放宽到 2 KiB（它现在是唯一承载实现说明的段），另两段各 0.75 KiB。
  */
 export const ATTEMPT_REPORT_SECTION_BUDGETS: Record<string, number> = {
-  changes: 1536,   // 交付位置与改动 ≤1.5 KiB
-  how: 1024,       // 怎么改的 ≤1 KiB
-  impact: 512,     // 影响面 ≤0.5 KiB
-  tested: 512,     // 测过什么/没测什么 ≤0.5 KiB
-  noteworthy: 512, // 残余风险与判据对应（残余风险部分）≤0.5 KiB
-  criteria: 512,   // 残余风险与判据对应（判据对应部分）≤0.5 KiB
+  result: 2048,       // 结果 ≤2 KiB
+  verification: 768,  // 验证与未验证 ≤0.75 KiB
+  risk: 768,          // 风险与裁决 ≤0.75 KiB
 };
 /** 单个 attempt 送去 LLM 的报文本体硬上限。 */
 export const SUMMARY_INPUT_ATTEMPT_MAX_BYTES = 8 * 1024;
@@ -7919,6 +11048,459 @@ export function parsePmReportGoalId(report: string): string | null {
   return match?.[1] ?? null;
 }
 
+/* ============================================================================
+ * g-695：紧凑评审输入 —— 已采集证据 × 执行者自述 × 候选一致性
+ *
+ * roadmap v1.5.0 Goal 1.5-F 的双重约束：评审代理**不应该花大量精力重新发现执行者已经确认的
+ * 基本信息**（⇒ 机器采集事实原样进输入，评审者不必重跑一遍 git/测试），**也不能直接相信执行者的
+ * 结论**（⇒ 执行者文本一律呈现为「执行者声称 X」，且与采集值**逐项对账**，冲突两值并列）。
+ *
+ * 三条结构保证（不是运行期检查，而是函数签名决定的）：
+ *  1. 本区块**只渲染**，不采集：所有机器事实都来自调用方实测传入的 {@link AttemptFactsCollection}
+ *     与候选绑定值；函数签名里没有「让评审者/作者告知某个值」的入口 ⇒ 自述永远进不了事实行。
+ *  2. 事实行**逐条标注来源与采集方式**（`source=machine:git` / `machine:runtime` /
+ *     `machine:host-adapter` / `machine:attempt-record`）⇒ 读取方能分辨机器事实与自述。
+ *  3. 执行者文本**只**出现在 {@link renderReviewExecutorClaims} 的「执行者声称」行里，
+ *     并由 {@link reviewCandidateConsistency} 与候选逐字比对 —— 绝不以结论句形式出现。
+ *
+ * 诚实地讲清楚边界：本区块**不判断**「声称的测试是否真的跑过」（那需要宿主结构化观测），
+ * 也不替评审者回答「实现是否正确」。它只做两件事：把机器事实摆整齐，把自述标成自述并给出对账。
+ * ========================================================================== */
+
+/**
+ * 评审输入里**单值**的呈现上限（字符）。超出即截断并标记 `…[截断]`。
+ *
+ * 为什么要有上限：评审输入是**紧凑**输入，一个超长值（整段日志、整段正文）会挤占判据与候选
+ * 绑定的预算。截断**不丢事实的语义**——被截断的值仍标明来自哪里、完整值可在哪个文件/命令复查。
+ */
+export const REVIEW_EVIDENCE_VALUE_MAX_CHARS = 240;
+
+/**
+ * 采集项 → 机器来源标签（**闭集**；判据 2 的「标注来源与采集方式」的唯一真源）。
+ *
+ * 标签回答的是「这个值是谁、用什么方式得到的」，不是「它可不可信」：
+ * 全部分支都是机器采集，区别只在采集器与通道不同。
+ */
+export const REVIEW_EVIDENCE_SOURCES: Readonly<Record<CollectionKey, string>> = Object.freeze({
+  "git.baseline_commit": "machine:attempt-record",
+  "git.worktree": "machine:attempt-record",
+  "git.candidate_commit": "machine:git",
+  "git.changed_paths": "machine:git",
+  "git.change_scale": "machine:git",
+  "run.started_at": "machine:runtime",
+  "run.ended_at": "machine:runtime",
+  "host.exit_code_capability": "machine:host-probe",
+  "host.test_command": "machine:host-adapter",
+  "host.test_stats": "machine:host-adapter",
+});
+
+/** 采集方式的短说明（「怎么采到的」，与 {@link REVIEW_EVIDENCE_SOURCES} 一一对应）。 */
+export const REVIEW_EVIDENCE_METHODS: Readonly<Record<CollectionKey, string>> = Object.freeze({
+  "git.baseline_commit": "attempt.md 的 baseline_commit 字段",
+  "git.worktree": "attempt.md 的 worktree 字段",
+  "git.candidate_commit": "执行树 git rev-parse HEAD（回落 attempt.md 的 commit）",
+  "git.changed_paths": "git diff --numstat -z <baseline> <candidate>（修改文件数）",
+  "git.change_scale": "git diff --numstat -z <baseline> <candidate>（增删行数）",
+  "run.started_at": "attempt.started 事件时间戳",
+  "run.ended_at": "attempt 收尾事件时间戳",
+  "host.exit_code_capability": "宿主结构化退出码能力探测",
+  "host.test_command": "宿主适配器记录的命令与退出码",
+  "host.test_stats": "宿主适配器记录的统计",
+});
+
+/** 测试类采集键（判据 3 的负向对照关注点：这些键的**缺席**必须显式说明）。 */
+export const REVIEW_TEST_FACT_KEYS: readonly CollectionKey[] = ["host.test_command", "host.test_stats"];
+
+/**
+ * 「本次没有采集结果」的显式空集合：每个键都是 `not_collected(<reason>)`。
+ *
+ * 为什么要它：评审输入在调用方没提供采集结果时**不能省略证据段**，也不能渲染成
+ * 「一切正常」；用同一套「逐键 `NOT_COLLECTED: <原因>`」形态表达，读取方看到的就是
+ * 「这十项都没采到」，而不是「这十项不存在」。
+ */
+function emptyFactsCollection(reason: string): AttemptFactsCollection {
+  const items = {} as Record<CollectionKey, Collected<unknown>>;
+  for (const key of COLLECTION_KEYS) items[key] = notCollected(reason);
+  return {
+    items,
+    capability: hostCapabilityNotProbed(),
+    summary: collectionSummary(items),
+    tree: null,
+    // 未采集就没有区间：`diff_basis` 缺省 ⇒ diff 规模来源行渲染为「未标注」，不留白也不冒充存证。
+    diff_basis: { baseline: null, candidate: null, candidate_source: "none" },
+  };
+}
+
+/** 单值渲染：未采集写成 `NOT_COLLECTED: <原因>`（与结果文件同一标记），超长截断并标记。 */
+function renderReviewEvidenceValue(c: Collected<unknown> | null | undefined): string {
+  if (!c) return `${NOT_COLLECTED_MARKER}: 该项未纳入本次采集`;
+  if (c.status === "not_collected") return `${NOT_COLLECTED_MARKER}: ${c.reason ?? ""}`.trim();
+  const raw = c.value === null || c.value === undefined ? "" : String(c.value);
+  const flat = raw.replace(/\s+/g, " ").trim();
+  if (flat === "") return "";
+  return flat.length > REVIEW_EVIDENCE_VALUE_MAX_CHARS
+    ? `${flat.slice(0, REVIEW_EVIDENCE_VALUE_MAX_CHARS)}…[截断]`
+    : flat;
+}
+
+/** 已采集证据的一段渲染（`# 已采集证据` 的正文；不含标题）。 */
+export interface ReviewCollectedFactsInput {
+  /** g-691 采集结果（**实测**；调用方从原子真源采得，本函数不采）。 */
+  facts: AttemptFactsCollection;
+  /** 采集时间（四要素之一；渲染进「采集方式」行，便于判断证据新鲜度）。 */
+  collected_at: string;
+}
+
+/**
+ * 渲染评审输入里的「已采集证据」段（判据 1/2）。
+ *
+ * 结构：
+ *
+ * ```text
+ * - 采集方式：机器采集（引擎），采集时间 <ISO>；本段每条都写明来源与采集方式。
+ * - [collected] key=git.candidate_commit source=machine:git method=git rev-parse（执行树 HEAD） value=<sha>
+ * - [not_collected] key=host.test_stats source=machine:host-adapter method=... value=NOT_COLLECTED: <原因>
+ * - 汇总：采到 N 项 / 未采集 M 项（共 10 项）
+ * ```
+ *
+ * 每个键**都出现**（采不到也写一行 `NOT_COLLECTED`）：让「没有测试事实」是**显式的**，
+ * 而不是「没写所以看不见」——后者正是自述冒充事实的温床。
+ */
+export function renderReviewCollectedFacts(input: ReviewCollectedFactsInput): string {
+  const lines: string[] = [];
+  const at = String(input.collected_at ?? "").trim();
+  lines.push(
+    `- 采集方式：引擎机器采集（读 attempt 记录 / Git / Runtime 事件流 / 宿主适配器）；采集时间 ${at || "未知"}。`,
+  );
+  for (const key of COLLECTION_KEYS) {
+    const item = input.facts.items[key];
+    const state = item && item.status === "collected" ? "collected" : "not_collected";
+    // g-695 P1④②：**本次实际**来源/方式优先（`facts.sources` / `facts.methods`），
+    // 缺项才回落声明表。声明表回答「这个键通常怎么采」，本行必须回答「这一次怎么采的」——
+    // 两者不同源时（例如 diff 量的是现场 HEAD）必须以本次为准，否则等于替现场值签存证。
+    const source = input.facts.sources?.[key] ?? REVIEW_EVIDENCE_SOURCES[key];
+    const method = input.facts.methods?.[key] ?? REVIEW_EVIDENCE_METHODS[key];
+    lines.push(
+      `- [${state}] key=${key} source=${source} method=${method} value=${renderReviewEvidenceValue(item)}`,
+    );
+  }
+  const s = input.facts.summary;
+  lines.push(`- 汇总：采到 ${s.collected.length} 项 / 未采集 ${s.not_collected.length} 项（共 ${s.total} 项）。`);
+  const missingTests = REVIEW_TEST_FACT_KEYS.filter((k) => {
+    const it = input.facts.items[k];
+    return !it || it.status !== "collected";
+  });
+  if (missingTests.length > 0) {
+    lines.push(
+      `- 测试类事实未采集（${missingTests.join(" / ")}）：本次**没有任何机器测试事实**。执行者关于测试的陈述只能算「执行者声称」，不是本文档确认的事实。`,
+    );
+  }
+  return lines.join("\n");
+}
+
+/**
+ * 执行者自述 → 评审输入的「执行者声称」行（判据 3 的呈现层）。
+ *
+ * 唯一允许执行者文本进入评审输入的位置。三条规则：
+ *  - 每行**必须**以「执行者声称」开头 ⇒ 文本无论怎么写，在输入里都不会以结论句形貌出现；
+ *  - 文本里的 `#` 行首、指向评审输入的伪造标题等一律走 {@link neutralizeReviewClaimText}
+ *    （逐行加引用前缀），防止自述伪造小节边界；
+ *  - 本函数**不做语义判断**（不解析、不提炼、不重排），只加前缀——把提炼权留给评审者。
+ */
+export function renderReviewExecutorClaims(opts: {
+  /** 执行者自述原文（旧报文全文 / 三段报文 / 主管给的自述）；空 ⇒ 返回「未提供」一行。 */
+  text?: string | null;
+  /** 自述出处说明（例如 `results-att-001.md 报文段`）；缺省写「执行者本人提供」。 */
+  origin?: string | null;
+  /** 每行最多显示多少字符（超过截断，并提示去原文件看全文）。 */
+  maxLineChars?: number;
+}): string {
+  const raw = String(opts.text ?? "").replace(/\r\n?/g, "\n").trim();
+  const origin = String(opts.origin ?? "").trim() || "执行者本人提供";
+  if (!raw) {
+    return "- 执行者声称（本项执行者未提供任何自述）：（无执行者文本）\n- 说明：全文未提供**不等于**「没有风险」或「没有改动」。";
+  }
+  const max = Number.isFinite(Number(opts.maxLineChars)) && Number(opts.maxLineChars) > 0
+    ? Math.floor(Number(opts.maxLineChars))
+    : 400;
+  const lines: string[] = [`- 自述出处：${origin}（这是执行者写的文本，不是机器采集结果）。`];
+  for (const line of raw.split("\n")) {
+    const t = neutralizeReviewClaimText(line);
+    if (!t) continue;
+    const shown = t.length > max ? `${t.slice(0, max)}…[截断]` : t;
+    lines.push(`  - 执行者声称「${shown}」`);
+  }
+  lines.push("- 以上均为执行者声称——**不是事实**；是否成立由评审者独立核对代码与关键证据后自行判断。");
+  return lines.join("\n");
+}
+
+/**
+ * 中和自述里的结构伪装：行首 `#`（伪标题）、行首列表符、以及评审输入标记名。
+ *
+ * 评审输入的每个小节都是**机器渲染**的；执行者文本若能写出 `# 已采集证据` 或伪造一条
+ * `- [collected] key=… value=不认识` 的事实行，就等于给自己造了一个「机器事实槽位」。
+ * 所以这里把它们降级成普通文字（前缀 `\`），而不是删除——删掉就看不见执行者到底写了什么。
+ */
+function neutralizeReviewClaimText(line: string): string {
+  let s = String(line ?? "").replace(/\r\n?/g, " ").replace(/[\u2028\u2029]/g, " ").trim();
+  if (!s) return "";
+  s = s.split("<!--").join("[marker]");
+  // 伪造事实行：`- [collected] key=…` / `- [facts] …` ⇒ 方括号降级为普通文字（不再是机器事实槽位）
+  s = s.replace(/^([-*+])\s*\[([A-Za-z_]+)\]/, "$1 [tag:$2]");
+  // 伪标题：`## 已采集证据` ⇒ `\## 已采集证据`
+  s = s.replace(/^(#{1,6})\s/, "\\$1 ");
+  return s;
+}
+
+/** 一致性判定（闭集；`mismatch` 才是「不一致」，其余三种各有独立含义，不得合并）。 */
+export const REVIEW_CANDIDATE_VERDICTS = ["match", "mismatch", "not_collected", "unknown"] as const;
+export type ReviewCandidateVerdict = (typeof REVIEW_CANDIDATE_VERDICTS)[number];
+
+/** 一次「候选 ↔ 证据」比对的结论（判据 5 的机读形态）。 */
+export interface ReviewCandidateConsistency {
+  /** 评审指向的候选 commit（调用方从 Git 解析；可能是完整 SHA）。 */
+  review_candidate: string | null;
+  /** 证据记录里记下的候选（来自采集/证据段，**原样**）。 */
+  evidence_candidate: string | null;
+  /** 逐字段判定：两个值是否逐字相同（未做任何归一化）。 */
+  commit_identity: "same" | "different" | "unknown";
+  /** 综合判定（含前后缀兼容：`abc1234` 与全长同源 commit 视为 `match`）。 */
+  verdict: ReviewCandidateVerdict;
+  /** 供评审者阅读的一句话说明（不含任何「已确认」类措辞）。 */
+  note: string;
+}
+
+/**
+ * 候选一致性判定（纯函数；判据 5）。
+ *
+ * 为什么既要 `commit_identity` 又要 `verdict`：前者是**逐字**比对（评审者可以自己再核一遍），
+ * 后者容忍 `abc1234` 与全长 SHA 指同一提交这种**正常差异**。两者分列，读取方不会把
+ * 「逐字不同但同源」误读成「证据与候选不一致」，也不会把真正的 `mismatch` 静默合进 `match`。
+ */
+export function reviewCandidateConsistency(opts: {
+  /** 评审指向的候选（`graph_start_review` 解析出的 commit）。 */
+  reviewCandidate?: string | null;
+  /**
+   * **存证**里记下的候选：只接受随存证落盘的值（证据段的 `candidate=<base>..<cand>`）。
+   *
+   * ⚠️ 不得传现采的 `git.candidate_commit`（P1④）：那是「此刻执行树 HEAD」，不是「写存证那一刻的候选」。
+   * 无存证 ⇒ 传 `null` ⇒ `verdict=unknown`。
+   */
+  evidenceCandidate?: string | null;
+}): ReviewCandidateConsistency {
+  const rev = String(opts.reviewCandidate ?? "").trim();
+  const evRaw = String(opts.evidenceCandidate ?? "").trim();
+  const review_candidate = rev || null;
+  const evidence_candidate = evRaw || null;
+  if (!rev || !evRaw) {
+    return {
+      review_candidate,
+      evidence_candidate,
+      commit_identity: "unknown",
+      verdict: "unknown",
+      note: "候选或证据记录的候选缺失，无法比对（缺失是「未知」，不等于「一致」）。",
+    };
+  }
+  if (isNotCollectedMarker(evRaw) || /^unknown$/i.test(evRaw)) {
+    return {
+      review_candidate,
+      evidence_candidate,
+      commit_identity: "unknown",
+      verdict: "not_collected",
+      note: "证据记录没有采集到候选 commit，无法比对（未采集不等于一致）。",
+    };
+  }
+  // 证据段的候选标签形如 `<baseline>..<candidate>`：取右半才能与评审候选逐字比对。
+  const evCand = evRaw.includes("..") ? evRaw.split("..").pop()!.trim() : evRaw;
+  const a = rev.toLowerCase();
+  const b = evCand.toLowerCase();
+  const shaLike = /^[0-9a-f]{7,40}$/;
+  const sameSource = shaLike.test(a) && shaLike.test(b) && (a.startsWith(b) || b.startsWith(a));
+  if (a === b) {
+    return {
+      review_candidate, evidence_candidate, commit_identity: "same", verdict: "match",
+      note: "证据记录的候选与本次评审的候选逐字相同。",
+    };
+  }
+  if (sameSource) {
+    return {
+      review_candidate, evidence_candidate, commit_identity: "different", verdict: "match",
+      note: `证据记录的候选（${b}）与评审候选（${a}）逐字不同，但互为同一提交的前缀/全长形态（同一提交）；请评审者自行确认这一点。`,
+    };
+  }
+  return {
+    review_candidate, evidence_candidate, commit_identity: "different", verdict: "mismatch",
+    note: `⚠️ 证据记录的候选（${b}）与本次评审的候选（${a}）不是同一个提交：随附证据可能来自另一个候选，不得直接用于本候选的结论。`,
+  };
+}
+
+/** 一对 commit 是否「指向同一提交」（`abc1234` 与全长 SHA 是正常差异，不算不同源）。 */
+function sameOrPrefixCommit(a: string, b: string): boolean {
+  const x = a.trim().toLowerCase();
+  const y = b.trim().toLowerCase();
+  const shaLike = /^[0-9a-f]{7,40}$/;
+  if (!shaLike.test(x) || !shaLike.test(y)) return false;
+  return x === y || x.startsWith(y) || y.startsWith(x);
+}
+
+/** 存证候选出处的人话（缺省/未知来源 ⇒ 返回 null，不渲染）。 */
+export function renderReviewEvidenceCandidateOrigin(origin: string | null): string | null {
+  const o = String(origin ?? "").trim();
+  if (!o) return null;
+  const label = o === "evidence-block"
+    ? "证据段（随存证落盘的 `candidate=` 标签）"
+    : o === "results-header"
+      ? "结果文件机器头的 `candidate_sha`"
+      : o === "none"
+        ? "无（结果文件里没有任何候选存证）"
+        : o === "no-results-file"
+          ? "无（本次 attempt 没有结果文件）"
+          : o === "collect-failed"
+            ? "无（机器采集失败）"
+            : `未知来源（${o}）`;
+  return `- 存证候选的出处：${label}。`;
+}
+
+/**
+ * 「现场值」标注行（P1④ 的呈现层）。
+ *
+ * 现采的 `git rev-parse HEAD` 回答的是「**现在**执行树的 HEAD 是什么」，与「写那份存证那一刻的
+ * 候选」是两个不同的东西。两者混为一谈，就会出现「显示 B 的改动却判 match」。
+ * 因此这里只在**两者不同源**（或存证缺失）时把现场值单独写出，并明说它**不参与**判定。
+ */
+export function renderReviewLiveCandidateLine(
+  c: ReviewCandidateConsistency,
+  liveCandidate: string | null,
+): string {
+  const live = String(liveCandidate ?? "").trim();
+  if (!live || isNotCollectedMarker(live)) return "- 现场值：未采集（本次未能读到执行树当前的 HEAD）。";
+  const head = `- 现场值（现采当前执行树 HEAD，**不是存证**，不参与本段一致性判定）：${live}`;
+  const rec = c.evidence_candidate;
+  const recCand = rec && rec.includes("..") ? rec.split("..").pop()!.trim() : rec;
+  if (!recCand || isNotCollectedMarker(recCand) || /^unknown$/i.test(recCand)) {
+    return `${head}；存证缺失 ⇒ 二者无法比对（verdict=${c.verdict}），现场值不得当作存证使用。`;
+  }
+  if (sameOrPrefixCommit(live, recCand)) {
+    return `${head}；与存证候选指向同一提交，但仍是两个来源，以存证为准进行复核。`;
+  }
+  return `${head}；⚠️ 与存证候选（${recCand}）**不同源**：存证之后工作区 HEAD 已变化，存证与本次评审候选的一致性仍以存证那一列为准。`;
+}
+
+/** 渲染候选一致性行（评审输入「已采集证据」段的末三条）。 */
+export function renderReviewCandidateConsistency(c: ReviewCandidateConsistency): string {
+  return [
+    `- 候选逐字比对：review_candidate=${c.review_candidate ?? "(缺失)"} evidence_candidate=${c.evidence_candidate ?? "(缺失)"} commit_identity=${c.commit_identity} verdict=${c.verdict}`,
+    `- 说明：${c.note}`,
+  ].join("\n");
+}
+
+/**
+ * 「diff 规模量的是谁」标注行（g-695 P1④②；负责人原话：「建议显式区分」）。
+ *
+ * 这是 P1④「判定不能混用现场值」的**展示面**同一条原则：`git.changed_paths` / `git.change_scale`
+ * 是两个裸数字，评审者看到的「这次改了 12 个文件」究竟量的是**被测候选**，还是跑评审那一刻的
+ * **工作区 HEAD**，此前无从判断。现在把区间端点与候选档次直接写出来，三档明说：
+ *
+ *  - `frozen` / `legacy-frozen`：diff 基于**请求评审的候选**（存证值）⇒ 可以据此下结论；
+ *  - `live`：diff 基于**现场 HEAD**（现场值，非被测候选）⇒ 显式标注，要求评审者以候选为准；
+ *  - `none` / 未知：diff 未采集。
+ *
+ * 与 `renderReviewLiveCandidateLine` 的分工：那条讲**判定**用的候选从哪来，这条讲**展示**的
+ * 规模量的是谁。两条都写，评审者才能同时知道「比对是存证对存证」和「我这个数字量的是谁」。
+ */
+export function renderReviewDiffBasisLine(
+  basis: DiffBasis | null | undefined,
+  reviewCandidate: string | null,
+): string {
+  const cand = String(reviewCandidate ?? "").trim() || null;
+  if (!basis) {
+    return "- diff 规模来源：未标注（本次采集没有记录 diff 区间，无法判断量的是哪个候选）——不得据此判断改动规模。";
+  }
+  const src = String(basis.candidate_source ?? "unknown");
+  const range = `${basis.baseline || "unknown"}..${basis.candidate || "unknown"}`;
+  const headline = `- diff 规模来源（git.changed_paths / git.change_scale 量的是谁）：区间 ${range}，候选来源=${src}`;
+  // 档次 ①：diff 基于存证候选。
+  if (src === "frozen" || src === "legacy-frozen") {
+    const sameAsReview = cand && basis.candidate ? sameOrPrefixCommit(cand, basis.candidate) : false;
+    const how = src === "frozen" ? "收尾时固化的 candidate_commit" : "存量记录字段（commit/candidate_sha）";
+    return sameAsReview
+      ? `${headline}；取自 ${how} ⇒ 量的是**请求评审的候选**（${basis.candidate}），与 review_candidate 同一提交，可作为本次改动的规模。`
+      : `${headline}；取自 ${how} ⇒ 量的是**存证候选**（${basis.candidate}），⚠️ 与本次 review_candidate（${cand ?? "(缺失)"}）不是同一提交：该规模描述的是另一份候选，不得当作本次改动的规模。`;
+  }
+  // 档次 ②：diff 基于现场 HEAD —— 必须显式标注「现场值，非被测候选」（与 liveCandidate 同款）。
+  if (src === "live") {
+    const rangeIsReview = cand && basis.candidate ? sameOrPrefixCommit(cand, basis.candidate) : false;
+    return rangeIsReview
+      ? `${headline}；⚠️ **现场值，非被测候选**：该区间用的是采集那一刻执行树的 \`git rev-parse HEAD\`（恰好与 review_candidate 指向同一提交，但仍不是随存证落盘的值）；复核改动的规模请以 review_candidate 与基线自行 \`git diff\` 为准。`
+      : `${headline}；⚠️ **现场值，非被测候选**：该区间用的是采集那一刻执行树的 \`git rev-parse HEAD\`（${basis.candidate ?? "unknown"}），而本次评审的是 ${cand ?? "(缺失)"}——存证之后工作区 HEAD 已变化，**这个规模不是本次改动的规模**，请以 review_candidate 与基线 \`git diff\` 自行核对。`;
+  }
+  // 档次 ③：候选没采到 ⇒ diff 未采集（不得留白也不得显示 0）。
+  return `${headline}；候选未采集 ⇒ diff 未采集，本次**没有**任何可比对的改动规模（不是「没有改动」）。`;
+}
+
+/**
+ * 「需要独立判断」段的**固定四项**（roadmap 原文；唯一文案源）。
+ *
+ * 为什么钉死在这里而不写进资产：这四项是**产品行为**（判据 4/5 的落点），且必须逐字稳定，
+ * 评审输入由代码渲染 ⇒ 资产改写不会让它们悄悄消失。最后一条「不得视为无需复核」是同一条
+ * 纪律的正向表述：本段是**待核实的材料**，不是已确认的结论。
+ */
+export const REVIEW_INDEPENDENT_JUDGMENT_ITEMS: readonly string[] = [
+  "实现是否满足判据（逐条给出结论与证据）；",
+  "是否存在遗漏的边界条件（未覆盖的输入、错误分支、兼容路径）；",
+  "证据是否与候选一致（上段的对账与候选逐字比对是否成立，自行复核）；",
+  "是否存在回归风险（既有行为、其他目标、发布面）。",
+];
+
+/** 「需要独立判断」段的固定尾句：本段材料**不是**结论，评审仍须自己查。 */
+export const REVIEW_INDEPENDENT_JUDGMENT_NOTE =
+  "本节材料是**待核实的输入**，不是评审结论：请自行检查代码与关键证据（git 差异、测试、判据对应），不要仅凭本节下判。";
+
+/** 渲染完整的「已采集证据」+「需要独立判断」两段（评审输入的可复用单元）。 */
+export function renderReviewEvidenceInput(opts: {
+  facts: AttemptFactsCollection;
+  collected_at: string;
+  reviewCandidate?: string | null;
+  /**
+   * **存证**里记下的候选（判据 5 的比对对象）。只接受「随存证一起落盘的」值：
+   * 证据段的 `candidate=` 标签，或结果文件机器头的 `candidate_sha`。
+   * **不得**传现采的 `git rev-parse HEAD` —— 那是现场值，不是当时提交的证据（P1④）。
+   */
+  evidenceCandidate?: string | null;
+  /** 存证候选的出处（`evidence-block` / `results-header` / `none` / `no-results-file`）；缺省不渲染出处行。 */
+  evidenceCandidateOrigin?: string | null;
+  /** 现采候选（现场值，**不参与判定**）；只用于显式标注「来源不同」。 */
+  liveCandidate?: string | null;
+  claimsText?: string | null;
+  claimsOrigin?: string | null;
+  /** 采集失败/无采集结果时的显式说明（此时 facts 仍须给出「未采集」形态，绝不用空代替）。 */
+  unavailableReason?: string | null;
+}): string {
+  const lines: string[] = [];
+  const why = String(opts.unavailableReason ?? "").trim();
+  lines.push("## 已采集证据", "");
+  if (why) lines.push(`- ${NOT_COLLECTED_MARKER}: ${why}`, "");
+  lines.push(renderReviewCollectedFacts({ facts: opts.facts, collected_at: opts.collected_at }), "");
+  lines.push("### 执行者自述（不是事实）", "");
+  lines.push(renderReviewExecutorClaims({ text: opts.claimsText ?? null, origin: opts.claimsOrigin ?? null }), "");
+  lines.push("### 候选一致性", "");
+  const consistency = reviewCandidateConsistency({
+    reviewCandidate: opts.reviewCandidate ?? null,
+    evidenceCandidate: opts.evidenceCandidate ?? null,
+  });
+  lines.push(renderReviewCandidateConsistency(consistency), "");
+  const originLine = renderReviewEvidenceCandidateOrigin(opts.evidenceCandidateOrigin ?? null);
+  if (originLine) lines.push(originLine);
+  lines.push(renderReviewLiveCandidateLine(consistency, opts.liveCandidate ?? null), "");
+  // g-695 P1④②：diff 规模的来源（展示面同一条原则：现场值必须自报家门）。
+  lines.push(renderReviewDiffBasisLine(opts.facts.diff_basis ?? null, opts.reviewCandidate ?? null), "");
+  lines.push("## 需要独立判断", "");
+  for (const item of REVIEW_INDEPENDENT_JUDGMENT_ITEMS) lines.push(`- ${item}`);
+  lines.push("");
+  lines.push(REVIEW_INDEPENDENT_JUDGMENT_NOTE);
+  return lines.join("\n");
+}
+
 /**
  * 生成只读复核子代理 (Reviewer) 提示词（g-242；g-436 扩展为「无作者偏见」的独立评审材料包）。
  *
@@ -7926,9 +11508,12 @@ export function parsePmReportGoalId(report: string): string | null {
  * 1. **绑定到明确候选**：`candidateSha` / `baselineSha` / `reviewWorkspace` / `changedPaths` 由调用方
  *    （真实入口）从 Git 解析后注入——评审对象是**某个 commit**，不是「最新代码」这种无锚点描述。
  * 2. **不 fork 作者上下文**：只主动注入目标定义与负责人约束原文、判据原文、候选/基线 SHA、审查范围
- *    与报告骨架。**不注入**作者的 attempt prompt、作者结果（`results-att-*.md`）、作者自报 PASS、
- *    评论与返工叙事；因此旧版「请读整个 goal.md」的隐含做法被替换为把定义正文内联进来
+ *    与报告骨架，外加（g-695）**已采集证据**与**执行者自称**两段。**不注入**作者的 attempt prompt、
+ *    目标评论与返工叙事；因此旧版「请读整个 goal.md」的隐含做法被替换为把定义正文内联进来
  *    （`goal.md` 的评论小节含作者/主管讨论，读取即等于注入作者上下文）。
+ *    g-695 对「作者结果」的注入是**受限的**：结果文件只以两种形貌进入输入——机器采集的 Facts
+ *    （带 `source=` / `method=`）与明确标注「执行者声称」的自述（见 {@link renderReviewExecutorClaims}），
+ *    作者自报的 PASS 绝不以结论句出现。
  *
  * 诚实边界：工具白名单（role=reviewer）与本文的纪律文字都是**正常工具通道**的约束，
  * 不是 shell 沙箱，也不能阻止有本地权限的进程绕行；安全边界遵循单用户 owner-trusted 模型。
@@ -7955,6 +11540,41 @@ export function formatReviewPrompt(opts: {
   reviewWorkspace?: string | null;
   /** g-436：审查范围（`git diff --name-only <baseline> <candidate>` 的文件清单）。 */
   changedPaths?: string[] | null;
+  /**
+   * g-695：**已采集证据**（紧凑评审输入的第一半）。
+   *
+   * 由调用方从原子真源实测采得（`collectAttemptFacts`）；本函数**只渲染**，不采集、不推断。
+   * 缺省（旧调用方）⇒ 渲染一行显式 `NOT_COLLECTED: 本次派发未提供已采集证据`，
+   * **绝不用空白或「无问题」代替**——「没提供」与「没有证据」必须长得不一样。
+   */
+  evidence?: {
+    facts: AttemptFactsCollection;
+    collected_at: string;
+    /** 采集失败时的显式原因（非空 ⇒ 首行写 `NOT_COLLECTED: <原因>`）。 */
+    unavailable_reason?: string | null;
+  } | null;
+  /**
+   * g-695：证据记录里记下的候选（判据 5 的比对对象）。
+   *
+   * 只接受**随存证落盘**的值（证据段的 `candidate=<baseline>..<candidate>` 标签）；与
+   * `candidateSha` 逐字比对，不一致即 `verdict=mismatch`。
+   *
+   * ⚠️ 无证据段时**不得**用现采的 `git.candidate_commit` 顶替（P1④：拿现场冒充存证会让
+   * 「证据缺失 + HEAD 已变」仍判 `match`）。没有存证 ⇒ 传 `null` ⇒ `verdict=unknown`。
+   */
+  evidenceCandidate?: string | null;
+  /** 存证候选的出处（`evidence-block` / `results-header` / `none` / `no-results-file`）。 */
+  evidenceCandidateOrigin?: string | null;
+  /** 现采候选（现场值；只标注来源不同，**不参与**一致性判定）。 */
+  liveCandidate?: string | null;
+  /**
+   * g-695：执行者自述原文（判据 3：**只**以「执行者声称 X」形貌出现）。
+   *
+   * 传 `null`/省略 ⇒ 渲染「本项执行者未提供任何自述」；绝不把缺失当「无风险」。
+   */
+  executorClaims?: string | null;
+  /** 自述出处说明（例如 `results-att-001.md 的执行报文段`）。 */
+  executorClaimsOrigin?: string | null;
 }): string {
   const candidate = opts.candidateSha?.trim() || null;
   const baseline = opts.baselineSha?.trim() || null;
@@ -8003,6 +11623,33 @@ export function formatReviewPrompt(opts: {
   const guidanceBlock = opts.guidance?.trim()
     ? block(isEn ? `**Review guidance**: ${opts.guidance.trim()}` : `**复核指导**：${opts.guidance.trim()}`)
     : "";
+  // ---- g-695：紧凑评审输入（已采集证据 + 需要独立判断）----
+  // 放在判据/范围/指导之后：候选绑定与判据在前，证据与对账紧随，评审者先看到「评什么」再看到「凭什么」。
+  // 采集缺失（旧调用方 / 采集失败）不省略整块：渲染为显式 `NOT_COLLECTED: <原因>` 行。
+  const evidenceInput = opts.evidence?.facts
+    ? renderReviewEvidenceInput({
+      facts: opts.evidence.facts,
+      collected_at: opts.evidence.collected_at,
+      reviewCandidate: candidate,
+      evidenceCandidate: opts.evidenceCandidate?.trim() || null,
+      evidenceCandidateOrigin: opts.evidenceCandidateOrigin ?? null,
+      liveCandidate: opts.liveCandidate ?? null,
+      claimsText: opts.executorClaims ?? null,
+      claimsOrigin: opts.executorClaimsOrigin ?? null,
+      unavailableReason: opts.evidence.unavailable_reason ?? null,
+    })
+    : renderReviewEvidenceInput({
+      facts: emptyFactsCollection("本次派发未提供已采集证据"),
+      collected_at: "",
+      reviewCandidate: candidate,
+      evidenceCandidate: opts.evidenceCandidate?.trim() || null,
+      evidenceCandidateOrigin: opts.evidenceCandidateOrigin ?? null,
+      liveCandidate: opts.liveCandidate ?? null,
+      claimsText: opts.executorClaims ?? null,
+      claimsOrigin: opts.executorClaimsOrigin ?? null,
+      unavailableReason: "本次派发未提供已采集证据（调用方未注入采集结果）——凡未在此列出的事项均为未知。",
+    });
+  const evidenceBlock = block(evidenceInput);
 
   // ---- 固定正文（材料边界 / 报告骨架 / 只读审查纪律与工具权限）= 资产唯一真源。
   //  `{{conclusionExamples}}` 取自 REVIEW_CONCLUSION_EXAMPLE_*（与 parseReviewConclusion 同源，
@@ -8020,6 +11667,7 @@ export function formatReviewPrompt(opts: {
     criteriaBlock,
     scopeBlock,
     guidanceBlock,
+    evidenceBlock,
     conclusionExamples: isEn ? REVIEW_CONCLUSION_EXAMPLE_EN : REVIEW_CONCLUSION_EXAMPLE_ZH,
     shellTool,
   });
@@ -9247,6 +12895,15 @@ export const DESCRIPTION_GATE_STATUSES: ReadonlySet<string> = new Set(["collecti
  * 也不动 validate 与状态机——HTTP 入口（GUI 拖拽/执行按钮/既有人工强制启动路径）保持原行为，
  * 存量空描述目标不标红、不报警。检查排在状态/判据准入之后，既有拒绝文案逐字不变；
  * 生效状态与豁免面见 {@link DESCRIPTION_GATE_STATUSES}。
+ *
+ * g-682：**已在 in_progress 的幂等放行也必须过准入门禁**。修复前该分支直接返回，
+ * 使「判据为空、从未过门禁」的目标只要状态落在 in_progress 就能被 `/start-execution`
+ * （描述列「执行」按钮）反复放行；随后执行中转入 blocked，再拖回执行列才撞上门禁报
+ * 「必须记录 rules_snapshot」——用户看到内部字段，且进去容易回来难。
+ * 现在区分两种 in_progress：
+ * - **本来就合规**（判据非空、有 criteria.confirmed、有 rules_snapshot）⇒ 续跑不受影响；
+ * - **从未过门禁**（`inProgressGateMissing` 非空）⇒ 与首进执行同样拒绝，并一次列出全部缺项。
+ * 判定复用 `machine.ts` 的同一函数（唯一真源），不另写一套。
  */
 export function assertExecutionAdmission(
   root: string,
@@ -9279,8 +12936,21 @@ export function assertExecutionAdmission(
       `请先用 graph_set_description 补写目标描述（写清要做什么、边界与验收），再重试 graph_start_attempt`,
     );
   };
-  // 已在执行：幂等放行，无需再次迁移
+  // 已在执行：幂等放行，无需再次迁移 —— 但门禁内容照查（g-682，见上方 docblock）。
   if (status === "in_progress") {
+    // force 语义与其余入口一致：只豁免判据专项，人工明确操作可放行存量脏数据。
+    if (!opts?.force) {
+      const criteriaConfirmed = readEvents(root).some(
+        (e) => e.goal === goalId && e.event === "criteria.confirmed",
+      );
+      const missing = inProgressGateMissing(doc.meta, doc.body, criteriaConfirmed);
+      if (missing.length > 0) {
+        throw new GraphError(
+          `执行准入拒绝（未创建 attempt、未启动子代理）：目标已在 in_progress，但从未满足过进入门禁：\n` +
+            formatInProgressGateError(missing),
+        );
+      }
+    }
     assertDescription();
     return { goalFile, doc, status, needsTransition: false };
   }
@@ -10096,9 +13766,14 @@ export interface AttemptResultsHeader {
   reason: string | null;
   /** g-374 F4：写入者标注（自动截获 = 子代理 actor；人工写入 = 主管/用户 actor）。 */
   actor: string | null;
+  /** g-693 att-006 P0②：这份结果文件**曾经**含有子代理捕获的正文（一旦 true 就粘住）。 */
+  auto_capture?: boolean;
   bytes: number;
   original_bytes: number;
 }
+
+/** 补写槽位（闭集，真源在 `domain/archive.ts#ARCHIVE_SLOTS`；本文件不另立枚举）。 */
+type ArchiveSlot = keyof typeof ARCHIVE_SLOTS;
 
 export interface WriteAttemptResultsOptions {
   goal: string;
@@ -10106,6 +13781,14 @@ export interface WriteAttemptResultsOptions {
   source: AttemptResultsSource;
   /** 子代理 childId（= attempt.md 的 meta.child_id）；无子代理（child_error）时为 null。 */
   childId?: string | null;
+  /**
+   * g-693 att-009：本次 `subagent/end` 所属的宿主 residency epoch（`runId`）。
+   *
+   * 宿主契约：`runId` 一次 activation 一个随机值（含冷恢复），`subagent/start` / `subagent/end`
+   * 配对共享它。落盘它之后，读取方才能判断「这次结束属于**当前轮**还是历史轮」——
+   * 仅凭「历史上结束过」不足以声称当前轮已完成。
+   */
+  runId?: string | null;
   /** 子代理终止原因（completed/aborted/error/max-tokens/refusal）；未知为 null。 */
   stopReason?: string | null;
   /** 最后一条 assistant 消息的 text 块拼接；空/缺失 ⇒ 写占位（绝不写空文件）。 */
@@ -10116,6 +13799,26 @@ export interface WriteAttemptResultsOptions {
   maxBytes?: number;
   /** true 时若结果文件已存在则保留原文件（仅记事件）——用于不覆盖已截获的真实输出。 */
   keepExisting?: boolean;
+  /** g-690：默认嵌入三类证据段；显式 false 时不嵌（占位文件 / 精确字节用例）。 */
+  evidence?: boolean;
+  /** g-693：默认嵌入执行生命周期段（本轮结束 ≠ 工作完成）；显式 false 时不嵌。 */
+  lifecycle?: boolean;
+  /** g-694：默认嵌入结果归档状态段（pending/captured/assembled/incomplete/reviewable + 缺项）；
+   *  显式 false 时不嵌（精确字节用例）。 */
+  archive?: boolean;
+  /**
+   * g-694 判据 4（「补差额」的唯一生产接线）：本次要**补齐**的段。
+   *
+   * 为什么需要它：
+   *  - 旧实现每次写入都用「本次正文」重新渲染三段，于是「补差额」的含义是「整体覆盖」；
+   *    对**主管自做**（source=manual）来说，一次补写就会把上一次留下的关键正文冲掉。
+   *  - 而「补」的语义只能是**追加缺失**：已存在的东西逐字保留，只把缺的补上（mergeArchiveFill）。
+   *
+   * 传了它 ⇒ 先读既有结果文件、**保留其正文**，只为缺失的段渲染并追加；正文里已有
+   * dsh-graph:* 标记的段一律跳过（不重复追加、不改写已有证据）。
+   * 不传 ⇒ 既有行为逐字不变（子代理收尾走这条，不把上游的不变量改成两条路径）。
+   */
+  fillSlots?: ArchiveSlot[] | null;
 }
 
 export interface AttemptResultsWriteResult {
@@ -10146,6 +13849,39 @@ export function attemptResultsFile(goalFile: string, attempt: string): string {
   return join(goalDirOf(goalFile), `results-${attempt}.md`);
 }
 
+/** 结果文件的机器头 + 说明行（渲染与补差额合并底稿共用同一份，杜绝两份头）。 */
+function renderResultsHead(
+  h: AttemptResultsHeader,
+  warnLine: string | null,
+): { head: string[]; notes: string[] } {
+  const head = [
+    RESULTS_HEADER_BEGIN,
+    `generated_at: ${sanitizeResultsHeaderValue(h.generated_at)}`,
+    `goal: ${sanitizeResultsHeaderValue(h.goal)}`,
+    `attempt: ${sanitizeResultsHeaderValue(h.attempt)}`,
+    `child_id: ${sanitizeResultsHeaderValue(h.child_id) || "null"}`,
+    `source: ${sanitizeResultsHeaderValue(h.source)}`,
+    `stop_reason: ${sanitizeResultsHeaderValue(h.stop_reason) || "null"}`,
+    `truncated: ${h.truncated ? "true" : "false"}`,
+    `placeholder: ${h.placeholder ? "true" : "false"}`,
+    `reason: ${sanitizeResultsHeaderValue(h.reason) || "null"}`,
+    `actor: ${sanitizeResultsHeaderValue(h.actor) || "null"}`,
+    `bytes: ${h.bytes}`,
+    `original_bytes: ${h.original_bytes}`,
+    ...(h.auto_capture ? ["auto_capture: true"] : []),
+    RESULTS_HEADER_END,
+  ];
+  const notes = [`> ⚠️ ${RESULTS_OVERWRITE_NOTE}（手工编辑会被覆盖）。`];
+  if (h.truncated) notes.push(`> ✂️ 已截断：原始 ${h.original_bytes} 字节，仅保留前 ${h.bytes} 字节。`);
+  if (h.placeholder) notes.push(`> 🧩 占位：source=\`${sanitizeResultsHeaderValue(h.source)}\`，reason=\`${sanitizeResultsHeaderValue(h.reason) || "null"}\`。`);
+  if (sanitizeResultsHeaderValue(h.source) === "manual") {
+    notes.push(`> ✍️ 人工写入（source=\`manual\`）；写入者：\`${sanitizeResultsHeaderValue(h.actor) || "unknown"}\`（非子代理输出）。`);
+  }
+  if (warnLine) notes.push(warnLine);
+  return { head, notes };
+
+}
+
 /** g-374：占位正文（有语义、可区分、非空）。 */
 function attemptResultsPlaceholderBody(source: string, reason: string | null, stopReason: string | null): string {
   return [
@@ -10162,31 +13898,216 @@ function attemptResultsPlaceholderBody(source: string, reason: string | null, st
 /** g-374：结果文件全文（机器头 + 覆盖说明 + 摘要正文）。
  *  所有字段值经 {@link sanitizeResultsHeaderValue} 折叠为单行——机器头**不可能**被调用方传入的
  *  换行注入伪字段（F1 复核注记②必修项）。 */
-function renderAttemptResultsFile(h: AttemptResultsHeader, body: string, warnLine: string | null): string {
-  const head = [
-    RESULTS_HEADER_BEGIN,
-    `generated_at: ${sanitizeResultsHeaderValue(h.generated_at)}`,
-    `goal: ${sanitizeResultsHeaderValue(h.goal)}`,
-    `attempt: ${sanitizeResultsHeaderValue(h.attempt)}`,
-    `child_id: ${sanitizeResultsHeaderValue(h.child_id) || "null"}`,
-    `source: ${sanitizeResultsHeaderValue(h.source)}`,
-    `stop_reason: ${sanitizeResultsHeaderValue(h.stop_reason) || "null"}`,
-    `truncated: ${h.truncated ? "true" : "false"}`,
-    `placeholder: ${h.placeholder ? "true" : "false"}`,
-    `reason: ${sanitizeResultsHeaderValue(h.reason) || "null"}`,
-    `actor: ${sanitizeResultsHeaderValue(h.actor) || "null"}`,
-    `bytes: ${h.bytes}`,
-    `original_bytes: ${h.original_bytes}`,
-    RESULTS_HEADER_END,
-  ];
-  const notes = [`> ⚠️ ${RESULTS_OVERWRITE_NOTE}（手工编辑会被覆盖）。`];
-  if (h.truncated) notes.push(`> ✂️ 已截断：原始 ${h.original_bytes} 字节，仅保留前 ${h.bytes} 字节。`);
-  if (h.placeholder) notes.push(`> 🧩 占位：source=\`${sanitizeResultsHeaderValue(h.source)}\`，reason=\`${sanitizeResultsHeaderValue(h.reason) || "null"}\`。`);
-  if (sanitizeResultsHeaderValue(h.source) === "manual") {
-    notes.push(`> ✍️ 人工写入（source=\`manual\`）；写入者：\`${sanitizeResultsHeaderValue(h.actor) || "unknown"}\`（非子代理输出）。`);
+function renderAttemptResultsFile(
+  h: AttemptResultsHeader,
+  body: string,
+  warnLine: string | null,
+  evidenceBlock: string | null = null,
+  reportBlock: string | null = null,
+  lifecycleBlock: string | null = null,
+  archiveBlock: string | null = null,
+  /** g-694 补差额：正文里**已有的**机器段（由 mergeArchiveFill 保留）不再重复渲染。 */
+  keepSlots: readonly ArchiveSlot[] = [],
+): string {
+  const { head, notes } = renderResultsHead(h, warnLine);
+  // g-690：证据段插在**摘要标题之后、正文之前**——机器头仍逐字节位于文件开头（既有解析器、
+  // 事件与客户端全部按此消费），正文本身逐字不动，三类证据对旧读取方是透明追加。
+  const kept = new Set<string>(keepSlots);
+  const evidence = evidenceBlock && !kept.has("evidence") ? `${evidenceBlock}\n\n` : "";
+  // g-692：执行报文段（三段 + 机器事实 + 对账）紧随证据段之后 —— 证据段的**位置与内容逐字不变**
+  // （g-690 的格式演进策略：只追加新段落，不改旧段落），正文仍逐字不动。
+  const report = reportBlock && !kept.has("report") ? `${reportBlock}\n\n` : "";
+  // g-693：执行生命周期段紧随报文段之后 —— 前两段的位置与内容逐字不变（g-690/g-692 的
+  // 格式演进策略：只追加新段落），正文仍逐字不动。本段**显式**写明「本轮结束 ≠ 工作完成」，
+  // 并把交付完整性缺项一并落盘，使读取方不可能从「有结果文件」推出「已完成」。
+  const lifecycle = lifecycleBlock && !kept.has("lifecycle") ? `${lifecycleBlock}\n\n` : "";
+  // g-694：结果归档状态段紧随生命周期段 —— 前三段位置与内容逐字不变（同一格式演进策略：
+  // 只追加新段落），正文仍逐字不动。本段把「这份结果还缺什么」显式落盘（判据 2），
+  // 并保证「截获失败」在文件内就看得出来是 pending（判据 5）。
+  const archive = archiveBlock ? `${archiveBlock}\n\n` : "";
+  return `${head.join("\n")}\n\n${notes.join("\n")}\n\n## ${sanitizeResultsHeaderValue(h.attempt)} 完成摘要\n\n${evidence}${report}${lifecycle}${archive}${body}\n`;
+}
+
+/**
+ * 决定这次写入最终落盘的内容 —— **按「既有文件的来源」分流**（主管 2026-12-17 裁决）。
+ *
+ * 两种「重复写入」是**不同的场景**，不互斥：
+ *
+ * | 既有文件来源 | 本次来源 | 行为 | 依据 |
+ * |---|---|---|---|
+ * | `manual` | `manual` | **整体覆盖**（last-wins） | g-374 F4：同一作者的两次手填，后一次是**修正** |
+ * | `subagent/*` | `manual` | **保留既有正文**，本次正文并入 | att-003 P0③：manual 是**补证**，不是重写；子代理真实捕获的证据不得被主管手填抹掉 |
+ * | 其它（子代理对子代理等） | — | **整体覆盖**（last-wins） | 新一轮收尾就是这一轮的完整输出 |
+ *
+ * 为什么必须分流而不是」一律覆盖」或「一律合并」：
+ *  - 一律合并 ⇒ F4 的 manual→manual 变成追加，前文永不消失，契约被破坏；
+ *  - 一律覆盖 ⇒ 子代理以 `error` 收尾后主管补证时，崩溃前捕获的证据被整段抹掉。
+ *
+ * 机器段（证据/报文/生命周期/归档）**始终取本次**：它们由原子真源重新采集，是当前事实的
+ * 完整视图；正文字只是人读说明，所以正文的分流不会丢失任何机器证据。
+ */
+/**
+ * 既有结果文件是否**含有真实交付**（非占位、非管理来源）—— `keepExisting` 的唯一判据。
+ *
+ * 只看两个机器事实：`placeholder`（占位 = 无子代理输出）与 `source`
+ * （`detach`/`abandon`/`child_error`/`history` 是管理或异常来源，不是子代理交付）。
+ * 读不清 ⇒ 按「有真实交付」处理（保守：宁可跳过本次写入，也不覆盖一份可能正确的证据）。
+ */
+function existingResultsHasDelivery(file: string, attempt: string): boolean {
+  const view = readAttemptResultsFile(file, attempt);
+  if (!view) return true;
+  if (view.placeholder === true) return false;
+  const src = typeof view.source === "string" ? view.source : "";
+  return !NON_DELIVERY_RESULTS_SOURCES.has(src);
+}
+
+/** 「不是子代理交付」的结果来源（与 `checkDeliveryCompleteness` 的非交付来源集合同口径）。 */
+const NON_DELIVERY_RESULTS_SOURCES = new Set(["child_error", "abandon", "detach", "history"]);
+
+function finalizeResultsContent(next: string, file: string, source: string): string {
+  if (source !== "manual") return next;
+  let prev = "";
+  try {
+    if (!existsSync(file)) return next;
+    prev = readFileSync(file, "utf8");
+  } catch {
+    return next;
   }
-  if (warnLine) notes.push(warnLine);
-  return `${head.join("\n")}\n\n${notes.join("\n")}\n\n## ${sanitizeResultsHeaderValue(h.attempt)} 完成摘要\n\n${body}\n`;
+  const prevView = readAttemptResultsFile(file, null);
+  const prevSource = prevView?.source ?? null;
+  // manual → manual（或来源不可判定）：整体覆盖。后者按 F4 口径处理——
+  // 「说不清是谁写的」时宁可遵守显式契约，也不制造一条无人声明的合并路径。
+  //
+  // g-693 att-006 P0②（负责人实测）：**例外只有一种** —— 既有文件里还留着**自动捕获**的正文。
+  //
+  // 事故形态：子代理 `subagent/end` 落盘（正文里是它真实捕获的证据）→ 主管 manual 补录①
+  //（按下面那段合并，自动正文**逐字保留**在文件里，机器头却已是 `source=manual`）
+  // → 主管再 manual 补录② ⇒ 旧实现走「manual→manual 整体覆盖」，把**第一次保留下来的
+  // 自动正文**整段抹掉，只留一句「补录②」。
+  //
+  // 口径：手填的**修正**归手动那部分（F4 仍然成立：第二次补录前的手填正文被覆盖），
+  // 但**子代理捕获的证据**不属于任何一位手填作者，它不得因为再补录一次而消失。
+  // 判定不靠机器头（它已被改写成 manual），而靠正文里的自动捕获痕迹 —— 见
+  // {@link containsAutoCaptureMarker}。没有任何自动捕获痕迹 ⇒ 逐字维持 F4 的整体覆盖。
+  if (prevSource === null) return next;
+  if (prevSource === "manual") {
+    // 判定只认**机器头里的粘性标记**（写侧在自动捕获那一刻写下 `auto_capture: true`）。
+    // 不用正文里的 `source_key=agent:assessment` —— Assessment 行连纯手填文件也有，
+    // 拿它当证据会把 F4 的 manual→manual 覆盖（无任何自动捕获场景）误判成补证合并。
+    if (prevView?.auto_capture !== true) return next;
+    return mergeManualWithAuto(resultsBodyOf(prev), next);
+  }
+  const prevBody = resultsBodyOf(prev);
+  if (!prevBody.trim()) return next;
+  // 子代理落盘 → 主管补证：**既有正文逐字保留**，本次手填的说明接在其后。
+  const prevNoBlocks = stripMachineBlocks(prevBody);
+  const nextNoBlocks = stripMachineBlocks(resultsBodyOf(next));
+  const mergedBody = [prevNoBlocks.trimEnd(), nextNoBlocks.trim()].filter((x) => x.trim()).join("\n\n");
+  return stitchBodyWithThisRunBlocks(mergedBody, next);
+}
+
+/**
+ * 「这份结果文件曾含子代理捕获的正文」——写侧**唯一**判定点（g-693 att-006 P0②）。
+ *
+ * 一旦为真就**粘住**：后续 manual 补录只把 `source` 改成 `manual`，这个标记必须继续留着，
+ * 否则第二次补录就再也无法区分「这份文件里有子代理的证据」与「纯手填」。
+ *
+ * 三条来源（任一成立即真）：
+ *  ① 既有文件的机器头里已经是 `auto_capture: true`（粘性）；
+ *  ② 本次写入**就是自动捕获**（`subagent/end`）；
+ *  ③ 本次写入了 `fillSlots` 并保留了既有正文（`keptSlots` 非空 ⇒ 正文里有既有内容）。
+ */
+function resolveAutoCaptureFlag(source: string, prevFlag: boolean, keptExistingBody: boolean): boolean {
+  if (prevFlag) return true;
+  if (source === "subagent/end") return true;
+  return keptExistingBody === true;
+}
+
+/** 读既有结果文件的机器头标记（读不到/无文件 ⇒ `false`，不猜）。 */
+function existingAutoCaptureFlag(file: string): boolean {
+  try {
+    if (!existsSync(file)) return false;
+    return readAttemptResultsFile(file, null)?.auto_capture === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * manual → manual，且既有正文里**含有自动捕获**时的合并（g-693 att-006 P0②）。
+ *
+ * 规则与 `subagent → manual` 同构：既有正文（含自动捕获）逐字保留在前，本次手填接在后；
+ * 机器段仍取本次。F4 的「细化」不丢：上一次手填（无自动捕获痕迹的那部分）被本次覆盖 ——
+ * 更准确地说，它留在前段里，而**本次**手填内容必然在同一次写入中落盘、不会消失；
+ * 真正不能被覆盖的只有「子代理捕获的证据」。
+ *
+ * 边界：本次手填为空（无正文）⇒ 原样保留既有正文的其它部分，不产生空段。
+ */
+function mergeManualWithAuto(prevBody: string, next: string): string {
+  const prevNoBlocks = stripMachineBlocks(prevBody).trimEnd();
+  const nextNoBlocks = stripMachineBlocks(resultsBodyOf(next)).trim();
+  const mergedBody = [prevNoBlocks, nextNoBlocks].filter((x) => x.trim()).join("\n\n");
+  return stitchBodyWithThisRunBlocks(mergedBody, next);
+}
+
+/** 把合并后的正文与**本次**的机器段（证据/报文/生命周期/归档）拼成整份文件。 */
+function stitchBodyWithThisRunBlocks(mergedBody: string, next: string): string {
+  // 机器段取本次的（本次判定才是当前事实）；这里只负责把合并后的正文与本次机器段拼起来。
+  const merged = mergeArchiveFill({
+    text: mergedBody,
+    fill: {
+      evidence: extractBlock(next, "<!-- dsh-graph:evidence:begin -->", "<!-- dsh-graph:evidence:end -->"),
+      report: extractBlock(next, "<!-- dsh-graph:executor-report:begin -->", "<!-- dsh-graph:executor-report:end -->"),
+      lifecycle: extractBlock(next, "<!-- dsh-graph:lifecycle:begin -->", "<!-- dsh-graph:lifecycle:end -->"),
+      archive: extractBlock(next, "<!-- dsh-graph:archive:begin -->", "<!-- dsh-graph:archive:end -->"),
+    },
+  });
+  return `${resultsHeaderOf(next)}\n\n${merged.text}\n`;
+}
+
+/** 取结果文件的正文（机器头与说明之后的部分）；解析不出来 ⇒ 原样返回。 */
+function resultsBodyOf(text: string): string {
+  const end = text.indexOf(RESULTS_HEADER_END);
+  if (end === -1) return text;
+  return text.slice(end + RESULTS_HEADER_END.length).replace(/^\s*/, "");
+}
+
+/** 取结果文件的头部（机器头 + 固定说明 + 完成摘要标题行）；解析不出来 ⇒ 原样返回。
+ *  按**行**切分（不是按「完成摘要」这个词的首次出现），正文里出现该词不会被误切。 */
+function resultsHeaderOf(text: string): string {
+  const end = text.indexOf(RESULTS_HEADER_END);
+  if (end === -1) return text;
+  const after = text.indexOf("\n", end);
+  if (after === -1) return text.trimEnd();
+  // 头部之后固定有一行 `## <attempt> 完成摘要`，它是正文的开始标记。
+  const titleEnd = text.indexOf("\n", after + 1);
+  if (titleEnd === -1) return text.trimEnd();
+  const titleLine = text.slice(after + 1, titleEnd);
+  return titleLine.includes("完成摘要") ? text.slice(0, titleEnd) : text.slice(0, after).trimEnd();
+}
+
+/** 从一段文本里抽出某个标记块（含标记）；没有 ⇒ 空串。 */
+function extractBlock(text: string, begin: string, end: string): string {
+  const b = text.indexOf(begin);
+  if (b === -1) return "";
+  const e = text.indexOf(end, b + begin.length);
+  if (e === -1) return "";
+  return text.slice(b, e + end.length);
+}
+
+/**
+ * 从一次报文采集记录里取出**真实的对账冲突键**（g-693）。
+ *
+ * 为什么必须真算：写入器此前把 `reconciliation_conflicts` 硬编码成 `[]`，等于把
+ * 「自述 vs 采集」这一整项检查在落盘路径上跳过。口径复用 `collectAttemptReport`
+ * 已经算好的 `conflicts`（`reconcileReportFacts` 的 `state==="conflict"` 行），**不另造判定**。
+ */
+function reconcileConflicts(record: AttemptReportRecord | null): string[] {
+  if (!record) return [];
+  const keys = (record.conflicts ?? [])
+    .map((r) => String(r.key ?? "").trim())
+    .filter(Boolean);
+  return [...new Set(keys)].sort();
 }
 
 /**
@@ -10223,12 +14144,38 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       ? Math.floor(Number(opts.maxBytes))
       : ATTEMPT_RESULTS_MAX_BYTES;
     const childId = typeof opts.childId === "string" && opts.childId.trim() ? sanitizeResultsHeaderValue(opts.childId) : null;
+    const runId = typeof opts.runId === "string" && opts.runId.trim() ? sanitizeResultsHeaderValue(opts.runId) : null;
     const stopReason = typeof opts.stopReason === "string" && opts.stopReason.trim() ? sanitizeResultsHeaderValue(opts.stopReason) : null;
     // 默认不做内容过滤；仅 CRLF → LF 归一化（跨平台一致的可读性）。
     const rawText = typeof opts.text === "string" ? opts.text.replace(/\r\n/g, "\n") : "";
     const hasText = rawText.trim().length > 0;
     const abnormal = stopReason !== null && stopReason !== "completed";
-    const placeholder = !hasText;
+    // 补差额：先读既有结果文件，判断「已有正文 / 已有机器段」。
+    // 这一步必须早于占位判定——已有的真实正文绝不能被这次补写标成「占位」。
+    const fillSlots: readonly ArchiveSlot[] | null = Array.isArray(opts.fillSlots) ? opts.fillSlots : null;
+    let keptSlots: readonly ArchiveSlot[] = [];
+    let prevBodyForFill: string | null = null;
+    if (fillSlots && existsSync(file)) {
+      try {
+        const prevView = readAttemptResultsFile(file, attempt);
+        const prevBody = prevView ? String(prevView.body ?? "") : "";
+        if (prevBody.trim()) {
+          prevBodyForFill = prevBody;
+          const keep: ArchiveSlot[] = [];
+          // 「正文是否已存在」：剥掉机器段后还剩人话 ⇒ 已有正文（不得被这次补写冲掉）。
+          if (stripMachineBlocks(prevBody).trim()) keep.push("body");
+          if (prevBody.includes(EVIDENCE_BLOCK_BEGIN)) keep.push("evidence");
+          if (prevBody.includes(REPORT_BLOCK_BEGIN)) keep.push("report");
+          if (prevBody.includes(LIFECYCLE_BLOCK_BEGIN)) keep.push("lifecycle");
+          keptSlots = keep;
+        }
+      } catch {
+        keptSlots = [];
+        prevBodyForFill = null;
+      }
+    }
+    // 补差额且已有正文 ⇒ 这次写出的文件里有真实内容，不是占位（否则会写出「占位」头，与正文矛盾）。
+    const placeholder = !hasText && prevBodyForFill === null;
     const explicitReason = typeof opts.reason === "string" && opts.reason.trim() ? sanitizeResultsHeaderValue(opts.reason) : null;
     const reason = explicitReason ?? (placeholder ? (abnormal ? `stop-${stopReason}` : "no-output") : null);
     const cut = truncateUtf8Bytes(
@@ -10241,20 +14188,348 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
       stop_reason: stopReason, truncated: cut.truncated, placeholder, reason, actor,
       bytes: cut.bytes, original_bytes: cut.original_bytes,
     };
-    const content = renderAttemptResultsFile(
-      header, cut.text,
+    // g-693 att-006 P0②：**自动捕获标记一旦成立就必须粘住。**
+    //
+    // 「这份文件里有没有子代理捕获的正文」无法从机器头稳定读出：补录一次 `source` 就变成
+    // `manual`，而 Assessment 行（`source_key=agent:assessment`）连纯手填文件也有。
+    // 于是第二次 manual 补录时它已无从判定 —— 实测这正是「第一次保留下来的自动正文被抹掉」
+    // 的成因。解法：在**写入那一刻**（本次还是自动捕获、或本次正文来自保留既有内容）就把
+    // 这个事实写进机器头，后续任何 manual 写入都读得到它。
+    const hadAutoCapture = resolveAutoCaptureFlag(source, existingAutoCaptureFlag(file), keptSlots.length > 0);
+    header.auto_capture = hadAutoCapture;
+    // g-690：证据段由原子真源映射（Facts ≠ Assessment ≠ Decision），渲染在摘要标题与正文之间。
+    // 采集失败 = 不写证据段（而不是写一条编造的），落盘退化为既有格式。
+    // 调用方可显式关闭（`evidence: false`）：占位文件、或需要"正文即全文"的精确字节用例。
+    let evidenceBlock: string | null = null;
+    if (opts.evidence !== false) try {
+      const { record } = collectAttemptEvidence(root, goalId, attempt, {
+        assessmentText: hasText ? cut.text : null,
+        includeWriterFacts: true,
+        writerFacts: {
+          bytes: cut.bytes, placeholder, truncated: cut.truncated, source,
+        },
+        collectedAt: generatedAt,
+      });
+      evidenceBlock = renderEvidenceBlock(record);
+    } catch {
+      evidenceBlock = null;
+    }
+    // 补差额且已有结果文件 ⇒ 本次写入的「正文」就是**整份既有文件**（含它的机器头与全部段落），
+    // 由 renderAttemptResultsFile 原样接在本次新生成的头部之后；本次传入的文本**不参与**，
+    // 于是「补一次」不可能顺手改掉已有的成果摘要或任何既有段落。
+    const bodyForFill = fillSlots !== null && prevBodyForFill !== null ? "" : cut.text;
+    const fillBase = fillSlots !== null && prevBodyForFill !== null ? prevBodyForFill : null;
+    // g-692：执行报文段（三段 + 机器事实 + 自述对账）。与证据段同一条失败策略：采集失败 ⇒
+    // 不写该段（绝不写一条编造的），落盘退化为既有格式；占位文件不写（那里没有子代理报文可解析）。
+    let reportBlock: string | null = null;
+    // g-694：本次写入的报文解析结果另存一份，供归档段枚举「缺段」（同一个解析，不重读盘）。
+    let reportParsed: ReportParseResult | null = null;
+    // g-693：本次写入的**完整报文记录**（含真实对账冲突），供归档段枚举冲突。
+    let reportRecord: AttemptReportRecord | null = null;
+    // g-692：补差额时解析**合并后的正文**（既有正文 + 本次补的），否则刚补的段会立刻被判「没写」。
+    // 与 g-693 的 reportRecord 共存：前者决定「解析什么」，后者决定「归档缺项里的冲突从哪来」。
+    if (opts.evidence !== false && (hasText || bodyForFill.trim())) try {
+      const collectedReport = collectAttemptReport(root, goalId, attempt, bodyForFill, { collectedAt: generatedAt });
+      reportParsed = collectedReport.parsed ?? null;
+      reportRecord = collectedReport;
+      reportBlock = renderAttemptReportSection(collectedReport);
+    } catch {
+      reportBlock = null;
+      reportParsed = null;
+      reportRecord = null;
+    }
+    // g-693：执行生命周期段。**判定与写入同一时刻**：用「本次将要写入的结果事实」而不是重新读盘
+    // （事件先行写入时磁盘上还是上一版，重读会得到过期事实）。异常终止 ⇒ phase=aborted，
+    // 永远不会因为「有结果文件」被渲染成完成/待审（判据 1/2）。
+    // g-693：**收尾时采集一次真实候选并固化**（在判定之前，判定才能读到真值）。
+    //
+    // 为什么必须在这里做：`worktree.head` 是**派发锚点**，正常流里恒等于 `baseline_commit`，
+    // 拿它当候选 ⇒ 候选与基线相同 ⇒ 每次真实交付都判「没有可交付的改动」。而反过来把锚点
+    // 改写成收尾 HEAD，又会让门禁的基线漂移。所以：锚点不动，候选另采一次固化为 `candidate_commit`。
+    // 只采一次：已固化就不覆盖（候选是那一刻的事实，后续 HEAD 不得偷换）。
+    //
+    // **返工订正（g-610 / g-374 误伤）**：候选固化只在「真的有一轮子代理收尾」时做。
+    //
+    // att-003 无条件固化 + 无条件 last-wins 覆盖，于是两次实测事故：
+    //  ① 真实宿主夹具「派发 → 子代理自然结束 → 迁 review」这条**正常流程**被写进一份恒等于
+    //     基线的候选，落盘判「没有可交付的改动」（g-610 archive / cleanWorktree 红）；
+    //  ② 子代理真实收尾（已固化候选 C）之后，管理来源 `detach` / 占位写入把 `candidate_commit`
+    //     **覆盖成基线**，`worktree.head`（派发锚点）同时被这套行文误读成候选 —— 证据就毁了。
+    //
+    // 现在：**每轮真实子代理收尾采集一次**（`subagent/end`，且**不是占位**：占位=无子代理输出，
+    // 不是这一次交付的候选）；写成 `candidate_commit` 并记 `candidate_base_commit`（写这份候选那一刻
+    // 的基线），整数未变。占位/管理来源**不采** —— 也就不会覆盖上一轮真实收尾留下的候选。
+    // 判定 over `hasText`（本次是否真有输出），不是「有没有写过文件」。
+    let candidateResolution: AttemptCandidateResolution = { commit: null, source: "none" };
+    try {
+      const attFileForFreeze = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      const readMetaForFreeze = () => existsSync(attFileForFreeze)
+        ? (loadGoal(attFileForFreeze).meta as Record<string, any>)
+        : null;
+      const writtenCandidate = resolveAttemptCandidate(readMetaForFreeze());
+      // g-693 att-010：允许在**换轮次**时重采候选（原来「盘上已有候选就一律短路」会漏掉新一轮）。
+      //
+      // ⚠️ 如实说明本段的作用边界（负向对照实测，不得夸大）：
+      //  - **同秒两轮的 P0 修复不依赖本段**：宿主收尾回调 `captureAttemptResults` 在调用
+      //    `writeAttemptResults` **之前**就已 `freezeAttemptCandidate` 过一次（读的是同一个轮次键），
+      //    因此把本段整体禁用后，att-010 的同秒/跨秒用例**仍然全绿**。
+      //  - 本段真正修复的是**「无 child 真自做」采不到候选**：原实现在盘上已有候选时短路，
+      //    使 manual 自做永远采不到候选（判据 10③）。实测：去掉该分支 ⇒ 该路径两条用例立刻红。
+      //
+      // 管理来源（detach / abandon / 占位）与**已有候选时的 manual 补录**继续**不覆盖**候选
+      // （g-610 / g-374 边界；att-006「补录不得改绑」）。
+      const isRealTurnEnd = source === "subagent/end";
+      // 可重采的两种情形：
+      //  ① 真实一轮收尾（`subagent/end`）⇒ 交给 {@link freezeAttemptCandidate} 按**轮次键**
+      //     决定「同一轮不重复采、换轮次才换绑」（候选按轮次的唯一实现点）；
+      //  ② **尚未采到候选**时的 manual 自做 ⇒ 那一次写入就是全部交付，必须采（判据 10③）。
+      //
+      // 为什么②只看「有没有候选」而不看「有没有 child」：`child_bound` 判不出「已由子代理收尾过
+      // 但绑定事件缺失」的存量记录（g-696 判据1 的恢复路径正是这种形态），拿它当闸门会把
+      // **official 恢复通道**的 manual 补写也挡在外面，导致补齐后仍无候选、归档回不到 reviewable。
+      // 而「已固化候选就采用它」本身已经守住了 att-006「补录不得改绑」：
+      // 有候选时 manual 走下面的 `writtenCandidate`，绝不会重采、绝不会改绑。
+      const mayCapture = isRealTurnEnd || !writtenCandidate.commit;
+      if (mayCapture && attemptExecutionObserved(root, goalId, attempt, hasText)) {
+        // **只有真的观察到那一轮的执行**才采候选。
+        //
+        // 实测反例（g-610 真实宿主）：child 起来后**第一次模型调用尚未开始**就被 release，
+        // `subagent/end` 载荷里 `stopReason=aborted`、无 `lastAssistantMessage` —— 这一轮
+        // **从未执行过**。此时读执行树 HEAD 只能是基线，固化它就是写下一份「候选==基线」的
+        // 假事实，并把之后任何真实轮次都判成「没有可交付的改动」。
+        // 「可观察执行活动」的判据见 {@link attemptExecutionObserved}：执行开始/收尾的
+        // `subagent/start`、或「有 start 之后的 end」。都不满足 ⇒ 不采、不写，保持未采集。
+        const fr = freezeAttemptCandidate(root, goalId, attempt, { actor, hasText });
+        if (fr.commit) candidateResolution = { commit: fr.commit, source: "frozen" };
+        else {
+          // 同一轮重复调用且已固化 ⇒ 冻结按设计不重复采、返回 null；此时沿用盘上的固化值，
+          // 否则本次落盘会凭空「忘记」候选（判据：同轮不得把候选写丢）。
+          const after = resolveAttemptCandidate(readMetaForFreeze());
+          candidateResolution = after.commit ? after : writtenCandidate;
+        }
+      } else {
+        candidateResolution = writtenCandidate;
+      }
+    } catch { /* 固化失败不中断收尾：下面解析会得到 none，完整性检查按未采集处理 */ }
+    // g-693 att-008：落盘的生命周期段也要看归档缺项（读取方看到的就是这一段里的
+    // `can_enter_review`）。这里**不复制**归档判定 —— 归档缺项全部由本次将写入的段决定
+    // （`report_missing_sections` / `reconciliation_conflicts` 两槽是归档侧独有的），
+    // 因此按同样的**谓词**求值；归档段仍由 `projectArchive` 给出最终 `state`（唯一判定点不变）。
+    const blockingFromWrite = ((): string[] => {
+      const codes: string[] = [];
+      if (reportBlock !== null && reportParsed
+        && reportMissingSections(reportParsed.missing).length > 0) codes.push("report_sections");
+      if (reconcileConflicts(reportRecord).length > 0) codes.push("reconciliation_conflict");
+      return codes;
+    })();
+    let lifecycleBlock: string | null = null;
+    if (opts.lifecycle !== false) try {
+      const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      const attMeta = existsSync(attFile) ? (loadGoal(attFile).meta as Record<string, any>) : {};
+      // 候选：统一由 resolveAttemptCandidate 解析（固化值 → 老字段 → 现场 HEAD），**不再**用 wt.head。
+      const resolved = resolveAttemptCandidate(attMeta, { liveHead: candidateResolution.commit });
+      // 迁移合法性：**不传**（三态里的「尚未尝试」）。结果落盘本身不改目标状态，传 true 等于跳过
+      // 该项检查、传 false 等于谎称迁移失败 —— 两者都是「用错的字段表达不存在的事实」。
+      // 真正的 review 门禁在 `transition → review` 入口（那里才有真实判定结论）。
+      const delivery = checkDeliveryCompleteness({
+        baseline_commit: typeof attMeta?.baseline_commit === "string" ? attMeta.baseline_commit : null,
+        candidate_commit: resolved.commit,
+        results_present: true,
+        results_placeholder: placeholder,
+        results_truncated: cut.truncated,
+        results_source: source,
+      });
+      const activity = attemptActivityFacts(root, goalId, attempt);
+      // g-693 att-008：本段（生命周期的落盘口径）同样必须走**唯一推导点** `deriveTurnEnd`。
+      // 此前这里写的是 `turn_ended_seen: source === "subagent/end" ? true : activity.turn_ended_seen`，
+      // 也就是「manual 永远不算收尾」—— 与归档段（manual 算收尾）恰好相反，于是同一份文件里
+      // 「生命周期说 indeterminate、归档说 completed」：无 child 的真自做被生命周期判成
+      // 「结束原因不可判定」。两条口径分叉的根因，与 g-696 P0② 同形。
+      const writtenTurnEnd = deriveTurnEnd({ source, stopReason: stopReason ?? null, activity });
+      // 本轮回合**是否已结束**（与「性质是否可判定」正交，见下方 `turn_ended_seen`）。
+      const hasEndedTurn = source === "subagent/end"
+        || activity.turn_ended_seen
+        || writtenTurnEnd === "completed";
+      // `projectLifecycle` 在 `turn_ended_seen===true` 时会**重新**用 `stop_reason` 归类；
+      // 而 manual 落盘时 `stopReason` 是 null。既然 `deriveTurnEnd` 已给出结论，
+      // 非 subagent/end 的收尾必须把「已推出的性质」喂回去，否则结论会被重算覆盖掉。
+      //
+      // 例外是 `indeterminate`：它是「回合结束了、但原因不可判定」那一条**真实事实**
+      // （`subagent/end` 无 stop_reason，判据 6），`stop_reason` 必须**原样**传下去，
+      // 让 `projectLifecycle` 落到 `turn_end_unresolved` —— 不能在这里替它填一个别名。
+      const writtenStopReason = source === "subagent/end"
+        ? stopReason
+        : (writtenTurnEnd === "completed"
+          ? "completed"
+          : (writtenTurnEnd === "abnormal"
+            ? (activity.turn_ended_seen ? activity.stop_reason : stopReason)
+            : null));
+      lifecycleBlock = renderLifecycleBlock(projectLifecycle({
+        dispatched: true,
+        started: true,
+        last_activity_at: generatedAt,
+        blocked: activity.blocked,
+        // 本次落盘就是本轮结束的证据（`subagent/end`）；其它来源不构成「回合结束」。
+        // g-693 P0③：manual 亦然 —— 但若此前已有结束记录，就用**事件流里那条**的 stop_reason，
+        // 绝不让一次手填把 `aborted`/`error` 抹成正常收尾（异常事实不可被文本改写）。
+        stop_reason: writtenStopReason,
+        // 「结束事实」与「结束性质」分开：`indeterminate` 只要不是「有 child 仍在跑」这一来路，
+        // 就说明**回合已经结束**（只是原因不明）—— 结束事实成立，性质仍为不可判定。
+        turn_ended_seen: writtenTurnEnd !== "indeterminate" || hasEndedTurn,
+        delivery,
+        // 归档判材料不成立 ⇒ 落盘的 `can_enter_review` 同样为 false（读取方看到的两段不再矛盾）。
+        ...(blockingFromWrite.length > 0 ? { archive_blocking_gaps: blockingFromWrite } : {}),
+      }));
+    } catch {
+      lifecycleBlock = null;
+    }
+    // g-694：结果归档状态段。与 g-693 同一手法——**判定与写入同一时刻**，输入是「本次将要写入的
+    // 结果事实」（而不是重读磁盘：事件先行写入时盘上还是上一版）。这样：
+    //   - 主管自做（source=manual，无子代理）**自动**落一条归档状态，不靠人记得调补写工具（判据 4）；
+    //   - 截获失败（占位/无输出）时 ProjectArchive 只可能给 pending（判据 5）；
+    //   - 缺项清单直接落盘，读取方看得见「还缺什么」（判据 2）。
+    let archiveBlock: string | null = null;
+    if (opts.archive !== false) try {
+      const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      const attMeta = existsSync(attFile) ? (loadGoal(attFile).meta as Record<string, any>) : {};
+      const wt = attMeta?.worktree && typeof attMeta.worktree === "object" ? attMeta.worktree : null;
+      const facts: ArchiveResultsFacts = {
+        present: true,
+        placeholder,
+        truncated: cut.truncated,
+        source,
+        actor,
+        // 「三段齐全」以**本次写入**为准：本函数正在写的就是这三段（被显式关闭的段按缺失计）。
+        // 补差额时，正文里**已经保留**的段同样算存在——它们就在这次写出的文件里。
+        evidence_present: evidenceBlock !== null || keptSlots.includes("evidence"),
+        report_present: reportBlock !== null || keptSlots.includes("report"),
+        lifecycle_present: lifecycleBlock !== null || keptSlots.includes("lifecycle"),
+        report_missing_sections: [],
+        // g-693：自述与机器采集值的**真实对账冲突**（此前硬编码空 = 把对账整个跳过）。
+        reconciliation_conflicts: reconcileConflicts(reportRecord),
+      };
+      const activity = attemptActivityFacts(root, goalId, attempt);
+      // 采集事实必须**真的采一遍**（而不是传空对象）：否则落盘说 reviewable、事后重读说
+      // incomplete —— 那正是「结果真空」换了个形态复发。判定与写入同一时刻，用本次真实采集。
+      let collectedItems: Readonly<Record<string, Collected<unknown>>> = {};
+      if (existsSync(attFile)) try {
+        const timing = attemptRunTiming(root, goalId, attempt);
+        collectedItems = collectAttemptFacts(root, goalId, attempt, {
+          meta: attMeta,
+          startedAt: timing.started_at,
+          // 事件先行：本次 `attempt.results_written` 还没落盘，盘上查不到 ended_at。
+          // 但**本次写入本身就是该 attempt 的收尾事实**（时间就是 generatedAt），
+          // 所以这里用 `timing.ended_at ?? generatedAt` —— 与事后重读得到的值一致，
+          // 不会出现「落盘说 incomplete、重读说 reviewable」的两套口径。
+          endedAt: timing.ended_at ?? generatedAt,
+          capability: null,
+          hostTest: null,
+        }).items;
+      } catch {
+        collectedItems = {};
+      }
+      // 报文缺段以**本次写入的正文**为准（同一次解析结果，不重读盘）。
+      // 只取**必填段**缺失（`reportMissingSections`，判据 5）：可选段没写是 NOT_PROVIDED，不是缺项。
+      // 与重读路径 `archiveResultsFacts()` 同一个域函数 ⇒ 落盘与重读不会出两套口径。
+      const missingRequired: string[] = reportBlock !== null && reportParsed
+        ? [...reportMissingSections(reportParsed.missing)].sort()
+        : [];
+      const resolvedForArchive = resolveAttemptCandidate(attMeta, { liveHead: candidateResolution.commit });
+      // g-693 P0③：manual 写入**不得抹掉此前已发生的异常**，但**也不得凭空制造异常**。
+      //
+      // 事故形态：子代理以 `error` 收尾落盘（phase=aborted）后，主管用 write_results（manual）
+      // 补写 —— 旧实现把 `turn_end` 一律抬成 `completed` 并整段覆盖，于是 `aborted` 降级成
+      // `turn_end_unresolved`（更宽），前文也整段消失。补证不等于撤销异常。
+      // 反向也不能过头：主管自做（**从未有子代理收尾记录**）时 priorEnd 是 indeterminate，
+      // 原样沿用会扣 `abnormal_turn_end`，于是「落盘 incomplete、重读 reviewable」两套口径又回来了。
+      //
+      // g-696 P0②：**这条规则与重读路径合成一处**（{@link deriveTurnEnd}）。此前重读路径
+      // 另写了一遍「manual ⇒ completed」，两边分叉 ⇒ 异常被重读洗白。现在只有一个推导点。
+      const verdict = projectArchive({
+        attempt_exists: existsSync(attFile),
+        results: { ...facts, report_missing_sections: missingRequired },
+        collected: collectedItems,
+        delivery: checkDeliveryCompleteness({
+          baseline_commit: typeof attMeta?.baseline_commit === "string" ? attMeta.baseline_commit : null,
+          candidate_commit: resolvedForArchive.commit,
+          // 三态：不传 ⇒ 尚未尝试迁移，无从判定（不计缺项，显式声明）。
+          results_present: true,
+          results_placeholder: placeholder,
+          results_truncated: cut.truncated,
+          results_source: source,
+        }),
+        // 本轮是否已结束：子代理交付认 `subagent/end`；manual **只有**在「无 child 的真自做」或
+        // 「此前确已收尾」时才算结束（g-693 att-008）。否则「有 child 仍在跑 + 主管补一句说明」
+        // 会被当成已完成，落盘就判 reviewable，与生命周期的 `phase=running` 自相矛盾。
+        // 与 `turn_end` 共用同一次推导，两处不可能分叉。
+        turn_ended: (source === "subagent/end"
+          ? true
+          : deriveTurnEnd({ source, stopReason: stopReason ?? null, activity }) !== "indeterminate")
+          || activity.turn_ended_seen,
+        // g-696：同样把结束**性质**写给归档 —— 否则落盘说 reviewable、事后重读说 incomplete
+        // （或反过来），就又是「两套口径」。g-693 P0③：manual 不把已有异常洗成 completed。
+        turn_end: deriveTurnEnd({ source, stopReason: stopReason ?? null, activity }),
+        // g-693 P0②：阻塞事实同样写给归档 —— 否则生命周期说 blocked、归档说 reviewable，
+        // 又是同一份事实两套结论。值取自 `attemptActivityFacts`（与生命周期段同一次读取）。
+        blocked: activity.blocked,
+      });
+      const acquired = [
+        ...(facts.evidence_present ? ["证据段（Facts / Assessment / Decision）"] : []),
+        ...(facts.report_present ? ["执行报文段"] : []),
+        ...(facts.lifecycle_present ? ["执行生命周期段"] : []),
+      ];
+      archiveBlock = renderArchiveBlock(verdict, archiveDelta(verdict, acquired));
+    } catch {
+      archiveBlock = null;
+    }
+    const contentWithEvidence = renderAttemptResultsFile(
+      header, bodyForFill,
       abnormal && hasText
         ? `> ⚠️ 子代理终止异常（stop_reason: \`${stopReason}\`）：以下为截获到的部分输出。`
         : null,
+      evidenceBlock,
+      reportBlock,
+      lifecycleBlock,
+      archiveBlock,
+      keptSlots,
     );
+    // ── g-694 判据 4：mergeArchiveFill 的**生产接线** ──────────────────────────
+    // 到此为止，三段都按「本次应有内容」渲染好了。补差额时它们不能整体贴进去：
+    //   · 正文里已有的段 → keptSlots 在渲染时已跳过；
+    //   · 仍要在**文件层面**再合一次：「已存在」的判定必须看**最终文本**，而不是本次参数。
+    // mergeArchiveFill 按段标记逐段判存在（已有 ⇒ 逐字保留、记为 skipped），只追加缺的：
+    // 「补差额」在生产路径上就是这一行，不再是「只有 import 与单测」。
+    const fillChunks: Record<string, string> = {};
+    if (fillSlots) {
+      if (evidenceBlock && !keptSlots.includes("evidence")) fillChunks.evidence = evidenceBlock;
+      if (reportBlock && !keptSlots.includes("report")) fillChunks.report = reportBlock;
+      if (lifecycleBlock && !keptSlots.includes("lifecycle")) fillChunks.lifecycle = lifecycleBlock;
+    }
+    // 合并的**底稿**（决定「补差额」会不会顺手冲掉已有内容）：
+    //   有既有文件 ⇒ 本次新头 + 既有正文全文（头按本次事实重生成，正文逐字保留）；
+    //   无既有文件 ⇒ 直接就是本次完整渲染。
+    // 不能拿 contentWithEvidence 当底稿：它已经接上了本次的「完成摘要」标题与本次正文。
+    // mergeArchiveFill 随后按段标记逐段判存在，只把缺的段追加到底稿末尾。
+    const mergeBase = fillSlots !== null && prevBodyForFill !== null
+      ? `${renderResultsHead(header, null).head.join("\n")}\n\n${prevBodyForFill}`
+      : contentWithEvidence;
+    const merged = fillSlots
+      ? mergeArchiveFill({ text: mergeBase, fill: fillChunks }).text
+      : contentWithEvidence;
     const keepExisting = opts.keepExisting === true;
-
     // 锁内判定覆盖/保留（last-wins 是默认；keepExisting 仅用于不覆盖已截获的真实输出）。
     const tx = withTx(
       { root, actor, goal: goalId },
       { lockName: "results-" + goalId },
       () => {
-        if (keepExisting && existsSync(file)) {
+        // g-693 返工：`keepExisting` 要守的是「**不得覆盖已截获的真实输出**」，而占位文件
+        // （`detach`/`abandon` 等管理来源写出、无子代理正文）根本不是真实输出。
+        //
+        // 实测竞态（g-610 真实宿主，冷启动可复现）：解绑先写了 `detach` 占位 → 真实
+        // `subagent/end` 落盘时因为「文件已存在」被 `keepExisting` 跳过 → 文件永远是占位，
+        // 门禁与读路径看到 `delivery_record` 不完整（占位 + 来源 detach），一条**合法**流程被拦死。
+        // 所以按「既有文件是否含真实交付」判定，不按「文件是否存在」。
+        if (keepExisting && existsSync(file) && existingResultsHasDelivery(file, attempt)) {
           return {
             value: { keptExisting: true },
             events: [{
@@ -10262,6 +14537,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
               details: {
                 attempt, child_id: childId, source, stop_reason: stopReason, writer: actor,
                 reason: "existing-results-kept", file, generated_at: generatedAt,
+                run_id: runId,
               },
             }],
           };
@@ -10275,6 +14551,11 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
               bytes: cut.bytes, original_bytes: cut.original_bytes,
               truncated: cut.truncated, placeholder, overwrite: existsSync(file),
               generated_at: generatedAt,
+              // g-693 att-009：这一轮（宿主 residency epoch）的身份 —— 读取方凭它判「当前轮」。
+              run_id: runId,
+              // g-693：本次收尾**是否带子代理正文** —— 持久化的「这一轮确实执行过」证据，
+              // 供候选固化与门禁在事后重读时判定（不依赖内存态、不猜）。
+              has_message: hasText,
             },
           }],
         };
@@ -10286,7 +14567,14 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
     }
     // 事件已先行；写失败只补记失败事件，绝不抛出（不得打断 attempt 生命周期）。
     try {
-      atomicWrite(file, content);
+      // 两条路径**互斥**，不能串联：
+      //   ① g-692 `fillSlots`：调用方明确要求「补差额」时，合并语义已由上面的
+      //      `mergeArchiveFill(mergeBase, fillChunks)` 完成，`merged` 就是最终全文
+      //      （`mergeBase` 里已含既有正文）。再走 `finalizeResultsContent` 会把既有正文
+      //      二次拼接 ⇒ 正文重复、破坏「已采集内容逐字不变」。
+      //   ② g-693 `finalizeResultsContent`：仅在**普通** manual 覆盖时生效，负责「manual 是补证
+      //      不是重写」。两种情况的分流点就是 `fillSlots` 是否为 null。
+      atomicWrite(file, fillSlots !== null ? merged : finalizeResultsContent(contentWithEvidence, file, source));
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       try {
@@ -10307,6 +14595,2163 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
   }
 }
 
+/* ============================================================================
+ * g-690：统一机器证据模型 —— 从**原子真源**映射三类证据
+ *
+ * 为什么必须从这里映射、而不是「解析摘要文本再分类」：本目标的三条硬规则禁止的是
+ * **冒充路径**。只要 Facts 由解析自由文本得到，智能体在 Assessment 里写一句
+ * 「我跑了 node --test，全绿」就可能被提升成事实条目。因此：
+ *   - Facts      ← attempt.md 的 meta（baseline_commit / commit）+ 事件流（results_written 等）
+ *                   —— **不含任何智能体文本**；
+ *   - Assessment ← 智能体写的那段正文（原样，不解析语义）；
+ *   - Decision   ← 评审记录（review.completed 重放）+ accept 事件（review.passed / 迁移）。
+ * 三类里没有一条是由调用方「声称」出来的。
+ * ========================================================================== */
+
+/** 一条 attempt 记录里的 Git 事实（只取机器落盘字段，取不到就如实写 unknown）。 */
+export interface AttemptEvidenceGitFacts {
+  baseline_commit: string | null;
+  candidate_commit: string | null;
+  worktree: string | null;
+}
+
+/** 证据来源闭集（ASCII 键；中文展示名由客户端 i18n 渲染，不在 core 硬编码映射表）。
+ *
+ *  - `machine:attempt-record` attempt 记录（baseline/worktree 字段，非 Git 现采）
+ *  - `machine:git`            引擎/派发期采集的 Git 真源
+ *  - `machine:runtime`        运行时事件时间戳（`run.*`）
+ *  - `machine:host-probe`     宿主能力探测结论
+ *  - `machine:host-adapter`   宿主适配器采集的测试命令/统计
+ *  - `machine:results-writer` 结果文件写入器采集的落盘事实（字节数、是否占位）
+ *  - `agent:assessment`       智能体自述（**只进 Assessment**）
+ *  - `decision:review`        评审记录（Reviewer 结论）
+ *  - `decision:accept`        accept 路线（Supervisor 核验 / Human Verdict）
+ *
+ * g-721 缺陷 A：`machine:*` 的取值**派生自** {@link REVIEW_EVIDENCE_SOURCES}（采集项口径的
+ * 唯一真源），不在这里另抄一份。此前这里只列了 `machine:git`，于是 `run.*` / `host.*` /
+ * `git.baseline_commit` 等非 Git 事实在落盘证据段被一律贴成 `machine:git`，与声明表打架。
+ */
+export const EVIDENCE_SOURCE_KEYS = [
+  ...Array.from(new Set(Object.values(REVIEW_EVIDENCE_SOURCES))).sort(),
+  "machine:results-writer",
+  "agent:assessment",
+  "decision:review",
+  "decision:accept",
+] as const;
+export type EvidenceSourceKey = (typeof EVIDENCE_SOURCE_KEYS)[number];
+
+/**
+ * 得出 Git 事实（只读 attempt meta + **实际执行树**；缺失即 null，绝不按目录名猜、绝不回退主树）。
+ *
+ * 候选 pick 顺序（每一档都是机器值，没有一档来自调用方自报）：
+ *   ① **`meta.candidate_commit`（收尾时固化的冻结快照）** —— 与交付门禁
+ *      （`resolveAttemptCandidate`）**同一个真源**，两者必须来自同一份冻结快照
+ *      （g-693 att-006 P0②：此前证据段读的是现场执行树 HEAD，补录后与 `meta` 打架）
+ *   ② meta.commit / meta.candidate_sha（存量记录的写入器字段）
+ *   ③ 实际执行树的 `HEAD`（meta.worktree.path 是派发时落盘的真实路径，缺失则 `worktree:false` 的工作区仓库）
+ *   ④ `attempt.started` 事件里的 `worktree.head`（派发那一刻的引擎采集快照）
+ * 取不到就写 `unknown` —— 「未采集」必须可判定，不得编造。
+ *
+ * 为什么①必须在③之前：③ 是「**这一刻**执行树的 HEAD」，它会随收尾之后的任何提交前进。
+ * 把它排在冻结值之前，就等于让「收尾后又提交了一次」改写已经发生的交付事实 ——
+ * `results.evidence` 说 B、`meta.candidate_commit` 说 A，同一份 attempt 两份候选。
+ */
+export function attemptGitFacts(
+  attemptMeta: Record<string, any> | null | undefined,
+  opts: { gitTruth?: AttemptEvidenceGitFacts | null } = {},
+): AttemptEvidenceGitFacts {
+  const m = attemptMeta && typeof attemptMeta === "object" ? attemptMeta : {};
+  const pick = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const truth = opts.gitTruth ?? null;
+  return {
+    baseline_commit: pick(m.baseline_commit) ?? truth?.baseline_commit ?? null,
+    candidate_commit: pick(m.candidate_commit) ?? pick(m.commit) ?? pick(m.candidate_sha) ?? truth?.candidate_commit ?? null,
+    worktree: pick(m.worktree) ?? truth?.worktree ?? null,
+  };
+}
+
+/** 从原子真源采集「本次 attempt 的 Git 事实」（只读）。 */
+function collectAttemptGitFacts(
+  root: string,
+  goalId: string,
+  attempt: string,
+  meta: Record<string, any> | null,
+): AttemptEvidenceGitFacts {
+  const dirs: string[] = [];
+  const wt = meta?.worktree;
+  if (wt && typeof wt === "object" && typeof (wt as any).path === "string" && (wt as any).path.trim()) {
+    dirs.push(String((wt as any).path).trim());
+  } else if (wt === false) {
+    dirs.push(resolve(dirname(root)));
+  }
+  let head: string | null = null;
+  for (const d of dirs) {
+    try {
+      head = readRepoHead(d);
+    } catch {
+      head = null;
+    }
+    if (head) break;
+  }
+  let startedHead: string | null = null;
+  try {
+    for (const ev of readEvents(root)) {
+      if (ev.event !== "attempt.started" || ev.goal !== goalId) continue;
+      if (String((ev.details as any)?.attempt ?? "") !== String(attempt)) continue;
+      const h = (ev.details as any)?.worktree?.head;
+      if (typeof h === "string" && /^[0-9a-f]{7,40}$/.test(h.trim())) startedHead = h.trim();
+    }
+  } catch {
+    startedHead = null;
+  }
+  const fromMeta = attemptGitFacts(meta, { gitTruth: { baseline_commit: null, candidate_commit: head, worktree: null } });
+  return { ...fromMeta, candidate_commit: fromMeta.candidate_commit ?? startedHead };
+}
+
+/** `candidate` 四要素写法：`<baseline>..<candidate>`（两端都是机器采集值）。 */
+function evidenceCandidateLabel(git: AttemptEvidenceGitFacts): string {
+  const b = git.baseline_commit ?? "unknown";
+  const c = git.candidate_commit ?? "unknown";
+  return `${b}..${c}`;
+}
+
+/** 合法的 commit 形（7–40 位十六进制）；其余一律视为「没有这个锚点」。 */
+const DECISION_CANDIDATE_RE = /^[0-9a-f]{7,40}$/i;
+
+/** 把一个机器锚点规整成头部写法；取不到或不是 commit 形 ⇒ `unknown`（不编造）。 */
+function decisionAnchor(raw: unknown): string {
+  const t = typeof raw === "string" ? raw.trim() : "";
+  return DECISION_CANDIDATE_RE.test(t) ? t : "unknown";
+}
+
+/**
+ * 历史 Decision 的候选（g-721 缺陷 B）：只用**当时落盘的原绑定**，取不到就是 `unknown`。
+ *
+ * 与 `collectAttemptEvidence` 里 Facts 用现采候选不同，Decision 是**已发生的事实**：
+ * 它当时的候选不随今天的执行树 HEAD 漂移。所以这里刻意**不接受**现采值参数 ——
+ * 函数签名里没有「当前候选」入口，回填在结构上不可能发生（与 g-695 的
+ * `recordedCandidate → null` 同构）。
+ */
+function recordedDecisionCandidate(
+  candidate: unknown,
+  baseline: unknown,
+): string {
+  return `${decisionAnchor(baseline)}..${decisionAnchor(candidate)}`;
+}
+
+/**
+ * accept 事件自带的候选锚点（g-721 缺陷 B）。
+ *
+ * 只有 `review.fast_track` 在落盘时留了引擎 Git 真源（`git_truth.head` + `baseline_commit`），
+ * 因此只有它能回溯原绑定；`review.passed` / `review.objected` 的 `details` 里没有候选
+ * ⇒ 返回 `unknown..unknown`，**绝不**用当前候选充填。
+ */
+function recordedAcceptCandidate(ev: { event?: string; details?: Record<string, any> | null }): string {
+  if (ev.event !== "review.fast_track") return recordedDecisionCandidate(null, null);
+  const gt = ev.details?.git_truth;
+  if (!gt || typeof gt !== "object") return recordedDecisionCandidate(null, null);
+  return recordedDecisionCandidate((gt as any).head, (gt as any).baseline_commit);
+}
+
+function evidenceItem(
+  kind: EvidenceKind,
+  prov: { source_key: EvidenceSourceKey; attempt: string; candidate: string; collected_at: string },
+  payload: { key?: string | null; value?: string | null; text?: string | null },
+): EvidenceItem {
+  return {
+    kind,
+    source_key: prov.source_key,
+    attempt: prov.attempt,
+    candidate: prov.candidate,
+    collected_at: prov.collected_at,
+    key: payload.key ?? null,
+    value: payload.value ?? null,
+    text: payload.text ?? null,
+  };
+}
+
+/* ============================================================================
+ * g-691：自动采集 —— Git 与执行事实（roadmap 1.5-B）
+ * ========================================================================== */
+
+/** 宿主能力探测结论的来源闭集（判据 3：能力必须**实测**，不得假设）。 */
+export const HOST_CAPABILITY_PROBE_SOURCES = [
+  "runtime:executed",
+  "runtime:not_executed",
+] as const;
+export type HostCapabilityProbeSource = (typeof HOST_CAPABILITY_PROBE_SOURCES)[number];
+
+/**
+ * 宿主**测试命令采集能力**的探测结论。
+ *
+ * 为什么宿主事实不在 core 里直接采：core（`domain/*` 与 `ops.ts`）运行在**插件进程**里，
+ * 它看不到子代理在 `bash` 工具里敲了什么 —— `bash` 是宿主的内建工具，其执行不经过
+ * dsh-graph。插件能观察到的只有两类间接面：
+ *   ① `ctx.subprocess.spawn()` 的 `done: Promise<SubprocessOutcome>`（**结构化** `exitCode`）；
+ *   ② durable 会话日志里的 `tool/call` / `tool/result` 事件（`data.message.content[].text`
+ *      + `isError`）—— **没有** `exitCode` 字段。
+ * 因此「测试命令及退出码」能不能进 Facts，取决于宿主是否把①的实际执行结果交给本插件，
+ * 这必须**实测**：探针跑一条真实命令并读回 `exitCode`，成功才置 `structured: true`。
+ *
+ * `structured: false` ⇒ 下游一律 {@link notCollected}（判据 3：标未采集，留空/猜测都算违规）。
+ * 注意 ② 那条路即使能读到 `[exit code: 7]` 这样的**文本**也**不得**提升为事实：
+ * 从自然语言里正则抠退出码正是本目标禁止的冒充路径（判据 5）。
+ */
+export interface HostTestCapabilityProbe {
+  /** 是否真的跑过探针（`runtime:not_executed` 时下面的字段恒为 false/null）。 */
+  source: HostCapabilityProbeSource;
+  /** 宿主是否提供了**结构化**退出码通道（实测通过才 true）。 */
+  structured: boolean;
+  /** 探针命令（实测原文；未执行时 null）。 */
+  probe_command: string | null;
+  /** 探针观测到的退出码（未执行或失败时 null）。 */
+  probe_exit_code: number | null;
+  /** 探测时间（ISO 8601；未执行时 null）。 */
+  probed_at: string | null;
+  /** 探测结论的一句话说明（`structured:false` 时即读取方看到的未采集原因）。 */
+  detail: string;
+}
+
+/** 未执行探测时的缺省结论（= 未采集，原因可见）。 */
+export function hostCapabilityNotProbed(detail = "宿主能力未探测：调用方没有执行探针"): HostTestCapabilityProbe {
+  return {
+    source: "runtime:not_executed",
+    structured: false,
+    probe_command: null,
+    probe_exit_code: null,
+    probed_at: null,
+    detail,
+  };
+}
+
+/**
+ * g-691：**实测**宿主是否提供结构化退出码通道（判据 3 的探测执行件）。
+ *
+ * 做法：真的 spawn 一条命令，读回结构化的 `exitCode` / `signal`。**只有**拿到整数退出码
+ * 才算能力成立；ENOENT / 信号终止 / 超时一律 `structured:false` 并写明原因 —— 那是
+ * 「探测失败 ⇒ 未采集」的**真实**路径，不是被 mock 出来的假失败。
+ *
+ * 为什么这不违反「不许从自然语言伪造」：探针读的是 OS 进程退出事实（结构化字段），
+ * 不是 `[exit code: N]` 这类**文本**。后者即便出现在 tool result 文本里也**不采纳**。
+ */
+export function probeHostTestCapability(opts: {
+  /** 探针命令（缺省 `sh -c 'exit 0'`：最便宜的「能否拿到退出码」探测）。 */
+  command?: string;
+  args?: string[];
+  /** 探测时间（缺省当前时间；测试可固定）。 */
+  probedAt?: string | null;
+} = {}): HostTestCapabilityProbe {
+  const command = opts.command ?? "sh";
+  const args = opts.args ?? ["-c", "exit 0"];
+  const probedAt = typeof opts.probedAt === "string" && opts.probedAt.trim() ? opts.probedAt.trim() : nowIsoMs();
+  const probeCommand = [command, ...args].join(" ");
+  try {
+    execFileSync(command, args, { stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 });
+    return {
+      source: "runtime:executed",
+      structured: true,
+      probe_command: probeCommand,
+      probe_exit_code: 0,
+      probed_at: probedAt,
+      detail: "结构化退出码通道可用（探针正常退出，读到整数退出码）",
+    };
+  } catch (e: any) {
+    // 退出码非 0 但仍然拿到了**整数退出码** —— 能力成立（能读到数值就是有通道）。
+    const code = typeof e?.status === "number" ? e.status : null;
+    const signal = typeof e?.signal === "string" && e.signal ? e.signal : null;
+    if (code !== null && signal === null) {
+      return {
+        source: "runtime:executed",
+        structured: true,
+        probe_command: probeCommand,
+        probe_exit_code: code,
+        probed_at: probedAt,
+        detail: `结构化退出码通道可用（探针非零退出，仍读到整数退出码 ${code}）`,
+      };
+    }
+    const why = signal
+      ? `探针被信号终止（${signal}）：没有可用退出码，不能据信号编造退出码`
+      : `探针不可用（${String(e?.code ?? e?.message ?? e).replace(/\s+/g, " ").trim()}）`;
+    return {
+      source: "runtime:executed",
+      structured: false,
+      probe_command: probeCommand,
+      probe_exit_code: null,
+      probed_at: probedAt,
+      detail: why,
+    };
+  }
+}
+
+/**
+ * 一条**结构化**的测试执行观测（来自宿主适配器；`core/ops.ts` 信它，但**从不**从自然语言推导它）。
+ *
+ * 只有 `host.exit_code_capability.structured === true` 时调用方才应当传 `hostTest`；
+ * 能力探测失败时即便传了也不会进 Facts（fail-closed，见 {@link collectAttemptFacts}）。
+ */
+export interface HostTestObservation {
+  /** 实际执行的命令原文（适配器记录，不是智能体自述）。 */
+  command: string;
+  /** 结构化退出码（宿主 `SubprocessOutcome.exitCode`；被信号杀死时为 null）。 */
+  exit_code: number | null;
+  /** 信号名（被信号终止时非 null）。 */
+  signal?: string | null;
+  /** 套件名（可选；适配器记录）。 */
+  suite?: string | null;
+  /** 通过数（可选；**只接受适配器给出的数字**，不从日志文本数出来）。 */
+  passed?: number | null;
+  failed?: number | null;
+  skipped?: number | null;
+  /** 该观测的采集时间（ISO 8601）。 */
+  collected_at: string;
+}
+
+/** 一次 attempt 的**完整采集结果**（§1.5-B 表的逐项落地）。 */
+export interface AttemptFactsCollection {
+  /** 逐项采集状态（key 闭集见 {@link COLLECTION_KEYS}）。 */
+  items: Record<CollectionKey, Collected<unknown>>;
+  /** 宿主能力探测结论（判据 3）。 */
+  capability: HostTestCapabilityProbe;
+  /** 汇总（读取方可见的「有哪些没采到」，判据 4）。 */
+  summary: { collected: string[]; not_collected: string[]; total: number };
+  /** 实际采集所用的执行树（绝对路径；未解析到时为 null）。 */
+  tree: string | null;
+  /**
+   * g-695 P1④②：**diff 事实（`git.changed_paths` / `git.change_scale`）用的是哪个候选**。
+   *
+   * 这两个键此前是无来源标注的裸数字：谁都不知道「4f/+4/-0」量的是存证候选，还是现场 HEAD。
+   * 这里记下它们的区间端点（`baseline` / `candidate`）与候选的取值档次，读取方据此判断
+   * 展示值是否来自被测候选。缺字段（旧调用方/旧夹具）⇒ 按未知处理，不猜。
+   */
+  diff_basis?: DiffBasis;
+  /**
+   * g-695 P1④②：逐键的来源标签。缺项 ⇒ 回落 {@link REVIEW_EVIDENCE_SOURCES} 的**声明值**
+   * （声明表是「该键通常怎么来」，这里是「这一次实际怎么来」——两者不同源时必须说后者）。
+   */
+  sources?: Partial<Record<CollectionKey, string>>;
+  /** g-695 P1④②：逐键的**本次**采集方式（同上；缺项回落声明表）。 */
+  methods?: Partial<Record<CollectionKey, string>>;
+  /**
+   * g-695 P1④②：采集那一刻实际读到的执行树 HEAD（`git rev-parse HEAD`）。
+   *
+   * **与 `items["git.candidate_commit"]` 是两个东西**，刻意分开存：
+   *  - `items["git.candidate_commit"]` = **候选**（优先取 attempt 记录的存证值）；
+   *  - `live_head` = **现场值**（只回答「此刻工作区在哪」）。
+   *
+   * P1④ 的现场值标注（`renderReviewLiveCandidateLine`）必须读这个字段。此前它读的是
+   * `items["git.candidate_commit"]` —— 那时两者恰好同值所以看不出问题；一旦候选改回存证优先，
+   * 再从候选读「现场值」就会把存证值标成现场值（本轮集成实测被抓到：P1④-A/B 当场判红）。
+   * 未采集 ⇒ null。
+   */
+  live_head?: string | null;
+}
+
+/**
+ * diff 规模的区间与候选来源（g-695 P1④②）。
+ *
+ * 为什么不复刻 `verify` 里的 `verified_range`：那套是**校验**用的区间（判断候选是否存在），
+ * 这套是**展示**用的区间（告诉评审者「你看到的规模量的是谁」）。同一原则（存证 ≠ 现场），
+ * 但消费者不同，故各自命名、不互相冒充。
+ */
+export interface DiffBasis {
+  /** diff 区间的基线端（解析后的提交；未采集 ⇒ null）。 */
+  baseline: string | null;
+  /** diff 区间的候选端（**实际参与 diff 的那个值**；未采集 ⇒ null）。 */
+  candidate: string | null;
+  /**
+   * 候选来源档次（与 {@link resolveAttemptCandidate} 同一闭集，不另造词汇）：
+   *  - `frozen` / `legacy-frozen` ⇒ 候选来自 attempt 记录（存证），diff 量的是**被测候选**；
+   *  - `live` ⇒ 候选来自现场 `git rev-parse HEAD`（**现场值，非被测候选**）；
+   *  - `none` ⇒ 拿不到候选，diff 未采集。
+   */
+  candidate_source: AttemptCandidateResolution["source"] | "unknown";
+}
+
+/** 采集选项。 */
+export interface CollectAttemptFactsOptions {
+  /** attempt.md 的 meta（`loadGoal().meta`）；缺失按空对象处理（各项该未采集就未采集）。 */
+  meta?: Record<string, any> | null;
+  /** attempt 的 `attempt.started` / 收尾事件时间戳（Runtime 事实；由调用方从事件流读出）。 */
+  startedAt?: string | null;
+  endedAt?: string | null;
+  /** 宿主能力探测结论（**必须由调用方实测得到**；缺省 = 未探测 ⇒ 未采集）。 */
+  capability?: HostTestCapabilityProbe | null;
+  /** 结构化测试观测（仅能力成立时生效）。 */
+  hostTest?: HostTestObservation | null;
+  /** 采集时间（四要素之一；缺省取当前时间）。 */
+  collectedAt?: string | null;
+  /** git runner 注入点（测试用；缺省与门禁③同一个 {@link gitRaw}）。 */
+  runner?: (cwd: string, args: string[]) => string;
+}
+
+/** 解析 attempt 记录里可绑定的执行树目录（与门禁③同一绑定口径，但**只读不校验注册状态**）。 */
+function collectionTreeDir(root: string, meta: Record<string, any> | null): string | null {
+  const wt = meta?.worktree;
+  if (wt && typeof wt === "object" && typeof (wt as any).path === "string" && String((wt as any).path).trim()) {
+    const p = resolve(String((wt as any).path).trim());
+    try {
+      if (statSync(p).isDirectory()) return p;
+    } catch {
+      return null; // 记录有路径但树不存在 ⇒ 未采集，绝不回退主树
+    }
+    return null;
+  }
+  if (wt === false) return resolve(dirname(root));
+  return null;
+}
+
+/** 从 numstat 输出算「修改文件数 + 增删行数」（`-z` 形态；二进制文件的行数是 `-`）。 */
+function parseNumstatTotals(out: string): { files: number; added: number; deleted: number } {
+  // `-z` 形态：`added\tdeleted\tpath\0`，重命名时额外跟一个 `old\0`。
+  const body = String(out ?? "");
+  let files = 0;
+  let added = 0;
+  let deleted = 0;
+  for (const chunk of body.split("\0")) {
+    const seg = chunk.replace(/^\n/, "");
+    if (!seg) continue;
+    const m = /^(\d+|-)\t(\d+|-)\t/.exec(seg);
+    if (!m) continue;
+    files += 1;
+    if (m[1] !== "-") added += Number(m[1]);
+    if (m[2] !== "-") deleted += Number(m[2]);
+  }
+  return { files, added, deleted };
+}
+
+/**
+ * 采集一件事：包一层 try，任何异常都变成**未采集 + 原因**（绝不抛错、绝不留空）。
+ *
+ * 这是判据 3 的通用落点：探测/采集失败时下游拿到的是 `not_collected` 而不是异常或 `null`。
+ */
+function collectT<T>(label: string, fn: () => T): Collected<T> {
+  try {
+    return collected(fn());
+  } catch (e: any) {
+    const msg = String(e?.message ?? e ?? "").replace(/\s+/g, " ").trim() || "未知错误";
+    return notCollected<T>(`${label}失败：${msg}`);
+  }
+}
+
+/**
+ * g-691：从**原子真源**采集 roadmap 1.5-B 表里的全部事实（只读；不写盘、不改状态）。
+ *
+ * 每一项都返回 {@link Collected}，**未采集与采到空值不混淆**：
+ *  - `git.changed_paths` 采到 `[]`（候选提交相对基线确实没有改动）⇒ `collected([])`；
+ *  - 执行树缺失 / git 不可用 ⇒ `not_collected("…")`，读取方看到
+ *    `NOT_COLLECTED: …` 而不是空数组。
+ *
+ * 「修改文件」与「变更规模」都来自**同一次** `git diff --numstat`，两者必然自洽。
+ */
+export function collectAttemptFacts(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: CollectAttemptFactsOptions = {},
+): AttemptFactsCollection {
+  const runner = opts.runner ?? gitRaw;
+  const meta = opts.meta ?? null;
+  const capability = opts.capability ?? hostCapabilityNotProbed();
+  const tree = collectionTreeDir(root, meta);
+
+  const runGit = (args: string[]): string => {
+    if (!tree) throw new Error("attempt 记录里没有可绑定的执行树（worktree 既非含 path 的对象也不是 false）");
+    return runner(tree, args);
+  };
+
+  // ── 基线提交：派发记录（attempt.md 的 meta.baseline_commit）───────────────
+  const baselineRaw = typeof meta?.baseline_commit === "string" ? meta.baseline_commit.trim() : "";
+  const baseline: Collected<unknown> = baselineRaw
+    ? collected(baselineRaw)
+    : notCollected("派发记录未持久化 baseline_commit");
+
+  // ── 工作树：Attempt 记录（meta.worktree）──────────────────────────────────
+  const wt = meta?.worktree;
+  const worktree: Collected<unknown> = wt && typeof wt === "object"
+    ? (typeof (wt as any).path === "string" && String((wt as any).path).trim()
+      ? collected(String((wt as any).path).trim())
+      : notCollected("attempt 记录的 worktree 缺少 path"))
+    : wt === false
+      ? collected("worktree=false（非隔离：工作区仓库）")
+      : notCollected("attempt 记录缺少 worktree 字段");
+
+  // ── 候选提交：**与写路径同一个真源**（`resolveAttemptCandidate`）────────────
+  //
+  // g-695 P1④②（负责人 review）：此前这里是「先读执行树 HEAD，读不到才回落 meta.commit」——
+  // 与写路径（`resolveAttemptCandidate`：固化值 → 老字段 → 现场 HEAD）**顺序相反**。后果是
+  // 候选与 diff 规模都按**现场 HEAD** 采集：派发后作者又提交一次，评审者看到的「改了 N 个文件」
+  // 量的是当时工作区，而不是被要求评审的那个候选。展示值混用现场值，与 P1④ 判定的缺陷同源。
+  //
+  // 现在改为调同一个解析器，并**保留它给出的来源档次**（frozen / legacy-frozen / live / none）：
+  // 档位不丢，读取方才能判断「这个数字量的是存证候选还是现场 HEAD」。
+  const liveHeadTry = tree ? collectT("读取执行树 HEAD", () => String(runGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).trim()) : null;
+  const liveHead = liveHeadTry && isCollected(liveHeadTry) && liveHeadTry.value ? String(liveHeadTry.value) : null;
+  const candidateResolution = resolveAttemptCandidate(meta, { liveHead });
+  let candidate: Collected<unknown>;
+  if (candidateResolution.commit) {
+    candidate = collected(candidateResolution.commit);
+  } else {
+    candidate = notCollected(
+      liveHeadTry && !isCollected(liveHeadTry)
+        ? (liveHeadTry.reason ?? "候选提交未采集")
+        : "attempt 记录未持久化候选（candidate_commit/commit/candidate_sha 均缺失）且执行树不可用",
+    );
+  }
+
+  // ── 修改文件 / 变更规模：同一次 git diff --numstat（两者必然自洽）─────────
+  let changedPaths: Collected<unknown>;
+  let changeScale: Collected<unknown>;
+  const baselineSha = isCollected(baseline) ? String(baseline.value) : "";
+  const candidateSha = isCollected(candidate) ? String(candidate.value) : "";
+  // 这两个键的来源随候选档次走：量的是存证候选 ⇒ machine:git（存证区间）；量的是现场 HEAD ⇒
+  // 显式写现场，绝不让「现场值」顶着「存证」的名字出现在评审输入里。
+  const diffLive = candidateResolution.source === "live";
+  const diffSources: Partial<Record<CollectionKey, string>> = {
+    "git.changed_paths": diffLive ? "machine:git-live-head" : "machine:git",
+    "git.change_scale": diffLive ? "machine:git-live-head" : "machine:git",
+  };
+  const diffMethods: Partial<Record<CollectionKey, string>> = {};
+  if (!baselineSha || !candidateSha) {
+    const why = `基线或候选提交未采集（baseline=${baselineSha || "unknown"} candidate=${candidateSha || "unknown"}），diff 区间不可确定`;
+    changedPaths = notCollected(why);
+    changeScale = notCollected(why);
+  } else {
+    const diffTry = collectT("git diff --numstat", () => {
+      const base = String(runGit(["rev-parse", "--verify", "--quiet", `${baselineSha}^{commit}`])).trim();
+      if (!base) throw new Error(`基线 ${baselineSha} 在本仓库不可解析`);
+      return parseNumstatTotals(runGit(["diff", "--numstat", "-z", base, candidateSha]));
+    });
+    // 采集方式写**本次实际端点**（不是声明表里的 `<baseline> <candidate>` 占位符）：评审者据此
+    // 可以自己重跑同一条命令核对，而不必回去猜那次到底 diff 的是谁。
+    diffMethods["git.changed_paths"] =
+      `git diff --numstat -z ${baselineSha}..${candidateSha}（修改文件数；候选来源=${candidateResolution.source}）`;
+    diffMethods["git.change_scale"] =
+      `git diff --numstat -z ${baselineSha}..${candidateSha}（增删行数；候选来源=${candidateResolution.source}）`;
+    if (isCollected(diffTry)) {
+      changedPaths = collected(diffTry.value.files);
+      changeScale = collected(`${diffTry.value.files}f/+${diffTry.value.added}/-${diffTry.value.deleted}`);
+    } else {
+      changedPaths = notCollected(diffTry.reason ?? "git diff 未采集");
+      changeScale = notCollected(diffTry.reason ?? "git diff 未采集");
+    }
+  }
+  const diffBasis: DiffBasis = {
+    baseline: baselineSha || null,
+    candidate: candidateSha || null,
+    candidate_source: candidateResolution.source,
+  };
+
+  // ── 执行开始 / 结束：Runtime（事件流时间戳）────────────────────────────────
+  const startedAt = typeof opts.startedAt === "string" && opts.startedAt.trim() ? opts.startedAt.trim() : "";
+  const endedAt = typeof opts.endedAt === "string" && opts.endedAt.trim() ? opts.endedAt.trim() : "";
+  const started: Collected<unknown> = startedAt
+    ? collected(startedAt)
+    : notCollected("事件流没有该 attempt 的开始时间戳（Runtime 未记录）");
+  // 关键：**结束时间未采集 ≠ 执行时长为 0**，不得用开始时间顶替。
+  const ended: Collected<unknown> = endedAt
+    ? collected(endedAt)
+    : notCollected("该 attempt 尚未收尾或 Runtime 未记录结束事件");
+
+  // ── 宿主能力探测（判据 3）───────────────────────────────────────────────
+  const capabilityItem: Collected<unknown> = capability.source === "runtime:not_executed"
+    ? notCollected(capability.detail)
+    : capability.structured
+      ? collected(`structured 退出码通道可用（探针 ${capability.probe_command} ⇒ exit ${String(capability.probe_exit_code)}）`)
+      : notCollected(capability.detail);
+
+  // ── 测试命令及退出码：**仅**在能力成立且有结构化观测时进事实（判据 3/5）────
+  let testCommand: Collected<unknown>;
+  let testStats: Collected<unknown>;
+  if (!capability.structured) {
+    const why = capability.source === "runtime:not_executed"
+      ? capability.detail
+      : `宿主未提供结构化退出码通道：${capability.detail}`;
+    testCommand = notCollected(why);
+    testStats = notCollected(why);
+  } else if (!opts.hostTest) {
+    testCommand = notCollected("宿主能力成立，但本次 attempt 没有适配器记录的结构化测试观测");
+    testStats = notCollected("宿主能力成立，但本次 attempt 没有适配器记录的结构化测试观测");
+  } else {
+    const t = opts.hostTest;
+    testCommand = collected(`${t.command} ⇒ exit ${t.exit_code === null ? `signal:${String(t.signal ?? "unknown")}` : String(t.exit_code)}`);
+    const parts: string[] = [];
+    if (t.suite) parts.push(`suite=${t.suite}`);
+    if (typeof t.passed === "number") parts.push(`passed=${t.passed}`);
+    if (typeof t.failed === "number") parts.push(`failed=${t.failed}`);
+    if (typeof t.skipped === "number") parts.push(`skipped=${t.skipped}`);
+    testStats = parts.length > 0
+      ? collected(parts.join(" "))
+      : notCollected("适配器未提供任何结构化统计（passed/failed/skipped 均缺失）");
+  }
+
+  const items: Record<CollectionKey, Collected<unknown>> = {
+    "git.baseline_commit": baseline,
+    "git.worktree": worktree,
+    "git.candidate_commit": candidate,
+    "git.changed_paths": changedPaths,
+    "git.change_scale": changeScale,
+    "run.started_at": started,
+    "run.ended_at": ended,
+    "host.exit_code_capability": capabilityItem,
+    "host.test_command": testCommand,
+    "host.test_stats": testStats,
+  };
+
+  // g-695 P1④②：候选键的来源/方式也按**本次实际档次**写（声明表只答「通常怎么来」）。
+  // 现场 HEAD 档必须自报家门：否则 `git.candidate_commit source=machine:git` 会让读取方
+  // 以为这是随 attempt 记录落盘的存证值。
+  const sources: Partial<Record<CollectionKey, string>> = { ...diffSources };
+  const methods: Partial<Record<CollectionKey, string>> = { ...diffMethods };
+  if (candidateResolution.source === "frozen") {
+    methods["git.candidate_commit"] = "attempt.md 的 candidate_commit（收尾时固化的冻结快照，非现场 HEAD）";
+  } else if (candidateResolution.source === "legacy-frozen") {
+    methods["git.candidate_commit"] = "attempt.md 的存量字段 commit / candidate_sha（随 attempt 记录落盘，非现场 HEAD）";
+  } else if (candidateResolution.source === "live") {
+    sources["git.candidate_commit"] = "machine:git-live-head";
+    methods["git.candidate_commit"] = "执行树 git rev-parse HEAD（现场值，**非存证**）";
+  } else {
+    methods["git.candidate_commit"] = "未采集：attempt 记录无候选且执行树 HEAD 读不到";
+  }
+
+  return { items, capability, summary: collectionSummary(items), tree, diff_basis: diffBasis, sources, methods, live_head: liveHead };
+}
+
+/** 一次 attempt 的 Runtime 时间事实（判据 2：开始与结束都要记录，且区分未采集 vs 空值）。 */
+export interface AttemptRunTiming {
+  /** `attempt.started` 事件的真实 `ts`（未采集 ⇒ null）。 */
+  started_at: string | null;
+  /** 该 attempt 的**收尾**事实时间（结果落盘 / 迁移 / 放弃；未采集 ⇒ null）。 */
+  ended_at: string | null;
+  /** 结束时间的来源事件名（审计用；未采集 ⇒ null）。 */
+  ended_source: string | null;
+}
+
+/** 收尾事件闭集：这些事件一旦出现，就说明该 attempt 的执行阶段已经结束。 */
+export const ATTEMPT_END_EVENTS = [
+  "attempt.results_written",
+  "attempt.settled",
+  "attempt.abandoned",
+] as const;
+
+/**
+ * g-691：从**事件流**读该 attempt 的 Runtime 时间事实。
+ *
+ * 关键设计（判据 2）：
+ *  - **结束时间不拿开始时间顶替**：没有收尾事件时 `ended_at = null`（未采集），
+ *    而不是回填 `started_at` —— 后者会让「执行时长为 0」成为一个伪造的事实；
+ *  - 结束时间取**最后一条**收尾事件的 `ts`（多次落盘时以最终那次为准），来源一并留痕；
+ *  - 全程不抛错：事件流读不到 ⇒ 两个字段都是 null（未采集），绝不猜测。
+ */
+export function attemptRunTiming(root: string, goalId: string, attempt: string): AttemptRunTiming {
+  let started: string | null = null;
+  let ended: string | null = null;
+  let endedSource: string | null = null;
+  try {
+    for (const ev of readEvents(root)) {
+      if (ev.goal !== goalId) continue;
+      const details = (ev.details ?? {}) as any;
+      if (String(details.attempt ?? "") !== String(attempt)) continue;
+      const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
+      if (!ts) continue;
+      if (ev.event === "attempt.started") {
+        if (started === null) started = ts; // 首次派发即开始；续轮不覆盖起点
+        continue;
+      }
+      if ((ATTEMPT_END_EVENTS as readonly string[]).includes(ev.event)) {
+        ended = ts; // 取最后一条：多次落盘以最终那次为准
+        endedSource = ev.event;
+      }
+    }
+  } catch {
+    return { started_at: null, ended_at: null, ended_source: null };
+  }
+  return { started_at: started, ended_at: ended, ended_source: endedSource };
+}
+
+/* ============================================================================
+ * g-693：生命周期观测的**原子真源映射**（域模块只接受值，本处负责读盘）
+ * ========================================================================== */
+
+/** 从事件流读一个 attempt 的「可观察活动」事实（时间戳一律取真实 `ts`，不另造）。 */
+export interface AttemptActivityFacts {
+  /** `attempt.started` 的 ts（未派发 ⇒ null）。 */
+  dispatched_at: string | null;
+  /** 是否观察到子代理实际启动（`attempt.child_bound` 或 `subagent/start` 留痕）。 */
+  started: boolean;
+  /**
+   * g-693 att-008：该 attempt **是否绑定了子代理**（`attempt.bound` 的 `child_id`，或任何带
+   * `child_id` 的 attempt 事件）。
+   *
+   * 为什么不能拿 `dispatched_at` / `started` 代替：「派发/开始」是**进度**事实，主管自做的
+   * attempt 同样会有 `attempt.started`（实测 `started=true`、`dispatched_at` 非空却从无 child）。
+   * 「有没有子代理」是**另一条**事实，`deriveTurnEnd` 必须按它区分
+   * 「无 child 自做」与「有 child 尚未收尾」——用进度事实代替会直接把自做误判成「仍在跑」。
+   */
+  child_bound: boolean;
+  /** 最近一次可观察活动（取所有相关事件 ts 的最大值）。 */
+  last_activity_at: string | null;
+  /** g-697：`last_activity_at` 对应的那条事件名（无则 null；仅供证据来源展示）。 */
+  last_activity_event?: string | null;
+  /** g-697：最近一次 `attempt.status_reported` 的 ts（无则 null）。 */
+  status_reported_at?: string | null;
+  /** g-697：最近一次 `subagent/end` 结果落盘事件的 ts（无则 null）。 */
+  stop_event_at?: string | null;
+  /** 结构化阻塞（`attempt.status_reported` 的 `status_state==="blocked"`，取**最后一次**）。 */
+  blocked: boolean;
+  /** 收到 `subagent/end` 对应的结束原因（`attempt.results_written` 的 `stop_reason`）。 */
+  stop_reason: string | null;
+  /**
+   * 是否已观察到「**当前轮**输出结束」（g-693 att-009）。
+   *
+   * 不是「历史上结束过」：宿主的**一次 residency epoch**（`runId`）才是一轮，同一 child
+   * 续轮会起新的 activation / 新 `runId`。当前轮没有对应的 `subagent/end` ⇒ false。
+   * 判据见 {@link attemptActivityFacts}：只认「最新一轮 runId」与「最近一次 end runId」配对。
+   */
+  turn_ended_seen: boolean;
+  /**
+   * 当前轮（最近一次 `attempt.execution_opened`）的 `runId`。
+   *
+   * 宿主契约（`@deepseek-ai/dsh-subagent`）：`runId` 是「一次 residency epoch 的 start/end 配对」
+   * 的随机 UUID（含冷恢复），**不是**每条消息/每个模型 turn。凭它区分「新一轮」与「同一轮追加消息」。
+   * 宿主未提供（`null`）⇒ 无法配对，退回历史口径。
+   */
+  round_run_id: string | null;
+  /** 当前轮的开放时刻（同一条 open 事件的 ts；未观察到 ⇒ null）。 */
+  round_opened_at: string | null;
+  /** 最近一次 `subagent/end` 落盘所属轮次的 runId（旧记录/载荷缺失 ⇒ null）。 */
+  turn_ended_run_id: string | null;
+}
+
+/**
+ * g-693：读该 attempt 的可观察活动事实。
+ *
+ * 三处口径刻意分开，避免「停止运行」被压成「完成」：
+ *  - `started` 只认**绑定/启动**留痕，不认「有 status_line」——旧记录里一句人话状态不是启动证据；
+ *  - `turn_ended_seen` 只认 `source==="subagent/end"` 的结果落盘（`child_error`/`abandon`/
+ *    `detach` 是**异常/管理**占位，不是「子代理结束」）；
+ *  - `stop_reason` 逐字来自落盘事件；**缺失 ⇒ null**（`indeterminate`），绝不默认成 `completed`。
+ */
+/** run_id 统一归一：非空字符串才是一个有效键，其余一律 null。 */
+function normalizedRoundRunId(v: unknown): string | null {
+  const s = typeof v === "string" ? v.trim() : "";
+  return s ? s : null;
+}
+
+/**
+ * 事件流里的「当前轮 open」事实 —— `attemptActivityFacts` 与 `attemptRoundKey` **共用同一份推导**
+ * （g-693 att-011：两处口径必须同源，避免一套按 open、一套按时间最大）。
+ *
+ * - **只认 `attempt.execution_opened`**，按 `readEvents` 返回的**事件流位置**取最后一条；
+ * - **不看 `ts` 大小**：秒级时间戳在时钟回拨下会把旧轮排成「最新」；
+ * - `lastOpenRunId`：最后一条 open 的 runId（可为 null）—— 供 `attemptActivityFacts.round_run_id`；
+ * - `lastKeyedOpenRunId`：最后一条**带非空 run_id** 的 open —— 供 `attemptRoundKey` 键控档。
+ *
+ * `attempt.execution_started` 是收尾侧事件，不参与这里（见 `attemptRoundKey` 的兼容档）。
+ */
+function deriveOpenedRoundFacts(
+  events: readonly any[],
+  goalId: string,
+  attempt: string,
+): { seen: boolean; lastOpenRunId: string | null; lastKeyedOpenRunId: string | null; openedAt: string | null } {
+  let seen = false;
+  let lastOpenRunId: string | null = null;
+  let lastKeyedOpenRunId: string | null = null;
+  let openedAt: string | null = null;
+  for (const ev of events) {
+    if (ev.goal !== goalId) continue;
+    const details = (ev.details ?? {}) as any;
+    if (String(details.attempt ?? "") !== String(attempt)) continue;
+    if (ev.event !== "attempt.execution_opened") continue;
+    const rid = normalizedRoundRunId(details.run_id);
+    seen = true;
+    lastOpenRunId = rid;
+    if (rid !== null) lastKeyedOpenRunId = rid;
+    openedAt = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
+  }
+  return { seen, lastOpenRunId, lastKeyedOpenRunId, openedAt };
+}
+
+export function attemptActivityFacts(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: { events?: ReturnType<typeof readEvents> } = {},
+): AttemptActivityFacts {
+  const out: AttemptActivityFacts = {
+    dispatched_at: null, started: false, child_bound: false, last_activity_at: null,
+    last_activity_event: null, status_reported_at: null, stop_event_at: null,
+    blocked: false, stop_reason: null, turn_ended_seen: false,
+    round_run_id: null, round_opened_at: null, turn_ended_run_id: null,
+  };
+  // g-693 att-009：当前轮配对状态（只在本函数内用，不落接口）。
+  let roundSeen = false;
+  let roundKeyed: string | null = null;
+  let roundUnkeyed = false;
+  let endedSeen = false;
+  let endedKeyed: string | null = null;
+  let events: ReturnType<typeof readEvents>;
+  try {
+    events = Array.isArray(opts.events) ? opts.events : readEvents(root);
+  } catch {
+    return out;
+  }
+  // 当前轮 open 事实：与 attemptRoundKey 共用同一份推导（只认 execution_opened、按事件流位置）。
+  const opened = deriveOpenedRoundFacts(events, goalId, attempt);
+  roundSeen = opened.seen;
+  roundKeyed = opened.lastOpenRunId;
+  roundUnkeyed = opened.seen && opened.lastOpenRunId === null;
+  out.round_run_id = opened.lastOpenRunId;
+  out.round_opened_at = opened.openedAt;
+  const bump = (ts: string | null, eventName: string | null): void => {
+    if (!ts) return;
+    // 时间戳是 ISO 8601 且**带时区偏移**（事件流实测为 `+08:00`），字符串字典序在
+    // 同一偏移下成立、跨偏移不成立 ⇒ 一律按**解析后的绝对时刻**比较，取最大者。
+    // 解析失败的 ts 不参与比较（宁可少推进一次，也不写一个错的"最近活动"）。
+    const at = Date.parse(ts);
+    if (!Number.isFinite(at)) return;
+    if (out.last_activity_at === null) {
+      out.last_activity_at = ts;
+      out.last_activity_event = eventName;
+      return;
+    }
+    const cur = Date.parse(out.last_activity_at);
+    if (!Number.isFinite(cur) || at > cur) {
+      out.last_activity_at = ts;
+      out.last_activity_event = eventName;
+    }
+  };
+  for (const ev of events) {
+    if (ev.goal !== goalId) continue;
+    const details = (ev.details ?? {}) as any;
+    if (String(details.attempt ?? "") !== String(attempt)) continue;
+    const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
+    if (ev.event === "attempt.started") {
+      if (out.dispatched_at === null) out.dispatched_at = ts;
+      bump(ts, ev.event);
+      continue;
+    }
+    // 任何与 attempt 相关的事件都算「可观察活动」（判据 4：随活动更新最近活动时间）。
+    if (ts) bump(ts, ev.event);
+    if (ev.event === "attempt.status_reported") {
+      if (ts) out.status_reported_at = ts;
+      // 结构化状态优先：只有 status_state 才算「主动报告的阻塞」；文本一句话不做语义猜测。
+      if (normalizeAttemptStatusState(details.status_state) === "blocked") out.blocked = true;
+      else if (normalizeAttemptStatusState(details.status_state) !== null) out.blocked = false;
+      continue;
+    }
+    // g-693 att-009：**当前轮的盘上事实**。宿主 `subagent/start`（每次 activation 一条，含冷恢复）
+    // 由 host 落一条 `attempt.execution_opened`；runId 变化才代表「新的一轮」。
+    // 同 runId 的追加消息不会产生新的 start ⇒ 不会凭空开新轮（不误伤正常多轮对话）。
+    // 轮次状态（roundSeen/roundKeyed/roundUnkeyed/round_run_id/round_opened_at）已由
+    // deriveOpenedRoundFacts 在循环前统一推导；这里只让 open 事件继续参与下面的
+    // started / child_bound 事实（open 带 child_id）。
+    if (details.child_id || ev.event === "attempt.child_bound") out.started = true;
+    // g-693 att-008：**是否绑定子代理**（区别于「是否派发/开始」——主管自做同样有 attempt.started）。
+    if (details.child_id || ev.event === "attempt.bound" || ev.event === "attempt.child_bound") {
+      out.child_bound = true;
+    }
+    if (ev.event === "attempt.results_written") {
+      if (String(details.source ?? "") === "subagent/end") {
+        endedSeen = true;
+        if (ts) out.stop_event_at = ts;
+        const rid = normalizedRoundRunId(details.run_id);
+        endedKeyed = rid;
+        out.turn_ended_run_id = rid;
+        // 同一 attempt 可能多次落盘（复用 child）；以**最后一次**结束原因为准。
+        out.stop_reason = typeof details.stop_reason === "string" && details.stop_reason.trim()
+          ? details.stop_reason.trim()
+          : null;
+      }
+    }
+  }
+  // 当前轮是否已收尾（g-693 att-009）：
+  //  - 没有 open 事实（旧记录 / 宿主未接 start）或 open 无 runId ⇒ 无法配对，退回历史口径；
+  //  - 有 runId ⇒ **只认属于当前轮的 end**：旧轮（迟到/历史）的 end 不得让新一轮看起来已结束。
+  out.turn_ended_seen = (!roundSeen || roundUnkeyed)
+    ? endedSeen
+    : (endedKeyed !== null && endedKeyed === roundKeyed);
+  if (out.dispatched_at !== null) out.started = out.started || true; // 派发必有子代理（绑定前也算已知）
+  return out;
+}
+
+/**
+ * **结束性质**的唯一推导点（写入器与重读路径共用；g-696 P0②）。
+ *
+ * 为什么必须合成一处：写入路径此前有 g-693 P0③ 的保护（`manualErasesAbnormality`），
+ * 而 `attemptArchive` 的重读路径把 manual 一律当 `completed` —— 于是**同一份文件**
+ * 落盘说 `incomplete`、重读说 `reviewable`，异常被「重读洗白」。两套口径的根因就是
+ * 「同一条规则写了两遍」。这里只保留一份，两个调用点都引用它。
+ *
+ * 规则（与 g-693 P0③ 的裁决逐字一致）：
+ *  - 子代理收尾（`subagent/end`）⇒ 按本次 `stopReason` 归类；
+ *  - 主管显式写入（`manual`）：
+ *      · 此前**确有**子代理收尾记录 ⇒ 沿用那条记录的性质（补证不等于撤销异常）；
+ *      · 此前没有，且该 attempt **从未被派发**（无 child）⇒ `completed`（主管自做即正常收尾）；
+ *      · 此前没有，但**有 child 尚未收尾** ⇒ `indeterminate`（过程中的说明不是收尾）；
+ *  - 其余（读取方视角：以事件流里最近一次收尾为准）⇒ 无收尾记录即 `indeterminate`。
+ *
+ * 只收紧不放宽：任何一处都不再能把「异常」变成「正常」。
+ *
+ * ## g-693 att-008：manual 不得代替**尚未收尾**的执行（第三方评估可复现反例）
+ *
+ * 旧规则「此前没有收尾 ⇒ `completed`」把两件不同的事混成一件：
+ *
+ *  - **无 child 自做**：主管自己动手、自己写结果 —— 这一次写入就是这一轮的全部，判 completed 合理；
+ *  - **有 child 尚未收尾**：子代理还在跑，主管只是往结果文件里补一句「已完成初步改动，仍在验证」——
+ *    那是一句**过程中的说明**，不是「这一轮结束了」。
+ *
+ * 反例（真实宿主夹具，修前实测）：派发 → `subagent/start` → 真实提交 A → **不发 end** →
+ * `graph_write_results` 补文本 ⇒ 归档 `reviewable`，而 `canEnterReview=false` 的目标被普通
+ * `POST /accept` 推成 `delivered`。根因正是这里：`manual` 凭空把「仍在跑」抬成 `completed`。
+ *
+ * 判据取**事件流里的绑定事实**（`activity.child_bound`），而不是「结果文件来源」，也不是
+ * `started` / `dispatched_at`：后两者是**进度**事实，主管自做的 attempt 同样为 true（实测
+ * `started=true`、`dispatched_at` 非空却从无 child），拿它们判会把真自做误判成「仍在跑」。
+ * 有 child 且未收尾 ⇒ `indeterminate`，由下游既有口径如实判「尚未收尾，无从判定」（fail-closed），
+ * 不新增拒绝理由、不引入新的门禁判定点。
+ *
+ * **保留正常功能**：子代理**已 end** 之后的 manual 补证走上面分支（沿用该次收尾的性质）；
+ * `force` / `fast_track` 授权例外完全不经过本函数（`transition` 的 `authorized` 档整段跳过）。
+ */
+export function deriveTurnEnd(opts: {
+  /** 本次写入的来源（`subagent/end` / `manual` / 其它）；读路径传 `null`。 */
+  source: string | null;
+  /** 本次写入的结束原因（仅 `subagent/end` 有意义）。 */
+  stopReason?: string | null;
+  /** 事件流里的活动事实（`attemptActivityFacts`）。 */
+  activity: AttemptActivityFacts;
+}): TurnEndKind {
+  const prior: TurnEndKind = opts.activity.turn_ended_seen
+    ? classifyTurnEnd(opts.activity.stop_reason)
+    : "indeterminate";
+  if (opts.source === "subagent/end") return classifyTurnEnd(opts.stopReason ?? null);
+  if (opts.source === "manual") {
+    // g-693 P0③：manual 不得抹掉此前的异常（补证不等于撤销异常）。
+    if (opts.activity.turn_ended_seen) return prior;
+    // g-693 att-008：**有 child 且未收尾** ⇒ manual 只是过程中的说明，不构成收尾事实。
+    // 判据是「这个 attempt 绑定过子代理没有」（`child_bound`），**不是** `started`/`dispatched_at`
+    // ——那两个是进度事实，主管自做同样为 true（实测），拿它们判会把自己的自做也判成仍在跑。
+    if (opts.activity.child_bound) return "indeterminate";
+    // 无 child 的真自做：主管这一次写入就是全部交付，判 completed（不得凭空制造异常）。
+    return "completed";
+  }
+  return prior;
+}
+
+/* ============================================================================
+ * g-693：**候选绑定**的唯一解析点（写路径与读路径共用，口径不重算）
+ * ========================================================================== */
+
+/** 一次候选解析的结论：值 + 它到底是从哪一档机器真源取到的（`null` = 尚未采集）。 */
+export interface AttemptCandidateResolution {
+  /** 候选提交（40 位 sha）；null ⇒ 尚未采集到任何真实候选。 */
+  commit: string | null;
+  /**
+   * 取值来源（ASCII，可审计）：
+   *  - `frozen`        收尾时采集并固化进 attempt.md 的 `candidate_commit`（首选）
+   *  - `legacy-frozen` 旧字段 `meta.commit` / `meta.candidate_sha`（兼容存量记录）
+   *  - `live`          现场读执行树 HEAD（尚未固化；只用于收尾那一刻与读路径兜底）
+   *  - `none`          一档都取不到 ⇒ 候选未采集
+   */
+  source: "frozen" | "legacy-frozen" | "live" | "none";
+}
+
+/**
+ * 解析该 attempt 的**实际候选提交**。
+ *
+ * ## 为什么不能再用 `worktree.head`
+ *
+ * `worktree.head` 是**派发那一刻**的 HEAD，正常流里它**恒等于 `baseline_commit`**
+ * （真实样本 g-693/694/696 三个 att-001 全部如此）。把它当候选 ⇒
+ * `candidate_binding` 必定判「候选与基线相同（没有可交付的改动）」，即**每次真实交付都失败**；
+ * 而如果反过来把它"修正"成收尾时的 HEAD，又会让派发锚点漂移（锚点本身就是门禁的基线）。
+ *
+ * 所以两件事必须分开：
+ *  - `worktree.head` **保持派发锚点不动**（基线侧证据，绝不改写）；
+ *  - 收尾时**采集一次**真实 HEAD 并固化进 `candidate_commit`（新字段），此后写/读路径都读这份固化值。
+ *
+ * 只取得到、取不到就 `null`（判据：未采集 ⇒ 完整性检查按不成立，**不猜**、不回退到 `wt.head`）。
+ */
+export function resolveAttemptCandidate(
+  attemptMeta: Record<string, any> | null | undefined,
+  opts: { liveHead?: string | null } = {},
+): AttemptCandidateResolution {
+  const m = attemptMeta && typeof attemptMeta === "object" ? attemptMeta : {};
+  const sha = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+  // ① 收尾固化的候选（唯一首选真源）。
+  const frozen = sha(m.candidate_commit);
+  if (frozen) return { commit: frozen, source: "frozen" };
+  // ② 兼容存量：老的 `commit` / `candidate_sha` 也是机器落盘值。
+  const legacy = sha(m.commit) ?? sha(m.candidate_sha);
+  if (legacy) return { commit: legacy, source: "legacy-frozen" };
+  // ③ 现场 HEAD（调用方显式传入才用；读路径不自行读盘，保持本函数纯函数）。
+  const live = sha(opts.liveHead);
+  if (live) return { commit: live, source: "live" };
+  // ④ 一档都取不到：未采集。**绝不**回退 `worktree.head`（那是锚点，不是候选）。
+  return { commit: null, source: "none" };
+}
+
+/**
+ * 已固化的候选**是否仍能证明当前基线**。
+ *
+ * `candidate_commit` 与 `baseline_commit` 必须来自**同一次基线锚点**：收尾时固化会同时写下
+ * `candidate_base_commit`。若之后基线变了（重新校准锚点）而候选没变，那份候选证明的是**旧基线**
+ * 上的改动，拿它判「有交付物」就是拿一个过期事实当当前事实 ⇒ 视为不可用（按未采集处理，
+ * 由下一个真实收尾重新采一次）。
+ *
+ * 没有 `candidate_base_commit` 的存量记录（att-003 之前的固化）无法证明 → 同样按不可用处理：
+ * 「没法证明」与「证明不成立」在这里后果相同。
+ */
+function candidateBaseMatches(meta: Record<string, any> | null | undefined): boolean {
+  const m = meta && typeof meta === "object" ? meta : {};
+  const base = typeof m.baseline_commit === "string" ? m.baseline_commit.trim() : "";
+  const frozenBase = typeof m.candidate_base_commit === "string" ? m.candidate_base_commit.trim() : "";
+  // 两端都在 ⇒ 必须一致；任一端缺 ⇒ 「无法核对」，不算失配（基线缺失本身由完整性检查另行扣分，
+  // 不在这里重复扣，也不制造第二个结论）。
+  if (base === "" || frozenBase === "") return true;
+  // 等价比较容忍短 SHA 前缀与大小写（两端都是机器值，与 domain/lifecycle 的 sameCommit 同口径）。
+  const x = base.toLowerCase();
+  const y = frozenBase.toLowerCase();
+  if (x === y) return true;
+  return x.length >= 7 && y.length >= 7 && (x.startsWith(y) || y.startsWith(x));
+}
+
+/**
+ * 该 attempt 是否**观察到那一轮的执行活动**（候选固化的前置条件）。
+ *
+ * 判定只认事件流里的真事实，任一成立即为真：
+ *  - 本次写入**带子代理输出**（`hasText`，调用方传入）⇒ 这一轮确实执行过；
+ *  - `attempt.execution_started`：宿主给出了 `[subagent/start, subagent/end]` **执行区间**
+ *    ⇒ 子代理确实跑过（写入器与门禁都以此为准）；
+ *  - `attempt.status_reported`：子代理**主动汇报过**结构化状态 ⇒ 执行中确实跑过；
+ *  - `attempt.child_bound`（`attempt.bound`）：子代理确实启动并绑定。
+ *
+ * 为什么必须要有它：宿主在 child 起来但**一轮模型调用都没执行**时也可能给出 `subagent/end`
+ * （载荷无执行区间、无正文）。把那种结束当「这一轮的交付」，读到的 HEAD 只能是基线 ——
+ * 固化它就是写下一份「候选==基线」的假事实，并把之后任何真实轮次都判成「没有可交付的改动」
+ *（g-610 真实宿主实测）。都不满足 ⇒ 不采、不写，保持「未采集」。
+ */
+/**
+ * 该 attempt 的**轮次标识**（候选固化的「同一轮不重复采」锚点）。
+ *
+ * ## 为什么首选 `run_id` 而不是时间戳（g-693 att-010 P0）
+ *
+ * 宿主 `runId` 是**一次 residency epoch 一个随机 UUID**（见 `@deepseek-ai/dsh-subagent` 契约），
+ * 天然无碰撞；而事件 `ts` 是**秒级**的 ISO 串 —— 同一 child 在同一秒内连续两轮
+ * （R1 收尾 → R2 新 activation）会拿到**逐字相同**的 ts，于是 R2 被判成「同一轮」并直接返回
+ * R1 的旧候选：`candidate_commit` 停在 A，评审 diff 量的是 A，可交付的东西却是 B。
+ *
+ * 实测（评估者正反对照，只改时间偏移、其余全同）：偏移 100ms（同秒）⇒ 冻结 A ❌；
+ * 偏移 1100ms（跨秒）⇒ 冻结 B ✅ —— 缺陷只在「键用了秒级 ts」，不是宿主契约。
+ * **加毫秒不是修复**：只是把碰撞概率调低，同一毫秒两次 activation 仍会撞；run_id 才消除它。
+ *
+ * ## 取值优先级（g-693 att-011：键控档只按**事件流顺序**，绝不按 ts 最大）
+ *
+ *  1. **键控档①：`attempt.execution_opened`**（与 `attemptActivityFacts` 同源推导，见
+ *     {@link deriveOpenedRoundFacts}）—— 取**最后一个带非空 run_id 的 open** 的 runId，
+ *     键为 `run:<runId>`。谁更新只看**事件流位置**（`readEvents` 的落盘顺序）。
+ *     时钟回拨让 R2 的 ts 早于 R1 时，R2 仍是更靠后的 open ⇒ 键仍是 R2，不会被旧轮抢走。
+ *  2. **键控档②：`attempt.execution_started` 的 run_id**（只有该 attempt **没有任何带
+ *     run_id 的 open** 才启用）—— 这是收尾时写的「迟到 end 侧」事件（带 started_at/ended_at）；
+ *     取事件流里**最后一条**带键 started（按位置，不按 ts 最大，故后到的旧轮也不会盖过）。
+ *     **只要存在键控 open，started 绝不参与**：历史/迟到的 end 不得覆盖当前 open 的轮次。
+ *  3. **缺 `run_id` 的旧数据**（g-693 att-009 之前的事件流、夹具）才退回既有时间戳兼容：
+ *     取最新 `attempt.execution_started` 事件的 `ts`，再退到最近一次 `attempt.results_written`
+ *     的 `ts`。这是**兼容路径**，只为让存量 attempt 仍能换轮；新事件一律有 run_id。
+ *  4. 都没有 ⇒ `null`（无轮次可锚 ⇒ 不做「同轮跳过」，见 freezeAttemptCandidate）。
+ *
+ * **两档绝不混用**：只要存在一条带非空 run_id 的 open 或 started，就只用 runId 档（哪怕同时
+ * 存在无键的旧事件）—— 混用会让「有键的那一轮」与「无键的那一轮」比较出错的相等/不等。
+ *
+ * 纯读事件流、不猜：取不到就是取不到。
+ */
+function attemptRoundKey(root: string, goalId: string, attempt: string): string | null {
+  try {
+    const events = readEvents(root);
+    // 键控档①：当前轮 open —— 与 attemptActivityFacts 共用同一份推导（只认 execution_opened、
+    // 取事件流里最后一个带非空 run_id 的），不看 ts 大小，也不让收尾侧的 execution_started 覆写。
+    const opened = deriveOpenedRoundFacts(events, goalId, attempt);
+    if (opened.lastKeyedOpenRunId !== null) return `run:${opened.lastKeyedOpenRunId}`;
+
+    // 兼容档（事件流里没有任何带 run_id 的 open）：旧数据/旧宿主的 execution_started 可能
+    // 带 run_id，或完全没有 run_id。
+    let keyedStarted: string | null = null;
+    let execStart: string | null = null;
+    let lastWrite: string | null = null;
+    for (const ev of events) {
+      if (ev.goal !== goalId) continue;
+      const details = (ev.details ?? {}) as any;
+      if (String(details.attempt ?? "") !== String(attempt)) continue;
+      const ts = typeof ev.ts === "string" && ev.ts.trim() ? ev.ts.trim() : null;
+      if (ev.event === "attempt.execution_started") {
+        const rid = normalizedRoundRunId(details.run_id);
+        if (rid) {
+          // 键控档②：按事件流位置取最后一条带键 started（不按 ts 最大）。
+          keyedStarted = `run:${rid}`;
+        } else if (ts) {
+          // 兼容路径：旧事件（att-009 之前）没有 run_id，只能靠时间戳分轮（既有口径保留）。
+          if (execStart === null || ts > execStart) execStart = ts;
+        }
+      } else if (ev.event === "attempt.results_written") {
+        if (ts && (lastWrite === null || ts > lastWrite)) lastWrite = ts;
+      }
+    }
+    // 有键就用键；键存在时**绝不**与时间戳档混用。
+    if (keyedStarted !== null) return keyedStarted;
+    return execStart ?? lastWrite;
+  } catch {
+    return null;
+  }
+}
+
+function attemptExecutionObserved(
+  root: string,
+  goalId: string,
+  attempt: string,
+  hasText: boolean,
+  eventsInput?: ReturnType<typeof readEvents>,
+): boolean {
+  // 本次写入**确实带子代理输出**（`hasText`）⇒ 这一轮真的执行过；这是最强、最直接的一条证据，
+  // 测试夹具与宿主 cold-start 路径都能给出它（不必依赖宿主是否观察到 `subagent/start`）。
+  if (hasText) return true;
+  try {
+    const events = Array.isArray(eventsInput) ? eventsInput : readEvents(root);
+    for (const ev of events) {
+      if (ev.goal !== goalId) continue;
+      const details = (ev.details ?? {}) as any;
+      if (String(details.attempt ?? "") !== String(attempt)) continue;
+      if (ev.event === "attempt.execution_started" || ev.event === "attempt.bound") return true;
+      // 收尾载荷里带正文（`has_message`）同样证明执行过（事件流里的持久证据）。
+      if (ev.event === "attempt.results_written" && details.has_message === true) return true;
+      if (ev.event === "attempt.status_reported" && normalizeAttemptStatusState(details.status_state) !== null) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/** 候选选择结论：真正拿去判完整性的值 + 它的来源与「为何如此」。 */
+interface AttemptCandidateChoice {
+  commit: string | null;
+  source: AttemptCandidateResolution["source"] | "live-adopted";
+  /** 该候选**能否**作为「有交付物」的证据（false ⇒ 完整性检查按未采集/无改动处理）。 */
+  usable: boolean;
+}
+
+/**
+ * 为完整性检查选定**用于判定**的候选值（唯一选择点，写入器与读路径共用）。
+ *
+ * 规则（从严到宽，每条都只认机器事实）：
+ *
+ * 1. **已固化且与当前基线同锚** ⇒ 用它。它证明的是「这一轮结束时，执行树所在的位置」；
+ *    与基线相同即「这一轮没有产生提交」，这是真实结论（真实交付会被如实拒绝）。
+ * 2. **已固化但基线不符** ⇒ 不采用（证明的是旧基线，见 `candidateBaseMatches`）。
+ * 3. 尚未固化、且**确有执行**（{@link attemptExecutionObserved}）⇒ 现采执行树 HEAD。
+ *    适用于读路径（宿主直接 `ops.transition` 时没有固化步骤）与宿主冷启动。
+ * 4. 尚未有任何候选、且**没有观察到执行** ⇒ 采用执行树 HEAD **仅当它与基线不同**
+ *    （`usable=true`）；与基线相同说明「未观察到执行 ⇒ 谈不上改动」，**不采用**
+ *    （`usable=false`）。
+ *
+ * 第 4 条是 g-610 实测出来的边界：真实宿主夹具里子代理在**隔离临时工作区**跑、没有任何提交，
+ * 结束先后还有 `detach` 占位与 `in_progress → review` 迁移。若把「未观察到执行 + 候选==锚点」
+ * 直接判成「没有可交付的改动」，就会把一条合法流程（以及测试夹具、纯状态准备）拦死 ——
+ * 那正是 roadmap 明令禁止的「加严到误伤」。**但只要有执行证据**，规则 1 立即生效，
+ * 「收尾了、跑过了、却一个提交都没有」依然被如实拒绝（P0② 核心不放宽）。
+ */
+function selectAttemptCandidate(input: {
+  root: string;
+  goalId: string;
+  attempt: string;
+  meta: Record<string, any> | null | undefined;
+  frozen: AttemptCandidateResolution;
+  liveHeadAllowed: boolean;
+}): AttemptCandidateChoice {
+  const { meta, frozen } = input;
+  const base = typeof (meta as any)?.baseline_commit === "string" ? String((meta as any).baseline_commit).trim() : "";
+  if (frozen.commit) {
+    if (frozen.source !== "frozen" || candidateBaseMatches(meta)) {
+      // **同锚 ≠ 有改动**：候选与基线相同说明「这一执行树上看不到与基线不同的位置」。
+      // 引擎无法区分「这一轮没改动」「执行发生在别的树」「夹具没有提交」——在这种情形下
+      // 拿它当拒绝理由，正是本轮要修的误伤。因此 `usable=false`（由调用方降为一条显式 note）。
+      const sameAsAnchor = base !== "" && sameCommitValue(base, frozen.commit);
+      return { commit: sameAsAnchor ? null : frozen.commit, source: frozen.source, usable: !sameAsAnchor };
+    }
+    // 基线不符：这份固化值证明的是旧基线，不能当当前事实。
+  }
+  // ③ 未采到候选：执行树 HEAD 与基线**不同** ⇒ 这一轮确实留下了改动（无论是否观察到执行），
+  //    直接用现采 HEAD（读路径真正缺候选时还能救回来）。
+  const head = captureTreeHead(input.root, meta);
+  if (head) {
+    const sameAsBase = base !== "" && sameCommitValue(base, head);
+    if (!sameAsBase) return { commit: head, source: "live-adopted", usable: true };
+    // ④ HEAD 就是基线 ⇒ 这一执行树上看不到任何「与基线不同的位置」。
+    //    **不**把它当成「有改动」的证据（`usable=false` ⇒ 完整性检查按未采集判，不判「相同」）。
+    //    为什么这样不削弱 P0②：真实交付的候选必然与基线不同，正常会被规则 ③ 采纳；
+    //    「收尾了却零提交」的完整拒绝仍由 `delivery_record` 与 lifecycle 的 turn/abort/blocked
+    //    共同兜住；而 `candidate_binding` 仅凭「执行树 HEAD == 锚点」无法区分
+    //    「没改动」与「执行发生在别处/夹具没有提交」，拿它当拒绝理由正是本轮要修的误伤。
+    return { commit: null, source: "live", usable: false };
+  }
+  if (frozen.commit) return { commit: null, source: frozen.source, usable: false };
+  return { commit: null, source: "none", usable: false };
+}
+
+/** 提交号等价比较（容忍短 SHA 前缀与大小写；与 domain/lifecycle 的 sameCommit 同口径）。 */
+function sameCommitValue(a: string, b: string): boolean {
+  const x = a.trim().toLowerCase();
+  const y = b.trim().toLowerCase();
+  if (x === y) return true;
+  return x.length >= 7 && y.length >= 7 && (x.startsWith(y) || y.startsWith(x));
+}
+
+/** 从 attempt 记录的 `worktree.path` 解析要读 HEAD 的执行树目录（`worktree:false` ⇒ 工作区仓库）。 */
+function attemptTreeDir(root: string, attemptMeta: Record<string, any> | null | undefined): string | null {
+  const wt = (attemptMeta as any)?.worktree;
+  if (wt && typeof wt === "object" && typeof wt.path === "string" && wt.path.trim()) return String(wt.path).trim();
+  if (wt === false) return resolve(dirname(root));
+  return null;
+}
+
+/** 收尾那一刻**现场采集**执行树 HEAD（用于固化）。取不到 ⇒ null（不猜、不中断收尾）。 */
+function captureTreeHead(root: string, attemptMeta: Record<string, any> | null | undefined): string | null {
+  const dir = attemptTreeDir(root, attemptMeta);
+  if (!dir) return null;
+  try {
+    const h = readRepoHeadCached(dir);
+    return h;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 把**收尾一次采集**到的候选固化进 `attempt.md`（`candidate_commit`）。
+ *
+ * 三条纪律：
+ *  - **只写一次**：已有 `candidate_commit` 就不覆盖（候选是那一刻的事实，后续 HEAD 变动
+ *    "偷换"候选正是要禁的事）；
+ *  - **不碰 `worktree.head`**：派发锚点原样保留；
+ *  - **取不到就不写**：空值不落盘（避免把「未采集」伪装成「已采集」的空串）。
+ *
+ * 返回固化后的值与是否本次新写入。失败一律返回未写入（收尾路径不得因它抛错）。
+ */
+export function freezeAttemptCandidate(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: { actor?: string; hasText?: boolean } = {},
+): { commit: string | null; frozen_now: boolean } {
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) !== "goal.md") return { commit: null, frozen_now: false };
+    const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+    if (!existsSync(attFile)) return { commit: null, frozen_now: false };
+    const doc = loadGoal(attFile);
+    const meta = doc.meta as Record<string, any>;
+    // **候选按轮次**（主管 2026-12-17 裁决）：
+    //  - **同一轮次**内重复调用 ⇒ 不重复采，返回首次固化值（`frozen_now=false`）；
+    //  - **换轮次**（宿主给出了新的执行区间）⇒ 重新采并覆盖：覆盖的是「另一轮的事实」，
+    //    不是偷换同一轮的事实。
+    //
+    // 为什么不能一律「已有就跳过」：某一轮采到了基线（实测：child 起来但未真正执行）时，
+    // 这个假候选会**永久占位**，之后每个真实轮次都被判「没有可交付的改动」（g-610 实测红）。
+    // 为什么不能一律覆盖：同一轮里再读一次 HEAD 会拿到「收尾后又被别人推进的」候选，
+    // 把这一轮的交付事实偷换成别的轮次 —— 那正是「偷换候选」。
+    //
+    // 轮次标识由 {@link attemptRoundKey} 统一推导：键控档取事件流里最后一个带 run_id 的
+    // `attempt.execution_opened`（按位置，不按 ts 最大；g-693 att-011）；无 keyed open 时才看
+    // 收尾侧 keyed `attempt.execution_started`，缺键旧数据退到既有时间戳兼容路径。
+    //
+    // **轮次取不到（`null`）时按「同一轮」处理**：没有新的执行事实，就没理由改写已有候选 ——
+    // 「说不清是不是新一轮」时保守沿用首次采集值，绝不用一个来路不明的 HEAD 偷换它。
+    const round = attemptRoundKey(root, goalId, attempt);
+    const frozenRound = typeof meta.candidate_round === "string" ? meta.candidate_round : null;
+    const frozenCommit = typeof meta.candidate_commit === "string" ? meta.candidate_commit.trim() : "";
+    const sameRound = round === null || frozenRound === round;
+    // g-693 att-006 P0②：**补录不得改绑**。
+    //
+    // 口径：manual 从来不是「一轮新执行」。冻结快照只按**轮次键**换绑，而轮次键
+    //（{@link attemptRoundKey}）只由 `attempt.execution_opened` / `attempt.execution_started` /
+    // `attempt.results_written` 产生 —— 都是**执行侧**事件，手填补录不会仅凭自己制造一个新轮次。
+    // 实测复核（att-006）：`writeAttemptResults` 在候选已冻结时**根本不调用本函数**
+    //（见写入器的 `resolveAttemptCandidate` 短路），因此这里再钉一层「只认真实执行轮次」
+    // 是死代码；真正的「补录改绑」缺陷在**证据段**（它读了现场执行树 HEAD），
+    // 修复见 {@link attemptGitFacts}。
+    if (frozenCommit && sameRound) {
+      return { commit: frozenCommit, frozen_now: false };
+    }
+    const head = captureTreeHead(root, meta);
+    if (!head) return { commit: null, frozen_now: false };
+    meta.candidate_commit = head;
+    // 记录「写这份候选那一刻的基线」：证明候选与基线**来自同一次基线锚点**，
+    // 而不是候选被后续改写、基线却没动（那正是 g-693 实测的误判形态）。
+    const baseAtCapture = typeof meta.baseline_commit === "string" ? meta.baseline_commit : null;
+    if (baseAtCapture) meta.candidate_base_commit = baseAtCapture;
+    if (round !== null) meta.candidate_round = round;
+    saveGoal(attFile, doc);
+    try {
+      appendEvent(root, {
+        actor: opts.actor ?? "system:results",
+        event: "attempt.candidate_frozen",
+        goal: goalId,
+        details: { attempt, candidate_commit: head, candidate_base_commit: baseAtCapture },
+      });
+    } catch { /* 留痕失败不影响固化本身 */ }
+    return { commit: head, frozen_now: true };
+  } catch {
+    return { commit: null, frozen_now: false };
+  }
+}
+
+/**
+ * g-693：把「原子事实 ⇒ 交付完整性 ⇒ 生命周期分层」串起来（判据 1/2/3/4/5）。
+ *
+ * 这就是全项目**唯一**的生命周期投影入口：GUI、结果文件、CLI 都读它，
+ * 因此不存在「一处显示完成、一处显示异常」的第二套口径。
+ *
+ * `transitionLegal` 由调用方传入既有状态机的判定结论（本函数**不**重新实现迁移规则，
+ * 也不放宽任何门禁）—— 传 null 表示无法判定 ⇒ 完整性检查按不成立处理（fail-closed）。
+ */
+export function attemptLifecycle(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: {
+    /** 既有状态机对该 attempt 迁移的判定结论；null/缺省 ⇒ 无法判定（按不成立）。 */
+    transitionLegal?: boolean | null;
+    /** 活动事实（已读过可传入，避免重复读事件流）。 */
+    activity?: AttemptActivityFacts;
+    /** 覆盖「现在」的时间（测试用）；缺省用真实时钟。 */
+    now?: string | number | Date;
+    /**
+     * g-693 att-006 P0①：本次判定是「实际交付复核」还是「进度投影」。
+     *
+     * 缺省 `false`（进度投影，既有读取方逐字不变）。`true` 时若**一条可交付事实都没有**
+     * （无收尾、无结果、无阻塞），投影落在 `reviewably_empty` ⇒ `canEnterReview=false`，
+     * 于是「实际交付」那一步有据可依地说「不可交付」。**读取方不传它，因此看不到这个分支。**
+     */
+    forDelivery?: boolean;
+    /**
+     * g-693 att-008：归档侧已判定的「交付材料不成立」缺项码（**原样**来自
+     * `attemptArchive` 的 `blockingDeliveryGaps`，本函数不重算）。
+     *
+     * 只有交付门禁传它 —— 这样 `canEnterReview` 与 `attemptArchive` 对「材料成不成立」
+     * 永远给同一个答案，不会出现「归档 incomplete 却 canEnterReview=true」。
+     * 读取方（GUI / 结果文件 / 归档自身投影）不传 ⇒ 既有行为逐字不变。
+     */
+    archiveBlockingGaps?: readonly string[];
+  } = {},
+): LifecycleState {
+  const activity = opts.activity ?? attemptActivityFacts(root, goalId, attempt);
+  // 「实际交付」口径：只在调用方显式声明时置位（见 `LifecycleInput.empty_delivery` 的说明）。
+  const emptyDelivery = opts.forDelivery === true;
+  let meta: Record<string, any> = {};
+  let resultsInfo: { present: boolean; placeholder: boolean; truncated: boolean; source: string | null } = {
+    present: false, placeholder: false, truncated: false, source: null,
+  };
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) === "goal.md") {
+      const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      if (existsSync(attFile)) meta = loadGoal(attFile).meta as Record<string, any>;
+      const rf = attemptResultsFile(goalFile, attempt);
+      const view = readAttemptResultsFile(rf, attempt);
+      if (view) {
+        resultsInfo = {
+          present: true,
+          placeholder: view.placeholder === true,
+          truncated: view.truncated === true,
+          source: view.source ?? null,
+        };
+      }
+    }
+  } catch {
+    /* 读盘失败 ⇒ 保持「未采集」口径，不猜 */
+  }
+  const baseline = typeof meta?.baseline_commit === "string" ? meta.baseline_commit : null;
+  // g-693：候选统一由 resolveAttemptCandidate 解析（固化值 → 老字段），**不再**用 `wt.head`
+  // ——那是派发锚点，正常流里恒等于基线，拿它当候选 ⇒ 每次真实交付都判「没有可交付的改动」。
+  const frozen = resolveAttemptCandidate(meta);
+  const candidate = selectAttemptCandidate({
+    root, goalId, attempt, meta, frozen,
+    // 读路径同样只认「确有执行」的执行树 HEAD 兜底（与写入器同一判据，见 attemptExecutionObserved）。
+    liveHeadAllowed: attemptExecutionObserved(root, goalId, attempt, false),
+  });
+  // transition_legal 三态：调用方传了结论就用它（true/false），没传 ⇒ 保持 undefined
+  //（「尚未尝试迁移，无从判定」），**不**折叠成 false —— 那会把未发生的事谎报成判定失败。
+  const transitionLegal = typeof opts.transitionLegal === "boolean" ? opts.transitionLegal : undefined;
+  // **事件已写、文件未写的窗口**：`attempt.results_written` 是事件先行的，宿主刚记下
+  // 「这一轮以 subagent/end 收尾」时，结果文件可能还是上一条管理来源写的**旧占位**
+  // （实测 g-610 真实宿主冷启动：`detach` 占位先落盘 → 真实收尾事件已写 → 门禁此刻读到旧占位）。
+  // 此刻拿旧占位判 `delivery_record` 不完整就是拿**过期磁盘状态**否定**更新的收尾事实**。
+  // 判据：事件流里本 attempt 最近一次收尾是 `subagent/end`，而磁盘那份的来源不是它 ⇒ 视为在途，
+  // 本次不按「占位/管理来源」扣分（如实记进 note，读取方仍看得见）。
+  // 磁盘上那份结果**不是本轮子代理交付**（占位或管理/异常来源）时，它是**过期状态**：
+  //  - 本轮已收尾（`subagent/end` 事件已写）⇒ 真实落盘在途（事件先行）；
+  //  - 本轮尚未收尾（子代理仍在跑）⇒ 那份占位是解绑/管理动作留下的，不代表本轮交付。
+  // 两种情况下拿它判 `delivery_record` 不完整，都是拿**过期磁盘状态**当**当前交付事实**。
+  //
+  // 边界（不放宽 P0②）：`results_present=false`（根本没有结果文件）仍在下面如实记缺；
+  // 真·零结果/异常收尾的判定走 `phase`（aborted / turn_end_unresolved）与 `turn_end`，
+  // 不靠这条「旧占位不算本轮交付」的窗口。
+  // **在途回合不判交付**：本 attempt 仍在执行（未收尾）且磁盘上的结果不是本轮交付时，
+  // 门禁没有可判的「这一轮交付」——把一份过期占位（或根本没有文件）判成「本轮交付不完整」
+  // 就是用**还没发生完的事**下结论。正确结论是「尚未收尾，无从判定」（由 phase=running 表达），
+  // 不是「交付材料不完整」。真实零结果场景仍会在**收尾之后**被拒（那时 phase 不再是 running）。
+  if (!activity.turn_ended_seen) {
+    const stale = resultsInfo.present
+      && resultsInfo.source !== "subagent/end"
+      && (resultsInfo.placeholder === true || NON_DELIVERY_RESULTS_SOURCES.has(String(resultsInfo.source ?? "")));
+    if (stale || !resultsInfo.present) {
+      return projectLifecycle({
+        dispatched: activity.dispatched_at !== null,
+        started: activity.started,
+        last_activity_at: activity.last_activity_at,
+        blocked: activity.blocked,
+        stop_reason: activity.stop_reason,
+        turn_ended_seen: false,
+        // 不传交付结论（null）⇒ 由 phase=running 表达「还在跑」，不以过期磁盘状态判完整性。
+        delivery: null,
+        // att-006 P0①：只有「实际交付」口径才允许落到 reviewably_empty（进度投影逐字不变）。
+        empty_delivery: emptyDelivery,
+      });
+    }
+  }
+  const staleResults = resultsInfo.present
+    && resultsInfo.source !== "subagent/end"
+    && (resultsInfo.placeholder === true || NON_DELIVERY_RESULTS_SOURCES.has(String(resultsInfo.source ?? "")));
+  let delivery = checkDeliveryCompleteness({
+    baseline_commit: baseline,
+    candidate_commit: candidate.commit,
+    transition_legal: transitionLegal,
+    // 过期状态按「本轮尚无交付记录」处理，由 `delivery_record` 如实记缺（不伪造一次通过）。
+    results_present: resultsInfo.present && !staleResults,
+    results_placeholder: staleResults ? false : resultsInfo.placeholder,
+    results_truncated: staleResults ? false : resultsInfo.truncated,
+    results_source: staleResults ? null : resultsInfo.source,
+  });
+  if (staleResults) {
+    delivery = {
+      ...delivery,
+      notes: [
+        ...delivery.notes,
+        `磁盘上的结果文件来源为 ${resultsInfo.source ?? "unknown"}`
+          + "（占位或管理/异常来源），不是本轮的子代理交付 ⇒ 按本轮尚无交付记录处理；"
+          + "请以本轮真实落盘的结果为准",
+      ],
+    };
+  }
+  // **候选选择是最终结论**：`usable=false` 表示「这一执行树上看不到与基线不同的位置」，
+  // 引擎**无法**区分「这一轮没改动」「执行发生在别的树」「夹具没有提交」。
+  // 这种情况下 `candidate_binding` 不得作为拒绝理由 —— 那正是本轮要修的误伤；
+  // 而这一失败同样不许被静默吞掉：改为一条显式 note（读取方必须看见它没被评估通过）。
+  if (!candidate.usable && delivery.gaps.includes("candidate_binding")) {
+    delivery = {
+      ok: delivery.gaps.filter((g) => g !== "candidate_binding").length === 0,
+      gaps: delivery.gaps.filter((g) => g !== "candidate_binding"),
+      // reasons 与 gaps 一一对应：剔除 candidate_binding 时同步剔除它那一条（靠文案前缀定位，
+      // 该条 reason 只由 checkDeliveryCompleteness 产出，不会与其它缺项混淆）。
+      reasons: delivery.reasons.filter((r) => !/^候选(与基线相同|未采集)/.test(r)),
+      notes: [
+        ...delivery.notes,
+        "候选绑定：执行树上看不到与基线不同的位置（无法区分「无改动」与「改动不在该树」），本项不判缺；"
+          + "真实交付请核对该 attempt 的执行树与基线锚点",
+      ].filter((n, i, arr) => arr.indexOf(n) === i),
+    };
+  }
+  // g-693 att-009（读写矛盾①）：**读路径也必须走唯一推导点** `deriveTurnEnd`。
+  //
+  // 此前这里把 `activity.turn_ended_seen` 直接交给 `projectLifecycle`，于是：
+  //  - 写入侧（`writeAttemptResults`）与归档重读（`attemptArchive`）已按 `deriveTurnEnd`
+  //    处理 manual，生命周期重读却按「事件流里有没有 end」处理 —— 主管自做（无 child、
+  //    只有 manual）落盘说 `turn_end=completed`，重读却说 dispatched/running；
+  //  - 同一份文件出现两套结论，正是本目标反复出现的「一处修好、对称的另一处没修」。
+  // 现在三个点（写、归档读、生命周期读）共用同一个推导函数；`source` 取**结果文件**的
+  // 真实来源（manual 才走 manual 分支），与 `attemptArchive` 逐字同口径。
+  const manualSource = resultsInfo.present && resultsInfo.source === "manual";
+  const derivedTurnEnd = deriveTurnEnd({ source: manualSource ? "manual" : null, activity });
+  // 「结束事实」与「结束性质」分开：`indeterminate` 也可能已结束（只是原因不可判定）。
+  const turnEndedSeen = derivedTurnEnd !== "indeterminate" || activity.turn_ended_seen;
+  // 无 child 真自做由 `deriveTurnEnd` 推出 `completed`，但事件流里没有 stop_reason —— 必须
+  // 把推导结论喂回去，否则 `projectLifecycle` 会把它重算成 `indeterminate`（写入侧同款处理）。
+  const derivedStopReason = derivedTurnEnd === "completed" && !activity.turn_ended_seen
+    ? "completed"
+    : activity.stop_reason;
+  // g-693 att-009（读写矛盾②）：**不给 opts 时默认读数也不得撒谎**。
+  //
+  // 旧实现只有调用方显式传 `archiveBlockingGaps` 才把归档缺项喂进 `canEnterReview`；默认读数
+  // （GUI/CLI/测试直接调用）于是出现「归档 incomplete、门禁拒绝，默认读数却 awaiting_review/true」。
+  // 这里**不重算**归档：直接消费唯一判定点 `attemptArchive` 的阻断缺项（`blockingDeliveryGaps`
+  // 只筛选、不新增口径）。显式传入仍优先（门禁路径不会重复计算）。
+  let archiveBlockingGaps: readonly string[] | undefined = opts.archiveBlockingGaps;
+  if (archiveBlockingGaps === undefined) {
+    try {
+      archiveBlockingGaps = blockingDeliveryGaps(attemptArchive(root, goalId, attempt, {
+        transitionLegal: typeof opts.transitionLegal === "boolean" ? opts.transitionLegal : undefined,
+        activity,
+      })).map((g) => g.code);
+    } catch {
+      // 读不出归档结论 ⇒ fail-closed：不给「看起来通过」的 true（与门禁读不清时的方向一致）。
+      archiveBlockingGaps = ["archive_unavailable"];
+    }
+  }
+  return projectLifecycle({
+    dispatched: activity.dispatched_at !== null,
+    started: activity.started,
+    last_activity_at: activity.last_activity_at,
+    blocked: activity.blocked,
+    stop_reason: derivedStopReason,
+    turn_ended_seen: turnEndedSeen,
+    delivery,
+    empty_delivery: emptyDelivery,
+    // g-693 att-008：归档侧已判「材料不成立」⇒ `canEnterReview` 必须为 false（名副其实）。
+    // 值来自调用方显式传入，或上面按唯一判定点算出的阻断缺项；本函数不另造一份判定。
+    ...(archiveBlockingGaps.length > 0 ? { archive_blocking_gaps: archiveBlockingGaps } : {}),
+  });
+}
+
+/* ============================================================================
+ * g-697（v1.6.0-A）：Activity / Progress / Health 的**读取入口**
+ * ========================================================================== */
+
+/**
+ * 读取任一 attempt 的**运行时活动观测**（Activity / Progress / Health 三项分开呈现）。
+ *
+ * 唯一真源：
+ *  - 活动事实：{@link attemptActivityFacts}（事件流）；
+ *  - attempt 元数据：`attempt.md` 的 `status_line` / `status_state` / `baseline_commit` / 候选；
+ *  - Git 候选：与 {@link attemptLifecycle} **同一解析**（`resolveAttemptCandidate` +
+ *    `selectAttemptCandidate`，不另算一套候选口径）；
+ *  - results：`readAttemptResultsFile` + `archiveResultsFacts`（机器事实，不解析正文）；
+ *  - 结束性质：既有唯一推导点 `deriveTurnEnd`（不重算结束口径）。
+ *
+ * 纯读取、不写任何落盘状态；异常时返回「未采集」的保守观测（progress=none、health=unknown），
+ * 绝不抛错打断读取方。`opts.now` / `opts.silenceThresholdMs` 只影响「等待中」展示分桶。
+ */
+export function attemptObservation(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: {
+    now?: string | number | Date;
+    silenceThresholdMs?: number;
+    activity?: AttemptActivityFacts;
+    events?: ReturnType<typeof readEvents>;
+    /** g-730：调用方已定位的 goal.md 路径（看板/详情/版本读路径透传，避免重复全目录扫描）。 */
+    goalFile?: string;
+  } = {},
+): AttemptObservation {
+  const now = opts.now ?? Date.now();
+  const thresholdOpt = typeof opts.silenceThresholdMs === "number" && Number.isFinite(opts.silenceThresholdMs)
+    ? { silence_threshold_ms: opts.silenceThresholdMs }
+    : {};
+  const fallback = (): AttemptObservation => deriveAttemptObservation({
+    attempt,
+    dispatched_at: null,
+    started: false,
+    child_bound: false,
+    last_activity_at: null,
+    blocked: false,
+    stop_reason: null,
+    turn_ended_seen: false,
+    status_line: null,
+    status_state: null,
+    baseline_commit: null,
+    candidate_commit: null,
+    results: { present: false, placeholder: false, truncated: false, source: null },
+    turn_end: "indeterminate",
+    turn_ended: false,
+    now,
+    ...thresholdOpt,
+  });
+  try {
+    let meta: Record<string, any> = {};
+    let results: ObservationResultsFacts = {
+      present: false, placeholder: false, truncated: false, source: null,
+      stop_reason: null, generated_at: null,
+    };
+    try {
+      const goalFile = resolveKnownGoalFile(root, goalId, opts.goalFile);
+      if (basename(goalFile) === "goal.md") {
+        const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+        if (existsSync(attFile)) meta = loadGoal(attFile).meta as Record<string, any>;
+        const view = readAttemptResultsFile(attemptResultsFile(goalFile, attempt), attempt);
+        if (view) {
+          const facts = archiveResultsFacts(view);
+          results = {
+            present: facts.present === true,
+            placeholder: facts.placeholder === true,
+            truncated: facts.truncated === true,
+            source: facts.source ?? null,
+            stop_reason: view.stop_reason ?? null,
+            generated_at: view.generated_at ?? null,
+          };
+        }
+      }
+    } catch {
+      /* 读盘失败 ⇒ 保持「未采集」口径，不猜 */
+    }
+    // g-730：本次观测只解析一次事件流，活动事实与执行观测共用同一份快照。
+    let events = Array.isArray(opts.events) ? opts.events : undefined;
+    if (!events) {
+      try {
+        events = readEvents(root);
+      } catch {
+        events = undefined;
+      }
+    }
+    const activity = opts.activity ?? attemptActivityFacts(
+      root, goalId, attempt,
+      events ? { events } : {},
+    );
+    const baseline = typeof meta?.baseline_commit === "string" && meta.baseline_commit.trim()
+      ? meta.baseline_commit.trim()
+      : null;
+    let candidateCommit: string | null = null;
+    let candidateSource: string | null = null;
+    try {
+      const frozen = resolveAttemptCandidate(meta);
+      const choice = selectAttemptCandidate({
+        root, goalId, attempt, meta, frozen,
+        liveHeadAllowed: attemptExecutionObserved(root, goalId, attempt, false, events),
+      });
+      candidateCommit = choice.commit;
+      candidateSource = choice.source;
+    } catch {
+      /* 候选取不到 ⇒ 保持 null（不猜） */
+    }
+    const manualSource = results.present && results.source === "manual";
+    const turnEnd = deriveTurnEnd({ source: manualSource ? "manual" : null, activity });
+    const turnEnded = turnEnd !== "indeterminate" || activity.turn_ended_seen;
+    return deriveAttemptObservation({
+      attempt,
+      dispatched_at: activity.dispatched_at,
+      started: activity.started,
+      child_bound: activity.child_bound,
+      last_activity_at: activity.last_activity_at,
+      last_activity_event: activity.last_activity_event ?? null,
+      status_reported_at: activity.status_reported_at ?? null,
+      stop_event_at: activity.stop_event_at ?? null,
+      blocked: activity.blocked,
+      stop_reason: activity.stop_reason,
+      turn_ended_seen: activity.turn_ended_seen,
+      round_opened_at: activity.round_opened_at,
+      status_line: typeof meta?.status_line === "string" ? meta.status_line : null,
+      status_state: typeof meta?.status_state === "string" ? meta.status_state : null,
+      baseline_commit: baseline,
+      candidate_commit: candidateCommit,
+      candidate_source: candidateSource,
+      results,
+      turn_end: turnEnd,
+      turn_ended: turnEnded,
+      now,
+      ...thresholdOpt,
+    });
+  } catch {
+    return fallback();
+  }
+}
+
+/* ============================================================================
+ * g-694：归档状态机的**原子真源映射**（域模块 domain/archive.ts 只接受值，本处负责读盘）
+ * ========================================================================== */
+
+/**
+ * 从一份已解析的结果视图抽出归档判定要用的机器事实。
+ *
+ * 只取**解析后的结构化字段**，不碰正文：`placeholder` / `truncated` / `source` 来自机器头，
+ * 三段存在性来自各自的解析器（g-690/g-692/g-693），缺段清单来自报文段解析——
+ * 没有任何一条来自「正文里写了什么」。`view` 为 null（无文件/读失败）⇒ 全部为「未采集」事实。
+ */
+export function archiveResultsFacts(view: AttemptResultsView | null): ArchiveResultsFacts {
+  if (!view) return emptyResultsFacts();
+  const sections: Partial<Record<ReportSection, string>> = view.report_block?.sections ?? {};
+  // 先按**全部**段统计「没写的段」（`NOT_PROVIDED` 与空正文都算没写：渲染侧把未提供段原样回显，
+  // 重读时它就是 `NOT_PROVIDED…` 开头的一段正文），再只保留**必填段**作为缺项（判据 5）。
+  const missingAll = (REPORT_SECTIONS as readonly ReportSection[]).filter((s) => {
+    const sec = sections[s];
+    return typeof sec !== "string" || sec.trim() === "" || isNotProvided(sec);
+  });
+  const reportMissing = [...reportMissingSections(missingAll)].sort();
+  const conflicts = (view.report_block?.reconciliation ?? [])
+    .filter((row) => row && row.state === "conflict")
+    .map((row) => String(row.key ?? "").trim())
+    .filter(Boolean);
+  return {
+    present: true,
+    placeholder: view.placeholder === true,
+    truncated: view.truncated === true,
+    source: view.source ?? null,
+    actor: view.actor ?? null,
+    evidence_present: view.evidence?.present === true,
+    report_present: view.report_block?.present === true,
+    lifecycle_present: parseLifecycleBlock(view.text).present === true,
+    report_missing_sections: [...new Set(reportMissing)],
+    reconciliation_conflicts: [...new Set(conflicts)],
+  };
+}
+
+/**
+ * g-694：一个 attempt 的**归档读数**（唯一读取入口）。
+ *
+ * 与 {@link attemptLifecycle} 平行、不重叠：`attemptLifecycle` 回答「执行到哪一步、能不能进待审」，
+ * 本函数回答「结果文件到了哪一步、缺什么」。两者共享同一份交付完整性判定
+ * （`checkDeliveryCompleteness`，g-693），因此不会出现两套「什么算完整」。
+ *
+ * 判据 4：主管自做（`source=manual`、无子代理）走**同一条路径**——
+ * 它同样有 attempt 记录、同样写入 `results-att-<id>.md`，因此同样进状态机；
+ * 区别只在结果事实里的 `source`/`actor`。没有 attempt 记录 ⇒ `pending` + `no_attempt`。
+ *
+ * 纯读取、永不抛错（读盘失败 ⇒ 退到「未采集」事实，不乐观）。
+ */
+export function attemptArchive(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: {
+    /** 既有状态机对该 attempt 迁移的判定结论；null/缺省 ⇒ 无法判定（按不成立，fail-closed）。 */
+    transitionLegal?: boolean | null;
+    /** 活动事实（已读过可传入，避免重复读事件流）。 */
+    activity?: AttemptActivityFacts;
+  } = {},
+): ArchiveVerdict {
+  let attemptExists = false;
+  let facts = emptyResultsFacts();
+  let view: AttemptResultsView | null = null;
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) === "goal.md") {
+      const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      attemptExists = existsSync(attFile);
+      view = readAttemptResultsFile(attemptResultsFile(goalFile, attempt), attempt);
+      facts = archiveResultsFacts(view);
+    }
+  } catch {
+    /* 读盘失败 ⇒ 保持「未采集」口径，不猜 */
+  }
+  const activity = opts.activity ?? attemptActivityFacts(root, goalId, attempt);
+  let collected: Readonly<Record<string, Collected<unknown>>> = {};
+  if (attemptExists) {
+    try {
+      const attFile = join(goalDirOf(findGoalFile(root, goalId)), "attempts", attempt, "attempt.md");
+      const meta = existsSync(attFile) ? (loadGoal(attFile).meta as Record<string, any>) : null;
+      const timing = attemptRunTiming(root, goalId, attempt);
+      collected = collectAttemptFacts(root, goalId, attempt, {
+        meta,
+        startedAt: timing.started_at,
+        endedAt: timing.ended_at,
+        // 宿主能力探测结论**不由本函数臆造**：未探测 ⇒ 该项未采集（与 `attemptEvidence` 同口径）。
+        capability: null,
+        hostTest: null,
+      }).items;
+    } catch {
+      collected = {};
+    }
+  }
+  return projectArchive({
+    attempt_exists: attemptExists,
+    results: facts,
+    collected,
+    delivery: checkDeliveryCompleteness(archiveDeliveryInput(root, goalId, attempt, facts, opts.transitionLegal)),
+    // g-693 att-008：**不能用「来源是 manual」判「本轮已结束」。**
+    //
+    // 旧实现是 `activity.turn_ended_seen || (facts.present && facts.source === "manual")`，
+    // 于是「有 child 仍在跑、主管补了一句过程中的说明」立刻被算成「本轮已结束」，归档判
+    // `reviewable`——与 `attemptLifecycle` 的 `phase=running` / `canEnterReview=false` 直接矛盾，
+    // 并让普通 `POST /accept` 把这次执行推成 `delivered`（第三方评估复现，见 {@link deriveTurnEnd}）。
+    //
+    // 现在与 `turn_end` 共用同一个推导点（{@link deriveTurnEnd}）：manual 只有在**无 child 的真自做**
+    // 或**此前确已收尾**时才算「本轮结束」；有 child 未收尾 ⇒ false，与生命周期同口径。
+    turn_ended: (facts.present && facts.source === "manual"
+      ? deriveTurnEnd({ source: "manual", activity })
+      : "indeterminate") !== "indeterminate" || activity.turn_ended_seen,
+    // g-696 P0②：结束**性质**与结束**事实**一起传，归档才可能区分「正常收尾」与「崩溃」。
+    //
+    // 修复前这里硬编码 `facts.source === "manual" → "completed"`，**完全不看**该 attempt
+    // 此前是否以 error/aborted 收尾 —— 于是写入器（有 g-693 P0③ 的保护）把落盘判成
+    // `incomplete`，重读却判成 `reviewable`：同一份文件两套口径，异常被「重读洗白」。
+    // 现在与写入器共用 {@link deriveTurnEnd} 这一唯一推导点，读/写不可能再分叉。
+    //
+    // 读路径没有「本次写入的 stopReason」可传（那是写入时刻的入参），因此传 `null` 让它
+    // 落到 activity 上：事件流里最近一次 `subagent/end` 的 `stop_reason` 就是那条记录的收尾性质
+    //（`attemptActivityFacts` 已按同一规则读出）。**不能**把 `facts.source` 连同空 stopReason 传进去 ——
+    // 那会把「来源是 subagent/end」误读成「这次 stopReason 缺失」⇒ indeterminate ⇒ 正常交付被判异常。
+    turn_end: deriveTurnEnd({
+      source: facts.present && facts.source === "manual" ? "manual" : null,
+      activity,
+    }),
+    // g-693 P0②：读路径同样带上阻塞事实（与写入器同源，不另算）。
+    blocked: activity.blocked,
+  });
+}
+
+/** 归档读数用的交付完整性输入（与 {@link attemptLifecycle} 同源，**口径不重算**）。 */
+function archiveDeliveryInput(
+  root: string,
+  goalId: string,
+  attempt: string,
+  facts: ArchiveResultsFacts,
+  transitionLegal: boolean | null | undefined,
+): DeliveryCheckInput {
+  let baseline: string | null = null;
+  let candidate: string | null = null;
+  try {
+    const goalFile = findGoalFile(root, goalId);
+    if (basename(goalFile) === "goal.md") {
+      const attFile = join(goalDirOf(goalFile), "attempts", attempt, "attempt.md");
+      if (existsSync(attFile)) {
+        const meta = loadGoal(attFile).meta as Record<string, any>;
+        baseline = typeof meta?.baseline_commit === "string" ? meta.baseline_commit : null;
+        // g-693：与 attemptLifecycle / 写入器**同一解析**（固化值优先），不再用派发锚点 wt.head。
+        candidate = resolveAttemptCandidate(meta).commit;
+      }
+    }
+  } catch {
+    /* 读不到 ⇒ 两端保持 null（检查按不成立处理） */
+  }
+  return {
+    baseline_commit: baseline,
+    candidate_commit: candidate,
+    // 三态：调用方给了结论就用它；没给 ⇒ undefined（尚未尝试迁移，不计缺项）。
+    transition_legal: typeof transitionLegal === "boolean" ? transitionLegal : undefined,
+    results_present: facts.present,
+    results_placeholder: facts.placeholder,
+    results_truncated: facts.truncated,
+    results_source: facts.source,
+  };
+}
+
+/**
+ * 把采集结果映射成 **Facts** 条目（判据 4/5/6）。
+ *
+ * 三条铁律在这里落地：
+ *  - **未采集的项仍生成条目**，值是 `NOT_COLLECTED: <原因>` —— 不留空，读取方看得见（判据 4）；
+ *  - 值**只**来自 {@link AttemptFactsCollection}（机器真源），签名里根本没有「正文」参数，
+ *    所以「正文声称测试通过」在结构上**不可能**变成 Fact（判据 5）；
+ *  - 每条都带四要素，与 g-690 的证据模型逐字段一致（判据 6）。
+ *
+ * g-721 缺陷 A：来源**逐键取自既有声明表** {@link REVIEW_EVIDENCE_SOURCES}，不再一律写死
+ * `machine:git`。原先的写死写法让 `run.*`（运行时）、`host.*`（宿主适配器）与
+ * `git.baseline_commit` / `git.worktree`（attempt 记录）都被贴上 Git 标签 —— 同一个键在
+ * 评审输入的内存渲染段与这里落盘的证据段出现**两套互相矛盾的来源**。
+ * 声明表是该口径的**唯一真源**，这里只查表、不另写映射（口径只有一份）。
+ */
+export function attemptFactsToEvidence(
+  facts: AttemptFactsCollection,
+  prov: { attempt: string; candidate: string; collected_at: string },
+): EvidenceItem[] {
+  const out: EvidenceItem[] = [];
+  for (const key of COLLECTION_KEYS) {
+    const item = facts.items[key];
+    if (!item) continue;
+    out.push(evidenceItem("facts", { ...prov, source_key: REVIEW_EVIDENCE_SOURCES[key] }, {
+      key,
+      value: renderCollected(item),
+    }));
+  }
+  return out;
+}
+
+export interface CollectAttemptEvidenceOptions {
+  /** 智能体自述正文（原样进 Assessment；不做任何语义解析）。 */
+  assessmentText?: string | null;
+  /** 结果文件写入器的落盘事实（字节数 / 占位 / 来源）；缺省不记。 */
+  writerFacts?: {
+    bytes?: number | null;
+    placeholder?: boolean | null;
+    truncated?: boolean | null;
+    source?: string | null;
+  } | null;
+  /** 采集时间（调用方传入，避免同一份记录里出现两个时间戳）。 */
+  collectedAt?: string | null;
+  /** 是否为本次写入新采集（写入器路径 = true；读取投影路径 = false ⇒ 不记 writer 事实）。 */
+  includeWriterFacts?: boolean;
+  /** g-691：宿主测试命令采集能力的**实测**探测结论（缺省 = 未探测 ⇒ 未采集）。 */
+  capability?: HostTestCapabilityProbe | null;
+  /** g-691：结构化测试观测（仅能力成立时进 Facts）。 */
+  hostTest?: HostTestObservation | null;
+  /** g-691：git runner 注入点（测试用；缺省与门禁③同一个 {@link gitRaw}）。 */
+  runner?: (cwd: string, args: string[]) => string;
+  /** g-691：是否把 1.5-B 全量采集项写进 Facts（缺省 true）。 */
+  includeCollectedFacts?: boolean;
+}
+
+/**
+ * 从**原子真源**采集一份 attempt 的三类证据（纯读；不写盘、不改状态）。
+ *
+ * 适用范围（判据 6）：执行 attempt、review attempt（review 记录以 `reviewer:<id>` 为来源
+ * 出现在 Decision）、supervisor 自做改动（同一 attempt 上，Facts 为 Git 事实、
+ * Assessment 为主管正文）**三条来源共用本函数**，区别只在传进来的 attempt 与正文。
+ *
+ * 旧目标/旧 attempt（无 baseline/commit）不报错：Fact 值写 `unknown`，四要素仍齐全
+ * （`candidate` 形如 `unknown..unknown` 是**可判定的「未采集」**，不是编造）。
+ */
+export function collectAttemptEvidence(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: CollectAttemptEvidenceOptions = {},
+): {
+  record: EvidenceRecord;
+  git: AttemptEvidenceGitFacts;
+  attempt_meta: Record<string, any> | null;
+  /** g-691：逐项采集状态（读取方据此判断哪些事实「未采集」，判据 4）。 */
+  collection: AttemptFactsCollection;
+} {
+  const attFile = join(dirname(findGoalFile(root, goalId)), "attempts", String(attempt), "attempt.md");
+  let meta: Record<string, any> | null = null;
+  if (/^att-[0-9]+$/.test(String(attempt)) && existsSync(attFile)) {
+    try {
+      meta = loadGoal(attFile).meta as Record<string, any>;
+    } catch {
+      meta = null; // 坏 attempt 文件：按「未采集」处理，绝不抛错打断结果落盘
+    }
+  }
+  // Git 事实：per-attempt 记录的候选字段；缺失时由实际执行树的 HEAD / 派发快照补（见 collectAttemptGitFacts）。
+  const git = collectAttemptGitFacts(root, goalId, String(attempt), meta);
+  const candidate = evidenceCandidateLabel(git);
+  const collectedAt = typeof opts.collectedAt === "string" && opts.collectedAt.trim()
+    ? opts.collectedAt.trim()
+    : nowIsoMs();
+  const prov = { attempt: String(attempt), candidate, collected_at: collectedAt };
+  const record: EvidenceRecord = { kind: "record", facts: [], assessment: [], decision: [] };
+
+  // ── Facts：Git 真源（引擎/派发期采集，不是自报）──────────────────────────
+  // g-721 缺陷 A（第二处）：来源同样**逐键查声明表**。这三行的值其实来自 attempt 记录
+  // （`collectAttemptGitFacts` 里 meta.commit / 派发快照），声明表已把它们定为
+  // `machine:attempt-record`；此前统一贴 `machine:git` 会让「采到之后又被精确值覆盖」的
+  // 同一条 Facts 与声明表自相矛盾。
+  for (const key of ["git.baseline_commit", "git.candidate_commit", "git.worktree"] as const) {
+    const value = key === "git.baseline_commit" ? git.baseline_commit : key === "git.candidate_commit" ? git.candidate_commit : git.worktree;
+    record.facts.push(evidenceItem(
+      "facts",
+      { ...prov, source_key: REVIEW_EVIDENCE_SOURCES[key] },
+      { key, value: value ?? "unknown" },
+    ));
+  }
+
+  // ── Facts：g-691 全量采集（1.5-B 表的逐项落地）──────────────────────────
+  // 这一段**只**从原子真源采集：签名里没有正文参数，正文再怎么声称「测试已通过」
+  // 都无法进入 facts（判据 5 的结构性保证，而不是运行期检查）。
+  const timing = attemptRunTiming(root, goalId, String(attempt));
+  const collection = collectAttemptFacts(root, goalId, String(attempt), {
+    meta,
+    startedAt: timing.started_at,
+    endedAt: timing.ended_at,
+    capability: opts.capability ?? null,
+    hostTest: opts.hostTest ?? null,
+    collectedAt,
+    runner: opts.runner,
+  });
+  if (opts.includeCollectedFacts !== false) {
+    // 与上面三条 Git 真源重复的键由采集结果覆盖（同键只保留一条，值更精确）。
+    const dup = new Set(["git.baseline_commit", "git.candidate_commit", "git.worktree"]);
+    const extra = attemptFactsToEvidence(collection, prov).filter((f) => {
+      const key = String(f.key ?? "");
+      if (dup.has(key)) return false;
+      // 判据 5 的结构性落点：**测试类条目只在真采到结构化观测时才出现**。
+      // 能力未探测 / 探测失败 / 无适配器观测时，host.test_* 一律**不发条目** —— 于是
+      // 「正文声称测试已通过」永远找不到可冒充的测试事实槽位（Facts 测试条目恒为空）。
+      // 「未采集」不因此隐身：它由 `collection.items[*]`（读取方可见的
+      // `NOT_COLLECTED: <原因>`）与结果头部 `collected_facts` 摘要承载（判据 4）。
+      if ((key === "host.test_command" || key === "host.test_stats")) {
+        const item = collection.items[key as "host.test_command" | "host.test_stats"];
+        if (!item || !isCollected(item)) return false;
+      }
+      return true;
+    });
+    record.facts.push(...extra);
+  }
+
+  // ── Facts：结果写入器落盘事实（字节/占位/来源）──────────────────────────
+  if (opts.includeWriterFacts === true && opts.writerFacts) {
+    const w = opts.writerFacts;
+    const wProv = { ...prov, source_key: "machine:results-writer" as const };
+    if (typeof w.bytes === "number" && Number.isFinite(w.bytes)) {
+      record.facts.push(evidenceItem("facts", wProv, { key: "results.bytes", value: String(w.bytes) }));
+    }
+    if (typeof w.placeholder === "boolean") {
+      record.facts.push(evidenceItem("facts", wProv, { key: "results.placeholder", value: String(w.placeholder) }));
+    }
+    if (typeof w.truncated === "boolean") {
+      record.facts.push(evidenceItem("facts", wProv, { key: "results.truncated", value: String(w.truncated) }));
+    }
+    if (typeof w.source === "string" && w.source.trim()) {
+      record.facts.push(evidenceItem("facts", wProv, { key: "results.source", value: w.source.trim() }));
+    }
+  }
+
+  // ── Assessment：智能体自述（原样；**永不**提升为 Facts）──────────────────
+  const text = typeof opts.assessmentText === "string" ? opts.assessmentText.trim() : "";
+  if (text) {
+    record.assessment.push(evidenceItem("assessment", { ...prov, source_key: "agent:assessment" }, { text }));
+  }
+
+  // ── Decision：评审记录（replay 真源）─────────────────────────────────────
+  for (const rv of reviewRecordViews(root, goalId)) {
+    // 只取与本次 attempt 相关的评审（source_attempt = 本次 attempt）。
+    if (String(rv.source_attempt) !== String(attempt)) continue;
+    // g-721 缺陷 B：历史 Decision **保留它自己的原绑定候选**（`review.dispatched` 落盘的
+    // `candidate_sha`），不再沿用本次现采的 `prov.candidate`。否则一条旧 stale PASS 会被贴上
+    // 「今天的候选」，与 g-695 的「候选一致性只比存证对存证」口径冲突（假不一致）。
+    // 取不到原绑定 ⇒ `unknown..unknown`（未采集 ≠ 采到空值），**绝不回填当前候选**。
+    const dProv = {
+      ...prov,
+      source_key: "decision:review" as const,
+      candidate: recordedDecisionCandidate(rv.candidate_sha, null),
+      collected_at: rv.created_at || collectedAt,
+    };
+    record.decision.push(evidenceItem("decision", dProv, {
+      key: `review.${rv.review_id}`,
+      value: `${rv.conclusion ?? "UNVERIFIED"}/${rv.status}`,
+    }));
+  }
+
+  // ── Decision：accept 路线（Supervisor 核验 / Human Verdict）──────────────
+  // accept 是**目标级**裁决事实，三条来源（执行/review/supervisor 自做）共用同一条目；
+  // 采集时间取事件真实 `ts`（不改写），读取方凭 collected_at 判断先后。
+  for (const ev of readEvents(root)) {
+    if (ev.goal !== goalId) continue;
+    const isFastTrack = ev.event === "review.fast_track";
+    const isPassed = ev.event === "review.passed";
+    const isObjected = ev.event === "review.objected";
+    if (!isFastTrack && !isPassed && !isObjected) continue;
+    // g-721 缺陷 B：同上 —— 目标级 accept 只认**事件自带**的候选锚点：
+    //   · `review.fast_track` 的 `git_truth.head` + `baseline_commit`（引擎 Git 真源，落盘可查）
+    //   · 其余 accept 事件（`review.passed` / `review.objected`）的 `details` 里**没有**候选 ⇒ `unknown`
+    // 绝不回填当前候选：否则「今天的候选」会冒充「当时裁决的候选」。
+    const dProv = {
+      ...prov,
+      source_key: "decision:accept" as const,
+      candidate: recordedAcceptCandidate(ev),
+      collected_at: String(ev.ts ?? collectedAt),
+    };
+    const key = isFastTrack ? "accept.fast_track" : isPassed ? "accept.review_passed" : "accept.review_objected";
+    const by = String((ev as any).actor ?? "unknown");
+    record.decision.push(evidenceItem("decision", dProv, { key, value: by }));
+  }
+
+  return { record, git, attempt_meta: meta, collection };
+}
+
+/* ============================================================================
+ * g-692：执行结果报文 —— 三段解析 + 自述/采集对账 + 机读段渲染
+ *
+ * 为什么在 ops 层做组装：判据 3 要求「子代理自述的机器事实与自动采集结果不一致时冲突可见」。
+ * 采集（`collectAttemptFacts`，有 IO）在 ops；三段解析与对账（纯函数）在 `domain/report.ts`；
+ * 本函数是两者的**唯一缝合点**，它同时回答三个问题：
+ *   ① 报文属于哪种格式（structured / legacy / freeform）—— 判据 6；
+ *   ② 三段里哪几段没写 —— 判据 5（只标 `NOT_PROVIDED`，**绝不**用采集值或上下文回填）；
+ *   ③ 自述与采集有没有冲突 —— 判据 3（两值都留，不给「以谁为准」的结论）。
+ * ========================================================================== */
+
+export interface AttemptReportRecord {
+  /** 报文格式判定（判据 6：`legacy` 说明是旧 6 项报文，已按旧格式对账，不报错）。 */
+  format: ReportParseResult["format"];
+  /** 三段解析结果（子代理**只需要**写这三段）。 */
+  parsed: ReportParseResult;
+  /** 三段里没写的段（判据 5：由 `NOT_PROVIDED` 承载，不进任何补全逻辑）。 */
+  missing_report_sections: ReadonlyArray<string>;
+  /** 三段里**必填**却没写的段（`结果`）。写作提示用，**不阻断**落盘（格式不是门禁）。 */
+  missing_required_sections: ReadonlyArray<string>;
+  /** 自述的机器事实（只从**旧报文**抽取；三段式报文没有机器事实可抽 ⇒ `[]`）。 */
+  claims: ReportClaim[];
+  /** 自述 × 采集 的逐项对账（判据 3 的机读形态）。 */
+  reconciliation: ReconciledFact[];
+  /** 冲突行（非空 ⇒ 交付记录里必须显示冲突；`reportConflicts()` 的便捷投影）。 */
+  conflicts: ReconciledFact[];
+  /** 自动采集的机器事实（判据 2：来自 g-691 采集，不是推断）。 */
+  facts: Array<{ key: CollectionKey; collected: Collected<unknown> }>;
+  /** 一句话摘要（日志/徽标用，不参与判定）。 */
+  summary: string;
+}
+
+export interface CollectAttemptReportOptions {
+  /** 采集时间（四要素之一；缺省取当前时间）。 */
+  collectedAt?: string | null;
+  /** 宿主能力探测结论（透传给 g-691 采集；缺省 = 未探测 ⇒ 未采集）。 */
+  capability?: HostTestCapabilityProbe | null;
+  /** 结构化测试观测（透传）。 */
+  hostTest?: HostTestObservation | null;
+  /** git runner 注入点（测试用）。 */
+  runner?: (cwd: string, args: string[]) => string;
+}
+
+/**
+ * g-692：为一次 attempt 组装「完整交付记录」的报文部分（**只读、不写盘**）。
+ *
+ * 关键不变式：
+ *  - 机器事实**只**来自 {@link collectAttemptFacts}（判据 2）——签名里没有「让调用方告知文件数」的参数；
+ *  - 三段缺失只标 `NOT_PROVIDED`（判据 5）——本函数没有任何一条分支会从上下文/历史补正文；
+ *  - 冲突不裁决（判据 3）——`conflicts` 里的每条都同时带 `claimed` 与 `collected`，且**没有** `resolved`。
+ *
+ * 旧报文（含机器事实自述）同样走这条路径：`format:"legacy"` + `claims` 与采集结果对账（判据 6）。
+ */
+export function collectAttemptReport(
+  root: string,
+  goalId: string,
+  attempt: string,
+  reportText: string | null | undefined,
+  opts: CollectAttemptReportOptions = {},
+): AttemptReportRecord {
+  const collectedAt = typeof opts.collectedAt === "string" && opts.collectedAt.trim() ? opts.collectedAt.trim() : nowIsoMs();
+  const attFile = join(dirname(findGoalFile(root, goalId)), "attempts", String(attempt), "attempt.md");
+  let meta: Record<string, any> | null = null;
+  if (/^att-[0-9]+$/.test(String(attempt)) && existsSync(attFile)) {
+    try {
+      meta = loadGoal(attFile).meta as Record<string, any>;
+    } catch {
+      meta = null; // 坏 attempt 文件：各项该未采集就未采集，绝不抛错打断落盘
+    }
+  }
+  const timing = attemptRunTiming(root, goalId, String(attempt));
+  const collection = collectAttemptFacts(root, goalId, String(attempt), {
+    meta,
+    startedAt: timing.started_at,
+    endedAt: timing.ended_at,
+    capability: opts.capability ?? null,
+    hostTest: opts.hostTest ?? null,
+    collectedAt,
+    runner: opts.runner,
+  });
+
+  const parsed = parseExecutorReport(reportText ?? "");
+  // 自述事实抽取（g-692 判据 3）：legacy 走散文识别器；**三段式只认显式键值槽位**。
+  //
+  // 判据 1 要求「三段无需自撰机器事实、散文不得被提升成结构化声明」，判据 3 要求
+  // 「显式写出的机器事实与采集不一致时冲突可见」。两者同时满足的唯一做法是：
+  //  - 显式声明（`- candidate_commit: abc123`）⇒ 对账（执行者明确说了，就该核）；
+  //  - 散文里的数字/哈希（「改了 99 个文件」）⇒ 不抽（抽了就是 g-690 禁的冒充路径）。
+  const claims: ReportClaim[] = extractReportClaims(parsed, reportText ?? "");
+  const reconciliation = reconcileReportFacts(claims, collection.items);
+  const facts = COLLECTION_KEYS.map((key) => ({ key, collected: collection.items[key] }));
+  const required = new Set<string>(REPORT_REQUIRED_SECTIONS);
+  const record: AttemptReportRecord = {
+    format: parsed.format,
+    parsed,
+    missing_report_sections: parsed.missing.map((k) => REPORT_SECTION_TITLES_ZH[k]),
+    missing_required_sections: parsed.missing.filter((k) => required.has(k)).map((k) => REPORT_SECTION_TITLES_ZH[k]),
+    claims,
+    reconciliation,
+    conflicts: reportConflicts(reconciliation),
+    facts,
+    summary: summarizeExecutorReport(parsed),
+  };
+  return record;
+}
+
+/** g-692：把 {@link AttemptReportRecord} 渲染成结果文件里的机读段（由写入器调用）。 */
+export function renderAttemptReportSection(record: AttemptReportRecord): string {
+  return renderExecutorReportBlock({
+    parsed: record.parsed,
+    facts: record.facts,
+    reconciliation: record.reconciliation,
+  });
+}
+
 export interface AttemptResultsView {
   file: string;
   attempt: string | null;
@@ -10316,6 +16761,8 @@ export interface AttemptResultsView {
   stop_reason: string | null;
   /** g-374 F4：写入者标注（`source=manual` 时用于区分谁写的）。 */
   actor: string | null;
+  /** g-693 att-006 P0②：机器头里的「曾含子代理捕获正文」标记（旧文件缺该字段 ⇒ `false`）。 */
+  auto_capture: boolean;
   truncated: boolean;
   placeholder: boolean;
   reason: string | null;
@@ -10330,8 +16777,42 @@ export interface AttemptResultsView {
   text: string;
   /** 头之后的可读正文（覆盖说明 + 摘要）。 */
   body: string;
+  /** g-690：证据段解析结果。旧格式文件 ⇒ `present:false`（调用方按既有行为消费，绝不报错）。 */
+  evidence: EvidenceParseResult;
+  /** g-692：执行报文段解析结果（三段 + 机器事实 + 自述对账）。旧格式文件 ⇒ `present:false`。 */
+  report_block: ReportBlockParseResult;
+  /** g-694：结果归档状态段解析结果。旧格式文件 ⇒ `present:false`（读取方按既有行为消费）。 */
+  archive_block: ArchiveParseResult;
+  /**
+   * g-693 att-010 P0③：`archive_block` 是**写入那一刻的历史快照**，不是当前状态。
+   *
+   * 为什么必须显式标注：`archive_block` 是随结果文件一起落盘的段落，只有在**下一次写入**时
+   * 才会刷新。于是子代理续轮（R2）正在跑、而文件还停在 R1 时，这里仍然显示 R1 的
+   * `state=reviewable` / 旧候选 —— 读取方（GUI、脚本、人）会把它当成「现在可以评审」。
+   * 实测形态：R2 活跃时 `archive_block.state=reviewable`，而实时重读 `attemptArchive` 是
+   * `assembled`（两者的差异正是「快照 vs 现场」，不是判定错误）。
+   *
+   * 本字段**只做标识、不改语义**：快照仍是写入那一刻的事实（判据不允许把它改写成实时值，
+   * 那会变成第二套判定口径）。需要当前结论的调用方读 {@link attemptArchive} /
+   * {@link attemptLifecycle}（唯一实时投影）。
+   */
+  archive_block_snapshot: ArchiveBlockSnapshotNote;
   /** 非 null ⇒ 读取期降级（oversized / unparsable-header / read-failed）。 */
   degraded: string | null;
+}
+
+/**
+ * g-693 att-010 P0③：`archive_block` 的**快照标识**（纯说明字段，不参与任何判定）。
+ */
+export interface ArchiveBlockSnapshotNote {
+  /** 恒为 `true`：提示读取方这是一份写入时刻的快照。 */
+  is_snapshot: true;
+  /** 快照的写入时刻（结果文件机器头的 `generated_at`；旧文件缺失 ⇒ null）。 */
+  captured_at: string | null;
+  /** 快照所属的那一轮（结果文件机器头的 `run_id`；旧文件缺失 ⇒ null）。 */
+  captured_run_id: string | null;
+  /** 读取方应改读的**实时**入口（一句话，便于 GUI/脚本直接用）。 */
+  live_source: string;
 }
 
 /**
@@ -10365,9 +16846,19 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
       : readFileSync(file, "utf8");
     const view: AttemptResultsView = {
       file, attempt, generated_at: null, child_id: null, source: null, stop_reason: null, actor: null,
+      auto_capture: false,
       truncated: false, placeholder: false, reason: null,
       source_hash: null, content_hash: null, fallback_reason: null,
       bytes: Buffer.byteLength(raw, "utf8"), text: raw, body: raw,
+      evidence: { present: false, record: null, problems: [], raw: null },
+      report_block: { present: false, format: null, sections: {}, facts: [], reconciliation: [], ignored_fields: [], problems: [] },
+      archive_block: { present: false, state: null, captured: false, assembled: false, gaps: [], missing: [], capability_absent: [], summary: "", problems: [] },
+      archive_block_snapshot: {
+        is_snapshot: true,
+        captured_at: null,
+        captured_run_id: null,
+        live_source: "attemptArchive/attemptLifecycle（实时投影；archive_block 只是写入时刻的快照）",
+      },
       degraded: oversized ? "oversized" : null,
     };
     const begin = raw.indexOf(RESULTS_HEADER_BEGIN);
@@ -10390,6 +16881,8 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
         case "fallback_reason": view.fallback_reason = val; break;
         case "stop_reason": view.stop_reason = val; break;
         case "actor": view.actor = val; break;
+        // g-693 att-006 P0②：粘性标记（只有写侧写过 `auto_capture: true` 才为真）。
+        case "auto_capture": view.auto_capture = val === "true"; break;
         case "truncated": view.truncated = val === "true"; break;
         case "placeholder": view.placeholder = val === "true"; break;
         case "reason": view.reason = val; break;
@@ -10398,6 +16891,22 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
       }
     }
     view.body = raw.slice(end + RESULTS_HEADER_END.length).replace(/^\s*\n/, "");
+    // g-690：证据段解析**全量不抛错**——旧格式（无标记）⇒ present:false，调用方零改动；
+    // 段落只在全文里出现，故在整份 raw 上解析（body 只是视图切片的展示副本）。
+    view.evidence = parseEvidenceBlock(raw);
+    // g-692：同样**全量不抛错**；旧文件（写于本功能之前）⇒ present:false，读取方零改动。
+    view.report_block = parseExecutorReportBlock(raw);
+    // g-694：同样**全量不抛错**；旧文件没有归档段 ⇒ present:false，正文与既有段落一律不受影响。
+    view.archive_block = parseArchiveBlock(raw);
+    // g-693 att-010 P0③：把「这是写入时刻的快照」**随视图一起标出**（不改快照语义、不重判）。
+    // 快照时刻取本文件机器头的 `generated_at`；文件头没有它（旧文件/损坏头）⇒ null，
+    // 不去猜一个来路不明的时刻。
+    view.archive_block_snapshot = {
+      is_snapshot: true,
+      captured_at: view.generated_at ?? null,
+      captured_run_id: null,
+      live_source: "attemptArchive/attemptLifecycle（实时投影；archive_block 只是写入时刻的快照）",
+    };
     if (!view.attempt && attempt) view.attempt = attempt;
     return view;
   } catch {
@@ -10416,6 +16925,7 @@ function readAttemptResultsFile(file: string, attempt: string | null): AttemptRe
 export function goalResults(
   root: string,
   goalId: string,
+  goalFile?: string,
 ): { summary: AttemptResultsView | null; attempts: AttemptResultsView[]; omitted: number; archives: string[] } {
   const empty = {
     summary: null as AttemptResultsView | null, attempts: [] as AttemptResultsView[],
@@ -10423,7 +16933,7 @@ export function goalResults(
   };
   try {
     if (!root || !goalId) return empty;
-    const file = findGoalFile(root, goalId);
+    const file = resolveKnownGoalFile(root, goalId, goalFile);
     if (basename(file) !== "goal.md") return empty;
     const dir = dirname(file);
     if (!existsSync(dir)) return empty;
@@ -10486,7 +16996,7 @@ export interface GoalProofView {
  * - 只返回**引用名**（`proof/g-643/a.png` 这类相对名），绝不返回 attachments 根/目标文件路径；
  *   宿主绝对路径连解析阶段都进不来（越界引用在解析时就被判 unsafe 并丢弃）。
  */
-export function goalProof(root: string, goalId: string): GoalProofView {
+export function goalProof(root: string, goalId: string, goalFile?: string): GoalProofView {
   const empty: GoalProofView = {
     present: false, entries: [], attachments: [], problems: [],
     module_enabled: true,
@@ -10496,7 +17006,7 @@ export function goalProof(root: string, goalId: string): GoalProofView {
     moduleEnabled = isModuleEnabled(readProjectConfig(root), "attachments");
   } catch { /* 配置不可读：fail-safe 视为开启（与客户端 moduleEnabled 同口径） */ }
   try {
-    const file = findGoalFile(root, goalId);
+    const file = resolveKnownGoalFile(root, goalId, goalFile);
     const body = loadGoal(file).body;
     const raw = sectionText(body, PROOF_SECTION);
     if (raw === null) return { ...empty, module_enabled: moduleEnabled };
@@ -10607,8 +17117,40 @@ function truncateChars(text: string, max: number): string {
 }
 
 /** 结果摘要正文里的「首句」：跳过覆盖说明（`>`）与标题行后的第一行实质文本。 */
+/**
+ * 剥掉结果文件里**引擎写入的机读段落**（g-690 证据段 + g-692 执行报文段），只留子代理正文。
+ *
+ * 为什么必须共用一份实现：交付快照的「首句」与摘要 digest 的「交付报文」都必须只含人话正文；
+ * 两处各写一份剥离逻辑，只要新增第三类机器段落就会漏掉一处 —— 那正是 g-692 落地时
+ * 「交付快照首行变成 `## 执行报文（三段）…`」的直接原因。
+ */
+function stripMachineBlocks(source: string): string {
+  let out = String(source ?? "");
+  for (const [beginMarker, endMarker] of [
+    [EVIDENCE_BLOCK_BEGIN, EVIDENCE_BLOCK_END],
+    [REPORT_BLOCK_BEGIN, REPORT_BLOCK_END],
+    // g-693：生命周期段同样是机读段落（phase/turn_ended/delivery_ok 不是"成果摘要"）。
+    [LIFECYCLE_BLOCK_BEGIN, LIFECYCLE_BLOCK_END],
+    // g-694：归档状态段同理（state/gaps 是归档读数，不是成果摘要）；这里是**唯一**剥离点，
+    // 新增段落只改这一处 —— 否则交付快照首行会变成 `- state: ...`。
+    [ARCHIVE_BLOCK_BEGIN, ARCHIVE_BLOCK_END],
+  ] as const) {
+    let begin = out.indexOf(beginMarker);
+    while (begin !== -1) {
+      const end = out.indexOf(endMarker, begin);
+      out = end === -1
+        ? out.slice(0, begin)
+        : out.slice(0, begin) + out.slice(end + endMarker.length);
+      begin = out.indexOf(beginMarker);
+    }
+  }
+  return out;
+}
+
 function goalResultsFirstLine(body: unknown): string | null {
-  for (const raw of String(body ?? "").split("\n")) {
+  // g-690/g-692：机器段落不是"成果摘要"——摘要首行必须是正文里的第一句人话。
+  // 因此跳过整个机读段落（起止标记之间的内容），否则交付快照会显示 `<!-- dsh-graph:evidence ...`。
+  for (const raw of stripMachineBlocks(String(body ?? "")).split("\n")) {
     const line = raw.trim();
     if (!line || line.startsWith(">") || line.startsWith("#") || line.startsWith("<!--")) continue;
     return truncateChars(line, 160);
@@ -10747,7 +17289,11 @@ export function goalResultsDigest(detail: Record<string, any>): GoalResultsDiges
       results_file: rf ? basename(String(rf.file ?? "")) : null,
       result_head: rf ? goalResultsFirstLine(rf.body) : null,
       // 摘要取自交回报文（F6 骨架规范）⇒ digest 必须带上正文；截取在渲染期统一按预算做。
-      result_full: rf && typeof rf.body === "string" && rf.body.trim() ? rf.body : null,
+      // g-692：**只带人话正文**——证据段 / 执行报文段是引擎写的机读事实，会随采集时刻漂移；
+      // 把它们塞进摘要输入既挤占 8 KiB 预算，又诱导摘要子代理复述机器事实（旧 6 项报文的老毛病）。
+      result_full: rf && typeof rf.body === "string" && stripMachineBlocks(rf.body).trim()
+        ? stripMachineBlocks(rf.body).trim()
+        : null,
     };
   });
   return {
@@ -10891,12 +17437,20 @@ function buildGoalResultsSummary(detail: Record<string, any>, generatedAt: strin
 
   // ---- 判据达成 ----
   lines.push("", "## 判据达成", "");
+  // g-686（负责人裁决方案 B）：结果面**并列展示**「判据 n 条 / 边界 m 条」——判据一旦纯净数量会下降，
+  // 这里让口径变化在 `results.md` 里同样可见（与派发返回的 `criteria_boundaries` 同源同口径，
+  // 均取自 `criteriaAndBoundaryCounts`）。**只展示、不加门禁**：不因边界为空而拒绝、
+  // 不因判据少而告警；fast_track ④ 的 `allCriteriaVerified` 语义一字未动。
+  // 向后兼容：存量目标无 `## 执行边界` ⇒ 计数为 0，正文在该行的既有内容之外只多一句计数。
+  // **必须传原始 body**（含换行）：`oneLine()` 会把正文压成一行、抹掉小节结构，边界计数将恒为 0。
+  const boundaryCount = criteriaAndBoundaryCounts(String(detail?.body ?? "")).boundaries;
   if (criteria.length === 0) {
     lines.push("（目标未登记质量判据）");
   } else {
     lines.push(`共 ${criteria.length} 条，其中带 \`✅已验\` 标记的 ${verified} 条（标记如实转述 goal.md「质量判据」小节原文；本工具不做语义判定）。`, "");
     for (const c of criteria) lines.push(`- ${isCriterionVerified(String(c)) ? "✅" : "⬜"} ${oneLine(c)}`);
   }
+  lines.push("", `判据 ${criteria.length} 条 / 边界 ${boundaryCount} 条（只展示、不加门禁）。`);
 
   // ---- 证据引用（前序历史 attempt 只保留**单行紧凑索引**；不展开 brief/验收项/结果全文）----
   // g-504 att-002：遍历**同一份已定序序列** `attemptsNewestFirst`（最新在前），使交付快照与
@@ -11087,6 +17641,8 @@ export function refreshGoalResults(
   opts: {
     actor?: string; maxBytes?: number; stamp?: string;
     content?: string | null; source?: string | null; fallbackReason?: string | null;
+    /** g-690：显式要求在本份 `results.md` 里嵌入三类证据段（默认不嵌，见下方说明）。 */
+    evidence?: boolean;
   } = {},
 ): GoalResultsWriteResult {
   const fail = (reason: string, file = "", extra: Partial<GoalResultsWriteResult> = {}): GoalResultsWriteResult => ({
@@ -11193,9 +17749,37 @@ export function refreshGoalResults(
       fallback_reason: fallbackReason, input_budget: budget,
       truncated: cut.truncated, bytes: cut.bytes, original_bytes: cut.original_bytes,
     }, cut.text, tx.value.archive);
+    // g-690 格式演进策略（第二落点 = `results.md`）：**证据只在 attempt 结果文件里常驻**。
+    // `results.md` 是目标级的**派生摘要**（可反复 refresh/归档），若每次都在这里再嵌一份证据段，
+    // 会让每个目标的历史摘要都多出一段会漂移的机器事实（仓库实测：既有 g-374/g-504 的
+    // "终态交付取自 attempt 结果文件" 断言即因摘要正文多出证据行而失配）。
+    // 故这里只在调用方**显式要求**时嵌入（`evidence: true`），默认逐字维持既有形态。
+    let summaryEvidence: string | null = null;
+    if (opts.evidence === true) {
+      try {
+        const latestAttempt = (Array.isArray(detail?.attempts) ? detail.attempts : [])
+          .map((a: any) => String(a?.id ?? ""))
+          .filter((x: string) => /^att-[0-9]+$/.test(x))
+          .sort()
+          .pop();
+        if (latestAttempt) {
+          const { record } = collectAttemptEvidence(root, id, latestAttempt, {
+            assessmentText: built.body,
+            collectedAt: generatedAt,
+          });
+          summaryEvidence = renderEvidenceBlock(record);
+        }
+      } catch {
+        summaryEvidence = null;
+      }
+    }
+    // 证据段与 attempt 结果文件同构：摘要标题之后、正文之前（机器头仍在文件开头）。
+    const contentWithEvidence = summaryEvidence
+      ? content.replace(/(\n## [^\n]*完成摘要\n\n)/, `$1${summaryEvidence}\n\n`)
+      : content;
     // 事件已先行；本体写失败只补记失败事件，绝不抛出（不打断调用方）。
     try {
-      atomicWrite(file, content);
+      atomicWrite(file, contentWithEvidence);
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       try {
@@ -12566,6 +19150,8 @@ export interface BoardGoal {
   superseded_by?: string | null;
   /** g-379：入向 amends 的源目标 id（供卡片「已被调整」徽标）；无则 null。 */
   amended_by?: string | null;
+  /** g-697：该目标最新 attempt 的三概念观测（Activity/Progress/Health，各自带证据来源）；无 attempt 为 null */
+  observation?: AttemptObservation | null;
 }
 
 export interface BoardVersion {
@@ -12582,6 +19168,7 @@ function buildBoardGoalItem(
   root: string,
   file: string,
   index?: Map<string, GoalIndexEntry>,
+  events?: ReturnType<typeof readEvents>,
 ): BoardGoal {
   assertContainedPath(root, file);
   const doc = loadGoal(file);
@@ -12650,8 +19237,26 @@ function buildBoardGoalItem(
       }
     }
   }
+  // g-697：看板读取面直接呈现三概念观测（取最新 attempt；纯派生，不写盘）。
+  let observation: AttemptObservation | null = null;
+  if (dir) {
+    const attDir = join(dir, "attempts");
+    if (existsSync(attDir)) {
+      const atts = readdirSync(attDir).filter((d) => d.startsWith("att-")).sort();
+      for (let i = atts.length - 1; i >= 0; i--) {
+        if (!existsSync(join(attDir, atts[i], "attempt.md"))) continue;
+        try {
+          observation = attemptObservation(root, String(meta.id), atts[i], {
+            ...(Array.isArray(events) ? { events } : {}),
+            goalFile: file,
+          });
+        } catch { /* 读不出观测不阻塞看板 */ }
+        break;
+      }
+    }
+  }
   // 上下文卡片摘要（自有卡 + 该 goal 引用的共享卡；g-183 scope 区分）
-  const cards = goalCards(root, String(meta.id));
+  const cards = goalCards(root, String(meta.id), file);
   return {
     id: String(meta.id),
     title: String(meta.title ?? meta.id),
@@ -12693,6 +19298,7 @@ function buildBoardGoalItem(
     criteria_count: countCriteria(doc.body),
     criteria_items: criteriaItems(doc.body),
     rules_snapshot: meta.rules_snapshot ?? null,
+    observation,
     updated_at: updatedAt,
     description: extractGoalDescription(doc.body),
     ...(() => {
@@ -12771,13 +19377,15 @@ export function versionGoals(root: string, slug: string, opts?: { includeArchive
   const goals: BoardGoal[] = [];
   // g-379：关系视图索引构建一次，供本版本全部目标复用
   const relationIndex = buildGoalIndex(root);
+  // g-730：事件流一次读取，供本版本全部目标/attempt 观测复用
+  const events = readEvents(root);
   const gdir = join(vdir, "goals");
   if (existsSync(gdir)) {
     for (const g of readdirSync(gdir).sort()) {
       const gf = join(gdir, g, "goal.md");
       if (!existsSync(gf)) continue;
       try {
-        goals.push(buildBoardGoalItem(root, gf, relationIndex));
+        goals.push(buildBoardGoalItem(root, gf, relationIndex, events));
       } catch {
         /* 坏目标文件跳过 */
       }
@@ -12790,7 +19398,7 @@ export function versionGoals(root: string, slug: string, opts?: { includeArchive
         const gf = join(archivedDir, g, "goal.md");
         if (!existsSync(gf)) continue;
         try {
-          goals.push(buildBoardGoalItem(root, gf, relationIndex));
+          goals.push(buildBoardGoalItem(root, gf, relationIndex, events));
         } catch {
           /* 坏目标文件跳过 */
         }
@@ -12807,6 +19415,8 @@ export function backlogGoals(root: string, opts?: { includeArchived?: boolean })
   // g-379：关系视图索引构建一次，供全部 backlog 项复用（同 versionGoals/boardProjection；
   // 逐项重建会在真实 253 目标根下把本函数拖慢数倍——B2 回归点）
   const relationIndex = buildGoalIndex(root);
+  // g-730：事件流一次读取，供本 backlog 全部目标/attempt 观测复用
+  const events = readEvents(root);
   const bdir = join(root, "backlog");
   if (existsSync(bdir)) {
     for (const f of readdirSync(bdir).sort()) {
@@ -12816,14 +19426,14 @@ export function backlogGoals(root: string, opts?: { includeArchived?: boolean })
           for (const af of readdirSync(archivedDir).sort()) {
             if (af.endsWith(".md")) {
               try {
-                backlog.push(buildBoardGoalItem(root, join(archivedDir, af), relationIndex));
+                backlog.push(buildBoardGoalItem(root, join(archivedDir, af), relationIndex, events));
               } catch {}
               continue;
             }
             const nested = join(archivedDir, af, "goal.md");
             if (!existsSync(nested)) continue;
             try {
-              backlog.push(buildBoardGoalItem(root, nested, relationIndex));
+              backlog.push(buildBoardGoalItem(root, nested, relationIndex, events));
             } catch {}
           }
         }
@@ -12831,14 +19441,14 @@ export function backlogGoals(root: string, opts?: { includeArchived?: boolean })
       }
       if (f.endsWith(".md")) {
         try {
-          backlog.push(buildBoardGoalItem(root, join(bdir, f), relationIndex));
+          backlog.push(buildBoardGoalItem(root, join(bdir, f), relationIndex, events));
         } catch {}
         continue;
       }
       const nested = join(bdir, f, "goal.md");
       if (!existsSync(nested)) continue;
       try {
-        backlog.push(buildBoardGoalItem(root, nested, relationIndex));
+        backlog.push(buildBoardGoalItem(root, nested, relationIndex, events));
       } catch {}
     }
   }
@@ -12937,7 +19547,7 @@ export function boardProjection(root: string, opts?: { includeArchived?: boolean
   const events = opts?.events ?? readEvents(root);
   // g-379：关系视图的全局索引只构建一次（含已归档对端），避免逐目标 O(n²) 读盘。
   const relationIndex = buildGoalIndex(root);
-  const goalItem = (file: string): BoardGoal => buildBoardGoalItem(root, file, relationIndex);
+  const goalItem = (file: string): BoardGoal => buildBoardGoalItem(root, file, relationIndex, events);
   const versions: BoardVersion[] = [];
   const vdir = join(root, "versions");
   if (existsSync(vdir)) {
@@ -13162,11 +19772,13 @@ export function boardPayload(root: string, opts?: { includeArchived?: boolean; l
     // g-494：**模块开关的界面呈现裁剪**所需的下发字段 —— 与「服务端真裁剪」读**同一份**
     // `project.yaml` 的 `modules` 段、经**同一个** `resolveModuleSwitches` 纯函数解析（单一真源）。
     // 客户端据此隐藏已关闭模块的界面入口（隐藏 ≠ 置灰）。只下发「生效开关」这一最小面：
-    // 未配置/畸形一律 fail-safe 为开启（与 `resolveModuleSwitches` 同口径），绝不让界面比能力更严。
+    // 未配置/畸形按模块默认值（纸条默认关闭）；`resolveModuleSwitches` 是唯一判定。
     modules: moduleSwitchPayload(root),
     // g-667：纸条三态投影（排队 / 已被领用 / 已结单 + 被拒），供看板 statusline 的纸条 chip
     // 与面板渲染。只读：验签与事件折叠都在 core（`core/board-notes.ts`），客户端不另解析。
-    notes: readBoardNotes(root),
+    // g-723：`modules.request_notes` 关闭 ⇒ 整块不下发纸条投影（不出 chip/面板；数据文件原样保留，
+    // 重新开启后同一投影立即恢复）。
+    notes: isModuleEnabledForRoot(root, "request_notes") ? readBoardNotes(root) : null,
   };
 }
 
@@ -13174,8 +19786,8 @@ export function boardPayload(root: string, opts?: { includeArchived?: boolean; l
  * g-494：看板载荷里的模块开关投影（**与真裁剪同源**，供客户端呈现层裁剪用）。
  *
  * - 真源：`<root>/project.yaml` 的 `modules` 段 ⇒ `resolveModuleSwitches`（全仓唯一判定）；
- * - 读失败/异常 ⇒ `resolveModuleSwitches(null)`（全开）——与宿主 `readModuleSwitchesForRoot`
- *   的降级口径**逐字一致**，绝不因配置读取异常把界面入口静默砍掉；
+ * - 读失败/异常 ⇒ `resolveModuleSwitches(null)`（各模块默认值）——与宿主 `readModuleSwitchesForRoot`
+ *   的降级口径**逐字一致**，绝不因配置读取异常砍掉默认开启的界面入口；
  * - `enabled` = 五模块「是否可用」的布尔映射（true=可用）；形状极简，客户端零解析负担。
  */
 export function moduleSwitchPayload(root: string): Record<string, boolean> {
@@ -13192,8 +19804,8 @@ export function moduleSwitchPayload(root: string): Record<string, boolean> {
 
 /** 目标的上下文卡片摘要列表（看板子卡片）。
  *  g-183：自有卡（goal 目录扫描）+ 该 goal 引用的共享卡（共享池权威内容，scope=shared），同处展示。 */
-export function goalCards(root: string, goalId: string): Array<Record<string, any>> {
-  const file = findGoalFile(root, goalId);
+export function goalCards(root: string, goalId: string, goalFile?: string): Array<Record<string, any>> {
+  const file = resolveKnownGoalFile(root, goalId, goalFile);
   const dir = basename(file) === "goal.md" ? dirname(file) : null;
   const out: Array<Record<string, any>> = [];
   const seen = new Set<string>();
@@ -13237,11 +19849,13 @@ export function goalCards(root: string, goalId: string): Array<Record<string, an
 export function goalDetail(root: string, goalId: string): Record<string, any> {
   const file = findGoalFile(root, goalId);
   const doc = loadGoal(file);
-  const events = readEvents(root)
+  // g-730：事件流只读一次；详情事件与每个 attempt 的观测共用同一份快照
+  const allEvents = readEvents(root);
+  const events = allEvents
     .filter((e) => e.goal === goalId)
     .slice(-50)
     .map((e) => ({ ts: e.ts, actor: e.actor, event: e.event, details: e.details }));
-  const cards = goalCards(root, goalId).map((c) => {
+  const cards = goalCards(root, goalId, file).map((c) => {
     // 附全文（抽屉展示）；cardFile 由 goalCards 提供
     let content = "";
     if (c.cardFile) {
@@ -13309,16 +19923,19 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
             prompt_hash: m.prompt_hash ?? null,
             context_digest: m.context_digest ?? null,
             context_version: m.context_version ?? null,
+            // g-697：attempt 状态读取面直接呈现 Activity / Progress / Health（各自带事实来源）。
+            // 纯派生（读完不写盘），不要求智能体手工维护新的综合状态字段。
+            observation: attemptObservation(root, goalId, a, { events: allEvents, goalFile: file }),
           });
         } catch { /* 跳过 */ }
       }
     }
   }
   // g-150：读取最近指令和评论历史
-  const directive = readGoalDirective(root, goalId);
-  const comments = readGoalComments(root, goalId);
+  const directive = readGoalDirective(root, goalId, file);
+  const comments = readGoalComments(root, goalId, file);
   // g-150：读取当前有效 handoff
-  const handoffs = harvestReviewedAttemptHandoffs(root, goalId);
+  const handoffs = harvestReviewedAttemptHandoffs(root, goalId, file);
   const handoff = handoffs.length > 0 ? handoffs[0] : null;
   return {
     meta: doc.meta,
@@ -13339,10 +19956,10 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
     handoff,
     // g-374 F1：完成摘要只读投影（<goalDir>/results.md + results-att-*.md）。
     // 只在此处新增字段——不得改 getCachedBoardPayload（会牵连缓存签名与既有 fixture）。
-    results: goalResults(root, goalId),
+    results: goalResults(root, goalId, file),
     // g-643：`## 完成证明` 只读投影（固定机读表格 + 附件安全元数据）。
     // 与 results 同理只在此处新增字段、不碰看板缓存签名；永不抛错（缺节/脏表格 ⇒ 空态）。
-    proof: goalProof(root, goalId),
+    proof: goalProof(root, goalId, file),
     // g-436：独立评审可见状态（只读投影）。strict 且当前候选无可审计独立评审 PASS ⇒
     // independent_missing=true，GUI 在 accept 交互处如实标注「未独立评审」，**不阻断** accept。
     // 由事件流重放（R-02），不额外读盘；评审详情（含 stale 历史记录）随 reviews 一并下发。
@@ -14359,8 +20976,45 @@ export function resolveAccept(
     reason?: string;
     fast_track?: boolean;
     machine_report?: unknown;
+    /**
+     * **仅测试/管理用途**：明确声明「本次调用是状态准备，不是交付裁决」。
+     *
+     * 为什么需要它（g-693 att-006 P0①，负责人 2026-12-17 裁决）：一批既有夹具把
+     * `resolveAccept` 当作**状态清理工具**用 —— 直接把 `goal.md` 的 status 改成 `review`，
+     * 再 accept 清场，attempt 从来没有任何交付事实。它们不是「零收尾的真实交付」，
+     * 要求它们补造交付事实是让测试伪造它根本不关心的东西。
+     *
+     * 而生产的两条真实入口（HTTP `/accept`、工具 `graph_resolve_accept`）**一律不传**，
+     * 因此它们**必须**过交付档 —— 验收项 2 在两条入口同时成立，不存在「堵一个漏一个」。
+     *
+     * **强门**：本参数只在 `node:test` 子进程内生效（`NODE_TEST_CONTEXT` 由测试运行器设置，
+     * 与 `core/cache-state.ts` 的测试注入同一手法）。**生产进程传入会直接抛错**，
+     * 不是静默忽略 —— 它不构成生产配置面。另有两道守卫：
+     *  - `core/tests/g693-state-prep-guard.test.ts`：生产入口源码里出现 `statePrep` 即判红；
+     *  - 类型注释 + 参数名显式（`statePrep`），不叫 `skip`/`force` 之类可被误用的名字。
+     */
+    statePrep?: true;
   },
 ): { ok: boolean; fast_track?: boolean } {
+  // g-693 att-006 P0①：`statePrep` 的**运行时强门**（见该参数的说明）。
+  //
+  // 两道判定，任一不满足就**抛错**（不是静默忽略）：
+  //  ① 必须在 `node:test` 子进程内（`NODE_TEST_CONTEXT` 由测试运行器设置）——
+  //     生产进程传入必然炸，因此它不可能成为生产绕过口；
+  //  ② 值必须严格是 `true`（字符串 `"true"`、`1` 等一律拒，避免「传了个真值」的模糊语义）。
+  if (opts.statePrep !== undefined) {
+    if (opts.statePrep !== true) {
+      throw new GraphError("statePrep 只接受严格的 true（仅测试/管理用途；生产入口不得传该参数）");
+    }
+    if (!process.env.NODE_TEST_CONTEXT) {
+      throw new GraphError(
+        "statePrep 仅允许在测试进程内使用（NODE_TEST_CONTEXT 未设置）："
+        + "生产入口（HTTP /accept、graph_resolve_accept）必须过交付档，不得传该参数",
+      );
+    }
+  }
+  // 是否走过交付档：`statePrep !== true` ⇒ 必须过（生产两条入口都走这条）。
+  const enforcesDelivery = opts.statePrep !== true;
   const file = findGoalFile(root, id);
   const doc = loadGoal(file);
   const status = String(doc.meta.status ?? "");
@@ -14380,7 +21034,10 @@ export function resolveAccept(
         details: { note: `强制接受理由：${opts.reason}` },
       });
     }
-    applyAcceptMapping(root, id, status, opts.actor);
+    // force：负责人**显式授权**，不是引擎默认路径 —— 置位（跳过补迁移门禁）与 reason 留痕同义。
+    // att-006：force 是**已授权特殊流程**，作用域内那次补迁移按 `deliver` 口径 -> 不再重验
+    //（授权本身即承担），否则「为了堵漏把 force 也堵死」—— 明确不在本次整改范围内。
+    withAcceptInternalTransition(() => applyAcceptMapping(root, id, status, opts.actor), { reviewPhase: "authorized" });
     if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
     // g-436：可见化标注在映射**之后**追加 —— accept 结果与既有事件前缀逐字不变，仅如实留痕。
     markIndependentReviewMissing(root, id, doc, opts.actor);
@@ -14522,13 +21179,71 @@ export function resolveAccept(
         },
       },
     });
-    applyAcceptMapping(root, id, status, opts.actor);
+    // 同下：fast_track 不是 force，`from=in_progress` 仍须过交付门禁（只有 `from=review` 才置位）。
+    withAcceptInternalTransition(
+      () => applyAcceptMapping(root, id, status, opts.actor),
+      { bypassDelivery: status === "review", reviewPhase: "authorized" },
+    );
     if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
     markIndependentReviewMissing(root, id, doc, opts.actor);
     return { ok: true, fast_track: true };
   }
 
-  applyAcceptMapping(root, id, status, opts.actor);
+  // 缺省 accept 路径。
+  //
+  // `from=in_progress`（g-693 att-005 P0）：中间没有 review verdict，补迁移必须与显式进待审
+  // 走同一道门禁 ⇒ **不置位** `bypassDelivery`（由 `transition` 自己过 `submit_intent` 档）。
+  //
+  // `from=review`（g-693 att-006 P0①）：**实际交付时重验** —— 人已裁决过的那份交付事实
+  // 必须在交付那一刻仍然成立。旧实现把这一次复核整个跳过，实测被 `transition(review)` +
+  // `writeAttemptResults(异常)` + `/accept` 三步推成 delivered。现在：
+  //   ① 先按盘上事实复核（与 `transition→review` **同一个判点** `reviewDeliveryBlock`，`deliver` 档）；
+  //   ② 复核不过 ⇒ 抛出**同一条**拒绝理由（原样回显），零副作用（任何写入之前）。
+  // 置位 `bypassDelivery` 仍然保留：它只让 `transition` 内部那次 `delivered` 不再重复判一遍
+  //（复核已经在上面按 `deliver` 档做过，结论相同，没必要判两次、也不会给第二条口径）。
+  //
+  // **att-006 P0① 收口**：这段复核对 `from=review` 与 `from=in_progress` **都要做**。
+  //
+  // 为什么 `in_progress` 也要：`accept` 是「用户点了接受」这一条真实入口，它内部那次补迁移
+  // （`in_progress → review`）不再是「显式提交意图」，而是**交付动作的一部分**。旧实现在这里
+  // 只过 `submit_intent` 档 ⇒ 零收尾的 accept 被放行（负责人实测路径②）。
+  //
+  // **att-007 修正（负责人第三次验收 123ba2f）**：此前这里写着「为什么不收紧
+  // `transition(delivered)` 本身 —— g-282 夹具依赖它」。那条不收紧的理由已被否决：
+  // 实测 `POST /transition {to:'delivered'}` 在**零收尾零结果**下成功（无需 force）。
+  // 现在 `→ delivered` 缺省即 `deliver` 档（见 {@link transition}），于是：
+  //   ① 纯状态准备**不再靠隐式放行**，而是显式声明 —— `accept(..., statePrep:true)`
+  //      经 `reviewPhase:"submit_intent"` 传到作用域内那次 `delivered`（本次修复点）；
+  //   ② 真实交付入口（`/transition`、`/accept`、`/resolve-accept`）全部过交付档。
+  // 这里的外层复核照旧（对 `from=review` 与 `from=in_progress` 都做）。
+  if (enforcesDelivery) {
+    const current = currentAttemptOf(root, id);
+    if (current) {
+      const recheck = reviewDeliveryBlock(root, id, current, status, "deliver");
+      if (recheck) throw new GraphError(recheck);
+    }
+  }
+  withAcceptInternalTransition(
+    () => applyAcceptMapping(root, id, status, opts.actor),
+    // att-006：`from=review` 的复核已在上面按 `deliver` 档做过（同一判点、同一结论），
+    // 作用域内不再判第二遍；`from=in_progress` 不置位 `bypassDelivery`。
+    //
+    // att-007：`reviewPhase` 必须**跟着 `statePrep` 走**。`statePrep:true` 时外层复核整段跳过
+    // （上面 `enforcesDelivery=false`），作用域内那次 `→ delivered` 就是这条纯状态准备
+    // 唯一的落点；它若按缺省 `deliver` 档跑，跳过外层的意义立刻被内层抵消 —— 实测
+    // g-282 / g-272 / g-690 三个既有夹具正是这样炸的（`phase=reviewably_empty`）。
+    // 因此 `statePrep` ⇒ 显式声明 `submit_intent`（同一份「这是状态准备」的语义，逐层可见）；
+    // 生产两条入口一律不传 `statePrep` ⇒ 落到缺省 `deliver` 档，验收项 2 在入口层同时成立。
+    // g-693 att-008：`statePrep` 现在声明 `authorized`（**整段跳过**）而不是 `submit_intent`。
+    // 理由：`submit_intent` 仍是「真门禁」，它只跳过「有无交付物」那道闸，其余照判；而
+    // att-008 新收紧的两条（有 child 未收尾 ⇒ 不可进 review；归档缺项 ⇒ 不可进 review）
+    // 恰好会让**纯状态准备**夹具（把 delivered 当状态清理工具，child 从未收尾）重新炸红。
+    // `statePrep` 的语义本来就是「这不是交付裁决」，与 `force/fast_track` 的 `authorized`
+    // 同口径才对；生产两条入口一律不传 `statePrep`，因此真实交付仍走 `deliver` 档，一点没放宽。
+    status === "review"
+      ? { bypassDelivery: true, reviewPhase: opts.statePrep === true ? "authorized" : "deliver" }
+      : { reviewPhase: opts.statePrep === true ? "authorized" : "deliver" },
+  );
   if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
   markIndependentReviewMissing(root, id, doc, opts.actor);
   return { ok: true };
@@ -14541,6 +21256,10 @@ const ACCEPT_MAPPED_STATUSES = new Set([
 
 /** 接受生效的阶段映射（内部复用）。调用方必须先校验 status ∈ ACCEPT_MAPPED_STATUSES。 */
 function applyAcceptMapping(root: string, id: string, status: string, actor: string): void {
+  // g-693 att-005 P0：本映射里的 `in_progress → review` 是 `resolveAccept` 的**内部补迁移**。
+  // 它是否复核交付完成条件**不再由这里决定**，而由调用方经 `acceptInternalTransition` 显式声明：
+  // 只有 `from=review`（人已裁决过）才置位跳过；`from=in_progress` 与显式进待审同口径过门禁。
+  // 见 `acceptInternalTransition` 的说明。
   if (status === "draft" || status === "planning") {
     appendEvent(root, { actor, event: "description.confirmed", goal: id, details: {} });
   } else if (status === "collecting") {

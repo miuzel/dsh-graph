@@ -233,7 +233,7 @@ test("g-251 判据 2/3（HTTP + 空描述）：非门禁路径来源记 fallback
   const h = createHarness();
   // HTTP 入口经 supervisor.session 解析 live parent（无则只本地建 attempt 且不派发）——
   // 本用例要断言真实派发 prompt，故先落盘 supervisor 会话。
-  writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+  writeFileSync(join(h.root, "project.yaml"), "supervisor:\n  session: sess-exec\n", "utf8");
   // 空描述目标：工具入口（requireDescription）应被 g-378 拒绝；HTTP 入口（既有人工强制启动路径）豁免。
   // 门禁只作用于「尚未开始执行的准备态」⇒ 必须先排期到 ready（planning 是 g-236 兜底豁免路径）。
   const goal = createGoal(h.root, { title: "空描述目标", version: "v1.0", actor: "human:gui" });

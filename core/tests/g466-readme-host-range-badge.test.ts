@@ -8,8 +8,8 @@
  * 其中 `<` `>` `=` 被百分号编码、空格被编码为 `%20`、**连字符被双写**。
  * 于是 g-465 的残留审计（搜字面量 `0.2.1-0`）天然搜不到它 —— 旧徽标段里
  * `0.2.1-` 之后紧跟的是 `-0`（连字符双写），**不存在**连续子串 `0.2.1-0` ⇒ 「全仓 0 命中」是
- * **假绿**；唯一可见的坏行是**随包发布**的 `dsh-graph-host/README.md`（`dist/README.md` 与
- * tarball 内 `package/README.md` 由它拷贝而来），它与 manifest 声明**自相矛盾**且对用户可见。
+ * **假绿**；唯一可见的坏行是 `dsh-graph-host/README.md` —— 它当时**就是** dsh-graph 包内 README
+ * （`pack-packages.mjs` 的 host README 特殊分支），与 manifest 声明**自相矛盾**且对用户可见。
  * ⇒ 本守卫**不硬编码**任何编码串：旧形态由 `shieldsEncodeRange(">=0.1.5-rc.2 <0.2.1-0")` 现场推导，
  *   仓库内因此不含旧编码字面量（可被 `grep -F` 直接证明 0 命中）。
  *
@@ -18,9 +18,12 @@
  *     `peerDependencies["@deepseek-ai/dsh-settings"]` 必须**逐字相等**（新宿主门禁优先 engines.dsh，
  *     两者漂移即判定真源不唯一 ⇒ 直接判红，不进入徽标比对）。
  *  B. 期望值**从 manifest 推导**（不硬编码版本串）：按 shields.io 编码规则把范围串编码为徽标段。
- *  C. 三处逐字比对：根 `README.md` / 包内 `dsh-graph-host/README.md` / **打包层** `dist/README.md`
- *     （`build.sh` 步骤 3 把包内 README 拷成 `dist/README.md`，而 tarball 内 `package/README.md`
- *     就是该文件的拷贝 ⇒ 对 `dist/README.md` 的断言即覆盖「打包后 package/README.md」这一层）。
+ *  C. 三处逐字比对：根 `README.md` / `dsh-graph-host/README.md` / **打包层** `dist/README.md`。
+ *     g-685 起这三处**都不再**是 tarball 内的 `package/README.md`：包内 README 改由
+ *     `docs/packages/<pkg>/README.md` 提供（稳定极简版，**不带**徽标），host README 只经 `build.sh`
+ *     进 `dist/README.md`（DSH 插件目录的资产）。故本守卫**不**覆盖包内 README；包内 README 由
+ *     `g685-package-readme-guard.test.ts` 覆盖。本守卫在这里的职责是「仓库内这三份 README 的徽标
+ *     不得与 `engines.dsh` 漂移」，不是「tarball 内 README 的徽标」。
  *  D. **解码回明文**再比一次：把徽标段按 shields 规则解码回 `>=x <y` 形态，必须等于 manifest 范围
  *     ⇒ 与 C 的逐字比对是**两条独立的腿**：单写连字符 / 小写百分号等变体解码后仍然「明文正确」，
  *     只有逐字腿能接住；而 `+` 空格这类变体两条腿都接得住。只做任一条腿都不完备。
@@ -141,8 +144,8 @@ test("g-466 判据：宿主兼容真源唯一（engines.dsh == peerDependencies�
 
   const surfaces: Surface[] = [
     { label: "README.md（根，中）", text: readOrNull(ROOT_README) },
-    { label: "dsh-graph-host/README.md（包内，随包发布）", text: readOrNull(HOST_README) },
-    { label: "dist/README.md（打包层：tarball 内 package/README.md 即此文件拷贝）", text: readOrNull(DIST_README) },
+    { label: "dsh-graph-host/README.md（仓库内完整使用文档，非包内 README）", text: readOrNull(HOST_README) },
+    { label: "dist/README.md（build.sh 从 host README 复制，非包内 README）", text: readOrNull(DIST_README) },
   ];
   assert.deepEqual(badgeProblems(surfaces, range), []);
 });

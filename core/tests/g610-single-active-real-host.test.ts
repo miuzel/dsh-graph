@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 import { init, createGoal, setCriteria } from "../ops.ts";
 import { prepareAttemptWorktree } from "../worktree.ts";
 import { readEvents } from "../events.ts";
-import { transition, loadGoal, saveGoal, findGoalFile, listWorktrees, startAttempt, abandonAttempt, bindAttemptChild, settleAttemptDispatchInFlight, assertNoActiveExecutionChild, archiveGoal, deleteGoal } from "../ops.ts";
+import { transition, loadGoal, saveGoal, findGoalFile, listWorktrees, startAttempt, abandonAttempt, bindAttemptChild, settleAttemptDispatchInFlight, assertNoActiveExecutionChild, archiveGoal, deleteGoal, resolveAccept } from "../ops.ts";
+import { markDeliveredAsStatePrep } from "./_state-prep.ts";
 import { existsSync, mkdtempSync, renameSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { makeRealHost, makeGoal } from "./_g610-real-host.ts";
@@ -150,8 +151,7 @@ test("g-610 真实宿主：running child 时 archive/delete 不执行；自然�
     const g1 = await makeGoal(h, "legacy delivered running", "task", true);
     const a1: any = await h.dispatch(g1, "running");
     await waitFor(() => h.childLive(a1.child_id) === "running", "child running");
-    transition(h.root, g1, "review", { actor: "human:gui" });
-    transition(h.root, g1, "delivered", { actor: "human:gui" });
+    markDeliveredAsStatePrep(h.root, g1);
     await assert.rejects(async () => archive.execute({ goal: g1 }, exec),
       (e: any) => /拒绝归档目标/.test(String(e?.message ?? e)) && /仍在运行/.test(String(e?.message ?? e)));
     // delete 的既有 metadata 闸门先看 status_line；置为完成以把断言推进到 live 门禁
@@ -175,8 +175,7 @@ test("g-610 真实宿主：running child 时 archive/delete 不执行；自然�
     await h.tools.get("graph_unbind_goal_child").execute(
       { goal: g2, attempt: a2.attempt, token: att2.binding_token, reason: "natural end" }, exec,
     );
-    transition(h.root, g2, "review", { actor: "human:gui" });
-    transition(h.root, g2, "delivered", { actor: "human:gui" });
+    markDeliveredAsStatePrep(h.root, g2);
     const ar: any = await archive.execute({ goal: g2 }, exec);
     assert.equal(ar.ok, true, "结束+解绑后允许归档");
     const dr: any = await del.execute({ goal: g2 }, exec);
@@ -201,8 +200,7 @@ test("g-610 真实宿主：running child 时 cleanWorktree 不执行；自然结
     await waitFor(() => h.childLive(a1.child_id) === "running", "child running");
     const af1 = join(dirname(findGoalFile(h.root, g1)), "attempts", a1.attempt, "attempt.md");
     const d1 = loadGoal(af1); d1.meta.status_line = "完成"; saveGoal(af1, d1);
-    transition(h.root, g1, "review", { actor: "human:gui" });
-    transition(h.root, g1, "delivered", { actor: "human:gui" });
+    markDeliveredAsStatePrep(h.root, g1);
     const row1 = listWorktrees(h.root, g1).find((c) => c.attempt === a1.attempt);
     assert.ok(row1);
     const out1: any = await clean.execute({ id: row1!.id, confirm: true }, exec);
@@ -221,8 +219,7 @@ test("g-610 真实宿主：running child 时 cleanWorktree 不执行；自然结
     await h.tools.get("graph_unbind_goal_child").execute(
       { goal: g2, attempt: a2.attempt, token: att2.binding_token, reason: "natural end" }, exec,
     );
-    transition(h.root, g2, "review", { actor: "human:gui" });
-    transition(h.root, g2, "delivered", { actor: "human:gui" });
+    markDeliveredAsStatePrep(h.root, g2);
     const row2 = listWorktrees(h.root, g2).find((c) => c.attempt === a2.attempt);
     assert.ok(row2);
     const out2: any = await clean.execute({ id: row2!.id, confirm: true }, exec);
@@ -396,8 +393,7 @@ test("g-610 rev-03 管理动作：历史 delivered + pending/done/gone 无 subag
     await waitFor(() => h.childLive(child.childId) === "gone", "fixture child gone");
     const af = join(dirname(findGoalFile(h.root, goal)), "attempts", att, "attempt.md");
     const doc = loadGoal(af); doc.meta.status_state = "done"; saveGoal(af, doc);
-    transition(h.root, goal, "review", { actor: "human:gui" });
-    transition(h.root, goal, "delivered", { actor: "human:gui" });
+    markDeliveredAsStatePrep(h.root, goal);
     assert.equal(readEvents(h.root).some((e) => e.event === "attempt.results_written" && e.details?.attempt === att), false, "历史形态不得有 subagent/end");
 
     const exec = { agent: h.parent, signal: new AbortController().signal };
@@ -427,8 +423,7 @@ test("g-610 rev-03 管理动作：历史 delivered + pending/done/gone 无 end �
     h.fake.release();
     await waitFor(() => h.childLive(child.childId) === "gone", "clean child gone");
     doc = loadGoal(af); doc.meta.status_state = "done"; saveGoal(af, doc);
-    transition(h.root, goal, "review", { actor: "human:gui" });
-    transition(h.root, goal, "delivered", { actor: "human:gui" });
+    markDeliveredAsStatePrep(h.root, goal);
     const row = listWorktrees(h.root, goal).find((c) => c.attempt === att);
     assert.ok(row, "历史 worktree 候选可见");
     const out: any = await h.tools.get("graph_clean_worktree").execute({ id: row!.id, confirm: true }, { agent: h.parent, signal: new AbortController().signal });
@@ -447,8 +442,7 @@ test("g-610 rev-03 管理动作负向：running/unknown/in-flight 均拒且零�
   transition(root, goal, "in_progress", { actor: "human:gui", force: true });
   const att = startAttempt(root, goal, { executor: "agent:fixture", actor: "human:gui" });
   bindAttemptChild(root, goal, att, "mgmt-child", "human:gui", "sess-super");
-  transition(root, goal, "review", { actor: "human:gui" });
-  transition(root, goal, "delivered", { actor: "human:gui" });
+  markDeliveredAsStatePrep(root, goal);
   const file = findGoalFile(root, goal);
   assert.throws(
     () => archiveGoal(root, goal, { actor: "human:gui", liveCheck: () => "running" }),
@@ -468,8 +462,7 @@ test("g-610 rev-03 管理动作负向：running/unknown/in-flight 均拒且零�
   setCriteria(root, g2, ["判据"], "human:gui");
   transition(root, g2, "in_progress", { actor: "human:gui", force: true });
   startAttempt(root, g2, { executor: "agent:fixture", actor: "human:gui", dispatchInFlight: true });
-  transition(root, g2, "review", { actor: "human:gui" });
-  transition(root, g2, "delivered", { actor: "human:gui" });
+  markDeliveredAsStatePrep(root, g2);
   const f2 = findGoalFile(root, g2);
   assert.throws(() => archiveGoal(root, g2, { actor: "human:gui", liveCheck: () => "gone" }), /dispatch_in_flight/);
   assert.ok(existsSync(f2), "in-flight archive 拒绝不得移动目标");
@@ -504,8 +497,7 @@ test("g-610 rev-03 clean 归属收窄：同 goal 另一 attempt/另一 tree 的 
     const c2: any = await h.startChild("clean-scope-two");
     await waitFor(() => h.childLive(c2.childId) === "running", "c2 running");
     bindAttemptChild(h.root, goal, att2, c2.childId, "human:gui", "sess-super");
-    transition(h.root, goal, "review", { actor: "human:gui" });
-    transition(h.root, goal, "delivered", { actor: "human:gui" });
+    markDeliveredAsStatePrep(h.root, goal);
 
     const row = listWorktrees(h.root, goal).find((c) => c.attempt === att1);
     assert.ok(row, "target tree candidate");
@@ -568,8 +560,7 @@ test("g-610 rev-03 真实 HTTP owner：历史 delivered/idle-gone archive/delete
     await waitFor(() => h.childLive(c1.childId) === "gone", "http hist gone");
     const af = join(dirname(findGoalFile(h.root, g1)), "attempts", a1, "attempt.md");
     const d = loadGoal(af); d.meta.status_state = "done"; saveGoal(af, d);
-    transition(h.root, g1, "review", { actor: "human:gui" });
-    transition(h.root, g1, "delivered", { actor: "human:gui" });
+    markDeliveredAsStatePrep(h.root, g1);
     const ar = await h.http.request("POST", "/api/dsh-graph/archive", { cookie }, { goal: g1, workspace: h.ws });
     assert.equal(ar.status, 200, JSON.stringify(ar.body));
     const dr = await h.http.request("POST", "/api/dsh-graph/delete", { cookie }, { goal: g1, workspace: h.ws });
@@ -589,8 +580,7 @@ test("g-610 rev-03 真实 HTTP owner：历史 delivered/idle-gone archive/delete
     h.fake.release();
     await waitFor(() => h.childLive(c2.childId) === "gone", "http clean gone");
     d2 = loadGoal(f2); d2.meta.status_state = "done"; saveGoal(f2, d2);
-    transition(h.root, g2, "review", { actor: "human:gui" });
-    transition(h.root, g2, "delivered", { actor: "human:gui" });
+    markDeliveredAsStatePrep(h.root, g2);
     const row = listWorktrees(h.root, g2).find((c) => c.attempt === a2);
     assert.ok(row);
     const cr = await h.http.request("POST", "/api/dsh-graph/worktrees/clean", { cookie }, { id: row!.id, confirm: true, workspace: h.ws });
@@ -626,8 +616,7 @@ test("g-610 rev-03 clean 共享实际树：另一 attempt 绑定同一 canonical
     const c2: any = await h.startChild("shared-two");
     await waitFor(() => h.childLive(c2.childId) === "running", "c2 running");
     bindAttemptChild(h.root, goal, att2, c2.childId, "human:gui", "sess-super");
-    transition(h.root, goal, "review", { actor: "human:gui" });
-    transition(h.root, goal, "delivered", { actor: "human:gui" });
+    markDeliveredAsStatePrep(h.root, goal);
     const row = listWorktrees(h.root, goal).find((c) => c.attempt === att1);
     assert.ok(row);
     const out: any = await h.tools.get("graph_clean_worktree").execute({ id: row!.id, confirm: true }, { agent: h.parent, signal: new AbortController().signal });

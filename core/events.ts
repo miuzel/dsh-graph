@@ -1,6 +1,6 @@
 /** 事件流：events.jsonl 是全部状态的唯一真相源（R-02）。 */
 
-import { appendFileSync, readFileSync, existsSync, mkdirSync, openSync, writeSync, fsyncSync, closeSync, unlinkSync } from "node:fs";
+import { appendFileSync, readFileSync, existsSync, mkdirSync, openSync, writeSync, fsyncSync, closeSync, unlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { invalidate as invalidateBoardCache } from "./cache-state.ts";
 import { STATUSES } from "./machine.ts";
@@ -54,6 +54,7 @@ export function appendEvent(
     JSON.stringify(rec) + "\n",
     "utf8",
   );
+  readEventsCache.delete(root);
   try {
     invalidateBoardCache(root);
   } catch {
@@ -74,6 +75,23 @@ export function appendEvent(
  * 跳过计数只供诊断（`readEventsSkipped()`），绝不冒充事件或写入磁盘。
  */
 const readEventsSkippedLines = new Map<string, number>();
+
+/**
+ * 进程内事件流缓存（g-730）：按 events.jsonl 的 stat 指纹失效（dev/ino/size/mtimeNs/ctimeNs）。
+ * 看板/版本/backlog/goalDetail/care 一次读取会多次调用 readEvents；文件未变时复用解析结果，
+ * 文件被追加/改写/删除/重建后指纹变化立即重新读取（不引入持久化缓存文件）。
+ * 读出的是数组浅拷贝：调用方对数组的 reverse/sort 等操作不会污染缓存。
+ */
+const readEventsCache = new Map<string, { fingerprint: string; events: GraphEvent[]; skipped: number }>();
+
+function eventsFileFingerprint(file: string): string | null {
+  try {
+    const st = statSync(file, { bigint: true });
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    return null;
+  }
+}
 
 /** 上次 `readEvents` 跳过（坏行 + 不完整末行）的行数；测试与诊断用，无副作用。 */
 export function readEventsSkipped(root: string): number {
@@ -98,13 +116,26 @@ export function readEventsCorrupted(root: string): boolean {
 
 export function readEvents(root: string): GraphEvent[] {
   const file = join(root, "events.jsonl");
+  const fingerprint = eventsFileFingerprint(file);
+  if (fingerprint !== null) {
+    const cached = readEventsCache.get(root);
+    if (cached && cached.fingerprint === fingerprint) {
+      if (cached.skipped) readEventsSkippedLines.set(root, cached.skipped);
+      else readEventsSkippedLines.delete(root);
+      return cached.events.slice();
+    }
+  }
   readEventsSkippedLines.delete(root);
-  if (!existsSync(file)) return [];
+  if (fingerprint === null) {
+    readEventsCache.delete(root);
+    return [];
+  }
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch {
     // 读失败（权限/竞态）不得把调用方打成 500：按「暂无事件」处理，诊断留在 stderr。
+    readEventsCache.delete(root);
     try { process.stderr.write(`[events] events.jsonl unreadable: ${file}\n`); } catch { /* 忽略 */ }
     return [];
   }
@@ -132,7 +163,8 @@ export function readEvents(root: string): GraphEvent[] {
     out.push(rec);
   }
   if (skipped) readEventsSkippedLines.set(root, skipped);
-  return out;
+  readEventsCache.set(root, { fingerprint, events: out, skipped });
+  return out.slice();
 }
 
 /**

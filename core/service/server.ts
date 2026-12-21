@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { join, basename } from "node:path";
 import { webGraphRoute } from "./web-routes.ts";
-import { GraphError, GraphConflictError, readAttachment } from "../ops.ts";
+import { GraphError, GraphConflictError, readAttachment, isModuleEnabledForRoot } from "../ops.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ALLOWED_BIND_HOST, checkRequestBoundary, headerValue, isAllowedOrigin, validateBindHost } from "./policy.ts";
@@ -375,6 +375,11 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
           noteReject("mcp_unauthorized");
           noteConsumeDenied(requestChannel, { reason: "mcp_unauthorized", endpoint: "GET /mcp/requests/pending", tokenPresent: bearer !== null });
           jsonResponse(res, 401, { ok: false, code: "E_FORBIDDEN", reason: "mcp_unauthorized", message: "未认证：请提供合法的 Authorization: Bearer <GOAL_GRAPH_MCP_TOKEN>" }, { "www-authenticate": "Bearer" });
+          return;
+        }
+        // g-723：纸条模块关闭 ⇒ 待办拉取端点整体停下（数据保留；重新开启即恢复）。
+        if (!isModuleEnabledForRoot(ctx.graphRoot, "request_notes")) {
+          jsonResponse(res, 503, { ok: false, code: "E_FORBIDDEN", reason: "request_notes_disabled", message: "纸条功能已在工作区配置中关闭（modules.request_notes=false）；已有纸条数据保留" });
           return;
         }
         // ③ 必填 expected_root_fp（缺失/非法 ⇒ 400；不符 ⇒ 409；绝不返回空待办列表掩盖错根）。
@@ -762,6 +767,11 @@ async function handleApi(
     }
     // ── g-660：Web 看板发起/清理纸条（仅 `human:web` Cookie；Bearer 已在更早处拒绝）───
     if (url.pathname === "/api/dsh-graph/requests" || url.pathname.startsWith("/api/dsh-graph/requests/")) {
+      // g-723：纸条模块关闭 ⇒ 整块纸条路由停下（不读不写；`requests/` 数据原样保留）。
+      if (!isModuleEnabledForRoot(ctx.graphRoot, "request_notes")) {
+        jsonResponse(res, 503, { ok: false, code: "E_FORBIDDEN", reason: "request_notes_disabled", message: "纸条功能已在工作区配置中关闭（modules.request_notes=false）；已有纸条数据保留" });
+        return;
+      }
       await handleWebRequestRoute(req, res, url, method, requestChannel);
       return;
     }

@@ -57,10 +57,14 @@ test("g-374 F6：骨架是单一真源——正文只在 prompts/attempt-report-
     const text = readFileSync(promptPath(name), "utf8");
     assert.ok(text.includes("{{conclusionExamples}}"), `${name} 必须用占位符引用结论示例（reviewer 契约真源）`);
   }
-  // 骨架独有句式（g-504：执行者 6 项的标题行）：必须**恰好**在真源资产里出现一次，
+  // 骨架独有句式（g-692：执行者三段的标题行）：必须**恰好**在真源资产里出现一次，
   // 且不得出现在**其它**任何提示面资产里（单一真源约束，方向与 g-496 之前相反）。
+  // g-692 换代：由「6 项逐项必填」改为「3 段」，条目数随之从 6 变 3（细项契约见下方 g-692 用例）。
   const skeletonLines = ATTEMPT_REPORT_SKELETON.split("\n").filter((l) => /^\d+\. \*\*/.test(l));
-  assert.equal(skeletonLines.length, 6, "g-504 解耦后执行者恰 6 条逐项必填（reviewer 段已移出）");
+  assert.equal(skeletonLines.length, 3, "g-692 之后执行者恰 3 段（结果 / 验证与未验证 / 风险与裁决）");
+  for (const t of ["结果", "验证与未验证", "风险与裁决"]) {
+    assert.ok(skeletonLines.some((l) => l.includes(`**${t}**`)), `三段缺少：${t}`);
+  }
   const zhAsset = readFileSync(promptPath("attempt-report-skeleton.zh.md"), "utf8");
   for (const line of skeletonLines) {
     // 资产里用 `{{conclusion_example}}` 占位符引用结论示例 ⇒ 比对时把插值结果还原成占位符形态。
@@ -92,23 +96,45 @@ test("g-374 F6：骨架是单一真源——正文只在 prompts/attempt-report-
   for (const line of skeletonLines) assert.ok(!host.includes(line), `宿主不得内联骨架条目：${line.slice(0, 30)}`);
 });
 
-test("g-374 F6/g-504：执行者 6 项逐项在列 + reviewer 段已解耦（reviewer 6 项只归 review-task）", () => {
-  const execTitles = [
-    "交付位置与改动", "怎么改的", "影响面", "测过什么 / 没测什么", "残余风险与判据对应", "需主管裁决事项",
-  ];
-  const reviewerTitles = ["总判", "逐项结论与单行证据", "BLOCK 最小返工清单", "非阻塞注记", "残余风险", "未验证项"];
+/**
+ * g-692 换代：执行者骨架由「6 项逐项必填」改为「三段」（结果 / 验证与未验证 / 风险与裁决）。
+ *
+ * 为什么这条用例**改了断言**而不是新增一条：旧断言钉的是「执行者必须自写机器事实」（6 项里的
+ * 第 1/3/4 项），那正是本目标**要取消**的行为。保留旧断言 = 保留旧契约，两者不可能同时为真。
+ * 断言没被削弱——它改为钉新契约，且把「取消了什么」也钉住（不得残留逐项必填的机器事实项）。
+ */
+test("g-692：执行者骨架为三段（结果/验证与未验证/风险与裁决），不再要求自写机器事实", () => {
   const zh = ATTEMPT_REPORT_SKELETON;
-  for (const t of execTitles) assert.ok(zh.includes(`**${t}**`), `执行者骨架缺项：${t}`);
-  // g-504 解耦：执行者骨架**不得**再出现 reviewer 报文的标题行（旧版把 B 段混在同一骨架里 ⇒
-  // 执行者被迫填写「本 attempt 为执行者，未做独立评审」这类无意义条目）。
-  assert.ok(!zh.includes("reviewer 报文"), "执行者骨架不得含 reviewer 报文段（g-504 解耦）");
+  const en = ATTEMPT_REPORT_SKELETON_EN;
+  // ① 三段逐项在列（标题文案与 domain/report.ts 的别名真源一致）
+  for (const t of ["结果", "验证与未验证", "风险与裁决"]) assert.ok(zh.includes(`**${t}**`), `执行者骨架缺段：${t}`);
+  for (const t of ["Result", "Verified and not verified", "Risks and decisions"]) {
+    assert.ok(en.includes(`**${t}**`), `en 执行者骨架缺段：${t}`);
+  }
+  // ② 旧 6 项的「机器事实复述」要求必须**消失**（取消模型主动承担的：Git 信息复述、字节数计算、固定标题维护）
+  for (const t of ["交付位置与改动", "影响面", "测过什么 / 没测什么", "残余风险与判据对应", "需主管裁决事项"]) {
+    assert.ok(!zh.includes(`**${t}**`), `g-692 之后不得再要求执行者写旧项：${t}`);
+  }
+  assert.ok(!/逐项必填/.test(zh), "不得再出现「逐项必填」口径（三段里只有「结果」必填）");
+  // ③ 必须**明写**「机器事实由系统采集、不要复述」——否则执行者只会继续抄
+  assert.match(zh, /自动采集/, "骨架必须说明机器事实由系统自动采集");
+  assert.match(zh, /不要.*复述/, "骨架必须明说不要复述机器事实");
+  assert.match(en, /collected automatically/, "en 骨架必须说明自动采集");
+  // ④ 「哪条判据由哪个证据满足」必须保留给执行者（roadmap：这个判断不能自动化）
+  assert.match(zh, /判据对应/, "骨架必须保留判据对应说明要求");
+  assert.match(en, /[Cc]riteria mapping/, "en 骨架必须保留判据对应说明要求");
+  // ⑤ 一句话报文的合法性必须写明（判据 4）
+  assert.match(zh, /一句话/, "骨架必须写明极小任务可以一句话");
+  assert.match(en, /one sentence/, "en 骨架必须写明单句报文可接受");
+  // ⑥ 缺失不推断的口径必须对执行者可见（判据 5）
+  assert.match(zh, /未提供/, "骨架必须说明没写的段记为「未提供」");
+  assert.match(en, /not provided/i, "en 骨架必须说明未写段记为 not provided");
+  // ⑦ reviewer 段仍归 review-task（g-504 解耦保持不变）
+  const reviewerTitles = ["总判", "逐项结论与单行证据", "BLOCK 最小返工清单", "非阻塞注记", "残余风险", "未验证项"];
   for (const t of reviewerTitles) assert.ok(!zh.includes(`**${t}**`), `执行者骨架不得含 reviewer 项：${t}`);
   assert.ok(!zh.includes("PASS / BLOCK / UNVERIFIED"), "执行者骨架不得含 reviewer 总判取值");
-  // 反向：reviewer 契约并未丢失，而是由其**专属**资产承载（信息不丢，只是搬家）。
   const reviewAsset = readFileSync(promptPath("review-task.zh.md"), "utf8");
   for (const t of reviewerTitles) assert.ok(reviewAsset.includes(t), `review-task.zh.md 必须承载 reviewer 项：${t}`);
-  assert.ok(zh.includes("负向对照") && zh.includes("基线对照"), "第 4 项必须要求负向对照与基线对照");
-  assert.ok(zh.includes("含被否方案与否决理由"), "第 2 项必须要求被否方案与否决理由");
 });
 
 // ============================================================================
@@ -166,24 +192,29 @@ test("g-374 F6：骨架不得引入 summarizer 角色提示面，也不得引入
 // ④ zh/en 对称 + en 零 CJK + F7 预算规范
 // ============================================================================
 
-test("g-374 F6/F7：骨架 zh/en 对称、en 零 CJK，且含 4 KiB 软上限与分预算", () => {
+test("g-374 F6/F7：骨架 zh/en 对称、en 零 CJK，且含 4 KiB 软上限与输入硬上限", () => {
   assert.equal(ATTEMPT_REPORT_SOFT_MAX_BYTES, 4096, "报文本体软上限写死 4 KiB");
-  assert.deepEqual(ATTEMPT_REPORT_SECTION_BUDGETS, {
-    changes: 1536, how: 1024, impact: 512, tested: 512, noteworthy: 512, criteria: 512,
-  }, "分预算：改了什么 1.5 KiB / 怎么改的 1 KiB / 其余四项各 0.5 KiB");
+  // g-692 换代：旧的六项「分预算」（交付位置 1.5 KiB / 怎么改的 1 KiB / 四项各 0.5 KiB）
+  // 随 6 项报文一起退役 —— 它约束的正是「逐项自行撰写机器事实」的格式。
+  // 分预算键集改为执行报文三段（与 domain/report.ts 的 REPORT_SECTIONS 一一对应）。
+  assert.equal(ATTEMPT_REPORT_SOFT_MAX_BYTES / 1024, 4, "软上限仍以 KiB 为单位写进骨架（{{soft_max_kib}}）");
+  assert.deepEqual(Object.keys(ATTEMPT_REPORT_SECTION_BUDGETS).sort(), ["result", "risk", "verification"],
+    "分预算必须恰好对应执行报文三段（不得残留旧 6 项的键）");
+  const budgetSum = Object.values(ATTEMPT_REPORT_SECTION_BUDGETS).reduce((a, b) => a + b, 0);
+  assert.ok(budgetSum <= ATTEMPT_REPORT_SOFT_MAX_BYTES, "三段分预算合计不得超过 4 KiB 软上限");
   const zhLines = ATTEMPT_REPORT_SKELETON.split("\n");
   const enLines = ATTEMPT_REPORT_SKELETON_EN.split("\n");
   assert.equal(zhLines.length, enLines.length, "zh/en 骨架行数必须一一对应（对称）");
   assert.doesNotMatch(ATTEMPT_REPORT_SKELETON_EN, /[\u3400-\u9fff]/, "en 骨架必须零 CJK");
   assert.match(ATTEMPT_REPORT_SKELETON_EN, /4 KiB/, "en 骨架必须写出 4 KiB 软上限");
-  assert.match(ATTEMPT_REPORT_SKELETON_EN, /1\.5 KiB/);
+  assert.match(ATTEMPT_REPORT_SKELETON, /4 KiB/, "zh 骨架必须写出 4 KiB 软上限");
   assert.match(ATTEMPT_REPORT_SKELETON_EN, /256 KiB/);
   assert.match(ATTEMPT_REPORT_SKELETON, /已超预算/, "zh 骨架必须要求超限自报");
   assert.match(ATTEMPT_REPORT_SKELETON_EN, /over budget/, "en 骨架必须要求超限自报");
   // 超限自报不算失败：文案里必须明确「不算交付失败」
   assert.match(ATTEMPT_REPORT_SKELETON, /超限不算交付失败|不算交付失败/);
   assert.match(ATTEMPT_REPORT_SKELETON_EN, /not a failed delivery/);
-  // 与 F7 常数一致（骨架写的是 8 KiB / 256 KiB，产品常数必须同值）
+  // 与 F7 常数一致（产品常数必须同值）
   assert.equal(SUMMARY_INPUT_ATTEMPT_MAX_BYTES, 8 * 1024);
   assert.equal(SUMMARY_INPUT_TOTAL_MAX_BYTES, 256 * 1024);
 });

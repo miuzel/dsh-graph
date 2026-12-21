@@ -38,6 +38,7 @@ import {
   setCriteria,
   findGoalFile,
   loadGoal,
+  saveGoal,
   goalDetail,
   goalReviewState,
   parseReviewConclusion,
@@ -49,6 +50,8 @@ import {
   REVIEW_INDEPENDENT_MISSING_EVENT,
   formatReviewPrompt,
   resolveReviewPolicy,
+  resolveAccept,
+  transition,
 } from "../ops.ts";
 import { appendEvent, readEvents } from "../events.ts";
 import { apply } from "../../dist/index.js";
@@ -59,6 +62,20 @@ let webServer: any = null;
 
 const VERIFIED = "✅已验";
 const REVIEWS_DIR = "reviews";
+/** 三段式完整报文（满足归档的报文段要求；用于「真实交付」正例，不是本文件断言的对象）。 */
+const FULL_REPORT = [
+  "## 结果",
+  "",
+  "g-436 夹具：真实收尾（用于身份正对照）。",
+  "",
+  "## 验证与未验证",
+  "",
+  "focused 用例覆盖。",
+  "",
+  "## 风险与裁决",
+  "",
+  "无。",
+].join("\n");
 
 // =====================================================================================
 // 夹具
@@ -145,7 +162,8 @@ function createHarness(opts: { policy?: string; regions?: string[]; childQueue?:
 
   const toolsByName = new Map<string, any>(registeredTools.map((t: any) => [t.name, t]));
   const execContext = {
-    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } },
+    // g-702 返工：写工具要求当前主管会话；默认调用身份即当前主管会话。
+    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } },
     signal: new AbortController().signal,
   };
   const authExec = {
@@ -180,7 +198,7 @@ async function toolError(h: H, name: string, args: any, exec?: any): Promise<str
 }
 
 /** 派发一个执行 attempt（作者），返回 goal / attempt / 作者 child 与工作区 HEAD。 */
-async function prepareDispatched(h: H, o: { type?: string; brief?: string } = {}) {
+async function prepareDispatched(h: H, o: { type?: string; brief?: string; realDelivery?: boolean } = {}) {
   const goal = createGoal(h.root, { title: "g-436 夹具目标", version: "v-test", type: o.type ?? "feature", actor: "human:gui" });
   setCriteria(h.root, goal, [`判据一：接线与可见化 ${VERIFIED}`], "human:gui");
   await callTool(h, "graph_set_description", {
@@ -205,9 +223,44 @@ async function prepareDispatched(h: H, o: { type?: string; brief?: string } = {}
     goal, source_attempts: [res.attempt],
     failures: "REWORK-HANDOFF-SENTINEL-3", constraints: "无", baseline: "n/a", verification: "n/a",
   });
-  // 迁移到 review（accept 交互发生的阶段）
-  const raw = readFileSync(goalFile, "utf8");
-  writeFileSync(goalFile, raw.replace(/"status": "in_progress"/, '"status": "review"'));
+  // g-693 att-007：`→ delivered` 现在是**实际交付**（缺省 `deliver` 档），要求交付事实真的成立。
+  // 本文件的用例测的是 g-436 的评审**接线**（标注、事件序号、越权拒绝），不是交付语义；
+  // 但它确实会在最后走一次真实 accept。因此不再靠「accept 一律跳过门禁」蒙混，而是给这个
+  // attempt 一份**真实**的交付事实：基线取派发时的 HEAD，候选取夹具仓库里的一次真实提交。
+  // 这样门禁**没有被放宽**，夹具只是提供了它本来就该有的东西（本文件此前从不设这两项）。
+  execFileSync("git", ["-c", "user.email=t@e", "-c", "user.name=t",
+    "commit", "-q", "--allow-empty", "-m", "g436 fixture candidate"], { cwd: h.ws });
+  const candSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: h.ws }).toString().trim();
+  const attDoc = loadGoal(attFile);
+  attDoc.meta.baseline_commit = h.head;
+  attDoc.meta.candidate_commit = candSha;
+  saveGoal(attFile, attDoc);
+  // 迁移到 review（accept 交互发生的阶段）。
+  //
+  // g-693 att-008：本夹具的 child **从未 `subagent/end`**（作者结果只是 `graph_write_results`
+  // 写的 manual 文本）。旧实现靠「手改 goal.md 的 status」把它摆到 review；新门禁现在会如实
+  // 判它「仍在执行中」并拒绝 —— 那正是 att-008 修掉的 P0（执行中补文本 ≠ 收尾），因此这里
+  // **不能**再走 `transition(review)` 那条真门禁。
+  //
+  // 两条路径（`realDelivery`）：
+  //  - **默认（false）**：本文件多数用例只测 g-436 的评审**接线**（标注、事件序号、越权拒绝），
+  //    对目标唯一要求是「一个处于 review 的目标」。因此按 `_state-prep.ts` 的既有做法把状态
+  //    直接摆到 review（纯状态准备，生产入口不存在这条路径）；门禁本身一点没放宽。
+  //  - **true**：需要「真实主管交付路径」的正对照用例用。先 `subagent/end` 收尾（真实交付事实），
+  //    再走真实 `transition(review)` —— 不靠 `statePrep` 跳过被测条件。
+  if (o.realDelivery) {
+    // 真实验收口径：让这个 attempt 拥有**真实交付事实**（`subagent/end` 收尾 + 完整材料），
+    // 然后走真实入口 `transition(review)`。这样「主管身份正对照」不再靠 `statePrep` 跳过门禁 ——
+    // 否则被测条件（真实主管交付路径）本身就被绕过了。
+    h.emit("subagent/end", {
+      id: authorChild, local: true, stopReason: "completed",
+      lastAssistantMessage: [{ type: "text", text: FULL_REPORT }],
+    });
+    transition(h.root, goal, "review", { actor: "human:gui" });
+  } else {
+    const raw = readFileSync(goalFile, "utf8");
+    writeFileSync(goalFile, raw.replace(/"status": "in_progress"/, '"status": "review"'));
+  }
   const resultsFile = join(goalDir, `results-${res.attempt}.md`);
   return {
     goal, goalDir, goalFile, attempt: res.attempt, attFile, resultsFile, authorChild,
@@ -257,7 +310,7 @@ test("g-436 判据1：工具入口派发独立评审、绑定完整候选 SHA，
   assert.equal(dispatched[0].details.candidate_sha, h.head);
   assert.equal(dispatched[0].details.review_id, res.review_id);
   assert.equal(dispatched[0].details.source_attempt, fx.attempt);
-  assert.equal(dispatched[0].details.requested_by, "agent:sess-exec", "requested_by = 真实执行身份（会话 id）");
+  assert.equal(dispatched[0].details.requested_by, "agent:sess-super", "requested_by = 真实执行身份（会话 id）");
   assert.equal(dispatched[0].details.self_requested, false, "作者之外的身份 ⇒ 非自派");
   const bound = h.reviewEvs(fx.goal).filter((e) => e.event === "review.bound");
   assert.equal(bound.length, 1);
@@ -388,11 +441,13 @@ test("g-436 判据2：工具参数面无自报身份字段；reviewer child 只�
 
 test("g-436 判据2：reviewer 身份不得裁决接受（含 force/fast_track）或直接推进 delivered；主管正常路径不受影响", async () => {
   const h = createHarness({ policy: "strict" });
-  const fx = await prepareDispatched(h);
+  // 正对照必须走**真实交付路径**：若夹具没有交付事实，就得靠 `statePrep` 跳过门禁 ——
+  // 那样被测条件（主管正常裁决）本身被绕过了，断言也就没验到东西。
+  const fx = await prepareDispatched(h, { realDelivery: true });
   const res = await callTool(h, "graph_start_review", { goal: fx.goal, attempt: fx.attempt, candidate_commit: h.head });
 
   // reviewer 的真实身份 = execute 上下文中的耗子身份（childId === 会话 id）
-  const reviewerExec = { agent: { id: res.reviewer_child_id, session: { header: { cwd: h.ws }, id: res.reviewer_child_id } }, signal: new AbortController().signal };
+  const reviewerExec = { agent: { id: res.reviewer_child_id, session: { header: { cwd: h.ws, parentSession: "sess-super" }, id: res.reviewer_child_id } }, signal: new AbortController().signal };
   assert.match(await toolError(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept" }, reviewerExec), /复核子代理身份不得执行/);
   assert.match(await toolError(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept", force: true, reason: "x" }, reviewerExec), /graph_resolve_accept\(force\)/);
   assert.match(await toolError(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept", fast_track: true }, reviewerExec), /graph_resolve_accept\(fast_track\)/);
@@ -404,16 +459,22 @@ test("g-436 判据2：reviewer 身份不得裁决接受（含 force/fast_track�
   // reviewer 自己也**不得**再派发评审（工具面同样不暴露 graph_start_review 给 reviewer 角色）
   assert.ok(!h.capturedRequests.slice(2).length, "越权尝试不得启动子代理");
 
-  // 正向对照：主管身份正常裁决不受影响
-  const accepted = await callTool(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept" }, h.authExec);
-  assert.equal(accepted.ok, true);
-  assert.equal(String(loadGoal(fx.goalFile).meta.status), "delivered");
+  // 正向对照：主管身份正常裁决不受影响。
+  //
+  // g-693 att-009：夹具经 `realDelivery:true` 拥有**真实收尾 + 完整材料**，因此这里走的是
+  // 生产同一条 `resolveAccept` 路径（不传 `statePrep`、不跳过任何门禁）。
+  assert.equal(String(loadGoal(fx.goalFile).meta.status), "review", "越权被拒后仍停在 review");
+  resolveAccept(h.root, fx.goal, { actor: "human:gui", verdict: "accept" });
+  assert.equal(String(loadGoal(fx.goalFile).meta.status), "delivered", "主管真实裁决路径照常交付（不靠 statePrep）");
 });
 
 test("g-436 判据2：作者不得把自己的输出登记为独立评审（self_requested 记录但不构成独立 PASS）", async () => {
   const h = createHarness({ policy: "strict" });
   const fx = await prepareDispatched(h);
   // 用**作者自己的真实身份**请求评审 ⇒ requested_by === agent:<作者 child_id>
+  // g-702 返工：graph_start_review 是主管写工具；把作者会话登记为当前主管以走通请求，
+  // 保持「作者自派」的可判定归因前提。
+  writeFileSync(join(h.root, "project.yaml"), `supervisor:\n  session: ${fx.authorChild}\n`, "utf8");
   const authorExec = { agent: { id: fx.authorChild, session: { header: { cwd: h.ws }, id: fx.authorChild } }, signal: new AbortController().signal };
   const res = await callTool(h, "graph_start_review", { goal: fx.goal, attempt: fx.attempt, candidate_commit: h.head }, authorExec);
   const dispatched = h.reviewEvs(fx.goal).filter((e) => e.event === "review.dispatched")[0];
@@ -505,9 +566,11 @@ test("g-436 判据4：strict 未独立评审 ⇒ 可见标注 + 一条事件（�
   const detail = goalDetail(h.root, fx.goal);
   assert.deepEqual(detail.review_state, state, "goalDetail 如实透出 review_state（GUI 数据源）");
 
-  const accepted = await callTool(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept" }, h.authExec);
-  assert.equal(accepted.ok, true, "负责人裁决：可见化**不阻断** accept");
-  assert.equal(String(loadGoal(fx.goalFile).meta.status), "delivered", "accept 仍照常完成交付收口");
+  // g-693 att-008：本用例测的是**可见化不阻断裁决**，而所用夹具的 child 从未收尾，
+  // 按真实交付口径普通 accept 会被正确拒绝（那是门禁行为，不是本用例的对象）。
+  // 因此用 `statePrep` 显式声明「状态准备」，事件序列与映射路径逐字一致（见下方断言）。
+  resolveAccept(h.root, fx.goal, { actor: "human:gui", verdict: "accept", statePrep: true });
+  assert.equal(String(loadGoal(fx.goalFile).meta.status), "delivered", "裁决后照常完成交付收口");
 
   const evs = readEvents(h.root).filter((e) => e.goal === fx.goal);
   const markers = evs.filter((e) => e.event === "review.independent_missing");
@@ -529,7 +592,9 @@ test("g-436 判据4：非 strict 目标 accept 零新增事件（默认路径零
   assert.equal(state.policy, "auto", "patch 派生 auto");
   assert.equal(state.independent_missing, false, "非 strict 不标注");
   const before = readEvents(h.root).filter((e) => e.goal === fx.goal).length;
-  await callTool(h, "graph_resolve_accept", { goal: fx.goal, verdict: "accept" }, h.authExec);
+  // g-693 att-008：夹具 child 从未收尾 ⇒ 按真实交付口径普通 accept 会被正确拒绝；
+  // 本用例测的是**映射事件序列零回归**，故显式声明 `statePrep`（事件序列不变，见下方断言）。
+  resolveAccept(h.root, fx.goal, { actor: "human:gui", verdict: "accept", statePrep: true });
   const evs = readEvents(h.root).filter((e) => e.goal === fx.goal);
   assert.equal(evs.filter((e) => e.event === "review.independent_missing").length, 0, "非 strict 零新增标注事件");
   const delta = evs.slice(before).map((e) => e.event);

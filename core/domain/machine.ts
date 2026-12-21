@@ -39,8 +39,68 @@ export interface TransitionContext {
   criteriaConfirmed: boolean;
   /** 进入 blocked 时的原因（无则视为未提供）。 */
   reason?: string;
-  /** 强制迁移：跳过 in_progress 门槛（GUI 拖放视为人工授权）。 */
+  /** 强制迁移：跳过**判据**门槛（GUI 拖放/执行按钮视为人工授权）。
+   *  g-682：force **不豁免**状态迁移合法性（from === to、blocked_from、EDGES）。 */
   force?: boolean;
+}
+
+/**
+ * g-682：进入 in_progress 的准入缺项（单一真源，`assertTransition` 与
+ * `ops.assertExecutionAdmission`（含 GUI 幂等放行）、`cli/claim.ts` 共用）。
+ *
+ * 三项中「质量判据」是用户唯一能直接动手的，「criteria.confirmed」与
+ * 「rules_snapshot」都由 `ops.setCriteria` 一次登记自动写入 —— 因此文案必须让用户
+ * 看到「一次 graph_set_criteria 补齐三项」，而不是逐个内部字段报错。
+ */
+export type InProgressGateMissing =
+  | "criteria"
+  | "criteria-confirmed"
+  | "rules-snapshot";
+
+/** 逐项文案：每项形如「现象（怎么补）」，不以裸字段名打头。 */
+const GATE_ITEM_LABEL: Record<InProgressGateMissing, string> = {
+  criteria: "质量判据小节为空（用 graph_set_criteria 登记）",
+  "criteria-confirmed": "缺少 criteria.confirmed 事件（登记判据时自动写入）",
+  "rules-snapshot": "未记录 rules_snapshot（登记判据时自动写入）",
+};
+
+/** 旧版单项文案的兼容子串 —— 既有调用方/测试按这些片段匹配，聚合报错必须仍然包含。 */
+const GATE_ITEM_LEGACY: Record<InProgressGateMissing, string> = {
+  criteria: "质量判据小节必须非空",
+  "criteria-confirmed": "必须存在 criteria.confirmed 事件",
+  "rules-snapshot": "必须记录 rules_snapshot",
+};
+
+/** 判定一次进入 in_progress 还缺哪些项（纯函数、无副作用、**不短路**）。 */
+export function inProgressGateMissing(
+  meta: Record<string, any>,
+  body: string,
+  criteriaConfirmed: boolean,
+): InProgressGateMissing[] {
+  const missing: InProgressGateMissing[] = [];
+  if (!criteriaPresent(body)) missing.push("criteria");
+  if (!criteriaConfirmed) missing.push("criteria-confirmed");
+  if (!meta.rules_snapshot) missing.push("rules-snapshot");
+  return missing;
+}
+
+/**
+ * g-682 判据 3：把缺项聚合成一条用户可读报错 —— 一次列出**全部**未满足项。
+ *
+ * 总提示按「缺判据」与否分流：
+ * - 缺判据（或某项连带缺失）⇒ 登记判据即可补齐，提示「一次 graph_set_criteria」；
+ * - 判据已在、只缺 `rules_snapshot`（存量脏数据）⇒ 提示重新登记一次判据，
+ *   不暗示「再补一遍判据」这种无谓操作。
+ */
+export function formatInProgressGateError(
+  missing: readonly InProgressGateMissing[],
+): string {
+  const lines = missing.map((m) => `- ${GATE_ITEM_LABEL[m]}（${GATE_ITEM_LEGACY[m]}）`);
+  const onlySnapshot = missing.length === 1 && missing[0] === "rules-snapshot";
+  const hint = onlySnapshot
+    ? "提示：判据已在，仅缺 rules_snapshot —— 请再执行一次 graph_set_criteria（会快照规则库版本）。"
+    : "提示：以上各项一次 graph_set_criteria 即可全部补齐。";
+  return ["进入 in_progress 前需满足：", ...lines, "", hint].join("\n");
 }
 
 /**
@@ -77,15 +137,24 @@ export function assertTransition(
     }
   }
 
-  if (to === "in_progress" && !ctx.force) {
-    if (!meta.rules_snapshot) {
-      throw new GraphError("进入 in_progress 前必须记录 rules_snapshot");
-    }
-    if (!criteriaPresent(ctx.body)) {
-      throw new GraphError("进入 in_progress 前质量判据小节必须非空");
-    }
-    if (!ctx.criteriaConfirmed) {
-      throw new GraphError("进入 in_progress 前必须存在 criteria.confirmed 事件");
+  // g-682 门禁语义（四条路径统一，见 docs/dsh-graph-guide.md「进入执行中」）：
+  //
+  // 1. **首进执行**（planning/collecting/ready/review → in_progress）：查全部三项。
+  //    上面的 from === "blocked" 分支已强制 to === blocked_from，因此「新入边」不受影响。
+  // 2. **还原**（blocked → blocked_from === in_progress）：目标当初进入 in_progress 时
+  //    已过门禁，还原不重复检查 —— 与「进入容易回来难」的不对称说再见。
+  //    防绕过：该分支成立的前提是 blocked_from === "in_progress"，而 blocked_from 由
+  //    ops.transition 在进入 blocked 那一刻从真实状态写入（不可由调用方指定）；
+  //    planning → blocked 写的是 blocked_from="planning"，此后只能回 planning，
+  //    根本到不了 in_progress 门禁，无法借道。
+  // 3. **已在执行**（in_progress → in_progress 幂等放行，见 ops.assertExecutionAdmission）：
+  //    此处 from === to 已抛「状态未变化」，幂等路径在 ops 层用 inProgressGateMissing 判。
+  // 4. **force**：只跳过判据三项；状态迁移合法性（from === to、blocked_from、EDGES）永不豁免。
+  if (to === "in_progress") {
+    const restoring = from === "blocked" && to === (meta.blocked_from as string | undefined);
+    if (!restoring && !ctx.force) {
+      const missing = inProgressGateMissing(meta, ctx.body, ctx.criteriaConfirmed);
+      if (missing.length > 0) throw new GraphError(formatInProgressGateError(missing));
     }
   }
 }

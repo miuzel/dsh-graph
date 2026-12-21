@@ -43,7 +43,7 @@ import { test } from "node:test";
 
 import { appendEvent, readEvents } from "../events.ts";
 import { RequestAuthority, requestRootFingerprint } from "../requests.ts";
-import { init } from "../ops.ts";
+import { init, writeProjectConfig } from "../ops.ts";
 import {
   CONSUME_DENIED_WINDOW_MS,
   HTTP_MCP_LEASE_TTL_MS,
@@ -81,6 +81,8 @@ import { HOOK_EXIT } from "../cli/request-hook.ts";
 function workspace(tag: string) {
   const ws = makePrivateWorkspace(tag);
   init(ws.graphRoot);
+  // g-723 起纸条默认关闭；本套件验证纸条服务/工具面，显式开启。
+  writeProjectConfig(ws.graphRoot, { modules: { request_notes: true } }, "human:fixture");
   return ws;
 }
 
@@ -185,6 +187,9 @@ test("g-660 ① 启动期接线：指纹与 core 同算法、固化不变、init
 
 test("g-660 ① 未初始化看板：服务仍能启动，但纸条入口一律返回 E_NOT_INITIALIZED（绝不自动 init）", async () => {
   const ws = makePrivateWorkspace("g660-uninit");
+  // 纸条显式开启（否则默认关闭会让入口先被模块门控拦下，测不到未初始化通道）；只写配置，不 init 看板。
+  mkdirSync(ws.graphRoot, { recursive: true });
+  writeFileSync(join(ws.graphRoot, "project.yaml"), "modules:\n  request_notes: true\n");
   const before = snapshotTree(ws.graphRoot);
   const svc = await startService({ graphRoot: ws.graphRoot, executionWorkspace: ws.executionWorkspace, stateDir: ws.stateDir, port: 0 });
   try {
@@ -1055,7 +1060,13 @@ test("g-660 ⑩ 分层登记：新测试已进 tier-manifest（未登记即 fail
   const shakedown: string[] = manifest.tiers.shakedown.files;
   assert.ok(shakedown.includes("g660-board-request-service.test.ts"), "g-660 测试必须登记进 shakedown（安全/鉴权/门禁类）");
   // 三大家族（安全/鉴权）必须全覆盖：本套件同时属于 security 家族。
-  assert.ok(manifest.families.security.files.includes("g660-board-request-service.test.ts"), "g-660 测试必须进 security 家族");
+  // g-716：成员是**混合形态**（唯一归属者已迁为 `{ file, "g713-family" }` 自证对象，跨族成员仍是字符串），
+  // 故不得直接 `.includes("…")`（对对象恒为 false ⇒ 静默失效），先取文件名再比对。
+  const memberFile = (e: any) => (typeof e === "string" ? e : (e && typeof e === "object" && typeof e.file === "string" ? e.file : ""));
+  assert.ok(
+    (manifest.families.security.files as any[]).map(memberFile).includes("g660-board-request-service.test.ts"),
+    "g-660 测试必须进 security 家族",
+  );
 });
 
 test("g-660 ⑩ executeRequestTool 不认未注册名字（防工具面被悄悄扩大）", () => {

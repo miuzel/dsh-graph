@@ -123,7 +123,9 @@ test("g-369 判据3：主管身份挂载成功（refCount 1→2、actor=supervis
   const { card } = await call("graph_add_card", { goal: goalA, title: "共享卡" }, sup);
   assert.equal(referenceCount(root, card), 1, "建卡即挂到原目标（refCount=1）");
   // 目标 B 由另一身份创建 ⇒ B 的挂载只能靠 supervisor 分支放行（owner 不匹配）
-  const { goal: goalB } = await call("graph_create_goal", { title: "复用目标", version: "v-t" }, as("other"));
+  // g-702 返工：非主管会话不得直接写看板（创建目标经主管写守卫拒绝）；
+  // 用 core 以同一 actor 落盘目标，保持「owner 不匹配」的前提不变。
+  const goalB = createGoal(root, { title: "复用目标", version: "v-t", actor: "agent:other" });
   assert.equal(loadGoal(findGoalFile(root, goalB)).meta.created_by, "agent:other");
 
   const r = await call("graph_attach_shared_card", { goal: goalB, card }, sup);
@@ -187,7 +189,8 @@ test("g-369 判据5：executor 身份调 attach/detach 被拒且零副作用；c
   const { root, call, as } = setup({ supervisorSession: "sess-sup" });
   const sup = as("sess-sup");
   const executor = as("child-1");
-  const { goal } = await call("graph_create_goal", { title: "他人目标", version: "v-t" }, as("other"));
+  // g-702 返工：非主管会话不得直接写看板；用 core 以同一 actor 创建（owner 仍为 agent:other）。
+  const goal = createGoal(root, { title: "他人目标", version: "v-t", actor: "agent:other" });
   const card = createSharedCard(root, { title: "池卡", actor: "test" });
   const goalFile = findGoalFile(root, goal);
 

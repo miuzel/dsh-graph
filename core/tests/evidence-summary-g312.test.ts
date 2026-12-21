@@ -265,8 +265,16 @@ test("g-312 判据 1（核心）：formatAttemptPrompt 中英两路渲染产物�
   const enDiscipline = disciplineSlice(enOutput, "## Execution discipline", "If a prompt contains a historical handoff");
 
   // 中文纪律段切片内：格式样例 + 禁止倾倒 + 断言化 + UI 例外。
+  //
+  // ⚠️ g-692 att-003 锚点更新（**不是削弱**）：原断言锁的是
+  // `evidence: suite=<id> … ms=<n> diff=<files>f/+<a>/-<d> commit=<sha7>` 这一整串，其中
+  // `diff=…` / `commit=…` 是**已被删除的手抄要求**——g-692 的核心主张就是「不要求手抄机器字段」
+  // （机器事实由引擎采集，见 `prompts/attempt-report-skeleton.zh.md` 开篇），生产指令却还在要求照抄，
+  // 二者矛盾。故锚点换成**新的**证据规范：测试侧记号（`suite/passed/failed/exit/ms`）。
+  // 判别力未降：有人把证据规范整段删掉，下面的 `includes` 仍然判红；
+  // 「不得再出现手抄字段」另有 `g692-profile-instruction-parity.test.ts` 的正面断言守着。
   for (const fragment of [
-    "evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n> diff=<files>f/+<a>/-<d> commit=<sha7>",
+    "evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n>",
     "单条 ≤160 字符",
     "禁止倾倒多行 JSON、DOM dump、切片数据、原始日志与围栏代码块",
     "运行态不变式一律沉淀为自动化断言",
@@ -276,8 +284,9 @@ test("g-312 判据 1（核心）：formatAttemptPrompt 中英两路渲染产物�
   }
 
   // 英文纪律段切片内：同一套要求（不是「英文侧漏写」）。
+  // ⚠️ g-692 att-003：同中文侧，锚点从「含手抄 diff=/commit= 的旧格式串」换成测试侧记号。
   for (const fragment of [
-    "evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n> diff=<files>f/+<a>/-<d> commit=<sha7>",
+    "evidence: suite=<id> passed=<n> failed=<n> exit=<code> ms=<n>",
     "at most 160 characters each",
     "never dump multi-line JSON, DOM dumps, sliced data, raw logs, or fenced code blocks",
     "turn runtime invariants into automated assertions",

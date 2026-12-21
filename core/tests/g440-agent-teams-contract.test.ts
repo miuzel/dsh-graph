@@ -842,7 +842,7 @@ function createHarness(projectYaml: string): HostHarness {
     toolsByName: new Map(registeredTools.map((t: any) => [t.name, t])),
     capturedRequests,
     sections,
-    execContext: { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-exec" } }, signal: new AbortController().signal },
+    execContext: { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } }, signal: new AbortController().signal },
   };
 }
 

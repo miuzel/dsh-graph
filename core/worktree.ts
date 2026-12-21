@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, realpathSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, realpathSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { resolve, relative, join, sep, dirname, isAbsolute } from "node:path";
 import { appendEvent, readEvents, nowIso } from "./events.ts";
 import { discoverGitWorktree, isScratchWorkspace } from "./root.ts";
@@ -670,7 +670,11 @@ export function isOwnedUntrackedPath(absolutePath: string, owned: Iterable<strin
 /** g-437：**原始** git runner（返回 stdout 原文，绝不 trim——NUL 输出按字节解析）。 */
 export type RawGitRunner = (cwd: string, args: string[]) => string;
 
-function gitRaw(cwd: string, args: string[]): string {
+/**
+ * g-691：同一 runner 也对**采集事实**（Facts）开放 —— 采集与门禁③必须读同一个 git 实现，
+ * 否则两处对「同一棵树」的观测可能因实现差异而不一致（判据 1 要求采集结果与实际 git 命令逐项一致）。
+ */
+export function gitRaw(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
@@ -695,6 +699,99 @@ export function readRepoHead(dir: string, runner: RawGitRunner = gitRaw): string
   } catch {
     return null;
   }
+}
+
+/**
+ * g-730：`readRepoHead` 的进程内缓存（只读看板/详情路径反复派生 attempt 候选时会重复调用）。
+ *
+ * 缓存键为 HEAD 解析所依赖的 git 元数据指纹（`.git` 指向、HEAD 内容、符号引用目标文件与
+ * packed-refs 的 stat 指纹）。外部提交/切分支/新建仓库都会改变指纹 ⇒ 立即重跑 git；
+ * 指纹未变时直接复用上次结果（含 null），不再为每个 attempt/每次轮询同步拉起 git 子进程。
+ * 语义仍以 `readRepoHead` 为唯一真源（首次读取与失败判定完全不变）。
+ */
+const repoHeadCache = new Map<string, { key: string; head: string | null }>();
+
+function statFingerprint(file: string): string {
+  try {
+    const st = statSync(file, { bigint: true });
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    return "-";
+  }
+}
+
+function resolveGitDir(dir: string): string | null {
+  const dotGit = join(dir, ".git");
+  try {
+    const st = statSync(dotGit);
+    if (st.isDirectory()) return dotGit;
+    if (st.isFile()) {
+      const text = readFileSync(dotGit, "utf8");
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(text);
+      if (m && m[1]) return resolve(dir, m[1]);
+    }
+  } catch {
+    /* 没有 .git（或不可读）：继续沿祖先目录查找 */
+  }
+  return null;
+}
+
+function repoHeadStateKey(dir: string): string {
+  const start = resolve(dir);
+  let gitDir: string | null = null;
+  let root: string | null = null;
+  let cur = start;
+  const ancestors: string[] = [];
+  while (true) {
+    ancestors.push(`${cur}:${statFingerprint(join(cur, ".git"))}`);
+    const found = resolveGitDir(cur);
+    if (found) {
+      gitDir = found;
+      root = cur;
+      break;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  if (!gitDir) return `nogit|${ancestors.join("|")}`;
+  let commonDir = gitDir;
+  try {
+    const common = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+    if (common) commonDir = resolve(gitDir, common);
+  } catch {
+    /* 主仓没有 commondir */
+  }
+  const headFile = join(gitDir, "HEAD");
+  const parts = [`root:${root}`, `gitdir:${gitDir}`, `head:${statFingerprint(headFile)}`];
+  try {
+    const headText = readFileSync(headFile, "utf8").trim();
+    if (headText.startsWith("ref:")) {
+      const ref = headText.slice(4).trim();
+      parts.push(
+        `ref:${ref}`,
+        `refstat:${statFingerprint(join(commonDir, ref))}`,
+        `refstatwt:${statFingerprint(join(gitDir, ref))}`,
+      );
+    } else {
+      parts.push(`detached:${headText}`);
+    }
+  } catch {
+    parts.push("head:-");
+  }
+  parts.push(`packed:${statFingerprint(join(commonDir, "packed-refs"))}`);
+  parts.push(`common:${statFingerprint(join(gitDir, "commondir"))}`);
+  return parts.join("|");
+}
+
+export function readRepoHeadCached(dir: string, runner: RawGitRunner = gitRaw): string | null {
+  const key = resolve(dir);
+  const stateKey = repoHeadStateKey(key);
+  const cached = repoHeadCache.get(key);
+  if (cached && cached.key === stateKey) return cached.head;
+  const head = readRepoHead(key, runner);
+  repoHeadCache.set(key, { key: stateKey, head });
+  return head;
 }
 
 /** g-437：门禁③真源采集绑定的执行树。 */

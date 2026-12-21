@@ -15,28 +15,12 @@
   <a href="https://github.com/miuzel/dsh-graph/blob/main/dsh-graph-host/package.json"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.3.1--0-2f6feb?style=flat-square" alt="DSH host range"></a>
 </p>
 
-**当前版本 v1.3.1** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 57 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
+**当前版本 v1.6.0** —— DSH 插件本体 npm 包名 `dsh-graph`，本开发分支提供面向 Agent 的 62 个 `graph_*` 工具（含 `/api/dsh-graph*` REST 端点）、内嵌 DSH Web 的二维泳道看板，以及跨宿主独立的 `goal-graph` 命令行与本地服务。
 
-**最新亮点（v1.3.1）**
+**本版做了什么**、**各平台实测到哪一版**，各只有一个真源，本文不复制：
 
-- **看板更干净：撤掉重复入口**：目标卡片泳道上的「📝 定义/润色」「🚀 执行/派发」两枚快捷按钮已移除——同样的操作 DSH 原生界面已经承担，入口保留在卡片弹窗与抽屉里；纸条面板的「手动新建纸条」表单也已删除，想给主管留待办直接对话即可。纸条核心能力（待办、认领与回执、作废、归档、「已作废」折叠泳道）全部保留。
-- **子代理管辖自有工具**：新增 `graph_list_subagents` 列出真实子会话 ID、短名、运行态与看板归属，`graph_message_subagent` 给可继续的直接子代理发消息（可唤醒空闲子代理）；修复 Agent Teams 开启时采集子代理定位与卡片回填的失败。
-- **跟上 DSH 0.3.0 宿主**：声明范围 `>=0.2.2-rc.5 <0.3.1-0`，修复 0.3.0 上可续轮子代理派发探针的失效；`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测通过，`0.3.0` 正式版尚未发布。
-- **发布包补齐看板静态资源**：`goal-graph-cli` 与 `goal-graph-service` 的发布包带上 `lib/` 与 `diagrams/`，安装后本地 Web 看板不再资源 404，并补上打包自检。
-- **关照弹窗浅色主题修复**：关照弹窗背景回退链改用宿主浅/深两套主题都定义的变量，不再在浅色 DSH 主题下显示深色底。
-
-变更史见 [CHANGELOG.md](https://github.com/miuzel/dsh-graph/blob/main/CHANGELOG.md)。
-
-## 平台状态
-
-| 平台 | 本版状态 |
-|------|----------|
-| Linux / WSL2 | ✅ 已实测通过（v1.3.1 候选树：构建、类型检查、打包三步与受影响套件全绿；无参全集门禁的退出码与计数见下方注） |
-| macOS | ⚠️ **本版未验证**：v1.3.1 尚未在原生 macOS 跑 `win-smoke-test.mjs` / `platform-smoke-test.mjs`（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 [platform-gate §7.14](docs/platform-gate.md)） |
-| 原生 Windows | ✅ **已实测通过**（原生 `win32/x64`，Node `v24.21.0`）：T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 32 步，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。唯一告警为 tarball 模式的 T1 台账层未对账，已由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 93 项 / 307 处）闭环。被测产物 `sha256:6a161675…`；记录见 [docs/windows-gate-v1.3.1.md](docs/windows-gate-v1.3.1.md)。[上一版 v1.3.0 的实测记录](docs/windows-gate-v1.3.0.md)（同样 Node `v24.21.0` 下 T1–T5 **PASS 21/0/1**，T3 生命周期 32 步）归属于 **v1.3.0**，为历史留档 |
-
-> **全集门禁注**：Linux/WSL2 行指的是 v1.3.1 候选树上的实测；无参全集门禁的退出码与计数在本版发布清单 `docs/release-checklist-v1.3.1.md` 中逐条登记。
-
+- 每个版本的变更结论见 **[CHANGELOG.md](CHANGELOG.md)**；
+- 平台门禁的逐项实测明细（哪一版在哪台机器跑了什么、结论与留痕）见 **[docs/platform-gate.md](docs/platform-gate.md)**，每版的原始报告见 `docs/windows-gate-v<ver>.md`。
 
 三平台共用同一安装包。已知限制：① macOS 默认文件系统 APFS 大小写不敏感——仅大小写不同的目标编号 / 版本泳道会落到**同一实体**，请勿只用大小写区分；② macOS 上**经显式传入且含符号链接**的工作区路径（如位于 `/tmp`、`/var` 之下）会被拒绝并报 `graph root symlink is not allowed`，由 `process.cwd()` 推导的路径不受影响。
 
@@ -56,7 +40,7 @@ dsh plugin --profile <name> add dsh-graph
 
 兼容声明不等于逐版验证：声明范围为 `>=0.2.2-rc.5 <0.3.1-0`；`0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测；`0.2.2-rc.3` / `rc.4` 不再声明支持且 **UNVERIFIED**；未实测的其他 `0.2.3` alpha/rc/正式版以及尚未发布的 `0.3.0` 正式版均 **UNVERIFIED**。本次精确版本证据与真实模型验证边界见 [兼容矩阵](docs/g642-compatibility-investigation.md) 与 [0.3.0-rc.2 实测报告](docs/host-compat-0.3.0-rc.2.md)。
 
-需要 Node ≥ 22。依赖说明、宿主兼容范围（`engines.dsh` 声明与实测宿主）、侧边栏用法、数据目录等完整内容，见 **[dsh-graph-host/README.md](dsh-graph-host/README.md)**（即 npm 包内 README）。升级宿主后若 Web 看板半边不激活（`web boot: … did not activate`），见该 README 的「[升级残留自检与清理](dsh-graph-host/README.md#升级残留自检与清理)」。
+需要 Node ≥ 22。依赖说明、宿主兼容范围（`engines.dsh` 声明与实测宿主）、侧边栏用法、数据目录等完整内容，见 **[dsh-graph-host/README.md](dsh-graph-host/README.md)**（仓库内完整使用文档；npm 包内 README 是稳定极简版，完整文档从这里看）。升级宿主后若 Web 看板半边不激活（`web boot: … did not activate`），见该 README 的「[升级残留自检与清理](dsh-graph-host/README.md#升级残留自检与清理)」。
 
 ## 命令行（goal-graph）
 
@@ -71,7 +55,7 @@ npx --package goal-graph-cli goal-graph claim g-1     # 认领目标：推进到
 npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（供 Claude Code / Codex / OpenCode 自动拉起）
 ```
 
-`goal-graph mcp` 的工具面随运行形态变化：同进程自启内嵌 Web 共享权威时默认 44 个读写工具（`--read-only` 为 12 个只读工具）；复用他人进程 Web 或 `--no-web` 时为 42 / 11；显式 `goal-graph serve` 默认只读 12 个，`--allow-write` 为 44 个（11 只读 + 31 写 + 2 个纸条工具）。
+`goal-graph mcp` 的工具面随运行形态变化：默认 43 个读写工具（11 只读 + 32 写），`--read-only` 为 11 个只读工具；工作区显式开启 `modules.request_notes: true` 后，同进程自启内嵌 Web 共享权威时另加 2 个纸条工具（45 个读写 / 12 个只读），复用他人进程 Web 或 `--no-web` 时仍为 43 / 11。显式 `goal-graph serve` 默认只读 11 个，`--allow-write` 为 43 个（11 只读 + 32 写；开启纸条后为 45 个，含 2 个纸条工具）。
 
 > 除 `sync`（投影上下文）与 `claim`（认领目标）外，其余命令全部只读。`claim` 是**唯一会写看板**的命令：
 > 它经 core 状态机把 `planning`/`collecting`/`ready` 推进到 `in_progress`（事件先行），
@@ -79,10 +63,9 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 
 > `npx --package goal-graph-cli goal-graph …` 是**不预先安装**的写法（临时拉包后执行其 `bin` 条目）；
 > 已装进 `devDependencies` 时直接用 `npx goal-graph …` 或 `./node_modules/.bin/goal-graph …`。
-> 本 CLI 的实测平台为 **Linux / WSL2**；**Windows / macOS 未验证**（未做真机兼容性测试，
-> 尤其未经 Windows 上 `npx` 与路径分隔符链路验证）。注：v1.3.1 的 Windows 真机 T1–T5 已 PASS
-> （见上表与 [docs/windows-gate-v1.3.1.md](docs/windows-gate-v1.3.1.md)），但覆盖的是冒烟脚本的
-> 安装/生命周期/REST 链路，并不等于 `npx goal-graph …` 这条 CLI 分发路径已单独验证。
+> **限制说明**：CLI 的 `npx` 分发路径（尤其 Windows 上的 `npx` 与路径分隔符链路）**未单独验证**；
+> 冒烟脚本覆盖的安装 / 生命周期 / REST 链路与它不是同一件事。各版本、各平台的实测结论一律以
+> **[docs/platform-gate.md](docs/platform-gate.md)** 为唯一真源，本文不复述。
 
 用法、退出码、路径定位规则与冷启动实测口径见 **[docs/dsh-graph-guide.md](docs/dsh-graph-guide.md)**。
 
@@ -97,29 +80,30 @@ npx --package goal-graph-cli goal-graph mcp           # 零配置 stdio MCP（�
 - **换会话交接**：`graph_handoff` 生成交接文档（board 投影 + 长期记忆 + 环境事实），`graph_claim_supervisor` 由新会话幂等接管。
 - **目标间关系**：目标之间可标记「取代 / 调整 / 补充 / 相关」四类关系（`graph_set_relation`，可增可删）；关系只记在目标 frontmatter 这一处真源，看板卡片与目标弹窗直接可见。
 - **Profile 全局设置**：子代理默认 provider / model、推理档位、执行模式、提示词语言与补充提示词，可在「设置 → 看板设置」「右侧栏 → 插件 → dsh-graph」两处任一打开，两处读写同一份 profile 配置（workspace `project.yaml` 明确配置优先）。
+- **工作区级模块开关**：`project.yaml` 的 `modules` 段可关闭标签、记忆、共享卡、自动化提示词、附件、纸条（`request_notes`）六个模块；纸条是阶段高级功能，未配置默认关闭（显式 `true` 开启），其余五个模块未配置/畸形默认开启。关闭只隐藏入口与裁剪能力、停止相关运行时，**不删除数据**，重新开启即恢复。
 
 ## 提供的工具
 
-57 个 `graph_*` 工具，按功能分组（逐个说明见 [dsh-graph-host/README.md](dsh-graph-host/README.md) 或 `graph_help`）：
+62 个 `graph_*` 工具，按功能分组（逐个说明见 [dsh-graph-host/README.md](dsh-graph-host/README.md) 或 `graph_help`）：
 
 | 分组 | 工具 |
 |------|------|
 | 目标生命周期 | `graph_create_goal` · `graph_rename_goal` · `graph_set_description` · `graph_set_goal_type` · `graph_set_goal_tags` · `graph_set_goal_budget` · `graph_amend_goal` · `graph_transition` · `graph_postpone_goal` · `graph_archive_goal` · `graph_unarchive_goal` · `graph_delete_goal` · `graph_clean_worktree` · `graph_list_worktrees` |
 | 目标关系 | `graph_set_relation` |
-| 质量判据 | `graph_set_criteria` |
+| 质量判据 | `graph_set_criteria` · `graph_set_goal_scope` |
 | 上下文卡片 | `graph_add_card` · `graph_fill_card` · `graph_review_card` · `graph_bind_collect_card` · `graph_delete_card` · `graph_convert_card_to_shared` · `graph_convert_card_to_owned` · `graph_attach_shared_card` · `graph_detach_shared_card` · `graph_list_shared_cards` |
 | 附件 | `graph_store_attachment` · `graph_delete_attachment` |
 | 排期 | `graph_move_goal` |
 | 执行派发 | `graph_start_attempt` · `graph_start_review` · `graph_set_directive` · `graph_record_attempt_handoff` · `graph_unbind_goal_child` · `graph_abandon_attempt` · `graph_list_subagents` · `graph_message_subagent` |
 | 记忆 | `graph_memory_add` · `graph_memory_recall` · `graph_memory_remove` · `graph_memory_replace` |
-| 配置管理 | `graph_get_settings` · `graph_update_settings` |
+| 配置管理 | `graph_get_settings` · `graph_update_settings` · `graph_maintenance_mode`（维护通道开关，仅当前主管） |
 | 校验 / 对账 | `graph_validate` · `graph_rebuild` |
 | 状态汇报 | `graph_report_status` · `graph_report_supervisor_status` · `graph_care_outcome` |
-| 评审裁决 | `graph_resolve_accept` |
+| 评审裁决 | `graph_resolve_accept` · `graph_batch_manage` |
 | 历史讨论 | `graph_add_comment` |
 | 完成摘要 | `graph_write_results` · `graph_refresh_results` |
-| 换会话 | `graph_handoff` · `graph_claim_supervisor` |
-| 看板纸条 | `graph_claim_request` · `graph_ack_request`（身份取宿主会话；纸条永不自动执行） |
+| 增量与交接 | `graph_delta` · `graph_decision_center` · `graph_handoff` · `graph_claim_supervisor` |
+| 看板纸条 | `graph_claim_request` · `graph_ack_request`（默认关闭，需 `modules.request_notes: true` 显式开启；身份取宿主会话；纸条永不自动执行） |
 | 帮助 | `graph_help` |
 
 ### 复用专家子代理（`graph_start_attempt(child_id=...)`）
@@ -171,4 +155,4 @@ bash scripts/dsh-test-web.sh <DSH版本> [--port PORT]
 
 ## License
 
-MIT（Copyright © 2026 miuzel）—— 见 [dsh-graph-host/LICENSE](dsh-graph-host/LICENSE)。
+MIT（Copyright © 2026 miuzel）—— 见仓库根 [LICENSE](LICENSE)（与 [dsh-graph-host/LICENSE](dsh-graph-host/LICENSE) 内容一致）。
