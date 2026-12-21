@@ -33,10 +33,10 @@
 | 平台 | 本版状态 | 证据 |
 | --- | --- | --- |
 | Linux / WSL2 | ✅ 已实测通过 | 候选树构建、类型检查、打包与无参全集门禁全绿；见 §4、§5 |
-| 原生 Windows | ⚠️ **预发布包 `1.6.0-alpha.5` 已实测通过；最终 `1.6.0` 包未单独复跑** | 负责人 2026-12-21 真机回传：T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 32 步，H 组合 5/6（H3 显式跳过）；T1 台账告警由仓库根 `--static-only .` 补跑 **8/0/0**（台账 95 项 / 315 处）闭环。最终 `1.6.0` 包与实测包逐文件对账仅版本标识两处差异，详见 [windows-gate-v1.6.0.md](windows-gate-v1.6.0.md) |
+| 原生 Windows | ✅ 已实测通过（最终发布包） | 负责人 2026-12-21 真机回传：`dsh-graph-1.6.0.tgz`（`sha256:b6a44e71…`）T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 32 步，H 组合 5/6（H3 显式跳过）；T1 台账告警由仓库根 `--static-only .` 补跑 **8/0/0**（台账 95 项 / 315 处）闭环。预发布包 `1.6.0-alpha.5` 先验同结果；详见 [windows-gate-v1.6.0.md](windows-gate-v1.6.0.md) |
 | 原生 macOS | ⚠️ **本版未验证** | 上一次 macOS 实测为 v1.0.0（2026-11-21），见 [platform-gate §7.14](platform-gate.md) |
 
-> 发布红线（根 `AGENTS.md` §5）要求「每个版本在原生 Windows 完成 T1–T5」。本清单如实登记：Windows 真机实测的是 `1.6.0-alpha.5` 预发布包；最终 `1.6.0` 包仅版本标识两处差异（`package.json` version 与 `lib/client.js` 的 `PLUGIN_VERSION`），**最终包尚未单独复跑**。是否按 `v1.3.1` 先例以差异对账接受，或发布前在最终包复跑，由负责人裁决（命令见 §7）。
+> 发布红线（根 `AGENTS.md` §5）要求「每个版本在原生 Windows 完成 T1–T5」。本清单如实登记：最终发布包 `dsh-graph-1.6.0.tgz` 已由负责人完成原生 Windows T1–T5（PASS 21/0/1）并由仓库根台账补跑 8/0/0 闭环；预发布包 `1.6.0-alpha.5` 先验实测同结果，最终包与它仅版本标识两处差异（`package.json` version 与 `lib/client.js` 的 `PLUGIN_VERSION`），留存于 [windows-gate-v1.6.0.md](windows-gate-v1.6.0.md)。
 
 ## 4. 构建与打包
 
@@ -82,7 +82,7 @@
 
 ## 7. 人工 gate 与发布步骤（待负责人执行）
 
-- [ ] **最终包 Windows 真机复跑（严格口径）**：`node scripts/win-smoke-test.mjs --tarball <dsh-graph-1.6.0.tgz>`；或由负责人裁决沿用 alpha.5 实测 + 版本标识差异对账（`v1.3.1` 先例）
+- [x] **最终包 Windows 真机门禁**：`dsh-graph-1.6.0.tgz`（`sha256:b6a44e71e94dd28eaae7e2bc1a03f308e033f1d15dbaffd3fd9bf735b1493317`）原生 Windows PASS 通过 21 / 失败 0 / 告警 1（2026-12-21 负责人回传）；T3 32 步、H 5/6；T1 告警由仓库根 `--static-only .` 补跑 8/0/0（台账 95 项 / 315 处）闭环，详见 [windows-gate-v1.6.0.md](windows-gate-v1.6.0.md)
 - [ ] review verdict / `delivered`（g-733 仍为 `review`，未自行置 delivered）
 - [ ] git 合并 `main` 并打 tag `v1.6.0`（按手册由负责人执行）
 - [ ] `npm login --registry=https://registry.npmjs.org` 并确认 `npm whoami`

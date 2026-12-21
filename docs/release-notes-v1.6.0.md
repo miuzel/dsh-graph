@@ -28,7 +28,7 @@ dsh plugin --profile <profile-name> add dsh-graph
 
 - **平台真机门禁**：
   - **Linux / WSL2**：✅ 已实测（候选树 `.worktrees/v1.6.0-test`）：构建、类型检查、打包与无参全集门禁通过；`node scripts/run-tests.mjs` 为 `tests=4409 pass=4409 fail=0 skipped=0 cancelled=0 todo=0 exit=0`。
-  - **原生 Windows**：预发布包 `dsh-graph-1.6.0-alpha.5.tgz`（`sha256:4fe723175b374ebafb3848252f022611e0f4e0fa65e8d4c781482be29d599624`，2606749 B，120 文件）已由负责人在 `win32/x64`、Node `v24.21.0` 实测：**PASS 通过 21 / 失败 0 / 告警 1**；T3 生命周期 32 步；H 组合 5/6（H3 显式跳过）；唯一 T1 台账告警已由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0 PASS**（台账 95 项 / 315 处 / 忽略 0 行）闭环。**最终 `dsh-graph-1.6.0.tgz` 与实测包逐文件对账仅 `package.json` 的 version 与 `lib/client.js` 的 `PLUGIN_VERSION` 两处版本标识差异；最终包本身尚未在原生 Windows 单独复跑**，差异对账与复跑命令见 [windows-gate-v1.6.0.md](windows-gate-v1.6.0.md)。
+  - **原生 Windows**：✅ 已实测通过（最终发布包 `dsh-graph-1.6.0.tgz`，`sha256:b6a44e71e94dd28eaae7e2bc1a03f308e033f1d15dbaffd3fd9bf735b1493317`，2606720 B，120 文件；`win32/x64`，Node `v24.21.0`）：**PASS 通过 21 / 失败 0 / 告警 1**；T3 生命周期 32 步；H 组合 5/6（H3 显式跳过）；唯一 T1 台账告警已由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0 PASS**（台账 95 项 / 315 处 / 忽略 0 行）闭环。预发布包 `1.6.0-alpha.5` 先验实测同结果，最终包已独立复跑通过；详见 [windows-gate-v1.6.0.md](windows-gate-v1.6.0.md)。
   - **原生 macOS**：⚠️ **本版未验证**。
   - 逐项明细见 [docs/platform-gate.md](platform-gate.md)。
 - **发布产物**（`out/SHA256SUMS.txt`）：

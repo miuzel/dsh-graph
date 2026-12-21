@@ -17,7 +17,7 @@ dsh-graph 面向用户的变更史，版本倒序（最新在前）。每个版�
 - **读取与文件打开体验**：看板与主管读取路径复用事件流解析、目标定位与 git HEAD 缓存，减少重复全量扫描；目标详情、卡片与设置弹窗中的元数据文件及版本详情改为在 DSH 内置右侧栏打开。
 - **稳定性与平台门禁**：修复看板 backlog 泳道标签筛选；补齐只读缓存指纹的 OS 平台台账登记，恢复完整回归与平台自检全绿。
 
-> 平台门禁：预发布包 `1.6.0-alpha.5` 已在原生 Windows 实测通过；最终发布包与它的差异仅为版本标识，逐文件对账见 [docs/windows-gate-v1.6.0.md](docs/windows-gate-v1.6.0.md)。最终包真机复跑状态与 Linux / WSL2、macOS 口径见 [docs/platform-gate.md](docs/platform-gate.md)。
+> 平台门禁：原生 Windows 已实测通过（最终发布包）；原生 macOS 本版未验证，Linux / WSL2 已实测。逐项明细见 [docs/platform-gate.md](docs/platform-gate.md)，Windows 记录见 [docs/windows-gate-v1.6.0.md](docs/windows-gate-v1.6.0.md)。
 
 ## v1.3.1 — 2026-12-16
 
