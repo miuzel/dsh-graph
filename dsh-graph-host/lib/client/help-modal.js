@@ -311,14 +311,24 @@
           }, parseInlineMarkdown(b.text)))));
     }
 
-    function HelpUsageTab() {
+    function HelpUsageTab(props) {
+      useLocaleRevision();
       const sections = helpTopicSections(HELP_USAGE_TOPIC_KEYS);
       const bodyStyle = { maxWidth: 760, margin: "0 auto" };
+      const about = (props && props.about) || {};
       return h("div", { className: "dg-help-usage", style: bodyStyle },
+        // g-735：页签顶部使用与标题栏同一个 version 组件（VersionAbout）；开关状态由 HelpModal
+        // 经 props 传入（about.open / about.onToggle / about.mount），浮层经 portal 挂到 mount，
+        // 不被本正文滚动容器裁剪。
         h("div", {
           className: "dg-help-version",
           style: { ...S.meta, marginBottom: 8 },
-        }, dgT("help.version", { version: PLUGIN_VERSION })),
+        }, h(VersionAbout, {
+          variant: "help",
+          open: !!about.open,
+          onToggle: about.onToggle,
+          mount: about.mount,
+        })),
         // g-493：开篇点题章节（命名由来 / 图工程定义逐字引用 / 看板只是视图 / 看板解决的两件事 /
         // 如实路线图）。数据驱动、渲染在原有使用说明段落之前 —— 「点题」必须开篇可见。
         // g-498：正文按语义分小标题呈现，行内 Markdown 走**安全 React 节点**（不再原样显示星号）；
@@ -662,9 +672,17 @@
       const current = HELP_TABS.some((t) => t.key === tab) ? tab : "usage";
       // 目录只取一次，由「提示词模板」「工具清单」两个页签共享（同一份注册真源投影）。
       const catalogState = useHelpCatalog();
+      // g-735：使用说明页签顶部 version 组件的 About 浮层开关（HelpModal 持有，经 props 传给 VersionAbout）。
+      // 浮层挂载点：弹窗根节点（modalRef）经 state 保存，VersionAbout 的浮层 portal 到该节点；
+      // 浮层本身 position: fixed，不参与说明正文的 overflow 裁剪。
+      const [aboutOpen, setAboutOpen] = React.useState(false);
+      const [aboutMount, setAboutMount] = React.useState(null);
+      const modalRef = React.useCallback((el) => { if (el) setAboutMount(el); }, []);
+      const aboutToggle = React.useCallback((next) => setAboutOpen(!!next), []);
       return dgOverlay({ style: S.overlay, ...backdropGuard },
         h("div", {
           className: "dg-help-modal",
+          ref: modalRef,
           style: {
             ...S.modal, width: "min(1080px, 94vw)", maxWidth: "94vw",
             height: "min(780px, 90vh)", maxHeight: "90vh",
@@ -687,7 +705,7 @@
             className: "dg-help-body",
             style: { flex: "1 1 auto", minHeight: 0, marginTop: 10, overflow: "auto" },
           },
-            current === "usage" ? h(HelpUsageTab, { key: "help-tab-body-usage" })
+            current === "usage" ? h(HelpUsageTab, { key: "help-tab-body-usage", about: { open: aboutOpen, onToggle: aboutToggle, mount: aboutMount } })
               : current === "prompts" ? h(HelpPromptsTab, { key: "help-tab-body-prompts", catalogState })
                 : current === "tools" ? h(HelpToolsTab, { key: "help-tab-body-tools", catalogState })
                   : current === "faq" ? h(HelpFaqTab, { key: "help-tab-body-faq" })

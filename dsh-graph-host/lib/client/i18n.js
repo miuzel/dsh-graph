@@ -1763,6 +1763,14 @@
       'help.topic.designCrossref': '命名与「看板只是视图」的完整说明见「使用说明」页签开篇的《为什么叫 dsh-graph：图工程与看板视图》一节；本页签只讲设计哲学的落地形态——下面这两张图就是这套图分工在**当前版本**的固定画法。',
       'help.toolTopic.graph_help': '显示本帮助；按 topic 查询单个主题（usage / graph_engineering / 某个模块名）。',
       'help.toolTopic.list': '只读列出可用于查看的帮助主题（使用说明、图工程点题章节与各工具名）。',
+      // === g-735：标题栏 / 使用说明页签共用的 version 触发器与 About 浮层 ===
+      'about.triggerLabel': 'v{version}',
+      'about.title': '关于 dsh-graph v{version}',
+      'about.thanks': '感谢你使用 dsh-graph！这是一个把工作组织成「目标看板」的开源工具，欢迎 Star 支持，也欢迎提 Issue 反馈问题与想法。',
+      'about.repoLabel': 'GitHub 仓库',
+      'about.repoUrl': 'github.com/miuzel/dsh-graph',
+      'about.star': '★ Star',
+      'about.issue': '提 Issue',
     };
 
     // --- 英文字典 ---
@@ -3513,6 +3521,14 @@
       'help.topic.designCrossref': 'For the naming and the full "the board is only a view" explanation, see the opening chapter of the Getting started tab, "Why it is called dsh-graph: Graph Engineering and the board as a view"; this tab covers only how the design philosophy lands in practice - the two diagrams below are the fixed rendering of that division of labour in the **current version**.',
       'help.toolTopic.graph_help': 'Display this help; query one topic by name (usage / graph_engineering / a module name).',
       'help.toolTopic.list': 'Read-only: list the help topics available for lookup (the usage guide, the Graph Engineering chapter and each tool name).',
+      // g-735: shared version trigger and About popover for the header and the help usage tab.
+      'about.triggerLabel': 'v{version}',
+      'about.title': 'About dsh-graph v{version}',
+      'about.thanks': 'Thanks for using dsh-graph! It is an open-source tool that organizes work as a goal board; a Star is appreciated, and Issues for bugs and ideas are welcome.',
+      'about.repoLabel': 'GitHub repository',
+      'about.repoUrl': 'github.com/miuzel/dsh-graph',
+      'about.star': '★ Star',
+      'about.issue': 'Open an Issue',
     };
 
     // --- locale 集成辅助函数 ---
