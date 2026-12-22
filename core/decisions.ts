@@ -390,7 +390,6 @@ export function decisionCenter(root: string): DecisionQueueResult {
           ),
           options: [
             option("accept", "接受交付（verdict=accept，仍走既有交付门禁）", "Accept delivery (verdict=accept; existing delivery gate still applies)", "graph_resolve_accept", { goal: id, verdict: "accept" }, [], "人工裁决：逐项显式调用后由既有门禁与留痕记录；本队列不代执行。"),
-            option("force_accept", "强制接受并保留理由（force=true）", "Force accept with a recorded reason (force=true)", "graph_resolve_accept", { goal: id, verdict: "accept", force: true }, ["reason"], "已授权特殊流程：必须写明理由，仍留 review.objected 历史。"),
             option("rework", "接受异议并打回返工（review → in_progress）", "Accept the objection and send back (review → in_progress)", "graph_transition", { goal: id, to: "in_progress" }, ["reason"]),
           ],
         });

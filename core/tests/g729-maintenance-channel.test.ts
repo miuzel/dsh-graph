@@ -275,7 +275,9 @@ test("g-729 身份变化：新主管 claim 后旧主管维护可见面被真正�
   const claimed: any = await callTool(h, "graph_claim_supervisor", {}, B);
   assert.equal(claimed.supervisor_session, "sup-b");
   assert.equal(readSupervisorSession(root), "sup-b");
-  assert.equal(graphNames(B).length, 55, "B claim 后主管层 55（维护类仍隐藏）");
+  assert.equal(claimed.maintenance?.enabled, true, "g-739：claim 成功后自动开启维护通道");
+  assert.equal(graphNames(B).length, 62, "g-739：B claim 后维护通道自动开启（主管层 55 + 维护 7 = 62）");
+  for (const name of MAINTENANCE_TOOLS) assert.ok(graphNames(B).includes(name), `新主管 B claim 后可见 ${name}`);
   const aAfter = graphNames(A);
   assert.equal(aAfter.length, 55, "A 的维护通道被撤去（维护类重新隐藏）");
   for (const name of MAINTENANCE_TOOLS) assert.ok(!aAfter.includes(name), `旧主管 A 不再可见 ${name}`);

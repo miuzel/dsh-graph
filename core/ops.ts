@@ -12912,7 +12912,7 @@ export function assertExecutionAdmission(
 ): { goalFile: string; doc: GoalDoc; status: string; needsTransition: boolean } {
   const goalFile = findGoalFile(root, goalId);
   if (basename(goalFile) !== "goal.md") {
-    throw new GraphError(`暂存目标（backlog）不能有执行 attempt，请先排期移入 goals/ 或版本`);
+    throw new GraphError(`暂存目标（backlog）不能有执行 attempt：backlog 目标不可直接开发，请先用 graph_move_goal 排期移入版本或 standalone（排期后才能派发执行）`);
   }
   const doc = loadGoal(goalFile);
   const status = String(doc.meta.status ?? "");
@@ -13081,7 +13081,7 @@ export function startAttempt(
   const goalFile = findGoalFile(root, goalId);
   // backlog 目标没有目录结构，无法创建 attempt
   if (basename(goalFile) !== "goal.md") {
-    throw new GraphError(`暂存目标（backlog）不能有执行 attempt，请先排期移入 goals/ 或版本`);
+    throw new GraphError(`暂存目标（backlog）不能有执行 attempt：backlog 目标不可直接开发，请先用 graph_move_goal 排期移入版本或 standalone（排期后才能派发执行）`);
   }
   if (opts.mode !== undefined && opts.mode !== null && String(opts.mode).trim() !== "" && !normalizeSubagentMode(opts.mode)) {
     throw new GraphError(`mode 只允许 ${SUBAGENT_MODES.join("/")}`);
@@ -13545,7 +13545,7 @@ export function reportStatus(
   const goalFile = findGoalFile(root, goalId);
   // backlog 目标没有目录结构，无法更新 attempt 状态
   if (basename(goalFile) !== "goal.md") {
-    throw new GraphError(`暂存目标（backlog）不能有执行 attempt，请先排期移入 goals/ 或版本`);
+    throw new GraphError(`暂存目标（backlog）不能有执行 attempt：backlog 目标不可直接开发，请先用 graph_move_goal 排期移入版本或 standalone（排期后才能派发执行）`);
   }
   const file = join(goalDirOf(goalFile), "attempts", attemptId, "attempt.md");
   if (!existsSync(file)) throw new GraphError(`attempt 不存在：${attemptId}（目标 ${goalId}）`);
@@ -13627,7 +13627,7 @@ export function bindAttemptChildLocked(
   const goalFile = findGoalFile(root, goalId);
   // backlog 目标没有目录结构，无法绑定 attempt child
   if (basename(goalFile) !== "goal.md") {
-    throw new GraphError(`暂存目标（backlog）不能有执行 attempt，请先排期移入 goals/ 或版本`);
+    throw new GraphError(`暂存目标（backlog）不能有执行 attempt：backlog 目标不可直接开发，请先用 graph_move_goal 排期移入版本或 standalone（排期后才能派发执行）`);
   }
   const file = join(goalDirOf(goalFile), "attempts", attemptId, "attempt.md");
   if (!existsSync(file)) throw new GraphError(`attempt 不存在：${attemptId}（目标 ${goalId}）`);
@@ -21020,6 +21020,15 @@ export function resolveAccept(
   const status = String(doc.meta.status ?? "");
 
   if (opts.force) {
+    // g-739（DevShelf G-001）：force 只能绑定**可独立校验的人工授权**——actor 必须是 human:*
+    // （GUI/HTTP 负责人通道）。主管/子代理等 agent:* actor 调用 force 一律拒绝且零副作用
+    //（不写事件、不改 goal.md）；force 不能等同于「跳过人工 verdict 直接 delivered」。
+    if (!isHumanActor(opts.actor)) {
+      throw new GraphError(
+        `force 仅限人工授权（actor 须为 human:*，实际：${opts.actor ?? "无"}）：` +
+          `会话/子代理（agent:*）不得用 force 跳过交付门禁——只保留人工授权通道；已拒绝且零副作用`,
+      );
+    }
     // force 绕过非 force 门槛（仅 in_progress/review），但仍校验映射六态
     if (!ACCEPT_MAPPED_STATUSES.has(status)) {
       throw new GraphError(
@@ -21031,7 +21040,7 @@ export function resolveAccept(
         actor: opts.actor,
         event: "goal.amended",
         goal: id,
-        details: { note: `强制接受理由：${opts.reason}` },
+        details: { note: `强制接受理由：${opts.reason}`, force: true, authorized_by: opts.actor },
       });
     }
     // force：负责人**显式授权**，不是引擎默认路径 —— 置位（跳过补迁移门禁）与 reason 留痕同义。

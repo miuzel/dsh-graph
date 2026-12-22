@@ -85,7 +85,6 @@
 | `goal_acceptance` | `object` | `graph_resolve_accept` | `{goal, verdict:"object"}` | `objection` | 只写 `review.objected`，状态仍为 review |
 | `goal_acceptance` | `rework` | `graph_transition` | `{goal, to:"in_progress"}` | `reason` | 打回返工，不自动开始执行 |
 | `review_objection` | `accept` | `graph_resolve_accept` | `{goal, verdict:"accept"}` | — | 仍走既有交付门禁 |
-| `review_objection` | `force_accept` | `graph_resolve_accept` | `{goal, verdict:"accept", force:true}` | `reason` | 已授权特殊流程，必须保留理由；不抹掉异议历史 |
 | `review_objection` | `rework` | `graph_transition` | `{goal, to:"in_progress"}` | `reason` | 按异议返工 |
 | `execution_blocked` | `unblock` | `graph_transition` | `{goal, to:<blocked_from>}`（缺失时为 `{goal}` + `needs:["to","reason"]`） | `reason` | blocked 只能回原状态 |
 | `execution_blocked` | `postpone` | `graph_postpone_goal` | `{goal}` | `reason` | 暂缓回 Backlog / draft |

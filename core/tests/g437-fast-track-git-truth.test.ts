@@ -1071,14 +1071,37 @@ test("g-437 判据 7：缺省 accept / object / force 路径逐字不变（非 G
     rmSync(obj.root, { recursive: true, force: true });
   }
 
-  // force + reason：记 goal.amended 后走同一 accept 映射
+  // g-739（G-001 新契约）：force 仅限人工授权通道（human:*）——非人工 actor 调用被拒且零副作用；
+  // 人工授权路径保留并留痕原始授权（goal.amended 带 force/authorized_by）。
+  const forcedDenied = plainFixture();
+  try {
+    const beforeEvents = readEvents(forcedDenied.root).length;
+    const beforeBytes = readFileSync(forcedDenied.file, "utf8");
+    assert.throws(
+      () => resolveAccept(forcedDenied.root, forcedDenied.goal, { actor: "supervisor:test", verdict: "accept", force: true, reason: "负责人裁决" }),
+      /force 仅限人工授权/,
+      "g-739：supervisor actor 调用 force 必须被拒",
+    );
+    assert.equal(String(loadGoal(forcedDenied.file).meta.status ?? ""), "review", "拒绝后 goal 状态不变");
+    assert.equal(readEvents(forcedDenied.root).length, beforeEvents, "拒绝后事件流不变（零副作用）");
+    assert.equal(readFileSync(forcedDenied.file, "utf8"), beforeBytes, "拒绝后 goal.md 字节不变");
+  } finally {
+    rmSync(forcedDenied.root, { recursive: true, force: true });
+  }
+
+  // force + reason（human:* 人工授权路径）：记 goal.amended 后走同一 accept 映射，并留痕原始授权
   const forced = plainFixture();
   try {
-    assert.deepEqual(resolveAccept(forced.root, forced.goal, { actor: "supervisor:test", verdict: "accept", force: true, reason: "负责人裁决" }), { ok: true });
-    const names = readEvents(forced.root).map((e) => e.event);
+    assert.deepEqual(resolveAccept(forced.root, forced.goal, { actor: "human:gui", verdict: "accept", force: true, reason: "负责人裁决" }), { ok: true });
+    const events = readEvents(forced.root);
+    const names = events.map((e) => e.event);
     assert.ok(names.includes("goal.amended"), "force 必须记 goal.amended");
     assert.ok(names.includes("review.passed"));
     assert.ok(!names.includes("review.fast_track"));
+    const amended = events.find((e) => e.event === "goal.amended")!;
+    assert.equal((amended.details as any).force, true, "goal.amended 留痕 force=true");
+    assert.equal((amended.details as any).authorized_by, "human:gui", "goal.amended 留痕原始授权 actor");
+    assert.equal(amended.actor, "human:gui", "事件 actor 为人工授权者");
     assert.equal(String(loadGoal(forced.file).meta.status ?? ""), "delivered");
   } finally {
     rmSync(forced.root, { recursive: true, force: true });
