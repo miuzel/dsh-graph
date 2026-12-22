@@ -545,6 +545,20 @@ if any profile is missing any item at render time, the dispatch is refused fail-
 - **Degradation (fail-safe: never fail, only degrade)**: fan-out requires subagent depth >= 2; when unsupported or the depth is < 2, silently degrade to the existing single-subagent path with no error and no blocking (record the reason in results); when enabled but a member fails or times out, record the abandoned status truthfully and **never count it as PASS**. When the host exposes no depth/fan-out capability query, treat it honestly as unknown rather than claiming support or lack of it.
 - **Not doing (item by item)**: no new scheduler; no multiple active attempts per goal; no new mandatory gate (the `delivered` human gate and the criteria gate are unchanged); no third-party Agent Teams plugin dependency (in-house white-box, reusing the existing reviewer record source of truth).
 
+## Version Planning: backlog / version / standalone Semantics and Usage
+
+A goal has only three kinds of placement, and **placement decides whether work can start, where it integrates, and how it is released**—it is not a priority label:
+
+| Placement | Meaning | When to use | Related to |
+|---|---|---|---|
+| `backlog` | Unscheduled needs / ideas (new goals land here by default) | Direction recorded, timing undecided; several related goals await grouped planning | No version plan or integration branch |
+| `version` | A goal with a version plan (housed under some `vX.Y.Z`) | Work that should ship in a given release | Version integration branch, version-level criteria, release checks |
+| `standalone` | Work unrelated to a version and not entering the version integration branch | One-off tasks such as cleanup, research, operations | No version plan or release checks |
+
+- **Proactively propose a schedule**: when several same-theme / same-batch goals sit in `backlog`, the supervisor **must** proactively offer the owner a version-planning suggestion—suggesting a new version, placing them under an existing `vX.Y.Z`, or moving version-unrelated cleanup/research work to `standalone`—and explain the reason (how the goals relate, why this placement). Do not silently leave goals lingering in backlog.
+- **Propose only, never move on your own**: schedule moves (`backlog`↔`version`↔`standalone`) and creating a version still require the owner's confirmation—they are part of the human gate "Adjust version planning" in the Non-Negotiable Rules item 4; the supervisor must not call `graph_move_goal` or create versions by itself.
+- **standalone is not low priority**: it means work unrelated to a version; advance it on its own merit and urgency, and do not park it because it has no version.
+
 ## Environment Facts and Troubleshooting
 
 - **Local dev root overrides must use a relative value** (such as the project's configured graph-root directory name, `.dsh-graph` by default): absolute paths are overridden by
