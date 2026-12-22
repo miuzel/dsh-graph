@@ -542,8 +542,14 @@ function helpClientProblems(opts: { kanban: string; modal: string; bundle: strin
   // 页签栏必须由 HELP_TABS 驱动（写死子集 ⇒ 加了页签界面不显示）。
   if (!/HELP_TABS\.map\(/.test(modal)) problems.push("页签栏必须由 HELP_TABS 驱动（不得写死子集）");
   // ② 版本：唯一真源 PLUGIN_VERSION，模块内零版本字面量。
-  if (!/dgT\("help\.version", \{ version: PLUGIN_VERSION \}\)/.test(modal)) {
+  // g-735：改用共用的 VersionAbout（其内部以 PLUGIN_VERSION 渲染版本与 About 浮层）；
+  // 旧断言随行为更新，仍要求弹窗本身不写版本字面量。
+  if (!/h\(VersionAbout, \{/.test(modal)) {
     problems.push("使用说明页签必须以 PLUGIN_VERSION 渲染当前版本");
+  }
+  const aboutSrc = readFileSync(join(process.cwd(), "dsh-graph-host/lib/client/about-version.js"), "utf8");
+  if (!/PLUGIN_VERSION/.test(aboutSrc) || /\b\d+\.\d+\.\d+\b/.test(aboutSrc)) {
+    problems.push("VersionAbout 必须只从 PLUGIN_VERSION 取版本号（不得写版本字面量）");
   }
   if (/\b\d+\.\d+\.\d+\b/.test(modal)) {
     problems.push("弹窗内不得出现版本字面量（唯一真源 = constants.js 的 PLUGIN_VERSION）");
@@ -624,7 +630,7 @@ test("g-481 C2（负向对照·内存变异）：硬编码清单 / 版本字面�
   const mutations: Array<[string, typeof real, string]> = [
     ["弹窗里硬编码工具名", { ...real, modal: real.modal.replace('const HELP_CATALOG_URL = ', 'const HELP_TOOL = "graph_create_goal";\n    const HELP_CATALOG_URL = ') }, "硬编码工具名"],
     ["弹窗里硬编码资产名", { ...real, modal: real.modal.replace("const HELP_ASSET_URL", 'const HELP_ASSET_NAME = "usage.zh.md";\n    const HELP_ASSET_URL') }, "硬编码提示词资产名"],
-    ["弹窗里写死版本号", { ...real, modal: real.modal.replace("dgT(\"help.version\"", 'dgT("help.version") + "0.20.2" && dgT("help.version"') }, "版本字面量"],
+    ["弹窗里写死版本号", { ...real, modal: real.modal.replace('variant: "help",', 'variant: "help", title: "0.20.2",') }, "版本字面量"],
     ["拿掉一个页签", { ...real, modal: real.modal.replace('      { key: "faq", labelKey: "help.tab.faq" },\n', "") }, "HELP_TABS"],
     ["PARTS 次序倒置（help-modal 排到 drag-prompts 之后）", { ...real, parts: ["drag-prompts", "help-modal", "kanban"] }, "drag-prompts 之前"],
     ["bundle 缺组件（源改了没重建）", { ...real, bundle: real.bundle.replace(/function HelpModal\(/g, "function XHelpModal(") }, "未包含 HelpModal"],

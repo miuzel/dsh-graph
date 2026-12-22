@@ -2605,14 +2605,9 @@
         h("div", { style: S.head, className: "dg-head", ref: headRef },
           // g-352：窄档下标题不内部折行（nowrap + min-width:auto ⇒ 保持自然宽度，由头部换行让位）
           h("strong", { style: narrowActive ? { whiteSpace: "nowrap", flexShrink: 0 } : undefined }, "dsh-graph"),
-          // g-174：标题栏显示插件版本，点击以新标签打开插件官网
-          h("a", {
-            href: "https://github.com/miuzel/dsh-graph",
-            target: "_blank",
-            rel: "noreferrer",
-            title: "dsh-graph",
-            style: { ...S.meta, color: "var(--dsw-alias-state-business-primary, #8ab4ff)", cursor: "pointer", textDecoration: "underline", ...(narrowActive ? { whiteSpace: "nowrap", flexShrink: 0 } : {}) },
-          }, "version: " + PLUGIN_VERSION),
+          // g-735：标题栏 version 触发器不再直接跳 GitHub，点击弹出 About 浮层（感谢语 + 仓库 + Star + 提 Issue）。
+          // 共用 VersionAbout 组件（使用说明页签同一组件）；窄宽度下单行不逐字折行。
+          h(VersionAbout, { variant: "header", style: narrowActive ? { whiteSpace: "nowrap", flexShrink: 0 } : undefined }),
           // g-214：局部化倒计时组件渲染数据更新时间及剩余秒数倒计时
           // g-324：refreshSignal 为「一次刷新流程完成」的单调计数（load() 汇聚点自增），
           // 倒计时以它而非 generated_at 变化作为重置终点——手动刷新在 304 / watcher 缓存
