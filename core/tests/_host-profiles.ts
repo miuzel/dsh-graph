@@ -17,8 +17,8 @@
  * 边界：本文件只做**环境判定**，不装配宿主、不安装依赖、不改产品代码；真实宿主包只在测试里 import，
  * 产品代码始终不 import 任何 `@deepseek-ai/*` 包。
  */
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
 
 /**
  * 声明支持的宿主 profile（与 `dsh-graph-host/package.json` 的 `engines.dsh` =
@@ -87,6 +87,58 @@ export function hostProfilesRoot(): string {
   return resolve(process.cwd(), "tmp", "host-profiles");
 }
 
+/**
+ * g-740（方案 B：按版本共享只读宿主栈 + 每 worktree 私有运行态）。
+ *
+ * 共享只读栈根：`DSH_GRAPH_SHARED_HOST_STACK_DIR`（显式）或仓库根的 `tmp/host-stack/`（固定默认）。
+ * - 「仓库根」= 主工作树：linked worktree 的 `.git` 是文件，指向主树 `.git/worktrees/<name>`；
+ *   由此定位主树根，使所有 worktree 看到**同一份**共享栈（不在其它 attempt 的 tmp 里查找）。
+ * - 以 `DSH_GRAPH_HOST_STACK_DIR` / `G505_…` / `G507_…` 显式整栈目录运行时，整栈优先（source=explicit-env）。
+ * - 共享栈只读：写入由 `host-profile.mjs install-shared` 一次完成并 chmod a-w；入口只做只读核对。
+ */
+export function sharedHostStackRoot(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = String(env.DSH_GRAPH_SHARED_HOST_STACK_DIR ?? "").trim();
+  if (explicit) return resolve(explicit);
+  return resolve(sharedRepoRootPath(), "tmp", "host-stack");
+}
+
+export function sharedProfileDir(profile: HostProfile, env: NodeJS.ProcessEnv = process.env): string {
+  return join(sharedHostStackRoot(env), profile);
+}
+
+export function sharedProfileScopeDir(profile: HostProfile, env: NodeJS.ProcessEnv = process.env): string {
+  return join(sharedProfileDir(profile, env), "node_modules", "@deepseek-ai");
+}
+
+/** 主工作树根（仓库本身；worktree 经 `.git` 的 gitdir 指回去）。 */
+export function sharedRepoRootPath(cwd: string = process.cwd()): string {
+  let cur = resolve(cwd);
+  for (;;) {
+    const dotGit = join(cur, ".git");
+    if (existsSync(dotGit)) {
+      try {
+        const stat = statSync(dotGit);
+        if (stat.isDirectory()) return cur;
+        const text = readFileSync(dotGit, "utf8");
+        const match = /^gitdir:\s*(.+)\s*$/m.exec(text);
+        if (match) {
+          const gitdir = resolve(cur, match[1].trim());
+          const common = join(gitdir, "commondir");
+          let gitCommon = gitdir;
+          if (existsSync(common)) gitCommon = resolve(gitdir, readFileSync(common, "utf8").trim());
+          // git 公共目录 = 主树 `.git/`；主树根是其父目录（git 公共目录若不在 `.git` 名下则退回当前目录）
+          if (basename(gitCommon) === ".git") return resolve(gitCommon, "..");
+          return resolve(gitCommon);
+        }
+      } catch { /* fall through */ }
+      return cur;
+    }
+    const parent = resolve(cur, "..");
+    if (parent === cur) return resolve(process.cwd());
+    cur = parent;
+  }
+}
+
 /** 某个 profile 的私有栈目录（安装前缀）。 */
 export function profileDir(profile: HostProfile): string {
   return join(hostProfilesRoot(), profile);
@@ -143,8 +195,8 @@ export function selectHostProfile(explicit?: string, env: NodeJS.ProcessEnv = pr
 export interface HostStackBinding {
   profile: HostProfile;
   dir: string;
-  /** `explicit-env` = 环境变量显式指定；`profile-dir` = 文档固定默认栈目录。 */
-  source: "explicit-env" | "profile-dir";
+  /** `explicit-env` = 环境变量显式指定；`shared-stack` = 共享只读栈（`tmp/host-stack/<profile>/` 或 `DSH_GRAPH_SHARED_HOST_STACK_DIR`）；`profile-dir` = 本 worktree 私有栈目录。 */
+  source: "explicit-env" | "shared-stack" | "profile-dir";
   /** 显式指定时用的环境变量名（报告用）。 */
   envKey?: string;
 }
@@ -158,6 +210,22 @@ export interface HostStackBinding {
  * （装上以后不会再「跑到半小时才发现缺包」）。绝不静默回落到全局安装——那正是本目标要消灭的漂移源。
  */
 export function resolveHostProfile(explicit?: string, env: NodeJS.ProcessEnv = process.env): HostStackBinding {
+  return resolveHostProfileFrom(explicit, env, { allowPrivateFallback: true });
+}
+
+/**
+ * 运行入口用（判据 1/2）：只认显式栈或共享只读栈，**不**回落到本 worktree 私有 `tmp/host-profiles/`；
+ * 共享栈缺失/失配时直接报出可执行的 `install-shared <profile>`，不遍历其它树、不回落全局宿主。
+ */
+export function resolveSharedHostProfile(explicit?: string, env: NodeJS.ProcessEnv = process.env): HostStackBinding {
+  return resolveHostProfileFrom(explicit, env, { allowPrivateFallback: false });
+}
+
+function resolveHostProfileFrom(
+  explicit: string | undefined,
+  env: NodeJS.ProcessEnv,
+  opts: { allowPrivateFallback: boolean },
+): HostStackBinding {
   const profile = selectHostProfile(explicit, env);
   for (const key of STACK_ENV_KEYS) {
     const value = String(env[key] ?? "").trim();
@@ -174,16 +242,24 @@ export function resolveHostProfile(explicit?: string, env: NodeJS.ProcessEnv = p
     }
     return { profile, dir, source: "explicit-env", envKey: key };
   }
-  const dir = profileScopeDir(profile);
-  if (!existsSync(dir)) {
-    throw new HostProfileError(
-      `宿主 profile "${profile}" 尚未安装：${dir} 不存在。\n`
-      + `  修复（安装/缓存/DSH_HOME 都在仓库 tmp/ 内，不写主 profile、不碰共享 node_modules）：\n`
-      + `    node scripts/host-profile.mjs install ${profile}\n`
-      + `  或显式指向已有栈：DSH_GRAPH_HOST_STACK_DIR=<某 DSH 的 node_modules/@deepseek-ai>`,
-    );
+  const sharedDir = sharedProfileScopeDir(profile, env);
+  if (existsSync(sharedDir)) {
+    return { profile, dir: sharedDir, source: "shared-stack" };
   }
-  return { profile, dir, source: "profile-dir" };
+  if (opts.allowPrivateFallback) {
+    const privateDir = profileScopeDir(profile);
+    if (existsSync(privateDir)) return { profile, dir: privateDir, source: "profile-dir" };
+  }
+  const privateHint = opts.allowPrivateFallback
+    ? `  或在当前 worktree 私有安装：node scripts/host-profile.mjs install ${profile}\n`
+    : "";
+  throw new HostProfileError(
+    `宿主 profile "${profile}" 尚未在共享只读栈就绪：查找路径 ${sharedDir} 不存在。\n`
+    + `  修复（在共享栈根按版本安装一次；缓存/日志只在当前 worktree tmp/，不遍历其它树、不回落全局宿主）：\n`
+    + `    node scripts/host-profile.mjs install-shared ${profile}\n`
+    + privateHint
+    + `  或显式指向已有栈：DSH_GRAPH_HOST_STACK_DIR=<某 DSH 的 node_modules/@deepseek-ai>`,
+  );
 }
 
 /** 结构化预检报告：**每一次真实宿主测试都必须能打印它**（判据 1 的「记录」就落在这里）。 */
