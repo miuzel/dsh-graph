@@ -151,6 +151,52 @@ node scripts/test-tier.mjs full --labels perf     # 层 ∩ 标签（交，不�
 node scripts/test-tier.mjs --list                 # 只打印规模，不运行
 ```
 
+### 4.0 主管派单与执行纪律的对齐：唯一最低最终验收层（g-741）
+
+**每个派单 brief 写清本次要证明什么，并给出唯一的最低最终验收层**（`shakedown` / `integration` / `full` 之一）
+或一组**非包含专题**（`focused/<专题>`、`--labels perf`）。**不把包含链上的多层并列要求同一候选叠跑**——
+`shakedown ⊊ integration ⊊ full ⊊ everything`（§2）里，高层真实全绿即覆盖其真子集，所以只要求最低的那一层。
+
+- **选取由主管按改动性质与触及范围判定并写明依据**（不写死「某类改动→某层」的映射）；措辞写「最终验收层 = X」，
+  不要写「按改动性质验证」这类不落到层的泛话。
+- **允许主动升级、不强制升级**：触及宿主栈、构建链、跨模块或真实集成 → `integration`；纯低风险/文案 → `shakedown`；
+  风险拿不准时升到 `full` 不会错，但**升级不是叠跑**（写 `full` 就不再另要 `integration` / `shakedown`）。
+- **非包含专题照旧逐项保留、不因选了层而免掉**：安全/鉴权、隔离、门禁防伪绿；依赖、构建链；契约、并发/状态机、迁移；
+  `focused` 专题（可与层级重叠，但**不要求全覆盖**）；`mutation` 仅按需（§4.2）；`perf` 正交标签（§4.1）；发布门禁仍是
+  无参 `node scripts/run-tests.mjs`（everything）；小改动批量豁免（子代理不自跑 full 的语义与证据口径）原样保留。
+- **可复用绿证据的成立条件（可观察，缺一不可）**：同候选（同一 commit/diff）、同环境（同一宿主栈 / 构建产物 / TMPDIR 下
+  真实执行）、层或专题之间为**真子集**（§2 包含链，或同一专题文件集）。跨候选、失败修复后（任何改动之后）、环境变更后，
+  或证据过期、范围不再覆盖当前候选，**不得引用旧绿**，必须重跑受影响范围。
+- **预期节省按包含集合计**：去掉的是被包含/重复的层——重复的 `shakedown` 约 107 秒，或重复的 `integration` 约 175 秒
+  （g-734/att-001 同候选依次跑 `shakedown → integration → full`，三档 3496 / 4333 / 4403 例、73823 / 100780 / 107571 ms，
+  前两层都是 `full` 的真子集）。不是把 `full` 本身重复跑一遍。
+- **核对用既有入口**：`node scripts/test-tier.mjs --list` 看层级/专题/标签规模，`node scripts/test-tier.mjs <层>` 展开并执行；
+  **不新增工具、脚本、门禁或守卫测试**（治理质量按 §9 的周期性审查与成本数据评价）。
+
+### 4.0.1 代表性派单示例与核对记录（g-734 类：依赖 / 构建链变更）
+
+派单 brief 的验证段（只写一个最终验收层，并写明依据）：
+
+```
+验证（唯一最低最终验收层）：node scripts/test-tier.mjs integration
+依据：改动触及依赖清单与 scripts/build.sh，按 docs/test-tiers.md §2 将「真实宿主栈 / 构建链」归入 integration；
+      integration ⊊ full，故 full 是被包含层，不再另要 full / everything；
+      若主动升级，改写为「最终验收层 = full」，不再叠跑 integration / shakedown。
+非包含专题：focused/gate-integrity（门禁防伪绿，按需）；受影响的单测文件按小步跑，不另立层。
+预期节省：去掉与 integration 重复的 shakedown 约 107 秒；不再重复 integration 约 175 秒（按包含集合计）。
+```
+
+核对记录（只用手工 + 既有分层入口，不新增工具/脚本/门禁/守卫测试）：
+
+| 核对项 | 怎么核 | 结果 |
+| --- | --- | --- |
+| 入口与命令有效 | `node scripts/test-tier.mjs --list`；`node scripts/test-tier.mjs shakedown\|integration\|full` 展开并执行 | 三档与 `--list` 均为既有入口（`docs/test-tiers.md` §4），brief 只引用其一 |
+| 层名/专题名真实 | `node scripts/test-tier.mjs --list` 输出中的层级、`focused/<专题>` 与 `@perf` 标签 | 示例中的 `integration`、`focused/gate-integrity` 为已登记名（不得臆造） |
+| 包含关系 | §2：`shakedown ⊊ integration ⊊ full ⊊ everything`，守卫 `g629-tier-manifest.test.ts` 已钉住 | `integration` 的绿覆盖 `shakedown`；`full` 是 `integration` 的包含层，不另要求 |
+| 证据绑定到候选/环境/覆盖 | 执行者按 brief 交付的 evidence 行带层/专题名与命令；候选与环境由系统采集/说明 | 同候选（commit/diff）＋同环境（宿主栈/构建产物/TMPDIR）＋真子集，三条件齐全才可引用旧绿 |
+| 无新增治理工具 | 改动仅 `prompts/` 与 `docs/test-tiers.md`；`git diff --stat` 无脚本、无 gate、无守卫测试 | 不新增工具、脚本、门禁或守卫测试 |
+
+
 ### 4.1 `perf` 是**正交维度**，不是层
 
 `perf`（真实等待/计时敏感）是**标签**，与选择项取**交**：
