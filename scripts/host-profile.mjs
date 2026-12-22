@@ -88,7 +88,7 @@ function install(profile) {
  *   `NODE_PATH="$PWD/tmp/build-deps/node_modules" node scripts/run-tests.mjs`
  * **从不**写共享 `node_modules`、不跑 pnpm、不碰主树。
  */
-const BUILD_DEPS = ["esbuild@0.27.0", "react@19.2.0", "react-dom@19.2.0", "yaml@^2.9.0"];
+const BUILD_DEPS = ["esbuild@0.28.2", "react@19.3.1", "react-dom@19.3.1", "yaml@^2.9.1"];
 
 function buildDepsDir() {
   return join(repoRoot, "tmp", "build-deps");
