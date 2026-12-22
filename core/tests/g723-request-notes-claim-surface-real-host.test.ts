@@ -82,16 +82,17 @@ test("g-723 返工（真实宿主）：request_notes 关 —— 初始主管 A=5
     assert.equal(readSupervisorSession(h.root), "sess-b", "project.yaml 已登记新主管");
 
     const bAfter = visibleGraphNames(B);
-    assert.equal(bAfter.length, 53, "claim 后 B 可见 graph_* 仍为 53（不得回到 55）");
+    // g-739：claim 成功后自动开启维护通道（+7 维护工具）⇒ 关纸条 53 + 7 = 60；模块关闭的纸条工具不得重新露出
+    assert.equal(bAfter.length, 60, "claim 后 B 可见 graph_* = 53 + 7 维护工具（claim 自动开启维护通道）");
     for (const n of REQUEST_TOOLS) {
       assert.ok(!bAfter.includes(n), `claim 后模块关闭的 ${n} 不得重新露出`);
       assert.equal(B.ctx.tools.get(n, B), undefined, `claim 后 ${n} 在真实宿主 tools.get(scope) 仍不可解析`);
     }
     const expected = [...new Set([...aGraph, ...bAfter])].sort();
-    assert.deepEqual(bAfter, expected, "B claim 后可见面恰为 A 的主管层（无额外工具露出）");
+    assert.deepEqual(bAfter, expected, "B claim 后可见面恰为 A 的主管层 ∪ 自动开启的维护工具（无额外工具露出）");
     assert.equal(B.ctx.tools.get("graph_create_goal", B)?.name, "graph_create_goal", "claim 后主管日常工具正常可见");
     for (const hidden of ["graph_rebuild", "graph_clean_worktree", "graph_update_settings"]) {
-      assert.ok(!bAfter.includes(hidden), `claim 后维护类 ${hidden} 仍隐藏`);
+      assert.ok(bAfter.includes(hidden), `g-739：claim 后维护类 ${hidden} 随维护通道自动可见`);
     }
     assert.equal(visibleGraphNames(A).length, 53, "A 的既有可见面不因 B claim 改变（已文档化限制亦不放宽）");
   });
@@ -105,7 +106,7 @@ test("g-723 返工（真实宿主）对照：request_notes 开 —— 普通 B c
     const claimed: any = await h.tools.get("graph_claim_supervisor").execute({}, { agent: B, signal: sig() });
     assert.equal(claimed.supervisor_session, "sess-b");
     const bAfter = visibleGraphNames(B);
-    assert.equal(bAfter.length, 55, "开启 ⇒ 普通 B claim 后升级为主管层 55");
+    assert.equal(bAfter.length, 62, "开启 ⇒ 普通 B claim 后升级为主管层 55 + 自动开启维护通道 7 = 62");
     for (const n of REQUEST_TOOLS) {
       assert.ok(bAfter.includes(n), `开启 ⇒ claim 后 ${n} 可见`);
       assert.equal(B.ctx.tools.get(n, B)?.name, n, `开启 ⇒ ${n} 可解析`);
@@ -132,7 +133,8 @@ test("g-723 返工（真实宿主）跨模块：tags/memory/shared_cards/automat
       const claimed: any = await h.tools.get("graph_claim_supervisor").execute({}, { agent: B, signal: sig() });
       assert.equal(claimed.supervisor_session, "sess-b", `${id}: B claim 成功`);
       const bAfter = visibleGraphNames(B);
-      assert.equal(bAfter.length, expectedSupervisor, `${id} 关 ⇒ B claim 后=${expectedSupervisor}（不得重新露出）`);
+      // g-739：claim 后自动开启维护通道（+7）⇒ ${expectedSupervisor} + 7
+      assert.equal(bAfter.length, expectedSupervisor + 7, `${id} 关 ⇒ B claim 后=${expectedSupervisor + 7}（主管层 + 自动开启的 7 维护工具；模块关闭工具不得重新露出）`);
       for (const n of disabled) {
         assert.ok(!bAfter.includes(n), `${id} 关 ⇒ claim 后 ${n} 不得重新露出`);
         assert.equal(B.ctx.tools.get(n, B), undefined, `${id} 关 ⇒ claim 后 ${n} 不可解析`);
@@ -277,8 +279,9 @@ test("g-723 返工负向对照：dist 副本把模块 deny 改回被 scoped()（
       assert.equal(out.supervisor_session, "sess-b", "变异副本 B claim 成功");
       const bAfter = strictGraphNames(B);
       // 旧逻辑：模块层漏掉被角色层先隐藏的纸条工具，claim 撤销普通层限制后纸条工具重新露出
-      assert.equal(bAfter.length, 55, "负向对照：旧 scoped 过滤 ⇒ B claim 后重新露出到 55");
-      for (const n of REQUEST_TOOLS) assert.ok(bAfter.includes(n), `负向对照：旧逻辑下 ${n} 重新可见（证明 53 断言非恒真）`);
+      // g-739：claim 自动开启维护通道（+7）⇒ 旧 scoped 过滤下 55 + 7 = 62
+      assert.equal(bAfter.length, 62, "负向对照：旧 scoped 过滤 ⇒ B claim 后重新露出到 55 + 7 = 62");
+      for (const n of REQUEST_TOOLS) assert.ok(bAfter.includes(n), `负向对照：旧逻辑下 ${n} 重新可见（证明 60 断言非恒真）`);
     } finally {
       try { disposer?.(); } catch { /* ignore */ }
     }

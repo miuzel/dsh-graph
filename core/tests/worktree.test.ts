@@ -50,7 +50,7 @@ test("force accept 自动登记且重复 register 只写一个事件；dirty 候
   execFileSync("git", ["worktree", "add", "-q", "-b", `${goal}-att-01`, path], { cwd: dir });
   const af = findGoalFile(root, goal).replace(/goal\.md$/, `attempts/${attempt}/attempt.md`); writeFileSync(af, readFileSync(af, "utf8").replace('"status_line": null', '"status_line": "等待 review"'));
   const gf = findGoalFile(root, goal); writeFileSync(gf, readFileSync(gf, "utf8").replace('"status": "planning"', '"status": "review"'));
-  resolveAccept(root, goal, { actor: "supervisor:force", verdict: "accept", force: true, reason: "test" });
+  resolveAccept(root, goal, { actor: "human:force", verdict: "accept", force: true, reason: "test" });
   const first = listWorktrees(root, goal)[0]; assert.equal(first.status, "candidate");
   const before = readFileSync(join(root, "events.jsonl"), "utf8").match(/worktree\.candidate_registered/g)?.length ?? 0;
   registerWorktreeCandidates(root, goal, "supervisor:force");

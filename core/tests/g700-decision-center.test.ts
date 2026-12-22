@@ -430,7 +430,9 @@ test("g-700 ① 四类待裁决事项集中成一个队列：类型/依据/证�
     assert.equal(objItem.goal, gObj);
     assert.match(objItem.reason, /证据不足，需要补测试/);
     assert.equal(objItem.basis.objection, "证据不足，需要补测试");
-    assert.ok(objItem.options.some((o) => o.tool === "graph_resolve_accept" && o.args.force === true && o.needs.includes("reason")));
+    // g-739（G-001 新契约）：force 仅限人工授权通道，公开工具已无 force 参数 ⇒ 队列不得再给出 force 选项。
+    assert.equal(objItem.options.some((o) => o.args.force === true), false, "g-739：决策中心不得再提供 force 选项（公开 force 入口已删除）");
+    assert.ok(objItem.options.some((o) => o.tool === "graph_resolve_accept" && o.args.verdict === "accept"));
     assert.ok(objItem.options.some((o) => o.tool === "graph_transition" && o.args.to === "in_progress"));
     const objRef = objItem.evidence.find((e) => e.event === "review.objected")!;
     assert.equal((objRef.details as any).objection, "证据不足，需要补测试");

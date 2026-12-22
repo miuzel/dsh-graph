@@ -280,7 +280,7 @@ test("g-702 判据6：宿主缺 ctx.on 或 tools.restrict ⇒ 静默降级，工
 // ④ 接管后工具面升级
 // ---------------------------------------------------------------------------
 
-test("g-702 判据4：普通会话 claim 成为主管后，同一会话的可见面升级为主管层（维护类仍隐藏）", () => {
+test("g-702 判据4 + g-739 判据4：普通会话 claim 成为主管后升级主管层并自动开启维护通道；局内可自行关闭", () => {
   const { ws, root } = makeWorkspace("supervisor:\n  session: sup-other\n");
   const h = makeHostMock(ws);
   apply(h.ctx, {});
@@ -299,19 +299,45 @@ test("g-702 判据4：普通会话 claim 成为主管后，同一会话的可见
   assert.ok(after.includes("graph_create_goal"), "claim 后：管理工具可见");
   assert.ok(after.includes("graph_start_attempt"), "claim 后：派发工具可见");
   assert.ok(after.includes("graph_resolve_accept"), "claim 后：验收工具可见");
-  for (const hidden of MAINTENANCE_TOOLS) assert.ok(!after.includes(hidden), `claim 后维护类 ${hidden} 仍隐藏`);
+  // g-739 判据4：claim 成功 ⇒ 维护通道自动开启（纯内存态）⇒ 7 个维护工具全部可见
+  for (const visible of MAINTENANCE_TOOLS) assert.ok(after.includes(visible), `claim 后维护类 ${visible} 自动可见`);
   assert.deepEqual(
     after.filter((n: string) => n.startsWith("graph_")).sort(),
-    [...sessionVisibleTools("supervisor")].sort(),
-    "claim 后可见面 = 主管层",
+    [...sessionVisibleTools("supervisor", { maintenance: true })].sort(),
+    "claim 后可见面 = 主管层 + 维护通道（全部 62）",
   );
-  assert.equal(h.restrictCalls.length, 2, "claim 后：旧普通层限制被撤销、追加一次主管层 restrict");
-  assert.deepEqual([...h.restrictCalls[1].deny].sort(), [...MAINTENANCE_TOOLS].sort(), "升级后的 deny 恰为维护类");
+  assert.deepEqual(out.maintenance, {
+    enabled: true,
+    tools: [...MAINTENANCE_TOOLS],
+    project_settings: { read: "graph_get_settings", update: "graph_update_settings", examples: ["reviewer", "regions"] },
+    close: 'graph_maintenance_mode(action="disable")',
+  }, "claim 返回值带维护通道状态与项目 settings 读取/修改指引");
+  assert.match(out.hint, /graph_get_settings/, "hint 指引 graph_get_settings");
+  assert.match(out.hint, /graph_update_settings/, "hint 指引 graph_update_settings");
+  assert.match(out.hint, /reviewer/, "hint 点明 reviewer");
+  assert.match(out.hint, /regions/, "hint 点明 regions");
+  assert.match(out.hint, /graph_maintenance_mode\(action="disable"\)/, "hint 指引完成项目设置后自行关闭维护通道");
+  assert.match(out.hint, /无需 compact/, "hint 明确无需 compact 才能维护");
+  assert.equal(h.restrictCalls.length, 1, "claim 后旧普通层限制被撤销；全部可见时不再追加 deny（无新 restrict）");
 
-  // 幂等：再次 claim 不重复叠加限制（同层同 root 直接复用状态）
+  // 幂等：再次 claim 不重复叠加限制（同层同 root 同维护状态直接复用状态）
   const again: any = claimDef.execute({}, { agent, signal: new AbortController().signal });
   assert.equal(again.supervisor_session, "claimant-1");
-  assert.equal(h.restrictCalls.length, 2, "重复 claim 不重复 restrict");
+  assert.equal(h.restrictCalls.length, 1, "重复 claim 不重复 restrict");
+
+  // 主管自行关闭维护通道 ⇒ 恢复主管层（维护类重新隐藏，deny 恰为维护类）
+  const maintDef = h.registeredDefs.get("graph_maintenance_mode");
+  const off: any = maintDef.execute({ action: "disable" }, { agent, signal: new AbortController().signal });
+  assert.equal(off.maintenance, false, "disable 后维护通道关闭");
+  const afterOff = schemaNames(agent);
+  for (const hidden of MAINTENANCE_TOOLS) assert.ok(!afterOff.includes(hidden), `disable 后维护类 ${hidden} 重新隐藏`);
+  assert.deepEqual(
+    afterOff.filter((n: string) => n.startsWith("graph_")).sort(),
+    [...sessionVisibleTools("supervisor")].sort(),
+    "disable 后可见面 = 主管层",
+  );
+  assert.equal(h.restrictCalls.length, 2, "disable 后追加一次主管层 restrict");
+  assert.deepEqual([...h.restrictCalls[1].deny].sort(), [...MAINTENANCE_TOOLS].sort(), "关闭后的 deny 恰为维护类");
 });
 
 test("g-702 判据7：裁剪只动可见面 —— 注册清单在普通/主管/claim 前后保持不变", () => {
@@ -511,3 +537,84 @@ function loadGoalStatus(file: string): string {
   assert.ok(m, "goal.md 必须含 status");
   return m[1];
 }
+
+// ---------------------------------------------------------------------------
+// g-739：维护通道未开启的可操作错误（tools/pre-execute 监听）；resolve_accept force 拒绝
+// ---------------------------------------------------------------------------
+
+test("g-739 判据3：当前主管维护通道未开启调用维护工具 → pre-execute deny 给出可操作理由；开启后放行；非主管不拦截", () => {
+  const { ws } = makeWorkspace("supervisor:\n  session: sup-1\n");
+  const h = makeHostMock(ws);
+  apply(h.ctx, {});
+  const listeners = h.events.get("tools/pre-execute") ?? [];
+  assert.ok(listeners.length >= 1, "必须注册 tools/pre-execute 监听");
+  const run = async (agent: any, name: string) => {
+    let nextCalled = false;
+    const next = () => { nextCalled = true; return Promise.resolve({ kind: "allow" }); };
+    const res = await listeners[0]({ name, agent, arguments: {} }, next);
+    return { res, nextCalled };
+  };
+  const sup = createAgent(h, { id: "sup-1" });
+  const normal = createAgent(h, { id: "normal-1" });
+  const child = createAgent(h, { id: "child-1", parent: "sup-1" });
+  return (async () => {
+    const denied = await run(sup, "graph_update_settings");
+    assert.equal(denied.nextCalled, false, "未开启时不得放行");
+    assert.equal(denied.res.kind, "deny", "必须 deny");
+    assert.match(denied.res.reason, /维护通道未开启/);
+    assert.match(denied.res.reason, /graph_maintenance_mode\(action="enable"\)/, "理由给出 enable 调用");
+    assert.match(denied.res.reason, /disable/, "理由给出关闭 action");
+
+    // 开启维护通道后放行
+    h.registeredDefs.get("graph_maintenance_mode").execute({ action: "enable" }, { agent: sup, signal: new AbortController().signal });
+    const allowed = await run(sup, "graph_update_settings");
+    assert.equal(allowed.nextCalled, true, "开启后放行");
+    assert.equal(allowed.res.kind, "allow");
+
+    // 普通会话 / 子代理：本监听不拦截（保持既有拒绝路径），零放宽
+    const n = await run(normal, "graph_update_settings");
+    assert.equal(n.nextCalled, true, "普通会话不被本监听接管（既有可见面隐藏 + 写守卫拒绝）");
+    const c = await run(child, "graph_update_settings");
+    assert.equal(c.nextCalled, true, "子代理不被本监听接管（既有子代理基线 deny 拒绝）");
+
+    // 维护类之外的日常工具不受影响
+    const daily = await run(sup, "graph_create_goal");
+    assert.equal(daily.nextCalled, true, "日常工具不拦截");
+  })();
+});
+
+test("g-739 判据1：graph_resolve_accept 公开 schema 不再暴露 force；调用传 force=true 被拒且零副作用", async () => {
+  const { ws, root } = makeWorkspace("supervisor:\n  session: sup-1\n");
+  const h = makeHostMock(ws);
+  apply(h.ctx, {});
+  const sup = createAgent(h, { id: "sup-1" });
+  const ex = { agent: sup, signal: new AbortController().signal };
+  const def = h.registeredDefs.get("graph_resolve_accept");
+  assert.ok(def, "graph_resolve_accept 已注册");
+  assert.equal(Object.prototype.hasOwnProperty.call(def.parameters?.properties ?? {}, "force"), false, "公开 schema 不暴露 force");
+  assert.equal(Object.prototype.hasOwnProperty.call(h.registeredDefs.get("graph_transition").parameters?.properties ?? {}, "force"), false, "graph_transition 公开 schema 不承诺 force");
+
+  const goal = h.registeredDefs.get("graph_create_goal").execute({ title: "g739 rej", version: "v-t" }, ex).goal;
+  h.registeredDefs.get("graph_set_criteria").execute({ goal, criteria: ["判据一：产品行为"] }, ex);
+  h.registeredDefs.get("graph_transition").execute({ goal, to: "in_progress" }, ex);
+  h.registeredDefs.get("graph_transition").execute({ goal, to: "review" }, ex);
+  const gFile = findGoalFile(root, goal);
+  const beforeBytes = readFileSync(gFile, "utf8");
+  const beforeEvents = readEvents(root).length;
+  await assert.rejects(
+    async () => def.execute({ goal, verdict: "accept", force: true, reason: "越权" }, ex),
+    (e: any) => e instanceof Error && /force/.test(e.message) && /人工授权/.test(e.message),
+    "会话 actor 传 force=true 必须被拒并说明人工授权",
+  );
+  assert.equal(readFileSync(gFile, "utf8"), beforeBytes, "拒绝后 goal.md 不变");
+  assert.equal(readEvents(root).length, beforeEvents, "拒绝后事件流不变");
+
+  // transition 传 force 不改变迁移结果：无判据目标与不传 force 的拒绝逐字一致
+  const g2 = h.registeredDefs.get("graph_create_goal").execute({ title: "g739 trans", version: "v-t" }, ex).goal;
+  let m1 = "";
+  let m2 = "";
+  try { h.registeredDefs.get("graph_transition").execute({ goal: g2, to: "in_progress" }, ex); } catch (e: any) { m1 = String(e?.message ?? e); }
+  try { h.registeredDefs.get("graph_transition").execute({ goal: g2, to: "in_progress", force: true }, ex); } catch (e: any) { m2 = String(e?.message ?? e); }
+  assert.ok(m1.length > 0, "无判据迁移被门禁拒绝");
+  assert.equal(m2, m1, "传 force 与不传 force 的拒绝逐字一致（不静默豁免）");
+});
