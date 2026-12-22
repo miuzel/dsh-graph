@@ -311,7 +311,7 @@ async function prep(argv) {
   mkdirSync(runDir, { recursive: true });
   const logPath = join(runDir, "run.log");
   const started = Date.now();
-  process.stderr.write(`[host-prep] profile=${profile} source=${binding.source} stack=${binding.dir} DSH_HOME=${dirs.DSH_HOME} TMPDIR=${dirs.TMPDIR} XDG_RUNTIME_DIR=${dirs.XDG_RUNTIME_DIR} env=${envSh} START\n`);
+  process.stderr.write(`[host-prep] profile=${profile} source=${binding.source} stack=${binding.dir} DSH_HOME=${dirs.DSH_HOME} TMPDIR=${dirs.TMPDIR} XDG_RUNTIME_DIR=${dirs.XDG_RUNTIME_DIR} env=${envSh} run=${runDir} START\n`);
   // 日志经 tee 式落盘：输出仍直通终端，同时保留完整日志供失败诊断。
   const commandLine = `${shellQuote(command[0])} ${command.slice(1).map(shellQuote).join(" ")}`;
   const result = spawnSync("bash", ["-o", "pipefail", "-c", `${commandLine} 2>&1 | tee ${shellQuote(logPath)}`, ], { cwd: repoRoot, env, stdio: ["ignore", "inherit", "inherit"] });

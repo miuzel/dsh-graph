@@ -112,8 +112,10 @@ test("g-740 ②③④：共享栈只读就绪 → 一次导出私有运行态、
   assert.equal(first.stack, join(root, "0.2.2-rc.5", "node_modules", "@deepseek-ai"));
   assert.match(ok1.stderr, /\[host-prep\] profile=0\.2\.2-rc\.5 exit=0 ms=\d+/, "成功摘要：退出码/耗时");
   assert.doesNotMatch(ok1.stderr, /log=\/.*\/run\.log/, "成功不保留日志夹具 (log=(cleaned))");
-  const runsDir = join(first.home, "..", "logs", "runs");
-  assert.equal(existsSync(runsDir) ? readdirSync(runsDir).length : 0, 0, "成功时本次临时日志目录已清理");
+  // 只断言“本次运行”的日志目录已清理（g-740 嵌套 prep 场景下同一 runs 目录里可能有外层运行的目录，不能要求目录为空）。
+  const runMatch = /run=(\S+)/.exec(ok1.stderr);
+  assert.ok(runMatch, "START 行应给出本次 run 目录");
+  assert.equal(existsSync(runMatch[1]), false, "成功时本次临时日志目录已清理");
 
   // 幂等：重复运行结果一致、跳过安装（无 npm 调用）
   const ok2 = runPrep(["--profile", "0.2.2-rc.5", "--", "node", "-e", script], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
