@@ -66,6 +66,11 @@ bash scripts/dsh-test-web.sh v0.21.0-rc.1 --port 3083 --host-dir ../g-<另一个
 面），疑似活跃实例冲突时 `exit 1`（阻塞项）。出路只有两条：**在目标 worktree 内跑**（拿独立
 `DSH_HOME`），或**先停掉那个实例**再启动。
 
+> **口径统一（g-740）**：本文只管 `dsh-test-web.sh` 的开发实例；构建/测试环境的宿主栈与私有运行态以
+> [真实宿主测试环境](host-test-environment.md) §2–§3 为准（共享只读栈 `tmp/host-stack/<profile>/`、唯一入口
+> `node scripts/host-profile.mjs prep`）。`dsh-test-web.sh` 自身仍把 DSH_HOME/workspace/cache 固定在
+> `./tmp/dsh-test/<版本>/` 内；不要再按本文手工导出宿主栈变量——需要宿主栈时用 `prep`。
+
 ## 2. 用法
 
 脚本的 `usage()` 原文：

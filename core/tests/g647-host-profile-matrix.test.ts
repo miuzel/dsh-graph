@@ -409,3 +409,60 @@ test("g-647 ④：环境文档与分层文档登记矩阵入口，focused/hostPr
     assert.ok(readFileSync(join(repoRoot, "core", "tests", file), "utf8").length > 0, `${file} 必须存在`);
   }
 });
+
+/** g-740：在 tmp/ 下建一个假共享栈根：<root>/<profile>/node_modules/@deepseek-ai。 */
+function sharedStack(spec: Record<string, string | undefined>, profile = REFERENCE_HOST_PROFILE): string {
+  mkdirSync(tmpRoot, { recursive: true });
+  const root = mkdtempSync(join(tmpRoot, "g740-shared-"));
+  created.push(root);
+  const scope = join(root, profile, "node_modules", "@deepseek-ai");
+  mkdirSync(scope, { recursive: true });
+  for (const [name, version] of Object.entries(spec)) {
+    if (version === undefined) continue;
+    const pkgDir = join(scope, name);
+    mkdirSync(join(pkgDir, "lib"), { recursive: true });
+    writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: `@deepseek-ai/${name}`, version }));
+    if (name !== "dsh") writeFileSync(join(pkgDir, "lib", "index.js"), "export {};\n");
+  }
+  return root;
+}
+
+test("g-740：共享只读栈按版本固定在主树根 tmp/host-stack，运行入口只认共享栈；缺失给 install-shared", async () => {
+  const { sharedHostStackRoot, sharedProfileScopeDir, resolveSharedHostProfile } = await import("./_host-profiles.ts");
+  const env = { DSH_GRAPH_SHARED_HOST_STACK_DIR: join(tmpRoot, "g740-shared-shape") };
+  assert.equal(resolve(sharedHostStackRoot(env)), resolve(tmpRoot, "g740-shared-shape"));
+  assert.match(sharedProfileScopeDir(REFERENCE_HOST_PROFILE, env), /node_modules[\\/]@deepseek-ai$/);
+
+  // 共享栈缺失：resolveSharedHostProfile 不回落本 worktree 私有目录，并给出含版本的 install-shared 命令
+  const missingEnv = { DSH_GRAPH_SHARED_HOST_STACK_DIR: join(tmpRoot, "g740-absent-shared") };
+  assert.throws(
+    () => resolveSharedHostProfile(REFERENCE_HOST_PROFILE, missingEnv),
+    (err: any) => /install-shared 0\.2\.2-rc\.5/.test(err.message) && /查找路径/.test(err.message),
+  );
+  // 共享栈存在干净栈：source=shared-stack
+  const sharedRoot = track(sharedStack(cleanSpec()));
+  const binding = resolveSharedHostProfile(REFERENCE_HOST_PROFILE, { DSH_GRAPH_SHARED_HOST_STACK_DIR: sharedRoot });
+  assert.equal(binding.source, "shared-stack");
+  assert.equal(binding.dir, resolve(sharedRoot, REFERENCE_HOST_PROFILE, "node_modules", "@deepseek-ai"));
+  // 预检只读：版本不匹配（别的版本的栈冒充该 profile）判红
+  assert.match(
+    preflightHostProfile({ profile: REFERENCE_HOST_PROFILE, dir: track(fakeStack(cleanSpec("0.2.3-alpha.2"))), source: "shared-stack" }).problems.join("\n"),
+    /栈与 profile 不一致/,
+  );
+  // 脚本结构守卫：矩阵/复验/prep 走 resolveSharedHostProfile，文档给出唯一入口与共享栈位置
+  const script = readFileSync(join(repoRoot, "scripts", "host-profile.mjs"), "utf8");
+  for (const needle of ["install-shared", "resolveSharedHostProfile", "SHARED-STACK-FAIL", "PRIVATE-ENV-FAIL", "XDG_RUNTIME_DIR", "pnpm_config_store_dir"]) {
+    assert.ok(script.includes(needle), `host-profile.mjs 必须包含 ${needle}`);
+  }
+  for (const name of ["host-matrix.mjs", "host-verify.mjs"]) {
+    const src = readFileSync(join(repoRoot, "scripts", name), "utf8");
+    assert.match(src, /resolveSharedHostProfile/, `${name} 必须只认共享只读栈`);
+  }
+  const agents = readFileSync(join(repoRoot, "AGENTS.md"), "utf8");
+  assert.ok(agents.includes("node scripts/host-profile.mjs prep"), "AGENTS.md 必须给出唯一入口 prep");
+  assert.ok(agents.includes("tmp/host-stack/<profile>/"), "AGENTS.md 必须写明共享栈位置");
+  assert.ok(agents.includes("tmp/env/<profile>/"), "AGENTS.md 必须写明私有运行态位置");
+  const envDoc = readFileSync(join(repoRoot, "docs", "host-test-environment.md"), "utf8");
+  assert.ok(envDoc.includes("install-shared"), "环境文档必须给出共享栈预置命令");
+  assert.ok(envDoc.includes("prep --profile"), "环境文档必须给出唯一入口");
+});
