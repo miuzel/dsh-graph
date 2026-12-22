@@ -279,7 +279,7 @@ async function prep(argv) {
     }
   }
   const { base, dirs } = privateEnvVars(profile);
-  for (const d of [dirs.DSH_HOME, dirs.TMPDIR, dirs.XDG_RUNTIME_DIR, dirs.npm_config_cache, dirs.PNPM_HOME, dirs.pnpm_config_store_dir, dirs.logs]) {
+  for (const d of [dirs.DSH_HOME, dirs.TMPDIR, dirs.XDG_RUNTIME_DIR, dirs.npm_config_cache, dirs.PNPM_HOME, dirs.pnpm_config_store_dir, dirs.DSH_GRAPH_BUILD_DEPS, dirs.logs]) {
     mkdirSync(d, { recursive: true });
     const real = realpathSync(d);
     if (!real.startsWith(base + sep)) {
@@ -298,6 +298,9 @@ async function prep(argv) {
     npm_config_logs_dir: join(dirs.logs, "npm"),
     PNPM_HOME: dirs.PNPM_HOME,
     pnpm_config_store_dir: dirs.pnpm_config_store_dir,
+    // 与 privateEnvVars 的 DSH_GRAPH_BUILD_DEPS 口径一致：prep 壳内构建（bash scripts/build.sh / build-standalone.mjs）
+    // 需要该变量指向 build-deps 根（否则 standalone 步骤找不到 esbuild）；这里只导出，不自动安装。
+    DSH_GRAPH_BUILD_DEPS: dirs.DSH_GRAPH_BUILD_DEPS,
   };
   const envSh = writePrivateEnv(base, envVars);
   const env = { ...process.env, ...envVars, DSH_GATE_DISCOVERY: "explicit", DSH_GATE_DSH_ROOT: binding.dir };
