@@ -669,8 +669,9 @@ test("g-311 判据 3：host graph_resolve_accept 透传 fast_track/machine_repor
     const def = byName.get("graph_resolve_accept")!;
     assert.deepEqual(
       Object.keys(def.parameters.properties).sort(),
-      ["fast_track", "force", "goal", "machine_report", "objection", "reason", "verdict"],
-      "工具参数白名单必须含新增的可选参数（additionalProperties=false）",
+      // g-739：公开 schema 已删除 force（force 仅限人工授权通道，会话 actor 调用被拒）
+      ["fast_track", "goal", "machine_report", "objection", "reason", "verdict"],
+      "工具参数白名单必须恰含这些可选参数且不含 force（additionalProperties=false）",
     );
     const out = await callTool("graph_resolve_accept", { goal: f.goal, verdict: "accept", fast_track: true, machine_report: f.report() });
     assert.deepEqual(JSON.parse(JSON.stringify(out)), { ok: true, fast_track: true }, "工具输出必须无损且带 fast_track 标记");
