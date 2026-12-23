@@ -16,7 +16,7 @@ dsh-graph 面向用户的变更史，版本倒序（最新在前）。每个版�
 - **隔离环境与测试门禁**：隔离 worktree 环境预置（共享只读宿主栈 + 每 worktree 私有运行态）；测试门禁统一去重、绿证据复用与最小最终验收层；依赖与 CI 工具升级。
 - **看板使用说明 About 浮层**：标题栏版本与使用说明页签顶部共用同一版本/About 组件，显示仓库、Star 与 Issue 入口，支持 Esc 与点击外部关闭。
 
-> 平台门禁：原生 Windows 已实测通过（最终发布包 `dsh-graph-1.7.0.tgz`，详见 [docs/windows-gate-v1.7.0.md](docs/windows-gate-v1.7.0.md)）；原生 macOS 本版未验证，Linux / WSL2 已实测。逐项明细见 [docs/platform-gate.md](docs/platform-gate.md)。
+> 平台门禁：原生 Windows 已实测通过（最终发布包）；原生 macOS 本版未验证，Linux / WSL2 已实测。逐项明细见 [docs/platform-gate.md](docs/platform-gate.md)，Windows 记录见 [docs/windows-gate-v1.7.0.md](docs/windows-gate-v1.7.0.md)。
 
 ## v1.6.0 — 2026-12-21
 
