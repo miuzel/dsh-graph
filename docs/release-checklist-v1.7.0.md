@@ -1,0 +1,91 @@
+# dsh-graph / goal-graph v1.7.0 发布清单
+
+> v1.7.0 是 v1.6.0 之后的累积正式版。Linux/WSL2 的构建、类型检查、打包与无参全集门禁以 `v1.7.0-rel` 候选树（worktree `.worktrees/v1.7.0-rel`，HEAD `fc2e40d`）为准；命令与退出码逐条登记在本清单。**本清单只记录本地候选准备状态，尚未发布、未打 tag。**
+
+## 1. 版本号与声明面一致性
+
+- [x] 包清单真源：[dsh-graph-host/package.json](../dsh-graph-host/package.json) `version = "1.7.0"`、`name = "dsh-graph"`
+- [x] 客户端常量：[dsh-graph-host/lib/client/constants.js](../dsh-graph-host/lib/client/constants.js) `PLUGIN_VERSION = "1.7.0"`
+- [x] 构建产物 `dist/package.json` 随构建跟随为 `1.7.0`
+- [x] `node scripts/pack-packages.mjs --check` 通过：5 个包版本统一 `1.7.0`，assets↔files 覆盖与 tarball 资产（`dsh-graph` / `goal-graph-cli` / `goal-graph-service`）全部就位
+- [x] 根 [README.md](../README.md)、包内 [dsh-graph-host/README.md](../dsh-graph-host/README.md)（中英双语）、[CHANGELOG.md](../CHANGELOG.md) 全部对齐 `v1.7.0`
+- [x] g352 会话内看板签名 fixture 已重冻：`source-commit = 3184d36`（含 `PLUGIN_VERSION = "1.7.0"` 的版本对齐提交），正文与 `content-sha256` 逐字节未变
+
+## 2. 本版改动（v1.6.0 之后合入）
+
+| 目标 / 改动 | 内容 |
+| --- | --- |
+| `g-734` | 依赖与 CI 工具升级（yaml、node types、esbuild、playwright、react、scanner actions） |
+| `g-735` | About 浮层：标题栏版本与使用说明页签顶部共用同一版本/About 组件 |
+| `g-737` | 版本规划规范：supervisor 指南补齐 backlog / version / standalone 语义与排期建议（中英对偶） |
+| `g-739` | 工具表面审计修复：force 仅限人工授权通道、子代理拒绝负路径、claim 自动开维护、backlog 禁开发 |
+| `g-740` | 隔离 worktree 环境预置（方案 B）：共享只读宿主栈 + 每 worktree 私有运行态 prep |
+| `g-741` | 测试门禁去重：明确最终验收层级、绿证据复用条件、最小最终验收层 |
+| `g-742` | 固化隔离 DSH 测试实例启动器（att-005 候选 `1e639ca`，独立评审 PASS 后纳入本候选；**非 npm 包内容**，见 §9） |
+| 版本对齐 | 1.7.0 升版提交 `3184d36`、g352 fixture 重冻 `fc2e40d`（本次发布准备新增） |
+
+> `g-731` 明确延后、未合入本候选；`g-743`（独立 bug）与 `g-744`（v1.8.0）留在规划，不随本版发布。
+
+## 3. 平台状态（本版实测口径）
+
+| 平台 | 本版状态 | 证据 |
+| --- | --- | --- |
+| Linux / WSL2 | ✅ 已实测通过 | 候选树构建、类型检查、打包与无参全集门禁全绿；见 §4、§5 |
+| 原生 Windows | ⚠️ **本版未验证** | 1.7.0-alpha 未跑 Windows T1–T5；最终 `dsh-graph-1.7.0.tgz` 仍需负责人按 `docs/platform-gate.md` 执行 |
+| 原生 macOS | ⚠️ **本版未验证** | 上一次 macOS 实测为 v1.0.0（2026-11-21），见 [platform-gate §7.14](platform-gate.md) |
+
+> 发布红线（根 `AGENTS.md` §5）要求「每个版本在原生 Windows 完成 T1–T5」。**本候选尚未完成该门禁**；README/CHANGELOG 已如实标注。发布前须由负责人在原生 Windows 实测通过并回填结果。
+
+## 4. 构建与打包
+
+在候选树 `.worktrees/v1.7.0-rel` 实跑，全部 exit 0：
+
+- [x] `bash scripts/build.sh` → exit 0
+- [x] `./node_modules/.bin/tsc --noEmit -p tsconfig.json` → exit 0
+- [x] `node --check dist/lib/client.js` → exit 0
+- [x] `node scripts/pack-packages.mjs` → exit 0（组装 5 个包，版本 1.7.0）
+- [x] `node scripts/pack-packages.mjs --tarballs` → exit 0（产出 `out/*.tgz` 与 `out/SHA256SUMS.txt`）
+- [x] `node scripts/pack-packages.mjs --check` → exit 0
+
+产物（`out/SHA256SUMS.txt` 真源，候选树 `.worktrees/v1.7.0-rel/out/`）：
+
+| 包 | 文件 | sha256 | bytes | files |
+| --- | --- | --- | --- | --- |
+| `dsh-graph` | `dsh-graph-1.7.0.tgz` | `6781a8e3176aaa64fb34b3578d9d38ff4ddf4244f83715ffe6c7df392eff969d` | 2617722 | 120 |
+| `goal-graph-cli` | `goal-graph-cli-1.7.0.tgz` | `554d98a383d50953bfa5ff4b1e5cd114791f0e10ed361d40186cf2e02814c98d` | 2497019 | 139 |
+| `goal-graph-service` | `goal-graph-service-1.7.0.tgz` | `03878f6526b3936d8dbbb4ac9a7582ddf4b272a8aabf8cf387b7de55a576747a` | 2434540 | 129 |
+| `goal-graph-skills` | `goal-graph-skills-1.7.0.tgz` | `d131528a585c14b1f91724c9e3ce3820fcc148172846ebf686da143d09ede453` | 120324 | 14 |
+| `goal-graph-mcp` | `goal-graph-mcp-1.7.0.tgz` | `4b45810fac298be94e3ade4ce31f17e2aa49cb738cd9bb263657fce447535ed1` | 8692 | 7 |
+
+内容核对（`dsh-graph-1.7.0.tgz`）：`package/package.json` `version = 1.7.0`；`package/lib/client.js` `PLUGIN_VERSION = "1.7.0"`；120 个文件；不含 `scripts/`（g-742 启动器不在包内，见 §9）。现有 alpha 包 `.worktrees/v1.7.0-test/out/dsh-graph-1.7.0-alpha.tgz`（sha256 `beca3f19…`）未被覆盖。
+
+## 5. 门禁
+
+- [x] 无参 `node scripts/run-tests.mjs`（everything 全集）：`tests=4421 pass=4421 fail=0 skipped=0 cancelled=0 todo=0 exit=0`（候选提交 `fc2e40d`，日志 `tmp/everything-gate.log`）
+- [x] `node scripts/run-tests.mjs core/tests/g371-changelog-guard.test.ts core/tests/g352-narrow-width.test.ts`：67 / 67 pass，exit 0
+- [x] 隔离安装 smoke（g-742 启动器，`out/dsh-graph-1.7.0.tgz`）：preflight 通过 → start（宿主 0.2.3-alpha.3，实际加载 `dsh-graph@1.7.0`）→ verify `problems=[]`、credential `dstMode=600` → stop 释放端口
+- [ ] 原生 Windows T1–T5（待负责人）
+
+## 6. 逐包发布判定（对比上一发布版本）
+
+> 候选阶段未访问 npm registry；发布前由负责人按 `docs/release-handbook.md` §4.0 步骤 ④（`npm view <pkg> dist-tags` + 下载上一发布版本解包 diff）核对。预计 5 个包均需发布（相对 1.6.0 均有变更）。
+
+## 7. 人工 gate 与发布步骤（待负责人执行）
+
+- [ ] review verdict / `delivered`（v1.7.0 相关目标仍为 `review`，未自行置 delivered）
+- [ ] git 合并 `main` 并打 tag `v1.7.0`（按手册由负责人执行）
+- [ ] `npm login --registry=https://registry.npmjs.org` 并确认 `npm whoami`
+- [ ] 依次 `npm publish` 五个包（见交付给负责人的命令）
+- [ ] 发布后 `npm view` 核对版本/内容；`gh release create v1.7.0` 使用 release notes
+- [ ] 原生 Windows T1–T5 结果回填（见 §3）
+
+## 8. 复跑环境
+
+- 候选树：`.worktrees/v1.7.0-rel`（`node_modules` 为从 `.worktrees/v1.7.0-test` 拷贝的实体目录，禁止运行 pnpm；只用 `bash scripts/build.sh` 与 `./node_modules/.bin/*`）
+- 共享只读宿主栈：主树 `tmp/host-stack/<profile>`（测试自动发现）
+- 全部日志位于候选树 `tmp/`（不提交）
+
+## 9. g-742 是否属于 npm 包内容
+
+- **否**。g-742 交付物为 `scripts/isolated-dsh-instance.mjs` 与 `docs/isolated-ab-instance.md`，只在仓库侧存在（合入候选分支 `v1.7.0-rel`，提交 `c23be54` 合并 `1e639ca`）；`pack-packages.mjs` 的打包 entries 只取 `dist/` 的 `index.js` / `lib/client.js` / `lib/server-i18n.js` 与资产，不含 `scripts/`，`dsh-graph-1.7.0.tgz` 内无该文件。
+- 评审状态：g-742 目标仍为 `review`（未 delivered），rev-att-005-01 结论 PASS、BLOCK 清单为空；纳入的是已评审通过的候选，未改动其代码。
