@@ -68,14 +68,24 @@
 
 ## 6. 逐包发布判定（对比上一发布版本）
 
-> 候选阶段未访问 npm registry；发布前由负责人按 `docs/release-handbook.md` §4.0 步骤 ④（`npm view <pkg> dist-tags` + 下载上一发布版本解包 diff）核对。预计 5 个包均需发布（相对 1.6.0 均有变更）。
+按 `docs/release-handbook.md` §4.0 步骤 ④（下载上一发布版本 1.6.0 tarball，解包后剔除 `package.json` 的 `version` 字段 `diff -rq`）实跑判定（`npm view <pkg> dist-tags` 五包 latest 均为 1.6.0）：
+
+| 包 | 与 1.6.0 内容 diff（剔除 version） | 判定 |
+| --- | --- | --- |
+| `dsh-graph` | 11 个文件差异（core/ops.js、core/decisions.js、index.js、lib/client.js、lib/server-i18n.js、prompts 6 份） | **发布 1.7.0** |
+| `goal-graph-cli` | 10 个文件差异（core/ops.js、core/decisions.js、lib/client.js、lib/standalone.js、prompts 6 份） | **发布 1.7.0** |
+| `goal-graph-service` | 10 个文件差异（core/ops.js、core/decisions.js、lib/client.js、lib/standalone.js、prompts 6 份） | **发布 1.7.0** |
+| `goal-graph-skills` | 3 个文件差异（supervisor SKILL.md / .zh.md / .en.md） | **发布 1.7.0** |
+| `goal-graph-mcp` | 仅 `package.json` 的 version 不同，其余内容逐字节相同 | **跳过（不发布，留在 1.6.0）** |
+
+跳过的包：`goal-graph-mcp`（当前线上版本号 1.6.0）。其 tarball 在 `out/` 中为 1.7.0 版本号，但按手册 §4.0 规定**不发布**；发布后 `npm view goal-graph-mcp version` 仍为 1.6.0 属预期行为。
 
 ## 7. 人工 gate 与发布步骤（待负责人执行）
 
 - [ ] review verdict / `delivered`（v1.7.0 相关目标仍为 `review`，未自行置 delivered）
 - [ ] git 合并 `main` 并打 tag `v1.7.0`（按手册由负责人执行）
 - [ ] `npm login --registry=https://registry.npmjs.org` 并确认 `npm whoami`
-- [ ] 依次 `npm publish` 五个包（见交付给负责人的命令）
+- [ ] 依次 `npm publish` 四个包（`dsh-graph` / `goal-graph-cli` / `goal-graph-service` / `goal-graph-skills`；`goal-graph-mcp` 跳过，见 §6）
 - [ ] 发布后 `npm view` 核对版本/内容；`gh release create v1.7.0` 使用 release notes
 - [x] 原生 Windows T1–T5 结果回填（见 §3，[windows-gate-v1.7.0.md](windows-gate-v1.7.0.md)）
 
