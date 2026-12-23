@@ -31,10 +31,10 @@
 | 平台 | 本版状态 | 证据 |
 | --- | --- | --- |
 | Linux / WSL2 | ✅ 已实测通过 | 候选树构建、类型检查、打包与无参全集门禁全绿；见 §4、§5 |
-| 原生 Windows | ⚠️ **待重跑（最终包已变更）** | 2026-12-23 在上一构建 `dsh-graph-1.7.0.tgz`（`sha256:6781a8e3…`）上 PASS 通过 21 / 失败 0 / 告警 1（T3 32 步、H 组合 5/6，T1 台账告警由仓库根 `--static-only .` 补跑 8/0/0 闭环，见 [windows-gate-v1.7.0.md](windows-gate-v1.7.0.md)）。**随后纳入 g-735 返工修复 `252ac45` 并重新构建/打包，最终包 `sha256:65d27bca…` 尚未在原生 Windows 实测**，需负责人重跑 T1–T5 |
+| 原生 Windows | ✅ 已实测通过（最终发布包） | 负责人 2026-12-23 真机回传：`dsh-graph-1.7.0.tgz`（`sha256:65d27bca…`）T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**（T3 生命周期 32 步；H 组合 5/6，H3 显式跳过）；T1 台账告警由仓库根 `--static-only .` 补跑 **8/0/0**（台账 95 项 / 315 处）闭环，见 [windows-gate-v1.7.0.md](windows-gate-v1.7.0.md) |
 | 原生 macOS | ⚠️ **本版未验证** | 上一次 macOS 实测为 v1.0.0（2026-11-21），见 [platform-gate §7.14](platform-gate.md) |
 
-> 发布红线（根 `AGENTS.md` §5）要求「每个版本在原生 Windows 完成 T1–T5」。上一构建（`sha256:6781a8e3…`）已实测 PASS 21/0/1 + 台账 8/0/0；纳入 g-735 返工修复后重新打包，**最终包（`sha256:65d27bca…`）需重新在原生 Windows 执行 T1–T5**。
+> 发布红线（根 `AGENTS.md` §5）要求「每个版本在原生 Windows 完成 T1–T5」。本版最终发布包 `dsh-graph-1.7.0.tgz`（`sha256:65d27bca…`，含 g-735 返工修复）已由负责人完成原生 Windows T1–T5（PASS 21/0/1）并由仓库根台账补跑 8/0/0 闭环，见 [windows-gate-v1.7.0.md](windows-gate-v1.7.0.md)。
 
 ## 4. 构建与打包
 
@@ -64,7 +64,7 @@
 - [x] 无参 `node scripts/run-tests.mjs`（everything 全集）：`tests=4421 pass=4421 fail=0 skipped=0 cancelled=0 todo=0 exit=0`（候选提交 `a9137be`，日志 `tmp/everything-gate.log`）
 - [x] `node scripts/run-tests.mjs core/tests/client.test.ts core/tests/g481-help-modal.test.ts core/tests/g352-narrow-width.test.ts`：235 / 235 pass，exit 0
 - [x] 隔离安装 smoke（g-742 启动器，`out/dsh-graph-1.7.0.tgz`）：preflight 通过 → start（宿主 0.2.3-alpha.3，实际加载 `dsh-graph@1.7.0`）→ verify `problems=[]`、credential `dstMode=600` → stop 释放端口
-- [ ] 原生 Windows T1–T5：**在最终包（`sha256:65d27bca…`）上重跑**（上一构建 6781a8e3… 已 PASS 21/0/1 + 台账 8/0/0）
+- [x] 原生 Windows T1–T5：最终包 PASS 21/0/1，仓库根台账补跑 8/0/0 闭环（2026-12-23）
 
 ## 6. 逐包发布判定（对比上一发布版本）
 
@@ -77,7 +77,7 @@
 - [ ] `npm login --registry=https://registry.npmjs.org` 并确认 `npm whoami`
 - [ ] 依次 `npm publish` 五个包（见交付给负责人的命令）
 - [ ] 发布后 `npm view` 核对版本/内容；`gh release create v1.7.0` 使用 release notes
-- [ ] 原生 Windows T1–T5 结果回填（最终包需重跑，见 §3）
+- [x] 原生 Windows T1–T5 结果回填（见 §3，[windows-gate-v1.7.0.md](windows-gate-v1.7.0.md)）
 
 ## 8. 复跑环境
 

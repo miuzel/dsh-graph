@@ -1527,7 +1527,7 @@ harness 组合矩阵 | 平台=win32 | H1=PASS H2=PASS H3=SKIP(需真机/实例) 
 
 ### 7.18 v1.7.0（2026-12-23，正式发布准备）
 
-- **原生 Windows**：⚠️ **最终包待重跑**（上一构建 `dsh-graph-1.7.0.tgz` 已实测通过，sha256 `6781a8e3176aaa64fb34b3578d9d38ff4ddf4244f83715ffe6c7df392eff969d`，2617722 B，120 文件；2026-12-23 负责人真机回传，原生 `win32/x64`，Node `v24.21.0`）：T1–T5 通过 **21 / 失败 0 / 告警 1**，T3 生命周期 **32 步**，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。唯一 T1 台账层告警由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 95 项 / 315 处，忽略 0 行）闭环；详见 [windows-gate-v1.7.0.md](windows-gate-v1.7.0.md)。**随后纳入 g-735 返工修复 `252ac45` 并重新打包（最终包 sha256 `65d27bca…6dcf`），最终包尚未在原生 Windows 实测，需重跑 T1–T5**。
+- **原生 Windows**：✅ **已实测通过**（最终发布包 `dsh-graph-1.7.0.tgz` 已实测通过，sha256 `65d27bca4cb3396a87baa26e4306b580d907ea51848b50821b39a390a1026dcf`，2617779 B，120 文件；2026-12-23 负责人真机回传（含 g-735 返工修复 `252ac45`），原生 `win32/x64`，Node `v24.21.0`）：T1–T5 通过 **21 / 失败 0 / 告警 1**，T3 生命周期 **32 步**，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。唯一 T1 台账层告警由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 95 项 / 315 处，忽略 0 行）闭环；详见 [windows-gate-v1.7.0.md](windows-gate-v1.7.0.md)。
 - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
 - **Linux / WSL2**：✅ 已实测（v1.7.0-rel，worktree `.worktrees/v1.7.0-rel`，代码候选提交 `a9137be`）：构建、类型检查、打包与无参全集门禁通过；发布清单数字见 `docs/release-checklist-v1.7.0.md`。
 
