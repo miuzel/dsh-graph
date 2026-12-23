@@ -38,15 +38,15 @@ dsh plugin --profile <profile-name> add dsh-graph
   - 逐项明细见 [docs/platform-gate.md](platform-gate.md)。
 - **发布产物**（`out/SHA256SUMS.txt`）：
 
-| 包 | 文件 | sha256 | bytes | files | 判定 |
-| --- | --- | --- | --- | --- | --- |
-| `dsh-graph` | `dsh-graph-1.7.0.tgz` | `65d27bca4cb3396a87baa26e4306b580d907ea51848b50821b39a390a1026dcf` | 2617779 | 120 | 发布 |
-| `goal-graph-cli` | `goal-graph-cli-1.7.0.tgz` | `098d7865e3c057d0b9ab91065b73fd90715b4b8a087bc306459c7eee37e3471d` | 2497083 | 139 | 发布 |
-| `goal-graph-service` | `goal-graph-service-1.7.0.tgz` | `8b5246e4cb6c73ad8d7314ef3ba1d773af79b9b2296fd235f0fcbaceddab47ac` | 2434619 | 129 | 发布 |
-| `goal-graph-skills` | `goal-graph-skills-1.7.0.tgz` | `d131528a585c14b1f91724c9e3ce3820fcc148172846ebf686da143d09ede453` | 120324 | 14 | 发布 |
-| `goal-graph-mcp` | `goal-graph-mcp-1.7.0.tgz` | `4b45810fac298be94e3ade4ce31f17e2aa49cb738cd9bb263657fce447535ed1` | 8692 | 7 | 跳过（留在 1.6.0） |
+| 包 | 文件 | sha256 | sha1 | bytes | files | 判定 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `dsh-graph` | `dsh-graph-1.7.0.tgz` | `65d27bca4cb3396a87baa26e4306b580d907ea51848b50821b39a390a1026dcf` | `8140118e7b0d4fe939260e648385baa4d04b9f7b` | 2617779 | 120 | 发布 |
+| `goal-graph-cli` | `goal-graph-cli-1.7.0.tgz` | `098d7865e3c057d0b9ab91065b73fd90715b4b8a087bc306459c7eee37e3471d` | `403e81ad092f773e7e536298a3cf3ce8db496100` | 2497083 | 139 | 发布 |
+| `goal-graph-service` | `goal-graph-service-1.7.0.tgz` | `8b5246e4cb6c73ad8d7314ef3ba1d773af79b9b2296fd235f0fcbaceddab47ac` | `475918836435931963023d07c42f37bfe4d7f491` | 2434619 | 129 | 发布 |
+| `goal-graph-skills` | `goal-graph-skills-1.7.0.tgz` | `d131528a585c14b1f91724c9e3ce3820fcc148172846ebf686da143d09ede453` | `79708085da87db78d669fe16947621b72350f6d3` | 120324 | 14 | 发布 |
+| `goal-graph-mcp` | `goal-graph-mcp-1.7.0.tgz` | `4b45810fac298be94e3ade4ce31f17e2aa49cb738cd9bb263657fce447535ed1` | — | 8692 | 7 | 跳过（留在 1.6.0） |
 
-  本版 **4 个包发布（`dsh-graph`、`goal-graph-cli`、`goal-graph-service`、`goal-graph-skills`），1 个包跳过（`goal-graph-mcp`，当前线上版本 1.6.0）**。registry 侧发布后以 `npm view <pkg>@1.7.0` 的版本号与 dist 内容/文件清单对账（不要用 registry 重写后的 tarball sha256 比对）。
+  本版 **4 个包发布（`dsh-graph`、`goal-graph-cli`、`goal-graph-service`、`goal-graph-skills`），1 个包跳过（`goal-graph-mcp`，当前线上版本 1.6.0）**。registry 侧发布后以 `npm view <pkg>@1.7.0` 的版本号与 dist 内容/文件清单对账（直发 tarball 时应与本地 sha1/sha256 逐字一致；若出现重打则按内容级 diff 兜底）。
 - **发布记录**：[docs/release-checklist-v1.7.0.md](release-checklist-v1.7.0.md)
 - **可复现性**：`bash scripts/build.sh` → `node scripts/pack-packages.mjs --tarballs`；`node scripts/pack-packages.mjs --check` 已校验五包版本统一 `1.7.0`、assets↔files 覆盖与 tarball 资产全部就位。当前候选未打 tag、未发布；发布源树为负责人完成人工 gate 后选定并打 tag 的提交。
 
