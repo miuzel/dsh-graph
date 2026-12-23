@@ -47,7 +47,8 @@
         const onDown = (e) => {
           const t = e && e.target;
           // 触发器 / 浮层内部的点击由组件自身处理（浮层内点链接、触发器切关都不走「点外关闭」）。
-          if (t && typeof t.closest === "function" && t.closest(".dg-about-root")) return;
+          // 浮层经 portal 挂在弹窗根/body 下，不一定在 `.dg-about-root` 内 ⇒ 浮层本身（#dg-about-popover）也算内部。
+          if (t && typeof t.closest === "function" && t.closest(".dg-about-root, #" + ABOUT_POPOVER_ID)) return;
           if (onClose) onClose();
         };
         if (typeof document !== "undefined" && document.addEventListener) {
