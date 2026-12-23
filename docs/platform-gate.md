@@ -1525,6 +1525,12 @@ harness 组合矩阵 | 平台=win32 | H1=PASS H2=PASS H3=SKIP(需真机/实例) 
 - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
 - **Linux / WSL2**：✅ 已实测（v1.6.0-test，worktree `.worktrees/v1.6.0-test`，HEAD `e9c5929` + 本回填提交）：构建、类型检查、打包与无参全集门禁通过；发布清单数字见 `docs/release-checklist-v1.6.0.md`（本页只记平台门禁口径，不重复登记发布清单数字）。
 
+### 7.18 v1.7.0（2026-12-23，正式发布准备）
+
+- **原生 Windows**：✅ **已实测通过**（最终发布包 `dsh-graph-1.7.0.tgz`，sha256 `6781a8e3176aaa64fb34b3578d9d38ff4ddf4244f83715ffe6c7df392eff969d`，2617722 B，120 文件；2026-12-23 负责人真机回传，原生 `win32/x64`，Node `v24.21.0`）：T1–T5 通过 **21 / 失败 0 / 告警 1**，T3 生命周期 **32 步**，harness 组合 **5/6**（H3 显式跳过：需真机/实例）。唯一 T1 台账层告警由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 95 项 / 315 处，忽略 0 行）闭环；详见 [windows-gate-v1.7.0.md](windows-gate-v1.7.0.md)。
+- **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
+- **Linux / WSL2**：✅ 已实测（v1.7.0-rel，worktree `.worktrees/v1.7.0-rel`，HEAD `f7fbad0`）：构建、类型检查、打包与无参全集门禁通过；发布清单数字见 `docs/release-checklist-v1.7.0.md`。
+
 ### 7.16 v1.3.1（2026-12-16，承自 g-684 / g-687 发布清单 → g-685 归位）
 
 > 归位理由同 §7.15。原始报告：[windows-gate-v1.3.1.md](windows-gate-v1.3.1.md)。

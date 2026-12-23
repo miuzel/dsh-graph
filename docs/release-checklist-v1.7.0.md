@@ -31,10 +31,10 @@
 | 平台 | 本版状态 | 证据 |
 | --- | --- | --- |
 | Linux / WSL2 | ✅ 已实测通过 | 候选树构建、类型检查、打包与无参全集门禁全绿；见 §4、§5 |
-| 原生 Windows | ⚠️ **本版未验证** | 1.7.0-alpha 未跑 Windows T1–T5；最终 `dsh-graph-1.7.0.tgz` 仍需负责人按 `docs/platform-gate.md` 执行 |
+| 原生 Windows | ✅ 已实测通过（最终发布包） | 负责人 2026-12-23 真机回传：`dsh-graph-1.7.0.tgz`（`sha256:6781a8e3…`）T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**（T3 生命周期 32 步；H 组合 5/6，H3 显式跳过）；T1 台账告警由仓库根 `--static-only .` 补跑 **8/0/0**（台账 95 项 / 315 处）闭环，详见 [windows-gate-v1.7.0.md](windows-gate-v1.7.0.md) |
 | 原生 macOS | ⚠️ **本版未验证** | 上一次 macOS 实测为 v1.0.0（2026-11-21），见 [platform-gate §7.14](platform-gate.md) |
 
-> 发布红线（根 `AGENTS.md` §5）要求「每个版本在原生 Windows 完成 T1–T5」。**本候选尚未完成该门禁**；README/CHANGELOG 已如实标注。发布前须由负责人在原生 Windows 实测通过并回填结果。
+> 发布红线（根 `AGENTS.md` §5）要求「每个版本在原生 Windows 完成 T1–T5」。本版最终发布包 `dsh-graph-1.7.0.tgz` 已由负责人完成原生 Windows T1–T5（PASS 21/0/1）并由仓库根台账补跑 8/0/0 闭环，详见 [windows-gate-v1.7.0.md](windows-gate-v1.7.0.md)。
 
 ## 4. 构建与打包
 
@@ -64,7 +64,7 @@
 - [x] 无参 `node scripts/run-tests.mjs`（everything 全集）：`tests=4421 pass=4421 fail=0 skipped=0 cancelled=0 todo=0 exit=0`（候选提交 `fc2e40d`，日志 `tmp/everything-gate.log`）
 - [x] `node scripts/run-tests.mjs core/tests/g371-changelog-guard.test.ts core/tests/g352-narrow-width.test.ts`：67 / 67 pass，exit 0
 - [x] 隔离安装 smoke（g-742 启动器，`out/dsh-graph-1.7.0.tgz`）：preflight 通过 → start（宿主 0.2.3-alpha.3，实际加载 `dsh-graph@1.7.0`）→ verify `problems=[]`、credential `dstMode=600` → stop 释放端口
-- [ ] 原生 Windows T1–T5（待负责人）
+- [x] 原生 Windows T1–T5：最终包 PASS 21/0/1，仓库根台账补跑 8/0/0 闭环（2026-12-23）
 
 ## 6. 逐包发布判定（对比上一发布版本）
 
@@ -77,7 +77,7 @@
 - [ ] `npm login --registry=https://registry.npmjs.org` 并确认 `npm whoami`
 - [ ] 依次 `npm publish` 五个包（见交付给负责人的命令）
 - [ ] 发布后 `npm view` 核对版本/内容；`gh release create v1.7.0` 使用 release notes
-- [ ] 原生 Windows T1–T5 结果回填（见 §3）
+- [x] 原生 Windows T1–T5 结果回填（见 §3，[windows-gate-v1.7.0.md](windows-gate-v1.7.0.md)）
 
 ## 8. 复跑环境
 
