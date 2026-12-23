@@ -98,25 +98,22 @@ node scripts/isolated-dsh-instance.mjs record     --input rec.json [--out metric
 A/B 两份同基线模拟仓库各配一份 `expRoot`/端口，依次 `preflight → start → verify → status → stop`，
 再各写一条 `record`，两次运行产出的行格式相同（记录为可选辅助，非启动必需）。
 
-## 6. 验证方式（tmp/ 下一次性 harness，不入库）
+## 6. 验证方式
 
-沙箱 `workspace-write` 只允许写工作树；`/tmp` 与 `/dev/shm` 在每次工具调用间不持久，`/home`、`/mnt/*` 只读。
-因此持久验证 harness 放在**本工作树 `tmp/g742-verify-v5/`**（不入版本控制），全链在**单次 bash 调用内**用 `/tmp`
-建仓库外环境跑完（交付脚本本身位于工作树 `scripts/`，不拷贝；`/tmp` 为仓库外普通目录已允许）：
+手工验证不依赖任何固定临时目录；按 §1 自备一份 `cfg.json` 与仓库外的独立 git 仓库即可复现：
 
 ```bash
-bash .worktrees/g-742-att-05/tmp/g742-verify-v5/full-chain.sh   # A/B 两臂 preflight→start→verify→status→stop + 证据 + 泄漏检查
-node .worktrees/g-742-att-05/tmp/g742-verify-v5/neg.mjs "$PWD/tmp/g742-verify-v5" scripts/isolated-dsh-instance.mjs  # 28 项负向清单
-bash .worktrees/g-742-att-05/tmp/g742-verify-v5/extra-checks.sh # 宿主 credential 缺失/权限不安全/credential 子命令/stop 幂等
+node scripts/isolated-dsh-instance.mjs preflight --config cfg.json   # 期望 exit 0
+node scripts/isolated-dsh-instance.mjs start --config cfg.json       # 期望 exit 0，ready=true
+node scripts/isolated-dsh-instance.mjs verify --config cfg.json      # 期望 ok=true、problems=[]
+node scripts/isolated-dsh-instance.mjs status --config cfg.json
+node scripts/isolated-dsh-instance.mjs stop --config cfg.json        # 端口释放、日志保留
 ```
 
-最近一次实测（A/B 端口 46320/46321，`mock-a`/`mock-b` 独立 git repo 于 `/tmp`，`exp-a`/`exp-b` 私有 board）：
-`preflight/start/verify/status/stop` 两臂均 `rc=0`；`verify` `ok=true`、`version=1.7.0-alpha`、sha256 `beca3f19…`、
-`graphRoot=<mock-*>/.dsh-graph`、`problems=[]`、`credential.copied=true dstMode=600`；私有 profile 内 `dsh-graph@1.7.0-alpha` 软链与 manifest 就绪；
-`web.log` 中 token 已遮罩为 `<redacted>`；停后端口释放；泄漏检查（宿主 7 个密钥值 × 46446 个文件，排除私有凭据副本本身）`hits=0`。
-负向清单 28/28 通过（正式仓库主树/子目录/`.dsh-graph`/linked worktree 拒绝且零写入；端口 3080/44860/46101、前导零、
-越界、空/非数字；空/相对路径；`HOME/.dsh`；`logDir` 绝对/相对越界；互相包含；hostStack 在正式仓库；plugin 非二选一/不存在/version 空；
-hostVersion 非法）。正式仓库只读：验证前后 `git status --porcelain` 仅原有 `?? docs/training/`，HEAD 未变，未触碰 `.dsh-graph` 与 3080/44860/46101。
+要点：`expRoot`/`workspace` 自选为仓库外**独立**目录（不是正式仓库或 worktree 内）；`verify` 的 `graphRoot` 应为
+`<workspace>/.dsh-graph`；`credential.copied=true dstMode=600`；`web.log` 中 token 已遮罩为 `<redacted>`；
+负向用例（`workspace` 指向正式仓库/子目录/`<repo>/.worktrees/*`、保留端口、越界 `logDir`、空/相对路径、
+`HOME/.dsh`、非二选一 plugin 等）应 exit 1 且零写入。临时目录可能被清理，以上命令不依赖任何既有目录。
 
 **未验证**：会话与子代理完成本身（按负责人 15:00 定位，脚本不自动驱动会话、不要求 API key；需要人在浏览器里对该 profile 操作，
 由使用者按需观察）。
