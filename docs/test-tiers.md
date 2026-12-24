@@ -108,17 +108,23 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
 
 ### 3.1 真实宿主 profile 矩阵（与层级正交）
 
-真实宿主用例「在哪个宿主演」不再是「本机当前全局」，而是三个明确 profile（`0.2.2-rc.5` 参考栈 /
-`0.2.3-alpha.2` / `0.2.3-alpha.3`），真源是 `core/tests/_host-profiles.ts`；环境准备、预检判红条件、
+真实宿主用例「在哪个宿主演」不再是「本机当前全局」，而是声明区间的两个明确 profile
+（`0.3.0-rc.4` 参考栈 / `0.4.0-alpha.1`），真源是 `core/tests/_host-profiles.ts`；环境准备、预检判红条件、
 矩阵入口与 g-645 复验命令见 [真实宿主测试环境](host-test-environment.md)。
 
-- **矩阵 ≠ 全集**：三 profile 只跑真实宿主**专题**（`node scripts/host-matrix.mjs`），
-  **不**把 `full` 乘三；单参考栈 full 仍是无参 `node scripts/run-tests.mjs`。
+- **矩阵 ≠ 全集**：两个 profile 只跑真实宿主**专题**（`node scripts/host-matrix.mjs`），
+  **不**把 `full` 乘二；单参考栈 full 仍是无参 `node scripts/run-tests.mjs`。
 - `focused/hostProfiles` 是矩阵**默认集合**（`g474`/`g505`/`g506`/`g506-bootstrap`，共 93 例），
   与 `integration`/`full` 重叠是正常的；它**不是**层级、不被任何层 include。
 - 默认集合之外的真实宿主文件（`g507`/`g610`/`g612-pause`/`g618`/`g628-cold`）在 manifest 的
   `focused.hostProfiles.extraSuites` 里逐条写明归类理由（认证面缺口 / 真实等待慢），
   用 `--suite` 显式加入，**不**隐式塞进默认集合。
+- **owner-mint 专题（g-755）**：声明区间的两个 profile 都是 alpha.2+ 形态、没有公开 owner mint 面。
+  依赖真实宿主签发 owner cookie 的用例按**用例粒度**从 8 个原文件拆到 `*-owner-mint.test.ts`，
+  登记为 `focused/owner-mint`（8 个文件 / 24 例，在原文件断言原样迁出、不改写、不 skip）；
+  原文件中的非 mint 用例继续留在日常层（shakedown/integration）。`focused/owner-mint` 文件不进日常层，
+  保留在 `full` 与 `everything`（`full`/`everything` 只在参考栈上跑，这 24 例以 `HostProfileError` 如实判红，
+  要拿到全绿需在含公开 mint 面的 `0.2.2-rc.5` 共享栈上手动运行，见环境文档 §9.0a）。
 - **全部产物在仓库 `tmp/` 内**：矩阵与跨树复验入口都在运行前自检 `TMPDIR`（及 `DSH_HOME`）必须解析到
   仓库 `tmp/` 下，不满足即 fail-closed 并给出可照抄的修复值；**没有**「指到仓库外」这种模式。
   详见 [真实宿主测试环境 §7.1](host-test-environment.md)。

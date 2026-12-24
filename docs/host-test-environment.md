@@ -330,7 +330,22 @@ g-645 是否可交付由主管在 review 关口裁决，本文不做结论。
 `core/tests/_host-profiles.ts` 的 `ownerAuthSurface()` 对这类 profile 显式 fail-closed，并点名缺口。
 补齐它需要宿主提供公开 mint 面（或另立一个可核验接缝），属**范围外**决定，需主管/负责人裁决。
 
-凭 `connection.admit()` 的 401/403/503 负向用例不受影响（不需要 mint 面），在三 profile 上都可运行。
+凭 `connection.admit()` 的 401/403/503 负向用例不受影响（不需要 mint 面），在声明区间的两个 profile 上都可运行。
+
+### 9.0a g-755：owner-mint 用例的专题归位（当前声明区间两个 profile 均无公开 mint 面）
+
+`HOST_PROFILES` 现为 `0.3.0-rc.4`（参考栈）与 `0.4.0-alpha.1`，二者都是 alpha.2+ 形态、**没有公开 mint 面**
+（`ownerAuthSurface()` 判 `HostProfileError`）。g-647 时代「`0.2.2-rc.5` 连接句柄自带 mint 面」的共享栈在
+本机 `tmp/host-stack/0.2.2-rc.5/` 仍可能存在（0.2.x 线已放弃、不在 `HOST_PROFILES`，`prep --profile` 不接受它），
+只能按 `docs/test-tiers.md` §3 专题说明手动运行。
+
+按负责人要求「当前宿主该有的认证测试没有被搬走假绿」：g-755 **只按用例粒度**把依赖 owner mint 面的
+用例从 8 个原文件拆到同名的 `*-owner-mint.test.ts`（断言原样不改、不 skip、不 mock 顶替），登记为
+`focused/owner-mint` 专题（8 个文件）；原文件里的非 mint 用例继续留在原地与日常层（shakedown/integration）。
+拆出的 24 例：`g507` B2–B6（5）、`g610` rev-02/rev-03 HTTP（2）、`g612-att011` F（1）、
+`g612-goal-budget-http`（1）、`g612-goal-budget-ui` 真实渲染/HTTP（1）、`g667-plugin-archive-http`（4）、
+`g667-plugin-revoke-http`（7）、`requests-g661-real-host` BLOCKER#1 HTTP GET（3）。在参考栈上这 24 例以
+`HostProfileError` 如实判红；在含 mint 面的 0.2.2-rc.5 共享栈上应全绿（本机该栈是否仍可用需现场复核）。
 
 ### 9.0 隔离实例子代理 TMPDIR 的已知宿主限制（g-743）
 
