@@ -342,7 +342,8 @@ async function pluginOnRealHost(opts: { connectionFirst?: boolean } = {}) {
 test("g-507 B0：真实宿主栈来自已解析目录（版本固定，无作者绝对路径）", () => {
   // g-647：来源只有两种 —— 显式栈（环境变量）或文档固定默认栈（tmp/host-profiles/<profile>）。
   // 「本机全局自动发现」已删除（正是隐性混合栈的来源）。
-  assert.equal(stack.source === "explicit-env" || stack.source === "profile-dir", true, `未知栈来源：${stack.source}`);
+  // g-740：来源新增 shared-stack（按版本共享只读宿主栈）；仍是显式栈/共享栈/文档固定默认栈三种，无本机全局自动发现。
+  assert.equal(stack.source === "explicit-env" || stack.source === "profile-dir" || stack.source === "shared-stack", true, `未知栈来源：${stack.source}`);
   assert.equal(typeof stack.Context, "function");
   assert.equal(typeof stack.WebServer, "function");
   assert.equal(typeof connectionApi.apply, "function", "必须是宿主公开 apply（不是测试自建的 BrowserAuth）");

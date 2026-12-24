@@ -17,6 +17,13 @@
 
 若 worktree 的 `node_modules` 是指向主树的软链，**禁止在该 worktree 内运行任何 `pnpm`**；只用 `bash scripts/build.sh` 和 `./node_modules/.bin/*`。真实依赖安装只能在 `tmp/` 私有副本中进行。
 
+### 隔离 worktree 的构建/测试预置（g-740，方案 B）
+
+- **唯一入口**：`node scripts/host-profile.mjs prep [--profile <profile>] [--] <command…>`。它一次导出本 worktree 私有运行态、校验共享只读宿主栈，并透传命令的真实退出码；只回传退出码/耗时/日志路径（失败保留完整日志，成功清理本次临时夹具）。不需要再手工逐项 `export DSH_HOME/TMPDIR/XDG_RUNTIME_DIR/...`。
+- **共享只读宿主栈**：按版本固定在**主工作树根** `tmp/host-stack/<profile>/`（`DSH_GRAPH_SHARED_HOST_STACK_DIR` 可覆盖为只读根）；worktree 一律去这里找，不遍历其它 attempt/主树 tmp、不回落本机全局宿主。缺失或版本不匹配时入口非零退出并给出 `node scripts/host-profile.mjs install-shared <profile>`。共享栈由主管一次安装并 `chmod a-w`，执行者不得写入；运行态/缓存一律不写共享栈。
+- **私有运行态**：每个 worktree 只在自身 `tmp/env/<profile>/` 下创建 `DSH_HOME`、`TMPDIR`、`XDG_RUNTIME_DIR`、npm/pnpm 缓存与日志（realpath 复核防软链越界）；也可 `source tmp/env/<profile>/env.sh` 一次导出。
+- 适用场景：`prep --profile 0.2.2-rc.5 -- node scripts/run-tests.mjs …`、`prep --profile 0.2.3-alpha.3 -- node scripts/test-tier.mjs shakedown`、`prep --profile 0.2.2-rc.5 -- bash scripts/build.sh`。矩阵与跨树复验入口（`host-matrix.mjs` / `host-verify.mjs`）同样只认共享栈。细则见 `docs/host-test-environment.md` §3。
+
 ## 2. Worktree 与派发隔离
 
 - 新 attempt 工作树命名为 `.worktrees/g-<goal-number>-att-<NN>`，分支使用同一后缀（如 `g-125-att-03`）；`NN` 是两位 attempt 序号。不得省略目标 id 或使用含混编号；既有 active/review 工作树不自动改名。

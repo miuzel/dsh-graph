@@ -11562,7 +11562,7 @@ export function apply(ctx, config) {
     {
       def: {
         name: "graph_transition",
-        description: "目标状态迁移。状态机与不变式由核心层强制；进 blocked 必须给 reason。",
+        description: "目标状态迁移。状态机与不变式由核心层强制；进 blocked 必须给 reason。公开 schema 不承诺 force：调用方传 force 不会改变迁移结果（仍按状态机与门禁判定，不静默豁免）。",
         parameters: params({ goal: str, to: str, reason: str }, ["goal", "to"]),
       },
       run: (a, ex) => {
@@ -11865,7 +11865,7 @@ export function apply(ctx, config) {
       // 主管自己做完成摘要 ⇒ 与 F1 自动截获**同一写入器**（同格式/同路径/同覆盖策略），零 LLM 调用。
       def: {
         name: "graph_write_results",
-        description: "写入一次 attempt 的完成摘要（<goalDir>/results-att-<attempt>.md）：主管/用户在**无子代理**的轻量改动（chore/patch、文档或看板数据修订）后主动补写，避免结果真空。与自动截获同一写入器/路径/格式，零 LLM（纯文本落盘），文件头标注 source（默认 manual）与写入者；重复调用为 last-wins 覆盖。attempt 必须真实存在。",
+        description: "写入一次 attempt 的完成摘要（<goalDir>/results-att-<attempt>.md）：仅对**已排期且真实存在 attempt** 的目标使用（backlog 目标不可直接开发，须先用 graph_move_goal 排期到版本或 standalone 并派发 attempt）；主管/用户在**无子代理**的轻量改动（chore/patch、文档或看板数据修订）后**务必主动使用**它补写，避免结果真空。与自动截获同一写入器/路径/格式，零 LLM（纯文本落盘），文件头标注 source（默认 manual）与写入者；重复调用为 last-wins 覆盖。attempt 必须真实存在（不制造孤儿结果文件）；完成摘要不是验收证据（验收以负责人 verdict 与门禁为准）。",
         parameters: params({ goal: str, attempt: str, text: str, source: str, actor: str }, ["goal", "attempt", "text"]),
       },
       run: (a, ex) => {
@@ -11873,11 +11873,20 @@ export function apply(ctx, config) {
         if (typeof a.text !== "string" || !a.text.trim()) throw new GraphError("graph_write_results：text 不能为空（空文本请改用自动截获的占位路径）");
         const r = rootFor(ex);
         // 一一对应不变式（判据 3）：`results-<attempt>.md` 只对**真实存在的 attempt** 写入，
-        // 不制造孤儿结果文件；无 attempt 的轻量改动走 graph_refresh_results（results.md）。
+        // 不制造孤儿结果文件；**不要**引导无 attempt 的目标改用 graph_refresh_results——
+        // refresh_results 只是历史摘要重建，不是验收证据，也不能替代 attempt 结果。
         const goalFile = findGoalFile(r, a.goal);
-        if (basename(goalFile) !== "goal.md") throw new GraphError(`暂存目标（backlog）没有目标目录，无法写完成摘要：${a.goal}`);
+        if (basename(goalFile) !== "goal.md") {
+          throw new GraphError(
+            `暂存目标（backlog）没有目标目录，无法写完成摘要：${a.goal}——backlog 目标不可直接开发，`
+            + `请先用 graph_move_goal 排期到版本或 standalone，再 graph_start_attempt 派发真实 attempt 后写完成摘要`,
+          );
+        }
         if (!existsSync(join(dirname(goalFile), "attempts", a.attempt, "attempt.md"))) {
-          throw new GraphError(`attempt 不存在：${a.goal}/${a.attempt}（不制造孤儿结果文件）；无 attempt 的轻量改动请用 graph_refresh_results 刷新 results.md`);
+          throw new GraphError(
+            `attempt 不存在：${a.goal}/${a.attempt}（不制造孤儿结果文件）——请先 graph_start_attempt 派发真实 attempt `
+            + `（backlog 目标须先排期）；graph_refresh_results 只重建目标历史摘要，不是验收证据，不能替代 attempt 结果`,
+          );
         }
         const res = writeAttemptResults(r, {
           goal: a.goal,
@@ -11896,7 +11905,7 @@ export function apply(ctx, config) {
       // g-374 F2/F3：从目标历史零 LLM 重写 results.md（旧版归档）+ 批量。UI「更新摘要」按钮走同一实现。
       def: {
         name: "graph_refresh_results",
-        description: "重写 <goalDir>/results.md 完成摘要；旧版先归档为 results-archive-*.md（保留历史，不删不覆盖）。写入器自身零 LLM：①`llm:true` 派 summarizer 子代理写正文（source=llm，按 source_hash 缓存，`force:true` 强制重来，失败降级 source=deterministic）；②省略 content/llm 则零 LLM 从目标历史拼装；③传 content 用调用方正文（source=manual）；④支持单目标 goal 或批量 goals[]。**主管自做 chore/patch 等无子代理改动后应主动调用**。细则见 help(topic=\"usage\")。",
+        description: "重写 <goalDir>/results.md 完成摘要；旧版先归档为 results-archive-*.md（保留历史，不删不覆盖）。写入器自身零 LLM：①`llm:true` 派 summarizer 子代理写正文（source=llm，按 source_hash 缓存，`force:true` 强制重来，失败降级 source=deterministic）；②省略 content/llm 则零 LLM 从目标历史拼装；③传 content 用调用方正文（source=manual）；④支持单目标 goal 或批量 goals[]。**主管自做 chore/patch 等无子代理改动后应主动调用**，但它只是历史摘要重建（results.md），**不是验收证据**，不替代 attempt 结果（results-att-<attempt>.md 只能对真实 attempt 用 graph_write_results 写入）；backlog 目标须先排期。细则见 help(topic=\"usage\")。",
         parameters: params({ goal: str, goals: strArr, content: str, source: str, llm: { type: "boolean" }, force: { type: "boolean" }, actor: str }, []),
       },
       run: (a, ex) => {
@@ -12254,15 +12263,20 @@ export function apply(ctx, config) {
     {
       def: {
         name: "graph_claim_supervisor",
-        description: "新会话接手时调用：把 project.yaml 的 supervisor.session 更新为当前会话 id（ex.agent.session 链），记 supervisor.claimed 事件（幂等：重复调用不重复记），返回 HANDOFF 交接全文并同时落盘 HANDOFF.md（写盘统一走归档逻辑：旧版先归档到 <root>/handoffs/）。",
+        description: "新会话接手时调用：把 project.yaml 的 supervisor.session 更新为当前会话 id（ex.agent.session 链），记 supervisor.claimed 事件（幂等：重复调用不重复记），返回 HANDOFF 交接全文并同时落盘 HANDOFF.md（写盘统一走归档逻辑：旧版先归档到 <root>/handoffs/）。成功 claim 后自动开启本会话的维护通道（纯内存态）：先用 graph_get_settings 读取项目 settings（如 reviewer、regions 等），用 graph_update_settings 修改；完成项目设置后调用 graph_maintenance_mode(action=\"disable\") 自行关闭（无需 compact）。",
         parameters: params({}, []),
       },
       run: (a, ex) => {
         const r = rootFor(ex);
         const res = claimSupervisor(r, ex?.agent?.session?.id, actorOf(ex));
-        // g-702：接管成功后本会话立即获得主管工具面（普通层 → 主管层；维护类仍隐藏）。
+        // g-739：接管成功后本会话立即获得主管工具面，并**自动开启**维护通道（纯内存态，
+        // 不写 project.yaml/事件流）：新主管可随即用 graph_get_settings / graph_update_settings
+        // 读取并修改项目 settings（reviewer、regions 等）；完成项目设置后由主管自行
+        // graph_maintenance_mode(action="disable") 关闭——无需 compact 才能维护。
         // 升级失败/无裁剪能力一律静默：claim 的成功语义不受可见面裁剪影响。
-        try { applySessionToolSurface(ex?.agent, { root: r, supervisor: true }); } catch { /* 忽略 */ }
+        let maintState = null;
+        try { maintState = applySessionToolSurface(ex?.agent, { root: r, supervisor: true, maintenance: true }); } catch { maintState = null; }
+        const maintenanceOn = maintState?.maintenance === true;
         // g-729：身份改指本会话后，撤去旧会话残留的维护通道可见面（若曾开启）。
         try { revokeStaleMaintenance(); } catch { /* 忽略 */ }
         // g-506 返工（3110 现场根因）：claim 只写 project.yaml，不产生 Cordis 事件。若关照运行时
@@ -12272,7 +12286,24 @@ export function apply(ctx, config) {
         try {
           if (careRuntime && typeof careRuntime.armForRoot === "function") careRuntime.armForRoot(r);
         } catch { /* 忽略 */ }
-        return { supervisor_session: res.supervisor_session, handoff: res.handoff };
+        return {
+          supervisor_session: res.supervisor_session,
+          handoff: res.handoff,
+          maintenance: {
+            enabled: maintenanceOn,
+            tools: maintenanceOn ? [...MAINTENANCE_TOOLS] : [],
+            project_settings: {
+              read: "graph_get_settings",
+              update: "graph_update_settings",
+              examples: ["reviewer", "regions"],
+            },
+            close: 'graph_maintenance_mode(action="disable")',
+          },
+          hint: maintenanceOn
+            ? "已自动开启维护通道：先用 graph_get_settings 读取项目 settings（如 reviewer、regions 等），"
+              + "用 graph_update_settings 修改；完成项目设置后请调用 graph_maintenance_mode(action=\"disable\") 自行关闭维护通道（无需 compact）。"
+            : "当前宿主不支持会话工具面裁剪，维护通道未开启（可用 graph_get_settings 读取项目 settings；reviewer/regions 等修改请先确认维护工具可用）。",
+        };
       },
     },
     {
@@ -12652,12 +12683,11 @@ export function apply(ctx, config) {
         // 注意（g-437 P3-b 措辞纠正）：注册处在 `...t.def` **之后**用 sT 取 i18n 字典值覆盖 `description`
         // ⇒ **生效面是 lib/server-i18n.js 的 tool.graph_resolve_accept（zh/en）**，本字面量只是**同步副本**
         // （可读性/兜底）。改文案必须两处同改；prompt-i18n-parity 要求「每个注册工具恰有一把 tool.* 键」⇒ 键不可删。
-        description: "主管裁决目标的接受请求（review.requested 出现后调用）：verdict=accept 通过 / object 提出异议；force=true 强制接受并记理由。fast_track=true 走机器快速放行：须策略判定为 auto（patch/chore 派生；契约变更/跨 3 个顶层区域/≥150 行产品代码/显式 strict_required 一律升级 strict），且 ①tests（exit_code=0 且 fail=0）②typecheck（exit_code=0）为**调用方证据**（引擎不复跑，须留痕 command/collected_at/source）、③变更规模由**引擎 Git 自算**（machine_report.attempt 必填）、④全部判据以 ✅已验 结尾，四项全绿方可。详见 i18n tool.graph_resolve_accept。",
+        description: "主管裁决目标的接受请求（review.requested 出现后调用）：verdict=accept 通过 / object 提出异议。不含 force 参数：force 仅限人工授权通道（human:*，如负责人经 GUI/HTTP 强制接受）——会话/子代理（agent:*）传 force 一律被拒绝且零副作用；force 不能等同于跳过人工 verdict 直接 delivered。fast_track=true 走机器快速放行：须策略判定为 auto（patch/chore 派生；契约变更/跨 3 个顶层区域/≥150 行产品代码/显式 strict_required 一律升级 strict），且 ①tests（exit_code=0 且 fail=0）②typecheck（exit_code=0）为**调用方证据**（引擎不复跑，须留痕 command/collected_at/source）、③变更规模由**引擎 Git 自算**（machine_report.attempt 必填）、④全部判据以 ✅已验 结尾，四项全绿方可。详见 i18n tool.graph_resolve_accept。",
         parameters: params({
           goal: str,
           verdict: { type: "string", enum: ["accept", "object"] },
           objection: str,
-          force: { type: "boolean" },
           reason: str,
           fast_track: { type: "boolean", description: "机器快速放行开关；缺省 false（默认路径逐字不变）。" },
           machine_report: {
@@ -12678,11 +12708,19 @@ export function apply(ctx, config) {
           [ex?.agent?.id, ex?.agent?.session?.id],
           a.force ? "graph_resolve_accept(force)" : a.fast_track ? "graph_resolve_accept(fast_track)" : "graph_resolve_accept",
         );
+        // g-739：公开 schema 已删除 force 参数；宿主不校验 additionalProperties，调用方仍可能带 force。
+        // 显式拒绝任何 force=true（零副作用，早于 resolveAccept）：force 仅限人工授权通道（human:*），
+        // 会话/子代理（agent:*）调用一律被拒绝；核心层 resolveAccept 亦强制该授权校验（双保险）。
+        if (a.force === true) {
+          throw new GraphError(
+            "graph_resolve_accept 不再接受 force 参数：force 仅限人工授权通道（human:* actor，如负责人经 GUI/HTTP 的强制接受）；"
+            + "会话/子代理（agent:*）调用 force 一律被拒绝且零副作用——请走正常 verdict 裁决或 fast_track 机器门禁",
+          );
+        }
         const result = resolveAccept(r, a.goal, {
           actor: actorOf(ex),
           verdict: a.verdict,
           objection: a.objection,
-          force: a.force,
           reason: a.reason,
           fast_track: a.fast_track,
           machine_report: a.machine_report,
@@ -15552,6 +15590,47 @@ export function apply(ctx, config) {
         });
         if (typeof off === "function") disposers.push(off);
       } catch { /* 事件名/能力不被宿主支持 ⇒ 静默降级（特性探测，工具面不受影响） */ }
+    }
+
+    // ==== g-739：维护通道未开启时给当前主管会话**可操作错误**（而非宿主 unknown tool）====
+    // 维护类工具被会话可见面裁剪（隐藏）后，宿主对模型调用只回 `unknown tool`（ToolNotFoundError），
+    // 既不说明「为什么不能调」也没有下一步。这里挂 `tools/pre-execute` 瀑布：**当前已登记主管会话**
+    // 在维护通道未开启时调用任一维护工具 ⇒ deny 并给出可操作理由（先 graph_maintenance_mode(enable)）；
+    // 通道开启后放行（此时工具已可见，正常执行）。普通会话/子代理/旧主管一律不拦截——保持既有拒绝
+    // 形状（可见面隐藏 + 写守卫），绝不因本监听放宽任何人的可见面。
+    if (typeof ctx?.on === "function") {
+      try {
+        const offMaintenanceHint = ctx.on("tools/pre-execute", (exec, next) => {
+          try {
+            const name = String(exec?.name ?? "");
+            if (!MAINTENANCE_TOOLS.includes(name)) return next();
+            const agent = exec?.agent;
+            if (!agent || isChildSession(agent)) return next();
+            const sid = agent?.session?.id;
+            if (!sid) return next();
+            const cwd = agent?.session?.header?.cwd;
+            if (!cwd) return next();
+            let root = null;
+            try { root = resolveCanonicalRoot(config, cwd).root; } catch { root = null; }
+            if (!root) return next();
+            let current = null;
+            try { current = readSupervisorSession(root); } catch { current = null; }
+            if (!current || current !== sid) return next(); // 非当前主管：保持既有拒绝路径
+            const st = sessionSurfaceStates.get(agent);
+            const maintenanceOn = st?.maintenance === true || maintenanceAgents.get(sid) === agent;
+            if (maintenanceOn) return next();
+            return Promise.resolve({
+              kind: "deny",
+              reason:
+                `维护通道未开启：工具「${name}」属于低频维护类，当前主管会话需先调用 graph_maintenance_mode(action="enable") `
+                + `临时开启维护通道后再调用（维护结束请用 action="disable" 关闭）`,
+            });
+          } catch {
+            return next();
+          }
+        });
+        if (typeof offMaintenanceHint === "function") disposers.push(offMaintenanceHint);
+      } catch { /* 宿主不支持 tools/pre-execute ⇒ 静默降级（退回宿主既有的 unknown tool 拒绝） */ }
     }
 
     // ==== g-661：看板纸条（request notes）插件侧接入 ====

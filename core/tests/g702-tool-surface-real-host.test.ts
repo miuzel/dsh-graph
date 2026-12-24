@@ -95,7 +95,7 @@ test("g-702 判据3（真实宿主）：主管会话可见日常管理/派发/�
   });
 });
 
-test("g-702 判据4（真实宿主）：普通会话 claim 成功后同一会话升级为主管工具面（维护类仍隐藏）", async () => {
+test("g-702 判据4 + g-739 判据4（真实宿主）：普通会话 claim 成功后升级为主管工具面并自动开启维护通道", async () => {
   await withHost("supervisor:\n  session: sess-other\n", async (h) => {
     const agent = await h.createSession("sess-claimant");
     assert.deepEqual(visibleGraphNames(agent), [...NORMAL_SESSION_TOOLS].sort(), "claim 前：普通层");
@@ -106,13 +106,22 @@ test("g-702 判据4（真实宿主）：普通会话 claim 成功后同一会话
     assert.equal(readSupervisorSession(h.root), "sess-claimant", "project.yaml 已登记新主管");
 
     const after = visibleGraphNames(agent);
-    assert.deepEqual(after, [...sessionVisibleTools("supervisor")].sort(), "claim 后：升级为主管层");
+    assert.deepEqual(after, [...sessionVisibleTools("supervisor", { maintenance: true })].sort(), "claim 后：升级为主管层 + 维护通道自动开启（62）");
     assert.ok(after.includes("graph_create_goal"), "claim 后管理工具可见");
     assert.ok(after.includes("graph_start_attempt"), "claim 后派发工具可见");
     assert.ok(after.includes("graph_resolve_accept"), "claim 后验收工具可见");
-    for (const hidden of MAINTENANCE_TOOLS) assert.ok(!after.includes(hidden), `claim 后维护类 ${hidden} 仍隐藏`);
+    for (const visible of MAINTENANCE_TOOLS) assert.ok(after.includes(visible), `g-739：claim 后维护类 ${visible} 自动可见`);
     assert.ok(agent.ctx.tools.get("graph_create_goal", agent), "真实 tools.get(scope) 升级后能解析管理工具");
-    assert.deepEqual(agent.ctx.tools.get("graph_rebuild", agent), undefined, "维护类仍不可解析");
+    assert.ok(agent.ctx.tools.get("graph_rebuild", agent), "g-739：claim 后维护类可解析（维护通道自动开启）");
+    assert.equal(out.maintenance?.enabled, true, "claim 返回值带维护通道已开启");
+    assert.match(out.hint, /graph_get_settings/, "hint 给出项目 settings 读取指引");
+    assert.match(out.hint, /graph_update_settings/, "hint 给出项目 settings 修改指引");
+    assert.match(out.hint, /graph_maintenance_mode\(action="disable"\)/, "hint 指引自行关闭维护通道");
+    // 关闭维护通道后恢复主管层 55
+    const off: any = await h.tools.get("graph_maintenance_mode").execute({ action: "disable" }, { agent, signal: sig() });
+    assert.equal(off.maintenance, false);
+    assert.deepEqual(visibleGraphNames(agent), [...sessionVisibleTools("supervisor")].sort(), "disable 后恢复主管层 55");
+    for (const hidden of MAINTENANCE_TOOLS) assert.ok(!visibleGraphNames(agent).includes(hidden), `disable 后维护类 ${hidden} 重新隐藏`);
   });
 });
 
@@ -257,5 +266,93 @@ test("g-729 维护通道（真实宿主）：主管 enable/disable 动态显隐 
       assert.ok(!offGraph.includes(name), `${name} 关闭后恢复隐藏`);
       assert.equal(A.ctx.tools.get(name, A), undefined, `${name} 真实 tools.get(scope) 不可解析`);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// g-739：维护通道可操作错误（真实宿主 pre-execute 管线）；force 人工授权契约
+// ---------------------------------------------------------------------------
+
+/** 走真实宿主 tools.execute 管线（pre-execute → 可见性 → 分发），返回第一条结果的精简视图。 */
+async function execThroughHost(h: any, agent: any, name: string, args: any): Promise<any> {
+  const r = await h.ctx.tools.execute({
+    calls: [{ id: `c-${name}`, name, arguments: args }],
+    signal: sig(),
+    agent,
+  });
+  return r.results[0]?.result ?? r.results[0];
+}
+
+test("g-739 判据3（真实宿主）：当前主管维护通道未开启时调用维护工具返回可操作错误（非 unknown tool）；开启后可执行", async () => {
+  await withHost("supervisor:\n  session: sess-sup\n", async (h) => {
+    const sup = await h.createSession("sess-sup");
+    // 未开启维护通道：graph_update_settings 被会话可见面隐藏，但经 pre-execute 给出可操作理由
+    const denied = await execThroughHost(h, sup, "graph_update_settings", { patch: { reviewer: "x" } });
+    assert.equal(denied.isError, true, "未开启维护通道调用必须失败");
+    const deniedMsg = String(denied.error?.message ?? JSON.stringify(denied));
+    assert.match(deniedMsg, /维护通道未开启/, "错误必须说明维护通道未开启");
+    assert.match(deniedMsg, /graph_maintenance_mode/, "错误必须给出开关工具名");
+    assert.match(deniedMsg, /enable/, "错误必须给出 enable action");
+    assert.doesNotMatch(deniedMsg, /unknown tool/i, "不得是宿主的 unknown tool");
+
+    // 开启维护通道后同一调用可执行（工具可见）
+    const on: any = await h.tools.get(MAINTENANCE_MODE_TOOL).execute({ action: "enable" }, { agent: sup, signal: sig() });
+    assert.equal(on.maintenance, true);
+    const ok = await execThroughHost(h, sup, "graph_update_settings", { patch: { executor: { execution_profile: "minimal" } } });
+    assert.equal(ok.isError ?? false, false, "开启维护通道后维护工具可执行（真实管线）");
+
+    // 关闭后恢复可操作错误
+    await h.tools.get(MAINTENANCE_MODE_TOOL).execute({ action: "disable" }, { agent: sup, signal: sig() });
+    const deniedAgain = await execThroughHost(h, sup, "graph_update_settings", { patch: { reviewer: "y" } });
+    assert.equal(deniedAgain.isError, true);
+    assert.match(String(deniedAgain.error?.message ?? ""), /维护通道未开启/);
+  });
+});
+
+test("g-739 判据3（真实宿主）：普通会话与子代理调用维护工具仍被拒绝（保持既有拒绝形状，不放宽可见面）", async () => {
+  await withHost("supervisor:\n  session: sess-sup\n", async (h) => {
+    await h.createSession("sess-sup");
+    const normal = await h.createSession("sess-normal");
+    const deniedNormal = await execThroughHost(h, normal, "graph_update_settings", { patch: {} });
+    assert.equal(deniedNormal.isError, true, "普通会话调用维护工具必须被拒");
+    const m = String(deniedNormal.error?.message ?? "");
+    assert.doesNotMatch(m, /维护通道未开启/, "非当前主管不应得到主管专属的维护通道提示");
+  });
+});
+
+test("g-739 判据1/2（真实宿主）：resolve_accept force schema 不暴露且调用被拒零副作用；transition 传 force 不改变结果", async () => {
+  await withHost("supervisor:\n  session: sess-sup\n", async (h) => {
+    const sup = await h.createSession("sess-sup");
+    const schema = h.tools.get("graph_resolve_accept")?.parameters?.properties ?? {};
+    assert.equal(Object.prototype.hasOwnProperty.call(schema, "force"), false, "graph_resolve_accept 公开 schema 不暴露 force");
+    const transSchema = h.tools.get("graph_transition")?.parameters?.properties ?? {};
+    assert.equal(Object.prototype.hasOwnProperty.call(transSchema, "force"), false, "graph_transition 公开 schema 不承诺 force");
+
+    // 造一个 review 目标：supervisor 调 resolve_accept(force=true) 必须被拒且零副作用
+    const goal = createGoal(h.root, { title: "g739 rej", version: "v-t", actor: "human:test" });
+    setCriteria(h.root, goal, ["判据一：产品行为"], "human:test");
+    transition(h.root, goal, "in_progress", { actor: "human:test" });
+    transition(h.root, goal, "review", { actor: "human:test" });
+    const goalFile = findGoalFile(h.root, goal);
+    const beforeBytes = readFileSync(goalFile, "utf8");
+    const beforeEvents = readEvents(h.root).length;
+    const r = await execThroughHost(h, sup, "graph_resolve_accept", { goal, verdict: "accept", force: true, reason: "越权" });
+    assert.equal(r.isError, true, "resolve_accept(force=true) 必须被拒");
+    const msg = String(r.error?.message ?? "");
+    assert.match(msg, /force/, "拒绝理由须说明 force 不可用");
+    assert.equal(readFileSync(goalFile, "utf8"), beforeBytes, "拒绝后 goal.md 字节不变");
+    assert.equal(readEvents(h.root).length, beforeEvents, "拒绝后事件流不变");
+
+    // transition 传 force 不改变迁移结果：与不传 force 的拒绝一致
+    const g2 = createGoal(h.root, { title: "g739 transition", version: "v-t", actor: "human:test" });
+    const noForce = await execThroughHost(h, sup, "graph_transition", { goal: g2, to: "in_progress" });
+    const withForce = await execThroughHost(h, sup, "graph_transition", { goal: g2, to: "in_progress", force: true });
+    assert.equal(noForce.isError, true, "无判据迁移被门禁拒绝");
+    assert.equal(withForce.isError, true, "传 force 同样被拒（不静默豁免）");
+    assert.equal(
+      String(withForce.error?.message ?? ""),
+      String(noForce.error?.message ?? ""),
+      "传 force 与不传的拒绝逐字一致",
+    );
   });
 });

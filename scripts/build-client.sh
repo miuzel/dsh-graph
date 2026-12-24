@@ -55,6 +55,9 @@ PARTS=(
   "proof-view"
   "goal-modal"
   "criteria-modal"
+  # g-735：标题栏与使用说明页签共用的 version 触发器 + About 浮层（VersionAbout / AboutPopover）。
+  # 与 help-modal 同在工厂作用域，必须排在 help-modal 之前（help-modal 的 HelpUsageTab 顶层取值 VersionAbout）。
+  "about-version"
   # g-481：使用说明弹窗（五个页签，含并入的 lifecycle/workflow 两张随包发布交互图）。
   # 与 criteria-modal 同理必须在 drag-prompts 之前（工厂作用域），否则会变成
   # KanbanView 内部的嵌套组件：每次渲染产生新的组件身份 ⇒ 弹窗子树（含 iframe）被卸载重建，

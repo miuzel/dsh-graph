@@ -557,9 +557,11 @@ test("g-174 标题栏源契约：version 链接、新建版本入口迁移、设
   //（该行新增了右侧栏专用的条件 className，样式本体仍是 S.head 本体、会话内为 undefined）。
   // 切片终点与下面三条断言逐字未变，标题栏契约的覆盖范围与强度不受影响。
   const head = source.slice(source.indexOf('h("div", { style: S.head'), source.indexOf("// g-108：顶部 supervisor 状态栏"));
-  // 标题栏显示插件版本链接，新标签打开插件官网。
-  assert.match(head, /href: "https:\/\/github\.com\/miuzel\/dsh-graph",\s*\n\s*target: "_blank"/);
-  assert.match(head, /"version: " \+ PLUGIN_VERSION/);
+  // g-735：标题栏 version 触发器不再直接跳 GitHub 的锚点，改为共用 VersionAbout 组件（variant: "header"），
+  // 点击弹出 About 浮层（仓库 / Star / Issue 入口在新组件内新标签打开）；触发器文本不再写死 "version: " + PLUGIN_VERSION。
+  assert.match(head, /h\(VersionAbout, \{ variant: "header"/);
+  assert.doesNotMatch(head, /href: "https:\/\/github\.com\/miuzel\/dsh-graph",\s*\n\s*target: "_blank"/);
+  assert.doesNotMatch(head, /"version: " \+ PLUGIN_VERSION/);
   // 标题栏不再重复显示「＋ 新建版本」（已迁至看板左上角，见 g-164 契约断言）。
   assert.doesNotMatch(head, /"＋ 新建版本"/);
   // 负责人 2026-08-25 review：设置按钮 ⚙ 位于 DEBUG 信息之前（DEBUG 左侧）。
@@ -4814,4 +4816,47 @@ test("g-327 i18n：直发文案如实（无「复制/粘贴」）、en 零 CJK�
   assert.equal(zh["exec.requestCopied"], "✅ 请求已复制到剪贴板，可在主管对话窗粘贴发送");
   assert.equal(zh["exec.requestCopiedOpened"], "✅ 请求已复制，已打开主管会话，请粘贴发送");
   assert.equal(zh["exec.autocopyFailedRequest"], "⚠️ 自动复制失败，请手动复制下方请求");
+});
+
+test("g-735 About 浮层：共用 version 组件、出站链接、关闭交互、fixed 定位与 i18n", () => {
+  const root = join(process.cwd(), "dsh-graph-host/lib/client");
+  const about = readFileSync(join(root, "about-version.js"), "utf8");
+  const help = readFileSync(join(root, "help-modal.js"), "utf8");
+  const kanban = readFileSync(join(root, "kanban.js"), "utf8");
+  // 标题栏与使用说明页签两处都用同一个 VersionAbout 组件。
+  assert.match(kanban, /h\(VersionAbout, \{ variant: "header"/);
+  assert.match(help, /h\(VersionAbout, \{/);
+  assert.match(help, /variant: "help"/);
+  // 三个入口：仓库 / Star / Issue，新标签打开且带 noreferrer。
+  assert.match(about, /ABOUT_REPO_URL = "https:\/\/github\.com\/miuzel\/dsh-graph"/);
+  assert.match(about, /ABOUT_ISSUE_URL = "https:\/\/github\.com\/miuzel\/dsh-graph\/issues\/new"/);
+  assert.equal((about.match(/target: "_blank", rel: "noreferrer"/g) || []).length, 3);
+  // 关闭交互与语义：Esc、点外、再次点击切关、tooltip 角色 + 稳定 id、aria-expanded、无原生 title。
+  assert.ok(about.includes('e.key === "Escape"'));
+  assert.ok(about.includes('document.addEventListener("mousedown", onDown)'));
+  assert.ok(about.includes('"aria-expanded": open ? "true" : "false"'));
+  assert.ok(about.includes('"aria-controls": open ? ABOUT_POPOVER_ID : undefined'));
+  assert.ok(about.includes('role: "tooltip"'));
+  assert.doesNotMatch(about, /\btitle:/);
+  assert.doesNotMatch(kanban, /title: "dsh-graph"/);
+  // position: fixed + 视口边界翻转（上 / 下两分支）+ 左右钳位。
+  assert.match(about, /position: "fixed"/);
+  assert.ok(about.includes('placement: "above"') && about.includes('placement: "below"'));
+  assert.ok(about.includes("Math.max(ABOUT_EDGE, Math.min(rect.left, vw - ABOUT_EDGE - width))"));
+  // 窄宽度单行：触发器 nowrap + ellipsis。
+  assert.ok(about.includes("whiteSpace: \"nowrap\""));
+  assert.ok(about.includes("textOverflow: \"ellipsis\""));
+  // 版本只取 PLUGIN_VERSION，不写版本字面量。
+  assert.ok(about.includes("PLUGIN_VERSION"));
+  assert.doesNotMatch(about, /\b\d+\.\d+\.\d+\b/);
+  assert.doesNotMatch(help, /\b\d+\.\d+\.\d+\b/);
+  // 文案走 i18n：about.* 键 zh/en 对称且被组件引用。
+  const i18n = readFileSync(join(root, "i18n.js"), "utf8");
+  const zhPart = i18n.slice(0, i18n.indexOf("const en = {"));
+  const enPart = i18n.slice(i18n.indexOf("const en = {"));
+  for (const k of ["about.triggerLabel", "about.title", "about.thanks", "about.repoLabel", "about.repoUrl", "about.star", "about.issue"]) {
+    assert.ok(zhPart.includes("'" + k + "'"), "zh 缺 " + k);
+    assert.ok(enPart.includes("'" + k + "'"), "en 缺 " + k);
+    assert.ok(about.includes('dgT("' + k + '"'), "组件未使用 i18n 键 " + k);
+  }
 });

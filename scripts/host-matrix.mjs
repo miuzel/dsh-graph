@@ -117,7 +117,7 @@ for (const profile of profiles) {
   let binding;
   let report;
   try {
-    binding = P.resolveHostProfile(profile, process.env);
+    binding = P.resolveSharedHostProfile(profile, process.env);
     report = P.preflightHostProfile(binding);
   } catch (error) {
     process.stderr.write(`[host-matrix] profile=${profile} PREFLIGHT-FAIL ${error?.message ?? error}\n`);
@@ -128,7 +128,7 @@ for (const profile of profiles) {
     process.stderr.write(
       `[host-matrix] profile=${profile} PREFLIGHT-FAIL dir=${report.dir} node=${report.node}\n`
       + report.problems.map((p) => `  - ${p}\n`).join("")
-      + `  修复：node scripts/host-profile.mjs install ${profile}\n`,
+      + `  修复（共享只读栈，一次安装）：node scripts/host-profile.mjs install-shared ${profile}\n`,
     );
     failures += 1;
     continue;

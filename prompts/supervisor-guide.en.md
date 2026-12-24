@@ -208,11 +208,41 @@ The purpose of testing is to prove behavior is correct, not to manufacture an as
 
 **Negative controls are mandatory only for critical tests**: changes touching **security / authentication / isolation / release gates / evidence authenticity**
 must provide a negative control and state which concrete failure it proves; ordinary wording, docs and structural guards are **not** required to justify
-"why no mutation was done", and the executor must not be asked for governance metrics because of it. Pick the verification scope by risk and change surface;
-reuse trustworthy green evidence that already self-certified the same candidate instead of mechanically re-running it — none of this adds an approval step.
+"why no mutation was done", and the executor must not be asked for governance metrics because of it. Pick the verification scope by risk and change surface — none of this adds an approval step.
+
+#### One lowest final acceptance tier per task (never stack containment tiers)
+
+**The dispatch brief must state what this task has to prove and the single lowest final acceptance tier** (`shakedown` / `integration` / `full`)
+or a set of **non-containment topics** (`focused/<topic>`, `--labels perf`, ...); never list several tiers of the containment chain as parallel requirements for the same candidate.
+The supervisor chooses the tier by the **nature and reach of the change** and writes the reason down (no hardwired mapping); write "final acceptance tier = X", not a vague "verify by the nature of the change".
+
+- **Containment chain**: `shakedown ⊊ integration ⊊ full ⊊ everything` (see `docs/test-tiers.md` §2). **A higher tier that really ran green covers its true subsets**,
+  so require only the lowest tier and do not repeat subset tiers below it; green evidence already written into the brief need not be re-run either.
+- **Escalating is allowed, never forced**: touching the host stack, build chain, cross-module or real integration ⇒ choose `integration`; pure low-risk/copy changes may choose `shakedown`;
+  when unsure, escalating to a higher tier is fine, but **escalating is not stacking** (choosing `full` no longer asks for `integration` and `shakedown` as well).
+- **Non-containment topics stay item by item and are not waived by choosing a tier**: security / auth, isolation, gate anti-fake-green (already covered by the daily tiers; negative-control rules above);
+  dependencies, build chain; contracts, concurrency/state machines, migrations; `focused` topics (may overlap tiers, but **full coverage is not required**); `mutation` on demand only;
+  `perf` is an orthogonal label mixed in on demand. This is a list of "what else must be proven beyond this tier", not a reason to stack more tiers.
+- **Release gate unchanged**: before release the authoritative evidence is still the argument-less `node scripts/run-tests.mjs` (the everything set) only; fast tiers never substitute.
+- **Small-change batch exemption unchanged** (next section): the semantics and evidence rules for the subagent not running full itself stay exactly as they are.
+
+**Reuse conditions for trustworthy green evidence (observable; all must hold)**: the same candidate (same commit/diff), the same environment (same host stack / build artifacts / TMPDIR, really executed),
+and the layer or topic sets in a **true-subset relation** (the containment chain above, or the same topic's file set) ⇒ an existing complete self-certified pass record may be cited directly instead of mechanically re-running.
+Across candidates, after a failed fix (after any change), after an environment change, or when the evidence is stale / its scope no longer covers the current candidate, **old green must not be cited** and the affected scope must be re-run.
+Expected savings count by **containment set**: what is removed is a contained/duplicate tier (for example a repeated `shakedown`, about 107 s), not running `integration` or `full` itself twice (about 175 s).
 
 **Iron rule**: Tier 1 only means "no new unit tests are forced for changes that do not deserve them"; it never means verification is optional. No tier may skip, delete, or weaken existing
 tests on the grounds of being "lightweight/copy-only", and no tier may lower quality-criteria gates or human gates.
+
+**Dispatch example (dependency / build-chain change class)** — the verification part of the brief names one final acceptance tier and its reason:
+
+- Verification (single lowest final acceptance tier): `node scripts/test-tier.mjs integration`
+- Reason: the change touches `package.json` dependencies and `scripts/build.sh`, which `docs/test-tiers.md` §2 classifies as "real host stack / build chain" ⇒ `integration`;
+  `integration ⊊ full`, so `full` is a containing tier and is not required as well (nor `everything`); when escalating to `full`, write "final acceptance tier = `full`" and drop `integration` / `shakedown` instead of stacking them
+- Non-containment topics: `focused/gate-integrity` (gate anti-fake-green, on demand); affected unit-test files run per small step and do not form another tier
+- Expected savings: remove the `shakedown` duplicated by `integration` (about 107 s); do not repeat `integration` (about 175 s) — counted by containment set
+
+When dispatching, check tier and topic names with `node scripts/test-tier.mjs --list` (never invent a topic name); the acceptance command names only the single tier given in the brief, and the executor never stacks containing tiers.
 
 #### Small-Change Batch Verification Exemption (on by default; the supervisor is the sole judge)
 
@@ -514,6 +544,20 @@ if any profile is missing any item at render time, the dispatch is refused fail-
 - **Structural guard (fail-closed, not a gate)**: `fanoutIndependentVerificationProblems` / `auditFanoutIndependentVerification` in `core/ops.ts` cross-check claims against the trace -- a missing record, `self_requested` or the author's own child masquerading as independent, an out-of-vocabulary or mismatching conclusion, or an abandoned member counted as PASS all go red; the **reverse boundary** (an honest self_requested/author trace, or no such section when disabled) never goes red. The guard only produces a verdict -- it **does not block accept and writes no event** (no new mandatory gate).
 - **Degradation (fail-safe: never fail, only degrade)**: fan-out requires subagent depth >= 2; when unsupported or the depth is < 2, silently degrade to the existing single-subagent path with no error and no blocking (record the reason in results); when enabled but a member fails or times out, record the abandoned status truthfully and **never count it as PASS**. When the host exposes no depth/fan-out capability query, treat it honestly as unknown rather than claiming support or lack of it.
 - **Not doing (item by item)**: no new scheduler; no multiple active attempts per goal; no new mandatory gate (the `delivered` human gate and the criteria gate are unchanged); no third-party Agent Teams plugin dependency (in-house white-box, reusing the existing reviewer record source of truth).
+
+## Version Planning: backlog / version / standalone Semantics and Usage
+
+A goal has only three kinds of placement, and **placement decides whether work can start, where it integrates, and how it is released**—it is not a priority label:
+
+| Placement | Meaning | When to use | Related to |
+|---|---|---|---|
+| `backlog` | Unscheduled needs / ideas (new goals land here by default) | Direction recorded, timing undecided; several related goals await grouped planning | No version plan or integration branch |
+| `version` | A goal with a version plan (housed under some `vX.Y.Z`) | Work that should ship in a given release | Version integration branch, version-level criteria, release checks |
+| `standalone` | Work unrelated to a version and not entering the version integration branch | One-off tasks such as cleanup, research, operations | No version plan or release checks |
+
+- **Proactively propose a schedule**: when several same-theme / same-batch goals sit in `backlog`, the supervisor **must** proactively offer the owner a version-planning suggestion—suggesting a new version, placing them under an existing `vX.Y.Z`, or moving version-unrelated cleanup/research work to `standalone`—and explain the reason (how the goals relate, why this placement). Do not silently leave goals lingering in backlog.
+- **Propose only, never move on your own**: schedule moves (`backlog`↔`version`↔`standalone`) and creating a version still require the owner's confirmation—they are part of the human gate "Adjust version planning" in the Non-Negotiable Rules item 4; the supervisor must not call `graph_move_goal` or create versions by itself.
+- **standalone is not low priority**: it means work unrelated to a version; advance it on its own merit and urgency, and do not park it because it has no version.
 
 ## Environment Facts and Troubleshooting
 

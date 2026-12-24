@@ -49,7 +49,7 @@ import {
 } from "../../dist/index.js";
 import { loadHostPackages, resolveToolExecutorPackage, FakeGateAdapter } from "./_g610-real-host.ts";
 import { initServiceInstances } from "./_host-stack.ts";
-import { installToolRuntimeCapability, profileScopeDir } from "./_host-profiles.ts";
+import { installToolRuntimeCapability, profileScopeDir, sharedProfileScopeDir } from "./_host-profiles.ts";
 
 /** g-650 明确要求验证 0.2.3-alpha.3 的接口（`sessionQuery` / `subagents.interrupt` 的真实形状）。 */
 const ALPHA3 = "0.2.3-alpha.3";
@@ -65,9 +65,15 @@ async function waitFor(cond: () => boolean, label: string, timeoutMs = 8000) {
 }
 
 function alpha3Scope(): string {
+  // g-740：先用按版本共享只读栈（tmp/host-stack/<profile>），旧 worktree 私有 tmp/host-profiles 仅作兼容回退；
+  // 两处都没有时报出可执行命令（install-shared 优先）。
+  const shared = sharedProfileScopeDir(ALPHA3 as any);
+  if (existsSync(shared)) return shared;
   const dir = profileScopeDir(ALPHA3 as any);
   if (!existsSync(dir)) {
-    throw new Error(`g-650 需要宿主 profile "${ALPHA3}"：${dir} 不存在。请运行 node scripts/host-profile.mjs install ${ALPHA3}`);
+    throw new Error(
+      `g-650 需要宿主 profile "${ALPHA3}"：共享只读栈 ${shared} 不存在（旧私有路径 ${dir} 也不存在）。请运行 node scripts/host-profile.mjs install-shared ${ALPHA3}`,
+    );
   }
   return dir;
 }

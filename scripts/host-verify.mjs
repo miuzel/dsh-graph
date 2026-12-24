@@ -107,7 +107,7 @@ if (!existsSync(join(targetRoot, "dist", "index.js"))) {
 let binding;
 let report;
 try {
-  binding = P.resolveHostProfile(args.profile ?? undefined, args.stack
+  binding = P.resolveSharedHostProfile(args.profile ?? undefined, args.stack
     ? { ...process.env, DSH_GRAPH_HOST_STACK_DIR: args.stack }
     : process.env);
   report = P.preflightHostProfile(binding);
@@ -119,7 +119,7 @@ if (report.problems.length > 0) {
   process.stderr.write(
     `[host-verify] PREFLIGHT-FAIL dir=${report.dir} node=${report.node}\n`
     + report.problems.map((p) => `  - ${p}\n`).join("")
-    + `  修复：node scripts/host-profile.mjs install ${report.profile}\n`,
+    + `  修复（共享只读栈，一次安装）：node scripts/host-profile.mjs install-shared ${report.profile}\n`,
   );
   process.exit(1);
 }

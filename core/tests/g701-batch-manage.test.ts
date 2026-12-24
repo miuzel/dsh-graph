@@ -772,7 +772,9 @@ test("g-701 ⑥ 负向对照：dist 变异强制 acceptance 绕过门禁 / 授�
     const realRecord = batchRecord(root, { batch_id: real.batch_id }).batch!;
     assert.deepEqual(recordIndependenceProblems(realRecord), [], "真实记录独立授权不变量全绿");
 
-    // 变异 A：把批量里的 resolveAccept 调用改成 force:true（模拟「批量自动带 force 绕过门禁」）
+    // 变异 A：把批量里的 resolveAccept 调用改成 force:true + 人工 actor（模拟「批量伪造人工授权 force 绕过门禁」）
+    // g-739（G-001 新契约）：agent:* 的 force 现在被 core 拒绝，唯一能绕过门禁的 force 是 human:* 人工授权；
+    // 变异体改用它，仍证明「批量若自动带 force 绕过门禁」⇒ 不变量必判红（判别力不变）。
     mkdirSync(TMP_ROOT, { recursive: true });
     const copy = mkdtempSync(join(TMP_ROOT, "g701-mut-"));
     try {
@@ -783,7 +785,7 @@ test("g-701 ⑥ 负向对照：dist 变异强制 acceptance 绕过门禁 / 授�
       assert.equal(src.split(anchor).length - 1, 1, "变异锚点（单目标门禁调用）必须恰好出现一次");
       const mutatedSrc = src.replace(
         anchor,
-        'resolveAccept(root, id, { actor, verdict: "accept", force: true });',
+        'resolveAccept(root, id, { actor: "human:gui", verdict: "accept", force: true, reason: "变异" });',
       );
       writeFileSync(batchPath, mutatedSrc);
       const mut: any = await import(pathToFileURL(batchPath).href + `?mut=force`);

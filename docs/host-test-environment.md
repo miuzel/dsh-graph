@@ -16,36 +16,64 @@
 
 **不再有「npm 全局自动发现」**：g-647 删除了 `core/tests/_host-stack.ts` 里的 `npm root -g` 回落，以及
 「测试进程内自行安装私有栈」的行为（旧实现会 npm install 到 `tmp/g507-host-stack/`）。安装现在只能显式发生：
-`node scripts/host-profile.mjs install <profile>`，产物在 `tmp/host-profiles/<profile>/`。
+`node scripts/host-profile.mjs install-shared <profile>`（g-740：共享只读栈 `tmp/host-stack/<profile>/`，一次安装、安装后 `chmod a-w`；旧的 `install <profile>` 安装到本 worktree `tmp/host-profiles/<profile>/` 仅作兼容）。
 （旧路径 `tmp/g507-host-stack/` 若在你机器上仍存在，只是历史目录，**没有任何代码再读它**，可随时删除。）
 旧行为会让「跑的是哪个宿主」取决于当前机器装了什么，且无法在报告里写清版本 —— 这正是 g-645 回归
 单次耗时约两小时的来源（隐性混合栈、跑到中途才炸）。
 
-## 2. 栈解析（只有两个来源）
+## 2. 栈解析（共享只读栈优先；g-740 方案 B）
 
 1. **显式栈**：`DSH_GRAPH_HOST_STACK_DIR`（兼容旧名 `G505_HOST_STACK_DIR` / `G507_HOST_STACK_DIR`，按此优先级），
    必须指向某份栈的 `node_modules/@deepseek-ai` 目录；
-2. **文档固定默认栈**：`tmp/host-profiles/<profile>/node_modules/@deepseek-ai`（profile 由
-   `DSH_GRAPH_HOST_PROFILE` 指定，缺省 = 参考栈 `0.2.2-rc.5`）。
+2. **共享只读栈（默认，入口只认它）**：**主工作树根** `tmp/host-stack/<profile>/node_modules/@deepseek-ai`
+   （共享根可用 `DSH_GRAPH_SHARED_HOST_STACK_DIR` 覆盖；profile 由参数或 `DSH_GRAPH_HOST_PROFILE`
+   指定，缺省 = 参考栈 `0.2.2-rc.5`）。worktree 经 `.git` 的 gitdir 定位主树根，**不**遍历其它 attempt
+   或主树的 `tmp/host-profiles`，也**不**回落本机全局宿主；
+3. 仅 `resolveHostProfile`（测试 helper）保留的兼容回落：本 worktree 私有
+   `tmp/host-profiles/<profile>/`。运行入口（`prep` / `host-matrix.mjs` / `host-verify.mjs`）走
+   `resolveSharedHostProfile`，**不**使用该回落。
 
-两者都没有 ⇒ 立即报错并给出**精确安装命令**，不会静默回落。
-
-## 3. 准备：安装与预检
-
-安装、npm 缓存、`DSH_HOME`、测试 workspace **全部限制在仓库 `tmp/` 内**，不写主 profile、不碰共享
-`node_modules`、不跑 pnpm：
+以上都没有 ⇒ 入口非零退出并给出**可直接执行的预置命令**（含版本）：
 
 ```bash
-node scripts/host-profile.mjs list                # 三个 profile 是否就绪（只读）
-node scripts/host-profile.mjs install 0.2.2-rc.5  # 私有安装到 tmp/host-profiles/<profile>/
-node scripts/host-profile.mjs install --all       # 三个 profile 全装（串行）
-node scripts/host-profile.mjs preflight <profile> # 运行前预检；失配立即列出缺什么/哪处不一致
-node scripts/host-profile.mjs report <profile>    # 一行 JSON（profile / dsh / node / 工具执行能力 / 栈目录）
+node scripts/host-profile.mjs install-shared 0.2.2-rc.5   # 共享只读栈，一次安装（chmod a-w）
 ```
+
+共享栈是只读依赖：入口对版本/完整性/写位做只读核对，写位仍在即报 `SHARED-STACK-FAIL` 并提示
+`install-shared` 重新固化；执行者不得写入共享栈，运行态与缓存一律落在本 worktree `tmp/env/<profile>/`。
+
+## 3. 准备：共享只读栈、唯一运行入口与预检
+
+**唯一运行入口（g-740）**：`node scripts/host-profile.mjs prep [--profile <profile>] [--] <command…>`。
+它一次导出本 worktree 私有运行态（`DSH_HOME`/`TMPDIR`/`XDG_RUNTIME_DIR`/npm/pnpm 缓存），只读校验共享栈，
+再把命令经 `tee` 落盘运行：成功清理本次临时夹具并输出 `[host-prep] profile=… exit=0 ms=…`；
+失败保留完整日志并输出退出码/耗时/日志路径；真实退出码原样透传。**不再手工逐项 export**：
+
+```bash
+node scripts/host-profile.mjs prep --profile 0.2.2-rc.5 -- node scripts/run-tests.mjs core/tests/g474-child-reuse.test.ts
+node scripts/host-profile.mjs prep --profile 0.2.3-alpha.3 -- node scripts/test-tier.mjs shakedown
+node scripts/host-profile.mjs prep --profile 0.2.2-rc.5 -- bash scripts/build.sh
+```
+
+私有运行态变量也可一次性导出：`source tmp/env/<profile>/env.sh`（由 `prep` 生成并校验 realpath 不越界）。
+
+一次性管理命令（主管/负责人，装一次）：
+
+```bash
+node scripts/host-profile.mjs list                      # 三个 profile 是否就绪（只读，显示共享栈路径与来源）
+node scripts/host-profile.mjs install-shared 0.2.2-rc.5 # 共享只读栈（主树根 tmp/host-stack/<profile>/，chmod a-w）
+node scripts/host-profile.mjs install-shared --all      # 三个 profile 逐个固化
+node scripts/host-profile.mjs preflight <profile>       # 运行前预检；失配立即列出缺什么/哪处不一致
+node scripts/host-profile.mjs report <profile>          # 一行 JSON（profile / dsh / node / 工具执行能力 / 栈目录 / 来源）
+```
+
+旧的 `node scripts/host-profile.mjs install <profile>`（本 worktree 私有 `tmp/host-profiles/<profile>/`）仅供
+脱离共享栈的兼容场景；运行入口不回落它。安装、npm 缓存、`DSH_HOME`、测试 workspace **全部限制在仓库 `tmp/` 内**，
+不写主 profile、不碰共享 `node_modules`、不跑 pnpm；共享栈只写一次且装完即只读（`chmod a-w`）。
 
 安装细节（`scripts/host-profile.mjs`）：
 
-- 用 `npm install --no-save --force --ignore-scripts --prefix tmp/host-profiles/<profile> @deepseek-ai/dsh@<profile>`；
+- `install-shared <profile>` 与 `install <profile>` 同为 `npm install --no-save --force --ignore-scripts --prefix <目标目录> @deepseek-ai/dsh@<profile>`（共享栈目标 = 主树根 `tmp/host-stack/<profile>`，装完 `chmod a-w`；私有目标 = 本 worktree `tmp/host-profiles/<profile>`）；
 - `--force` 只用于绕开「严格 peer 把预发布 cordis 判出区间」的 ERESOLVE（g-642 已记录该安装期现象）；
 - `--ignore-scripts` 保证只解包、不执行任何宿主构建脚本；
 - npm 缓存/日志固定在 `tmp/npm-cache`、`tmp/npm-logs`（不污染全局 npm cache）。
@@ -59,7 +87,7 @@ node scripts/host-profile.mjs report <profile>    # 一行 JSON（profile / dsh 
 
 ```bash
 DSH_GATE_DISCOVERY=explicit \
-DSH_GATE_DSH_ROOT="$PWD/tmp/host-profiles/<profile>/node_modules/@deepseek-ai" \
+DSH_GATE_DSH_ROOT="<主树根>/tmp/host-stack/<profile>/node_modules/@deepseek-ai" \
 node scripts/win-smoke-test.mjs --static-only .
 ```
 
@@ -116,17 +144,14 @@ node scripts/host-matrix.mjs --dry-run           # 只打印计划与预检结�
 
 ## 7. 单参考栈 full（与矩阵正交）
 
-文档指定的**参考栈**是 `0.2.2-rc.5`。候选收口只在它上面跑一次无参全集：
+文档指定的**参考栈**是 `0.2.2-rc.5`。候选收口只在它上面跑一次无参全集（只走唯一入口，无需手工 export）：
 
 ```bash
-export DSH_GRAPH_HOST_PROFILE=0.2.2-rc.5
-export DSH_GRAPH_HOST_STACK_DIR="$PWD/tmp/host-profiles/0.2.2-rc.5/node_modules/@deepseek-ai"
-export DSH_HOME="$PWD/tmp/hm/dsh-home"
-export TMPDIR="$PWD/tmp/run"            # 必须在仓库 tmp/ 内（判据 2）
-export DSH_GATE_DISCOVERY=explicit      # 平台/组合声明探针只判定这份固定栈
-export DSH_GATE_DSH_ROOT="$DSH_GRAPH_HOST_STACK_DIR"
-node scripts/run-tests.mjs
+node scripts/host-profile.mjs prep --profile 0.2.2-rc.5 -- node scripts/run-tests.mjs
 ```
+
+`prep` 自动导出共享栈（`DSH_GRAPH_HOST_STACK_DIR`/`DSH_GATE_DSH_ROOT`）、私有 `DSH_HOME`/`TMPDIR`、
+`DSH_GATE_DISCOVERY=explicit` 与 npm/pnpm 缓存（全部在本 worktree `tmp/env/0.2.2-rc.5/` 下）。
 
 **口径**：三宿主矩阵绿 ⇒「真实宿主专题在三 profile 绿」，**不等于**「三宿主全集绿」；
 单参考栈 full 绿 ⇒「参考栈全集绿」，**不等于**「声明区间所有版本全集绿」。两者不得互相冒充。
@@ -262,11 +287,10 @@ g-645 的集成候选在 `g-645-att-01` 工作树的 `39bb8b8`。**难点**：�
 ```bash
 # 以下命令必须在**本 attempt 工作树根**（.worktrees/g-647-att-02）执行；
 # --cwd 相对本树根解析，候选树是同级目录，故写 ../g-645-att-01。
-node scripts/host-profile.mjs preflight 0.2.2-rc.5        # ① 前置：profile 就绪
+node scripts/host-profile.mjs preflight 0.2.2-rc.5        # ① 前置：共享只读栈 profile 就绪
 (cd ../g-645-att-01 && bash scripts/build.sh && node --check dist/lib/client.js)   # ② 候选树自建
-export TMPDIR="$PWD/tmp/run"                              # ③ 产物必须在仓库 tmp/ 内（判据 2）
 for p in 0.2.2-rc.5 0.2.3-alpha.2 0.2.3-alpha.3; do
-  node scripts/host-verify.mjs --cwd ../g-645-att-01 --profile "$p" \
+  node scripts/host-profile.mjs prep --profile "$p" -- node scripts/host-verify.mjs --cwd ../g-645-att-01 --profile "$p" \
     --suite g474-child-reuse.test.ts --suite g505-keepalive.test.ts \
     --suite g506-care.test.ts --suite g506-care-bootstrap.test.ts --label "g-645@39bb8b8"
 done
@@ -313,8 +337,7 @@ g-645 是否可交付由主管在 review 关口裁决，本文不做结论。
 **A. 矩阵默认集合**（`focused/hostProfiles` 的 4 个文件 = g474/g505/g506/g506-bootstrap）：
 
 ```bash
-mkdir -p "$PWD/tmp/run" && export TMPDIR="$PWD/tmp/run"   # 必须在仓库 tmp/ 内（§7.1）
-node scripts/host-matrix.mjs                              # 三个 profile 各跑一次
+node scripts/host-profile.mjs prep -- node scripts/host-matrix.mjs   # 三个 profile 各跑一次（共享只读栈 + 私有运行态）
 ```
 
 | profile | 结果 | 命令 |
@@ -326,10 +349,7 @@ node scripts/host-matrix.mjs                              # 三个 profile 各�
 **B. 追加真实宿主集合**（`--suite` 显式指定，共 7 个文件 43 例）：
 
 ```bash
-export DSH_GRAPH_HOST_PROFILE=<profile>
-export DSH_GRAPH_HOST_STACK_DIR="$PWD/tmp/host-profiles/<profile>/node_modules/@deepseek-ai"
-export DSH_HOME="$PWD/tmp/hm/dsh-home" TMPDIR="$PWD/tmp/run"
-node scripts/run-tests.mjs \
+node scripts/host-profile.mjs prep --profile <profile> -- node scripts/run-tests.mjs \
   core/tests/g507-http-auth-real-host.test.ts core/tests/g610-single-active-real-host.test.ts \
   core/tests/g612-pause-budget-realhost.test.ts core/tests/g612-real-host-budget.test.ts \
   core/tests/g613-reuse-idle-child-real-host.test.ts core/tests/g618-care-wake-compact.test.ts \
