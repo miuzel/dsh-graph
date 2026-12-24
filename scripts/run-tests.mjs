@@ -57,7 +57,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -144,6 +144,24 @@ function coverageProblems(targetFiles, channel) {
   }
   return problems;
 }
+
+/**
+ * g-744：可选的门禁运行摘要（`TEST_GATE_EVIDENCE_OUT=<json 路径>`）。
+ *
+ * 仅在给出路径时写出；**不改变**任何既有判定与输出。数值只取**干净事件通道**的汇总/逐事件计数
+ * （与上方三方交叉校验同一真源），绝不由人类可读文本解析 —— 供测试门禁凭证（凭证由实际运行
+ * 产生，非模型自述）采集退出码与 pass/fail/skip/cancel/todo 计数。
+ */
+function writeGateEvidence(outPath, payload) {
+  if (!outPath) return;
+  try {
+    writeFileSync(outPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  } catch {
+    /* 写摘要失败不影响闸门自身判定 */
+  }
+}
+
+const GATE_EVIDENCE_OUT = process.env.TEST_GATE_EVIDENCE_OUT || "";
 
 const argv = process.argv.slice(2);
 const targets = argv.length > 0 ? argv : expandGlob(TEST_GLOB);
@@ -313,12 +331,33 @@ child.on("close", (code, signal) => {
     }
   } catch (e) {
     dropChannel();
+    writeGateEvidence(GATE_EVIDENCE_OUT, {
+      source: "scripts/run-tests.mjs",
+      status: "failed",
+      reason: String(e?.message ?? e ?? ""),
+      exit_code: code,
+      targets: targetFiles.length,
+      command: `node scripts/run-tests.mjs ${argv.join(" ")}`.trim(),
+      at: new Date().toISOString(),
+      counts: channel.tally ?? channel.summary ?? null,
+      summary: channel.summary ?? null,
+    });
     console.error(`\n[run-tests] ✖ 自证失败：${e?.message ?? e}`);
     process.exitCode = 1;
     return;
   }
   dropChannel();
   const s = run.summary;
+  writeGateEvidence(GATE_EVIDENCE_OUT, {
+    source: "scripts/run-tests.mjs",
+    status: "passed",
+    exit_code: code,
+    targets: targetFiles.length,
+    command: `node scripts/run-tests.mjs ${argv.join(" ")}`.trim(),
+    at: new Date().toISOString(),
+    counts: channel.tally ?? channel.summary,
+    summary: s,
+  });
   console.log(
     `\n[run-tests] ✔ 自证通过：tests=${s.tests} (>0) skipped=${s.skipped} fail=${s.fail} cancelled=${s.cancelled} ` +
       `todo=${s.todo} pass=${s.pass} exit=${code} ms=${Date.now() - started} glob=${TEST_GLOB}`,

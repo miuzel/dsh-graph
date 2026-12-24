@@ -366,6 +366,7 @@ import {
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
 import { readEvents, readEventsSkipped, appendEvent } from "./core/events.js";
+import { evaluateGateReuseForAttempt, recordGateReuseDecision, testGateCounts, CREDENTIALS_DIR } from "./core/test-gate.js";
 import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revokeBoardNotes } from "./core/board-notes.js";
 // g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
 //   · `RequestAuthority` 来自 `core/requests.ts` 编译产物 —— 与独立服务（g-660）**同一模块**，
@@ -6526,6 +6527,13 @@ const ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA = {
   nullable: true,
   description: "当前验收项数组，每项一个非空 string；传 [] 明确表示无单独验收项，传 null 或省略表示未提供；不要从 brief 猜测。",
 };
+/** g-744：唯一最低最终验收层（测试门禁凭证「所需层级」的显式来源；不传=未提供）。 */
+const ATTEMPT_ACCEPTANCE_TIER_SCHEMA = {
+  type: "string",
+  enum: ["shakedown", "integration", "full", "everything"],
+  nullable: true,
+  description: "唯一最低最终验收层（shakedown/integration/full/everything）：作为测试门禁凭证的「所需层级」来源（较高层凭证可覆盖较低所需层）；传 null 或省略表示未提供。",
+};
 const ATTEMPT_STATUS_STATE_SCHEMA = {
   type: "string",
   enum: ["working", "blocked", "done", "error"],
@@ -7579,13 +7587,18 @@ function acceptanceFactLine(value) {
   ].join("\n");
 }
 
-function validateAttemptPromptFields({ taskType, baselineCommit, sourceAttempt, acceptanceItems } = {}) {
+function validateAttemptPromptFields({ taskType, baselineCommit, sourceAttempt, acceptanceItems, acceptanceTier } = {}) {
   if (taskType !== undefined && taskType !== null && !hasTaskType(taskType)) {
     return "task_type 必须是 merge、rewrite 或 fix；空值请传 null 或省略";
   }
   for (const [field, value] of [["baseline_commit", baselineCommit], ["source_attempt", sourceAttempt]]) {
     if (value !== undefined && value !== null && (typeof value !== "string" || !value.trim())) {
       return field + " 必须是非空 string；空值请传 null 或省略";
+    }
+  }
+  if (acceptanceTier !== undefined && acceptanceTier !== null) {
+    if (typeof acceptanceTier !== "string" || !["shakedown", "integration", "full", "everything"].includes(acceptanceTier)) {
+      return "acceptance_tier 只允许 shakedown/integration/full/everything；空值请传 null 或省略";
     }
   }
   if (acceptanceItems !== undefined && acceptanceItems !== null) {
@@ -10192,6 +10205,7 @@ export function apply(ctx, config) {
     baseline_commit,
     source_attempt,
     acceptance_items,
+    acceptance_tier,
     provider,
     model,
     reasoning_effort,
@@ -10214,6 +10228,7 @@ export function apply(ctx, config) {
       baselineCommit: baseline_commit,
       sourceAttempt: source_attempt,
       acceptanceItems: acceptance_items,
+      acceptanceTier: acceptance_tier,
     });
     if (structuredFieldError) throw new GraphError(structuredFieldError);
     if (mode !== undefined && mode !== null && mode !== "") {
@@ -10612,6 +10627,7 @@ export function apply(ctx, config) {
         baselineFallbackReason: wtResult.baseline_fallback_reason,
         sourceAttempt: source_attempt,
         acceptanceItems: acceptance_items,
+        acceptanceTier: acceptance_tier,
         templateVersion,
         promptHash,
         contextDigest,
@@ -11045,6 +11061,7 @@ export function apply(ctx, config) {
     ...(o.status ? { status: o.status } : {}),
     ...(o.conclusion ? { conclusion: o.conclusion } : {}),
     ...(o.model_route ? { model_route: o.model_route } : {}),
+    test_gate_credential: o.test_gate_credential ?? null,
     prompt: o.prompt ?? null,
   });
 
@@ -11133,6 +11150,39 @@ export function apply(ctx, config) {
     const detail = goalDetail(root, goal);
     const reviewerToolCap = toolCapabilityFor(parentAgent);
     const bundle = reviewEvidenceBundle(root, goal, attempt);
+    // g-744：测试门禁凭证跨角色复用 —— Reviewer 默认复用 Executor 的有效凭证，不重复跑同一全量门禁。
+    // 判定依据当前有效源码树的候选身份（commit/tree/未提交输入哈希）+ 环境指纹 + 所需层级；
+    // 判定结果以事件流留痕（gate.credential.reused / gate.credential.rejected，role=reviewer），
+    // 并随评审输入展示复用原因与来源（可核对）。
+    let gateReuse = { credential_id: null, credential: null, decision: { reusable: false, reasons: [{ code: "missing", detail: "未找到可核验的门禁凭证" }], summary: "拒绝复用（需重跑）：未找到可核验的门禁凭证" }, required_level: "full", repo_dir: "" };
+    try {
+      gateReuse = evaluateGateReuseForAttempt(root, goal, String(attempt), "reviewer");
+      recordGateReuseDecision(root, goal, {
+        role: "reviewer",
+        credential_id: gateReuse.credential_id,
+        required_level: gateReuse.required_level,
+        decision: gateReuse.decision,
+        actor: requestedBy ? `agent:${requestedBy}` : actor,
+        attempt: String(attempt),
+        source: gateReuse.credential_id ? `<goalDir>/${CREDENTIALS_DIR}/${gateReuse.credential_id}.json` : null,
+      });
+    } catch {
+      /* 凭证判定失败不得阻断评审本身（判定缺省为拒绝复用，评审仍照常进行） */
+    }
+    const gateCred = gateReuse.credential ?? null;
+    const gateCounts = (() => { try { return testGateCounts(root, goal); } catch { return null; } })();
+    const gatePromptSection = {
+      reusable: gateReuse.decision.reusable,
+      credential_id: gateReuse.credential_id,
+      level: gateCred?.gate.level ?? null,
+      command: gateCred?.gate.command ?? null,
+      candidate_commit: gateCred?.candidate.commit ?? null,
+      environment_fingerprint: gateCred?.environment.fingerprint ?? null,
+      log_ref: gateCred?.result.log_ref ?? null,
+      summary: gateReuse.decision.summary,
+      reasons: gateReuse.decision.reasons,
+      counts: gateCounts ? { executions_total: gateCounts.executions_total, reuses_total: gateCounts.reuses_total, rejections_total: gateCounts.rejections_total, by_role: gateCounts.by_role } : null,
+    };
     const prompt = formatReviewPrompt({
       goalId: goal,
       attemptId: String(attempt),
@@ -11151,6 +11201,7 @@ export function apply(ctx, config) {
       liveCandidate: bundle.liveCandidate,
       executorClaims: bundle.executorClaims,
       executorClaimsOrigin: bundle.executorClaimsOrigin,
+      testGateCredential: gatePromptSection,
       language: resolvePromptLanguage(readGraphSettings().promptLanguage, ctx),
       // g-473：评审只读 shell 权限点名「本组合实际解析出的 shell」，不硬编码 bash。
       shellTool: resolveShellTool(reviewerToolCap).name,
@@ -11199,6 +11250,16 @@ export function apply(ctx, config) {
       independent_ok: dispatchedState.independent_ok,
       independent_missing: dispatchedState.independent_missing,
       model_route: effRoute,
+      test_gate_credential: {
+        reusable: gateReuse.decision.reusable,
+        credential_id: gateReuse.credential_id,
+        required_level: gateReuse.required_level,
+        reasons: gateReuse.decision.reasons,
+        summary: gateReuse.decision.summary,
+        source: gateReuse.credential_id ? `<goalDir>/${CREDENTIALS_DIR}/${gateReuse.credential_id}.json` : null,
+        log_ref: gateCred?.result.log_ref ?? null,
+        counts: gateCounts ? { executions_total: gateCounts.executions_total, reuses_total: gateCounts.reuses_total, rejections_total: gateCounts.rejections_total, by_role: gateCounts.by_role } : null,
+      },
       prompt,
     };
 
@@ -12458,7 +12519,7 @@ export function apply(ctx, config) {
       def: {
         name: "graph_start_attempt",
         description: sT("tool.graph_start_attempt"),
-        parameters: params({ goal: str, card: str, executor: str, provider: str, model: str, reasoning_effort: str, mode: str, execution_profile: { type: "string", enum: [...EXECUTION_PROFILES] }, worktree: { type: "boolean" }, attempt_brief: str, task_type: ATTEMPT_TASK_TYPE_SCHEMA, baseline_commit: ATTEMPT_OPTIONAL_STRING_SCHEMA, source_attempt: ATTEMPT_OPTIONAL_STRING_SCHEMA, acceptance_items: ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA, child_id: ATTEMPT_REUSE_CHILD_ID_SCHEMA }, ["goal"]),
+        parameters: params({ goal: str, card: str, executor: str, provider: str, model: str, reasoning_effort: str, mode: str, execution_profile: { type: "string", enum: [...EXECUTION_PROFILES] }, worktree: { type: "boolean" }, attempt_brief: str, task_type: ATTEMPT_TASK_TYPE_SCHEMA, baseline_commit: ATTEMPT_OPTIONAL_STRING_SCHEMA, source_attempt: ATTEMPT_OPTIONAL_STRING_SCHEMA, acceptance_items: ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA, acceptance_tier: ATTEMPT_ACCEPTANCE_TIER_SCHEMA, child_id: ATTEMPT_REUSE_CHILD_ID_SCHEMA }, ["goal"]),
       },
       run: async (a, ex) => {
         // 校验 attempt_brief 类型（g-150 review 问题 4）
@@ -12470,6 +12531,7 @@ export function apply(ctx, config) {
           baselineCommit: a.baseline_commit,
           sourceAttempt: a.source_attempt,
           acceptanceItems: a.acceptance_items,
+          acceptanceTier: a.acceptance_tier,
         });
         if (structuredFieldError) throw new GraphError(structuredFieldError);
         if (a.mode !== undefined && a.mode !== null && a.mode !== "") {
@@ -12579,6 +12641,7 @@ export function apply(ctx, config) {
           baseline_commit: a.baseline_commit,
           source_attempt: a.source_attempt,
           acceptance_items: a.acceptance_items,
+          acceptance_tier: a.acceptance_tier,
           provider: a.provider,
           model: a.model,
           reasoning_effort: a.reasoning_effort,
@@ -12731,7 +12794,7 @@ export function apply(ctx, config) {
           fast_track: a.fast_track,
           machine_report: a.machine_report,
         });
-        return { ok: true, fast_track: result.fast_track === true };
+        return { ok: true, fast_track: result.fast_track === true, ...(result.test_gate_credential ? { test_gate_credential: result.test_gate_credential } : {}) };
       },
     },
     {
@@ -14729,7 +14792,7 @@ export function apply(ctx, config) {
         try {
           if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
           const body = await readBody(req);
-          const { goal, provider, model, reasoning_effort, mode, worktree, attempt_brief, task_type, baseline_commit, source_attempt, acceptance_items, execution_profile } = body;
+          const { goal, provider, model, reasoning_effort, mode, worktree, attempt_brief, task_type, baseline_commit, source_attempt, acceptance_tier, acceptance_items, execution_profile } = body;
           if (!goal) return json(res, 400, { error: "missing goal" });
           const rRoot = rootForReq(req, body);
           const ws = workspaceOf(req, body) ?? dirname(rRoot);
@@ -14751,6 +14814,7 @@ export function apply(ctx, config) {
             baseline_commit,
             source_attempt,
             acceptance_items,
+            acceptance_tier,
             provider,
             model,
             reasoning_effort,

@@ -472,6 +472,7 @@ import {
   formatInProgressGateError,
 } from "./machine.ts";
 import { readBoardNotes } from "./board-notes.ts";
+import { evaluateGateReuseForAttempt, recordGateReuseDecision, testGateCounts, CREDENTIALS_DIR as TEST_GATE_CREDENTIALS_DIR } from "./test-gate.ts";
 import { withTx, withLocalLock, TxError, TxCasError, commitPrepared, type TxContext } from "./transaction.ts";
 import { validateSchema, assertSchema, schemaErrorResponse, settingsPostSchema, unbindPostSchema, abandonAttemptPostSchema, assertVersionSlug, isVersionSlug, type ObjectSchema } from "./schema.ts";
 
@@ -11498,6 +11499,50 @@ export const REVIEW_INDEPENDENT_JUDGMENT_ITEMS: readonly string[] = [
 export const REVIEW_INDEPENDENT_JUDGMENT_NOTE =
   "本节材料是**待核实的输入**，不是评审结论：请自行检查代码与关键证据（git 差异、测试、判据对应），不要仅凭本节下判。";
 
+/** g-744：评审输入里的「测试门禁凭证」决策（可复用 / 拒绝复用 + 原因与来源）。 */
+export interface ReviewTestGateCredentialInput {
+  reusable: boolean;
+  credential_id: string | null;
+  level: string | null;
+  command: string | null;
+  candidate_commit: string | null;
+  environment_fingerprint: string | null;
+  log_ref: string | null;
+  summary: string;
+  reasons: Array<{ code: string; detail: string }>;
+  /** 该目标当前的门禁执行/复用计数（三角色可核对，判据 4）。 */
+  counts?: { executions_total: number; reuses_total: number; rejections_total: number; by_role: Record<string, { executions: number; reuses: number; rejections: number }> } | null;
+}
+
+/**
+ * g-744：渲染「测试门禁凭证」段（嵌入「已采集证据」段内，评审者据此默认复用有效凭证、
+ * 只在发现遗漏/风险/证据不可核验时做针对性补测）。只写可核对的事实与原因，不写「无需复核」。
+ */
+export function renderReviewTestGateCredential(input: ReviewTestGateCredentialInput | null | undefined): string {
+  if (!input) return "";
+  const lines: string[] = ["### 测试门禁凭证", ""];
+  const verdict = input.reusable
+    ? `可复用（未重复全量门禁）`
+    : `拒绝复用（需重跑受影响范围 / 做针对性补测）`;
+  lines.push(`- 复用判定：${verdict}`);
+  lines.push(`- 凭证：${input.credential_id ?? "无"}（层级 ${input.level ?? "未知"}；命令 ${input.command ?? "未知"}）`);
+  if (input.candidate_commit) lines.push(`- 候选：${input.candidate_commit}；环境指纹=${input.environment_fingerprint ?? "未知"}`);
+  if (input.log_ref) lines.push(`- 日志引用：${input.log_ref}`);
+  lines.push(`- 说明：${input.summary}`);
+  if (input.reasons.length > 0) {
+    for (const r of input.reasons) lines.push(`- 拒绝原因 [${r.code}]：${r.detail}`);
+  }
+  if (input.counts) {
+    const roles = Object.entries(input.counts.by_role)
+      .map(([role, c]) => `${role}=执行${c.executions}/复用${c.reuses}/拒绝${c.rejections}`)
+      .join("，");
+    lines.push(`- 计数：执行 ${input.counts.executions_total} / 复用 ${input.counts.reuses_total} / 拒绝 ${input.counts.rejections_total}${roles ? `（${roles}）` : ""}`);
+  }
+  lines.push("- 复用边界：同候选 + 同环境 + 同门禁范围 + 有效通过计数才可复用；凭证缺失/失败/空集/跳过/取消/层级不足或不可核验一律重跑受影响范围；需独立验证的合同/安全/领域门禁与人工裁决权保留。");
+  lines.push("");
+  return lines.join("\n");
+}
+
 /** 渲染完整的「已采集证据」+「需要独立判断」两段（评审输入的可复用单元）。 */
 export function renderReviewEvidenceInput(opts: {
   facts: AttemptFactsCollection;
@@ -11517,6 +11562,8 @@ export function renderReviewEvidenceInput(opts: {
   claimsOrigin?: string | null;
   /** 采集失败/无采集结果时的显式说明（此时 facts 仍须给出「未采集」形态，绝不用空代替）。 */
   unavailableReason?: string | null;
+  /** g-744：测试门禁凭证的复用决策（缺省不渲染该段，旧调用方输出不变）。 */
+  testGateCredential?: ReviewTestGateCredentialInput | null;
 }): string {
   const lines: string[] = [];
   const why = String(opts.unavailableReason ?? "").trim();
@@ -11536,6 +11583,8 @@ export function renderReviewEvidenceInput(opts: {
   lines.push(renderReviewLiveCandidateLine(consistency, opts.liveCandidate ?? null), "");
   // g-695 P1④②：diff 规模的来源（展示面同一条原则：现场值必须自报家门）。
   lines.push(renderReviewDiffBasisLine(opts.facts.diff_basis ?? null, opts.reviewCandidate ?? null), "");
+  const gateSection = renderReviewTestGateCredential(opts.testGateCredential ?? null);
+  if (gateSection) lines.push(gateSection.replace(/\n+$/, ""), "");
   lines.push("## 需要独立判断", "");
   for (const item of REVIEW_INDEPENDENT_JUDGMENT_ITEMS) lines.push(`- ${item}`);
   lines.push("");
@@ -11609,6 +11658,8 @@ export function formatReviewPrompt(opts: {
   evidenceCandidateOrigin?: string | null;
   /** 现采候选（现场值；只标注来源不同，**不参与**一致性判定）。 */
   liveCandidate?: string | null;
+  /** g-744：测试门禁凭证复用决策（缺省不渲染该段）。 */
+  testGateCredential?: ReviewTestGateCredentialInput | null;
   /**
    * g-695：执行者自述原文（判据 3：**只**以「执行者声称 X」形貌出现）。
    *
@@ -11679,6 +11730,7 @@ export function formatReviewPrompt(opts: {
       claimsText: opts.executorClaims ?? null,
       claimsOrigin: opts.executorClaimsOrigin ?? null,
       unavailableReason: opts.evidence.unavailable_reason ?? null,
+      testGateCredential: opts.testGateCredential ?? null,
     })
     : renderReviewEvidenceInput({
       facts: emptyFactsCollection("本次派发未提供已采集证据"),
@@ -11690,6 +11742,7 @@ export function formatReviewPrompt(opts: {
       claimsText: opts.executorClaims ?? null,
       claimsOrigin: opts.executorClaimsOrigin ?? null,
       unavailableReason: "本次派发未提供已采集证据（调用方未注入采集结果）——凡未在此列出的事项均为未知。",
+      testGateCredential: opts.testGateCredential ?? null,
     });
   const evidenceBlock = block(evidenceInput);
 
@@ -13082,6 +13135,8 @@ export function startAttempt(
     baselineFallbackReason?: string | null;
     sourceAttempt?: string | null;
     acceptanceItems?: string[] | null;
+    /** g-744：唯一最低最终验收层（shakedown/integration/full/everything；缺省不落盘）。 */
+    acceptanceTier?: string | null;
     templateVersion?: string | null;
     promptHash?: string | null;
     contextDigest?: string | null;
@@ -13111,6 +13166,11 @@ export function startAttempt(
   }
   if (opts.sourceAttempt !== undefined && opts.sourceAttempt !== null && (typeof opts.sourceAttempt !== "string" || !opts.sourceAttempt.trim())) {
     throw new GraphError("source_attempt 必须是非空 string；空值请传 null 或省略");
+  }
+  if (opts.acceptanceTier !== undefined && opts.acceptanceTier !== null) {
+    if (typeof opts.acceptanceTier !== "string" || !["shakedown", "integration", "full", "everything"].includes(opts.acceptanceTier)) {
+      throw new GraphError("acceptanceTier 只允许 shakedown/integration/full/everything；空值请传 null 或省略");
+    }
   }
   if (opts.acceptanceItems !== undefined && opts.acceptanceItems !== null) {
     if (!Array.isArray(opts.acceptanceItems)) {
@@ -13197,6 +13257,10 @@ export function startAttempt(
   if (opts.acceptanceItems !== undefined) {
     meta.acceptance_items = opts.acceptanceItems !== null ? opts.acceptanceItems.map((it) => it.trim()) : null;
   }
+  // g-744：唯一最低最终验收层（测试门禁凭证的「所需层级」真源；缺省不落盘）。
+  if (opts.acceptanceTier !== undefined) {
+    meta.acceptance_tier = opts.acceptanceTier !== null ? String(opts.acceptanceTier).trim() : null;
+  }
   // g-241：持久化模板版本、prompt hash、上下文快照 digest 及上下文版本
   if (opts.templateVersion && opts.templateVersion.trim()) {
     meta.template_version = opts.templateVersion.trim();
@@ -13251,6 +13315,7 @@ export function startAttempt(
     ...(opts.baselineFallbackReason !== undefined ? { baseline_fallback_reason: opts.baselineFallbackReason } : {}),
     ...(opts.sourceAttempt !== undefined ? { source_attempt: opts.sourceAttempt !== null ? opts.sourceAttempt.trim() : null } : {}),
     ...(opts.acceptanceItems !== undefined ? { acceptance_items: opts.acceptanceItems !== null ? opts.acceptanceItems.map((it) => it.trim()) : null } : {}),
+    ...(opts.acceptanceTier !== undefined ? { acceptance_tier: opts.acceptanceTier !== null ? String(opts.acceptanceTier).trim() : null } : {}),
     ...(opts.templateVersion && opts.templateVersion.trim() ? { template_version: opts.templateVersion.trim() } : {}),
     ...(opts.promptHash && opts.promptHash.trim() ? { prompt_hash: opts.promptHash.trim() } : {}),
     ...(opts.contextDigest && opts.contextDigest.trim() ? { context_digest: opts.contextDigest.trim() } : {}),
@@ -21195,6 +21260,50 @@ function collectCallerEvidenceProvenance(raw: Record<string, unknown>): {
  *      与报告逐项对账，并对未提交 tracked 改动、未跟踪用户文件、不可解析输出一律拒绝；
  *   ④ 为**引擎自算**（goal.md 判据文本）。
  *  采集、对账与留痕校验全部发生在**任何事件之前**；普通（非 fast_track）accept 与 force/object 路径不变。 */
+/** g-744：主管侧（resolveAccept）测试门禁凭证复用判定（展示复用原因与来源、可核对计数）。 */
+export interface SupervisorTestGateCredential {
+  reusable: boolean;
+  credential_id: string | null;
+  required_level: string;
+  reasons: Array<{ code: string; detail: string }>;
+  summary: string;
+  source: string | null;
+  log_ref: string | null;
+  counts: { executions_total: number; reuses_total: number; rejections_total: number; by_role: Record<string, { executions: number; reuses: number; rejections: number }> } | null;
+}
+
+/** g-744：主管侧（resolveAccept）记录一次凭证复用/拒绝判定（role=supervisor）并返回可展示结果。 */
+function supervisorGateCredential(root: string, id: string, actor: string, attempt: string | null): SupervisorTestGateCredential | null {
+  try {
+    const r = evaluateGateReuseForAttempt(root, id, attempt, "supervisor");
+    // 目标从未产出过门禁凭证 ⇒ 不记录「拒绝复用」事件、不向返回体新增字段：既有交付路径零回归
+    // （无凭证并不等于凭证失效；凭证缺失由评审输入/工具入口单独提示）。
+    if (!r.found) return null;
+    recordGateReuseDecision(root, id, {
+      role: "supervisor",
+      credential_id: r.credential_id,
+      required_level: r.required_level,
+      decision: r.decision,
+      actor,
+      attempt,
+      source: r.credential_id ? `<goalDir>/${TEST_GATE_CREDENTIALS_DIR}/${r.credential_id}.json` : null,
+    });
+    const counts = testGateCounts(root, id);
+    return {
+      reusable: r.decision.reusable,
+      credential_id: r.credential_id,
+      required_level: r.required_level,
+      reasons: r.decision.reasons,
+      summary: r.decision.summary,
+      source: r.credential_id ? `<goalDir>/${TEST_GATE_CREDENTIALS_DIR}/${r.credential_id}.json` : null,
+      log_ref: r.credential?.result.log_ref ?? null,
+      counts: { executions_total: counts.executions_total, reuses_total: counts.reuses_total, rejections_total: counts.rejections_total, by_role: counts.by_role },
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function resolveAccept(
   root: string,
   id: string,
@@ -21225,7 +21334,7 @@ export function resolveAccept(
      */
     statePrep?: true;
   },
-): { ok: boolean; fast_track?: boolean } {
+): { ok: boolean; fast_track?: boolean; test_gate_credential?: SupervisorTestGateCredential | null } {
   // g-693 att-006 P0①：`statePrep` 的**运行时强门**（见该参数的说明）。
   //
   // 两道判定，任一不满足就**抛错**（不是静默忽略）：
@@ -21485,7 +21594,9 @@ export function resolveAccept(
   );
   if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
   markIndependentReviewMissing(root, id, doc, opts.actor);
-  return { ok: true };
+  // g-744：主管默认复用有效测试门禁凭证；候选/输入/环境/层级变化或缺凭证 ⇒ 判定为拒绝复用并留痕（不改变接受语义）。
+  const supervisorGate = supervisorGateCredential(root, id, opts.actor, currentAttemptOf(root, id));
+  return { ok: true, ...(supervisorGate ? { test_gate_credential: supervisorGate } : {}) };
 }
 
 /** 接受映射覆盖的六态（由 applyAcceptMapping 分支派生，单一真源）。 */
