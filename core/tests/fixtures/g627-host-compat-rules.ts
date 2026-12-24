@@ -163,17 +163,17 @@ export function narrowingProblems(input: {
   } else {
     const { lower, upper } = parsed;
     assertEqualRangeShape(problems, lower, upper);
-    // 下界必须**恰好**是本轮声明的下限 `0.2.2-rc.5`（负责人裁决：rc.1/rc.2 从未真机验证，声称支持它们不实在）：
-    // 放宽会重新把已删除嵌套 spec 分支的宿主纳入声明范围（rc.1 的 startActivation 读 spec.request.parent.id
-    // ⇒ TypeError 静默误派）；抬高则会排除唯一真机验证过的宿主。
-    if (compareSemver(lower, "0.2.2-rc.5") !== 0) problems.push(`下界必须恰为 0.2.2-rc.5（实得 ${lower}）⇒ 超出本轮声明的下限`);
-    // 上界 g-664 由 `0.2.4-0` 抬到 `0.3.1-0`（覆盖 `0.3.0` 全系，负责人裁决 2026-12-14）。仍是**硬钉**：
+    // 下界 g-747：由 `0.2.2-rc.5` 收到 `0.3.0`（负责人裁决：适配 DSH 0.4.0，声明面收口到
+    // `>=0.3.0 <0.5.0`；0.2.x 支持放弃，不为保 0.2.x 硬堆分支）。仍是**硬钉**：
+    // 放宽会重新把 0.2.x 线（含已删除的 `prepareContinuable` 能力名与嵌套 spec 分支）纳入声明范围；
+    // 抬高则会排除本轮真机验证过的 0.3.0-rc.4（参考栈）。
+    if (compareSemver(lower, "0.3.0") !== 0) problems.push(`下界必须恰为 0.3.0（实得 ${lower}）⇒ 超出本轮声明的下限`);
+    // 上界 g-747：由 `0.3.1-0` 抬到 `0.5.0`（覆盖 0.3.x 与 0.4.x 两线，负责人裁决 2026-12-25）。仍是**硬钉**：
     // 判定强度不降（不是跟随 manifest 推导，否则「自洽地改宽」就不会红）。
-    // 为何不是 `<0.3.0`：`semver.satisfies("0.3.0-rc.2", ">=0.2.2-rc.5 <0.3.0", {includePrerelease:true})`
-    // 返回 **true**（预发布先于同号正式版），会误放行未实测的 rc.2 —— 看似收紧、实则放宽。
-    // 为何不是 `<=0.3.0-rc.1`：仓库两处守卫解析器只认 `>=X <Y` 形态（本文件 `parseHostRange`、
-    // `g647` 的 `satisfiesDeclaredRange`），`<0.3.1-0` 可沿用既有解析而不改正则。
-    if (upper !== "0.3.1-0") problems.push(`上界必须为 0.3.1-0（未实测的 0.3.1 线必须排除），实得 ${upper}`);
+    // 为何不是 `<0.4.0`：`semver.satisfies("0.4.0-alpha.1", ">=0.3.0 <0.4.0", {includePrerelease:true})`
+    // 返回 **true**（预发布先于同号正式版），会误放行未实测的 0.4.0 线 —— 看似收紧、实则放宽。
+    // 用 `<0.5.0` 作开区间上界：0.4.x（含预发布）全部纳入，0.5.0 及其后排除。
+    if (upper !== "0.5.0") problems.push(`上界必须为 0.5.0（未实测的 0.5.0 线必须排除），实得 ${upper}`);
     problems.push(...crossFileConsistency(enginesRange, lower, input.compatDoc, input.g624Doc));
     problems.push(...proseRangeConsistency(enginesRange, lower, [
       { name: "dsh-graph-host/README.md", text: input.hostReadme },

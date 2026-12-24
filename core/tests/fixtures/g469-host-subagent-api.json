@@ -261,6 +261,257 @@
           }
         ]
       }
+    },
+    {
+      "host_version": "0.3.0-rc.4",
+      "tarball": "deepseek-ai-dsh-subagent-0.3.0-rc.4.tgz",
+      "tarball_sha256": "ffd555fe4baa50b2bcfcc44fcc5102de13ca305285eec61977ec658cb3dfd9b1",
+      "entry_sha256": "08166fa893b8634cc4f1ff4554251aefb8bdd25623ae2479f950c31475745509",
+      "typert_sha256": "f83deab4c1c8c9dab0a5b0a1b0d5a24197d9a0206fdd12b713d3f942c51559f0",
+      "methods": {
+        "startActivation": true,
+        "startContinuable": false
+      },
+      "service_method_names": [
+        "resolveMaxDepth",
+        "startActivation",
+        "rootOf",
+        "capacityOf",
+        "namesOf",
+        "resolveName",
+        "waitForTreeWork",
+        "sendMessage",
+        "interrupt",
+        "selectModel",
+        "drainDescendants",
+        "listDescendants",
+        "prompt",
+        "interruptByUser",
+        "selectModelByUser",
+        "registerProvider",
+        "getProvider"
+      ],
+      "dispatch_impl": {
+        "name": "startActivation",
+        "sha256": "f053e111ff38dd033a23a0255d58835e915931374222cd15f572ae4f708558f4",
+        "source": "async startActivation(spec) {\n\t\t\tconst provider = this.expectProvider(spec.provider);\n\t\t\tif (spec.childId !== void 0 && provider.continuable !== true) throw new SubagentError(\"reserved child ids require a local backend\", \"UNSUPPORTED_CAPABILITY\");\n\t\t\tassertSubagentMaxDepth(spec.maxDepth);\n\t\t\tthis.assertCapabilities(provider, spec);\n\t\t\tconst manager = this.requireManager();\n\t\t\tif (this.ctx.get(\"agents\")?.get(spec.parent.id) !== spec.parent) throw new SubagentError(\"subagent creation requires the exact live parent agent\", \"UNAUTHORIZED\");\n\t\t\tif (spec.outputSchema !== void 0) assertObjectJsonSchema(spec.outputSchema);\n\t\t\tif (provider.continuable === true) return manager.startLocal(spec, () => {\n\t\t\t\tthis.assertProviderCurrent(provider);\n\t\t\t\treturn provider;\n\t\t\t});\n\t\t\tconst start = provider.start.bind(provider);\n\t\t\treturn manager.startExternal(spec, (request) => {\n\t\t\t\tthis.assertProviderCurrent(provider);\n\t\t\t\treturn start(request);\n\t\t\t});\n\t\t}"
+      },
+      "manager_impl": {
+        "name": "startLocal",
+        "sha256": "a2c85da2dd718f7767527f822d7d49c4f1a3d6fcfc987d8947e33ec925a5e395",
+        "source": "async startLocal(spec, currentProvider) {\n        const parent = spec.parent;\n        this.assertAdmitting(parent);\n        const ancestry = this.ancestryForChild(parent);\n        const reservation = this.reserveName(parent, spec.name);\n        const path = joinAgentPath(this.pathOf(parent, ancestry.root), reservation.name);\n        try {\n            return await this.startLocalNamed(spec, currentProvider, ancestry, reservation, path);\n        }\n        finally {\n            reservation.release();\n        }\n    }"
+      },
+      "spec_fields": [
+        "childId",
+        "maxDepth",
+        "name",
+        "outputSchema",
+        "parent",
+        "provider"
+      ],
+      "receipt_keys": [
+        "childId",
+        "dispose",
+        "name",
+        "result"
+      ],
+      "optional_field_defaults": {
+        "delivery": "parent"
+      },
+      "declared_types": {
+        "SubagentActivationSpec": {
+          "sha256": "9f51c5b32578db8d14283c70974cb5a6cdb093263458aaacfeb03503f41f3d9c",
+          "fields": [
+            {
+              "name": "provider",
+              "optional": false
+            },
+            {
+              "name": "label",
+              "optional": false
+            },
+            {
+              "name": "name",
+              "optional": true
+            },
+            {
+              "name": "childId",
+              "optional": true
+            },
+            {
+              "name": "signal",
+              "optional": false
+            },
+            {
+              "name": "delivery",
+              "optional": false
+            }
+          ],
+          "source": "export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 'signal'> {\n    /** Registered backend to use. */\n    readonly provider: string;\n    /** Short task label retained in cataloged child membership. */\n    readonly label: string;\n    /**\n     * Requested name, unique among the parent's children: 1–32 lower-case\n     * letters, digits, or hyphens starting with a letter, other than `lead`.\n     * Omission selects the first free `agent-N`.\n     */\n    readonly name?: string;\n    /** Optional reserved identity for a local child; external backends allocate their own ids. */\n    readonly childId?: SessionId;\n    /** Cancellation before publication; callers own later cancellation through dispose. */\n    readonly signal: AbortSignal;\n    /** Parent delivery notifies the model; caller delivery only returns the result. Local children always enter the parent catalog. */\n    readonly delivery: 'parent' | 'caller';\n}"
+        },
+        "SubagentActivation": {
+          "sha256": "90a8ecbd2742af13e8a26cf9a049c7500a359475ca0364d354f56d0a59467321",
+          "fields": [
+            {
+              "name": "childId",
+              "optional": false
+            },
+            {
+              "name": "name",
+              "optional": false
+            },
+            {
+              "name": "messageId",
+              "optional": true
+            },
+            {
+              "name": "result",
+              "optional": false
+            }
+          ],
+          "source": "export interface SubagentActivation {\n    /** Stable identity of the child. */\n    readonly childId: SessionId;\n    /**\n     * Model-facing name: slash-separated names from the root when every creator\n     * below the root is named, otherwise the child Session id.\n     */\n    readonly name: string;\n    /** Accepted inbox message, when the backend has a local inbox. */\n    readonly messageId?: MessageId;\n    /**\n     * Execution result after teardown settles and notifications are sent; capture failures reject.\n     * Teardown failures are reported by dispose() without replacing a captured result.\n     */\n    readonly result: Promise<SubagentResult>;\n    /** Stop and release only this activation; rejects on teardown failure. */\n    dispose(): Promise<void>;\n}"
+        }
+      },
+      "provider_capability": {
+        "name": "prepareContinuable",
+        "present_in_entry": false,
+        "present_in_manager_impls": [
+          {
+            "method": "startLocal",
+            "has_capability": false
+          },
+          {
+            "method": "startExternal",
+            "has_capability": false
+          }
+        ],
+        "continuable_declared": true
+      }
+    },
+    {
+      "host_version": "0.4.0-alpha.1",
+      "tarball": "deepseek-ai-dsh-subagent-0.4.0-alpha.1.tgz",
+      "tarball_sha256": "0e82408abdc52472a93ae12b97585a38089e9d896fca8fecadf0696da0ff396c",
+      "entry_sha256": "a0d4b954b71408e099d59946f9e64b7520b3b9948d3316018a86e2f11eba037f",
+      "typert_sha256": "650b21bd08aea3545503f65e46c594b6e9dad991ecb4f00a45936f1c26a66825",
+      "methods": {
+        "startActivation": true,
+        "startContinuable": false
+      },
+      "service_method_names": [
+        "resolveMaxDepth",
+        "startActivation",
+        "rootOf",
+        "capacityOf",
+        "namesOf",
+        "resolveName",
+        "waitForTreeWork",
+        "sendMessage",
+        "interrupt",
+        "selectModel",
+        "drainDescendants",
+        "listDescendants",
+        "prompt",
+        "interruptByUser",
+        "selectModelByUser",
+        "registerProvider",
+        "getProvider"
+      ],
+      "dispatch_impl": {
+        "name": "startActivation",
+        "sha256": "7ccdffe1634ae9c9b05c6bc0bbb9838df41edd0aee91993adc4f070f1b91a9d9",
+        "source": "async startActivation(spec) {\n\t\t\tconst provider = this.expectProvider(spec.provider);\n\t\t\tif (spec.childId !== void 0 && provider.continuable !== true) throw new SubagentError(\"reserved child ids require a local backend\", \"UNSUPPORTED_CAPABILITY\");\n\t\t\tassertSubagentMaxDepth(spec.maxDepth);\n\t\t\tthis.assertCapabilities(provider, spec);\n\t\t\tconst manager = this.requireManager();\n\t\t\tif (this.ctx.get(\"agents\")?.get(spec.parent.id) !== spec.parent) throw new SubagentError(\"subagent creation requires the exact live parent agent\", \"UNAUTHORIZED\");\n\t\t\tif (provider.continuable === true) return manager.startLocal(spec, () => {\n\t\t\t\tthis.assertProviderCurrent(provider);\n\t\t\t\treturn provider;\n\t\t\t});\n\t\t\tconst start = provider.start.bind(provider);\n\t\t\treturn manager.startExternal(spec, (request) => {\n\t\t\t\tthis.assertProviderCurrent(provider);\n\t\t\t\treturn start(request);\n\t\t\t});\n\t\t}"
+      },
+      "manager_impl": {
+        "name": "startLocal",
+        "sha256": "a2c85da2dd718f7767527f822d7d49c4f1a3d6fcfc987d8947e33ec925a5e395",
+        "source": "async startLocal(spec, currentProvider) {\n        const parent = spec.parent;\n        this.assertAdmitting(parent);\n        const ancestry = this.ancestryForChild(parent);\n        const reservation = this.reserveName(parent, spec.name);\n        const path = joinAgentPath(this.pathOf(parent, ancestry.root), reservation.name);\n        try {\n            return await this.startLocalNamed(spec, currentProvider, ancestry, reservation, path);\n        }\n        finally {\n            reservation.release();\n        }\n    }"
+      },
+      "spec_fields": [
+        "childId",
+        "maxDepth",
+        "name",
+        "parent",
+        "provider"
+      ],
+      "receipt_keys": [
+        "childId",
+        "dispose",
+        "name",
+        "result"
+      ],
+      "optional_field_defaults": {
+        "delivery": "parent"
+      },
+      "declared_types": {
+        "SubagentActivationSpec": {
+          "sha256": "9f51c5b32578db8d14283c70974cb5a6cdb093263458aaacfeb03503f41f3d9c",
+          "fields": [
+            {
+              "name": "provider",
+              "optional": false
+            },
+            {
+              "name": "label",
+              "optional": false
+            },
+            {
+              "name": "name",
+              "optional": true
+            },
+            {
+              "name": "childId",
+              "optional": true
+            },
+            {
+              "name": "signal",
+              "optional": false
+            },
+            {
+              "name": "delivery",
+              "optional": false
+            }
+          ],
+          "source": "export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 'signal'> {\n    /** Registered backend to use. */\n    readonly provider: string;\n    /** Short task label retained in cataloged child membership. */\n    readonly label: string;\n    /**\n     * Requested name, unique among the parent's children: 1–32 lower-case\n     * letters, digits, or hyphens starting with a letter, other than `lead`.\n     * Omission selects the first free `agent-N`.\n     */\n    readonly name?: string;\n    /** Optional reserved identity for a local child; external backends allocate their own ids. */\n    readonly childId?: SessionId;\n    /** Cancellation before publication; callers own later cancellation through dispose. */\n    readonly signal: AbortSignal;\n    /** Parent delivery notifies the model; caller delivery only returns the result. Local children always enter the parent catalog. */\n    readonly delivery: 'parent' | 'caller';\n}"
+        },
+        "SubagentActivation": {
+          "sha256": "90a8ecbd2742af13e8a26cf9a049c7500a359475ca0364d354f56d0a59467321",
+          "fields": [
+            {
+              "name": "childId",
+              "optional": false
+            },
+            {
+              "name": "name",
+              "optional": false
+            },
+            {
+              "name": "messageId",
+              "optional": true
+            },
+            {
+              "name": "result",
+              "optional": false
+            }
+          ],
+          "source": "export interface SubagentActivation {\n    /** Stable identity of the child. */\n    readonly childId: SessionId;\n    /**\n     * Model-facing name: slash-separated names from the root when every creator\n     * below the root is named, otherwise the child Session id.\n     */\n    readonly name: string;\n    /** Accepted inbox message, when the backend has a local inbox. */\n    readonly messageId?: MessageId;\n    /**\n     * Execution result after teardown settles and notifications are sent; capture failures reject.\n     * Teardown failures are reported by dispose() without replacing a captured result.\n     */\n    readonly result: Promise<SubagentResult>;\n    /** Stop and release only this activation; rejects on teardown failure. */\n    dispose(): Promise<void>;\n}"
+        }
+      },
+      "provider_capability": {
+        "name": "prepareContinuable",
+        "present_in_entry": false,
+        "present_in_manager_impls": [
+          {
+            "method": "startLocal",
+            "has_capability": false
+          },
+          {
+            "method": "startExternal",
+            "has_capability": false
+          }
+        ],
+        "continuable_declared": true
+      }
     }
   ]
 }

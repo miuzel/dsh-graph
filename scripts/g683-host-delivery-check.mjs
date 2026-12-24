@@ -64,7 +64,7 @@ const NEG_SHOTS_DIR = join(EV_DIR, "negative-shots");
 const MAIN_EVIDENCE = join(EV_DIR, "evidence.json");
 const NEG_EVIDENCE = join(EV_DIR, "evidence-negative-401.json");
 const RUN_LOCK = join(WORKTREE, "tmp", ".g683-run.lock");    // 串行锁（复核冻结纪律）
-const VERSION_ROOT = join(WORKTREE, "tmp", "dsh-test", "0.2.2-rc.5");
+const VERSION_ROOT = join(WORKTREE, "tmp", "dsh-test", "0.3.0");
 const WORKSPACE = join(VERSION_ROOT, "workspace");
 const DSH_HOME = join(WORKTREE, "tmp", "dsh-test", "0.2.2", "home");
 const PROFILE_DIR = join(DSH_HOME, "profiles", "web");
@@ -818,7 +818,7 @@ async function stopInstance(reason, port, opts = {}) {
 const spawnedInstances = new Map();   // pid → {log, at}
 function startInstance(logPath, port) {
   const fd = openSync(logPath, "a", 0o644);
-  const child = spawn("bash", [join(WORKTREE, "scripts", "dsh-test-web.sh"), "0.2.2-rc.5", "--port", String(port)], {
+  const child = spawn("bash", [join(WORKTREE, "scripts", "dsh-test-web.sh"), "0.3.0", "--port", String(port)], {
     cwd: WORKTREE, detached: false, stdio: ["ignore", fd, fd],
   });
   const rec = { pid: child.pid, log: logPath, at: new Date().toISOString() };

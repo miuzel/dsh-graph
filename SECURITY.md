@@ -12,7 +12,7 @@ dsh-graph 是一个**单机单用户**的目标看板工具：它把工作组织
 | 预发布版（`-alpha` / `-beta` / `-rc` 等，如当前的 `1.4.0-alpha`） | ⚠️ 不在安全支持范围内，仅供试用与早期反馈 |
 | 更早的 minor | ❌ 不受支持，请先升级 |
 
-宿主兼容范围与 `engines.dsh` 一致，为 `>=0.2.2-rc.5 <0.3.1-0`（见 `dsh-graph-host/package.json` 的 `engines.dsh`）。落在该区间之外的 DSH 宿主不属于受支持组合；Node 侧要求 `>=22`。
+宿主兼容范围与 `engines.dsh` 一致，为 `>=0.3.0 <0.5.0`（见 `dsh-graph-host/package.json` 的 `engines.dsh`）。落在该区间之外的 DSH 宿主不属于受支持组合；Node 侧要求 `>=22`。
 
 ## 报告漏洞
 

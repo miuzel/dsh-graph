@@ -3,16 +3,18 @@
 本文是**真实宿主测试**（`makeRealHost` / `loadHostStack` / 真实 HTTP 链路）的唯一环境说明。
 它回答三个问题：**在哪个宿主上跑**、**怎么准备**、**失配时怎么快速判红**。
 
-## 1. 三个明确 profile（不是「本机当前全局」）
+## 1. 两个明确 profile（不是「本机当前全局」）
 
-插件声明支持 `>=0.2.2-rc.5 <0.3.1-0`（真源：`dsh-graph-host/package.json` 的 `engines.dsh`；g-664 起上界由 `<0.2.4-0` 抬升，覆盖 `0.3.0` 全系，其中 `0.3.0-rc.1` 已实测，`0.3.0-rc.2`/正式版 UNVERIFIED）。声明区间内
-需要真实宿主覆盖的是三个 profile，写在 `core/tests/_host-profiles.ts` 的 `HOST_PROFILES`（唯一真源）：
+插件声明支持 `>=0.3.0 <0.5.0`（真源：`dsh-graph-host/package.json` 的 `engines.dsh`；g-747 起声明面收口到 0.3.0 下界，覆盖 0.3.x 与 0.4.x 两线；0.2.x 线已放弃，不再声明支持）。声明区间内
+需要真实宿主覆盖的是两个 profile，写在 `core/tests/_host-profiles.ts` 的 `HOST_PROFILES`（唯一真源）：
 
 | profile | 说明 | 工具执行能力包 |
 | --- | --- | --- |
-| `0.2.2-rc.5` | **参考栈**（默认）。单参考栈 full 与无参权威入口都用它 | `dsh-tool-executor-native`（`setExecutor`） |
-| `0.2.3-alpha.2` | 当前开发机全局宿主同版本线；认证拆到独立插件 | `dsh-tool-executor-native`（`setExecutor`） |
-| `0.2.3-alpha.3` | 工具注册表模型的第一个宿主 | `dsh-tool-registry-native`（`setRoot`） |
+| `0.3.0-rc.4` | **参考栈**（默认）。单参考栈 full 与无参权威入口都用它 | `dsh-tool-registry-native`（`setRoot`） |
+| `0.4.0-alpha.1` | 0.4.x 线：`prepareContinuable()` 改为 `continuable: true`；`dsh-session-store` 独立成包 | `dsh-tool-registry-native`（`setRoot`） |
+
+历史 profile（`0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3`）已随 0.2.x 线放弃，不再列入 `HOST_PROFILES`；
+其 `dsh-tool-executor-native` / `dsh-tool-registry-native` 双供电分支代码仍保留（`installToolRuntimeCapability` 按栈实际形状探测）。
 
 **不再有「npm 全局自动发现」**：g-647 删除了 `core/tests/_host-stack.ts` 里的 `npm root -g` 回落，以及
 「测试进程内自行安装私有栈」的行为（旧实现会 npm install 到 `tmp/g507-host-stack/`）。安装现在只能显式发生：
@@ -27,7 +29,7 @@
    必须指向某份栈的 `node_modules/@deepseek-ai` 目录；
 2. **共享只读栈（默认，入口只认它）**：**主工作树根** `tmp/host-stack/<profile>/node_modules/@deepseek-ai`
    （共享根可用 `DSH_GRAPH_SHARED_HOST_STACK_DIR` 覆盖；profile 由参数或 `DSH_GRAPH_HOST_PROFILE`
-   指定，缺省 = 参考栈 `0.2.2-rc.5`）。worktree 经 `.git` 的 gitdir 定位主树根，**不**遍历其它 attempt
+   指定，缺省 = 参考栈 `0.3.0-rc.4`）。worktree 经 `.git` 的 gitdir 定位主树根，**不**遍历其它 attempt
    或主树的 `tmp/host-profiles`，也**不**回落本机全局宿主；
 3. 仅 `resolveHostProfile`（测试 helper）保留的兼容回落：本 worktree 私有
    `tmp/host-profiles/<profile>/`。运行入口（`prep` / `host-matrix.mjs` / `host-verify.mjs`）走
@@ -36,7 +38,7 @@
 以上都没有 ⇒ 入口非零退出并给出**可直接执行的预置命令**（含版本）：
 
 ```bash
-node scripts/host-profile.mjs install-shared 0.2.2-rc.5   # 共享只读栈，一次安装（chmod a-w）
+node scripts/host-profile.mjs install-shared 0.3.0-rc.4   # 共享只读栈，一次安装（chmod a-w）
 ```
 
 共享栈是只读依赖：入口对版本/完整性/写位做只读核对，写位仍在即报 `SHARED-STACK-FAIL` 并提示
@@ -50,9 +52,9 @@ node scripts/host-profile.mjs install-shared 0.2.2-rc.5   # 共享只读栈，�
 失败保留完整日志并输出退出码/耗时/日志路径；真实退出码原样透传。**不再手工逐项 export**：
 
 ```bash
-node scripts/host-profile.mjs prep --profile 0.2.2-rc.5 -- node scripts/run-tests.mjs core/tests/g474-child-reuse.test.ts
-node scripts/host-profile.mjs prep --profile 0.2.3-alpha.3 -- node scripts/test-tier.mjs shakedown
-node scripts/host-profile.mjs prep --profile 0.2.2-rc.5 -- bash scripts/build.sh
+node scripts/host-profile.mjs prep --profile 0.3.0-rc.4 -- node scripts/run-tests.mjs core/tests/g474-child-reuse.test.ts
+node scripts/host-profile.mjs prep --profile 0.4.0-alpha.1 -- node scripts/test-tier.mjs shakedown
+node scripts/host-profile.mjs prep --profile 0.3.0-rc.4 -- bash scripts/build.sh
 ```
 
 私有运行态变量也可一次性导出：`source tmp/env/<profile>/env.sh`（由 `prep` 生成并校验 realpath 不越界）。
@@ -61,7 +63,7 @@ node scripts/host-profile.mjs prep --profile 0.2.2-rc.5 -- bash scripts/build.sh
 
 ```bash
 node scripts/host-profile.mjs list                      # 三个 profile 是否就绪（只读，显示共享栈路径与来源）
-node scripts/host-profile.mjs install-shared 0.2.2-rc.5 # 共享只读栈（主树根 tmp/host-stack/<profile>/，chmod a-w）
+node scripts/host-profile.mjs install-shared 0.3.0-rc.4 # 共享只读栈（主树根 tmp/host-stack/<profile>/，chmod a-w）
 node scripts/host-profile.mjs install-shared --all      # 三个 profile 逐个固化
 node scripts/host-profile.mjs preflight <profile>       # 运行前预检；失配立即列出缺什么/哪处不一致
 node scripts/host-profile.mjs report <profile>          # 一行 JSON（profile / dsh / node / 工具执行能力 / 栈目录 / 来源）
@@ -113,7 +115,7 @@ node scripts/win-smoke-test.mjs --static-only .
 
 ```bash
 node scripts/host-matrix.mjs                     # 三个 profile 跑观测模板专题
-node scripts/host-matrix.mjs --profile 0.2.3-alpha.3
+node scripts/host-matrix.mjs --profile 0.4.0-alpha.1
 node scripts/host-matrix.mjs --suite g505-keepalive.test.ts --suite g506-care.test.ts
 node scripts/host-matrix.mjs --dry-run           # 只打印计划与预检结果
 ```
@@ -144,14 +146,14 @@ node scripts/host-matrix.mjs --dry-run           # 只打印计划与预检结�
 
 ## 7. 单参考栈 full（与矩阵正交）
 
-文档指定的**参考栈**是 `0.2.2-rc.5`。候选收口只在它上面跑一次无参全集（只走唯一入口，无需手工 export）：
+文档指定的**参考栈**是 `0.3.0-rc.4`。候选收口只在它上面跑一次无参全集（只走唯一入口，无需手工 export）：
 
 ```bash
-node scripts/host-profile.mjs prep --profile 0.2.2-rc.5 -- node scripts/run-tests.mjs
+node scripts/host-profile.mjs prep --profile 0.3.0-rc.4 -- node scripts/run-tests.mjs
 ```
 
 `prep` 自动导出共享栈（`DSH_GRAPH_HOST_STACK_DIR`/`DSH_GATE_DSH_ROOT`）、私有 `DSH_HOME`/`TMPDIR`、
-`DSH_GATE_DISCOVERY=explicit` 与 npm/pnpm 缓存（全部在本 worktree `tmp/env/0.2.2-rc.5/` 下）。
+`DSH_GATE_DISCOVERY=explicit` 与 npm/pnpm 缓存（全部在本 worktree `tmp/env/0.3.0-rc.4/` 下）。
 
 **口径**：三宿主矩阵绿 ⇒「真实宿主专题在三 profile 绿」，**不等于**「三宿主全集绿」；
 单参考栈 full 绿 ⇒「参考栈全集绿」，**不等于**「声明区间所有版本全集绿」。两者不得互相冒充。
@@ -287,9 +289,9 @@ g-645 的集成候选在 `g-645-att-01` 工作树的 `39bb8b8`。**难点**：�
 ```bash
 # 以下命令必须在**本 attempt 工作树根**（.worktrees/g-647-att-02）执行；
 # --cwd 相对本树根解析，候选树是同级目录，故写 ../g-645-att-01。
-node scripts/host-profile.mjs preflight 0.2.2-rc.5        # ① 前置：共享只读栈 profile 就绪
+node scripts/host-profile.mjs preflight 0.3.0-rc.4        # ① 前置：共享只读栈 profile 就绪
 (cd ../g-645-att-01 && bash scripts/build.sh && node --check dist/lib/client.js)   # ② 候选树自建
-for p in 0.2.2-rc.5 0.2.3-alpha.2 0.2.3-alpha.3; do
+for p in 0.3.0-rc.4 0.4.0-alpha.1; do
   node scripts/host-profile.mjs prep --profile "$p" -- node scripts/host-verify.mjs --cwd ../g-645-att-01 --profile "$p" \
     --suite g474-child-reuse.test.ts --suite g505-keepalive.test.ts \
     --suite g506-care.test.ts --suite g506-care-bootstrap.test.ts --label "g-645@39bb8b8"

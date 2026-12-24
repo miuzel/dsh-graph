@@ -101,12 +101,21 @@ export function resolveToolExecutorPackage(S: string): string {
 
 export async function loadHostPackages() {
   const S = resolveScope();  const load = (p: string, f = "index.js") => import(pathToFileURL(join(S, p, "lib", f)).href);
+  // g-747：0.4.x 线把 SessionStore 从 `dsh-session` 拆到 `dsh-session-store`，并新增
+  // `dsh-session-data-persisted`（AgentLoop 0.4 构造与 create 需要 `sessionData` 服务）。
+  // 两点都按能力探测（包存在才加载）——不按宿主版本分流，0.3.x 与 0.4.x 共用同一夹具。
+  const probe = (p: string) => {
+    try { return existsSync(join(S, p, "lib", "index.js")); } catch { return false; }
+  };
+  const maybe = async (p: string) => (probe(p) ? await load(p) : null);
   return {
     S,
     Context: (await load("cordis")).Context,
     llm: await load("dsh-llm"),
     agent: await load("dsh-agent"),
     session: await load("dsh-session"),
+    sessionStore: await maybe("dsh-session-store"),
+    sessionData: await maybe("dsh-session-data-persisted"),
     projection: await load("dsh-session-projection"),
     systemPrompt: await load("dsh-system-prompt"),
     tools: await load("dsh-tools"),
@@ -168,13 +177,17 @@ export async function makeRealHost(opts: {
     });
   }
   await P.persist.apply(ctx, P.persist.Config({ root: join(ws, ".sessions") }));
-  new P.session.SessionStore(ctx);
+  // g-747：0.4.x 线的 SessionStore 在独立包；0.3.x 线仍在 dsh-session（能力探测，不按版本分流）。
+  const SessionStoreCtor = P.sessionStore?.SessionStore ?? P.session.SessionStore;
+  new SessionStoreCtor(ctx);
+  // g-747：0.4.x 线的 AgentLoop.create 需要 `sessionData` 服务；0.3.x 线无该包（跳过）。
+  if (P.sessionData?.PersistedSessionDataService) new P.sessionData.PersistedSessionDataService(ctx);
   if (opts.sessionQuery) {
     const q = await import(pathToFileURL(join(P.S, "dsh-session-query", "lib", "index.js")).href);
     new q.SessionQueryEngine(ctx);
   }
   new P.projection.default(ctx);
-  const systemPrompt = new P.systemPrompt.SystemPrompt(ctx, {});
+  const systemPrompt = new P.systemPrompt.SystemPrompt(ctx, P.systemPrompt.SystemPrompt.Config ? P.systemPrompt.SystemPrompt.Config({}) : {});
   new P.tools.ToolRuntime(ctx, {});
   // g-617：装载真实原生工具执行器（与宿主组合里的 `native-tool-executor` 同一实现，仅进程内直构）。
   // g-647：按栈实际形状安装（旧 `setExecutor` 供电 / alpha.3 起的 `setRoot` 注册表），不再写死包名。
@@ -214,10 +227,14 @@ export async function makeRealHost(opts: {
   // rc.5 里该服务**没有** init 钩子（initServiceInstances 按能力探测自动跳过），故三 profile 都能跑。
   await initServiceInstances([systemPrompt, wd, reg, llm, loop, subagents]);
   const prepareGate = opts.holdPrepare ? Promise.withResolvers<void>() : null;
+  // g-747：0.4.x 线的 provider 可续轮能力是 `continuable: true` 布尔位（旧线是
+  // `prepareContinuable()` 方法）。两个字段并存：0.4 线读 `continuable`，0.3.x 线读方法；
+  // 旧线对多余字段无感（测试夹具自身用真实宿主实现校验，这里不伪造宿主行为）。
   subagents.registerProvider({
     name: "spawn",
     capabilities: { agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true },
     inheritsParentContext: false,
+    continuable: true,
     prepareContinuable: async () => {
       if (prepareGate) await prepareGate.promise;
       return {};

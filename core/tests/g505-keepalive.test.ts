@@ -161,16 +161,25 @@ async function loadHostStack() {
   const llm = await load("dsh-llm");
   const agent = await load("dsh-agent");
   const session = await load("dsh-session");
+  // g-747：0.4.x 线把 SessionStore 拆到 `dsh-session-store`（0.3.x 线仍在 dsh-session）——
+  // 按包存在探测，两线共用同一夹具（不按宿主版本分流）。
+  let sessionStore: any = null;
+  try { sessionStore = await load("dsh-session-store"); } catch { /* 0.3.x 线无该包 */ }
   const projection = await load("dsh-session-projection");
   const systemPrompt = await load("dsh-system-prompt");
   const tools = await load("dsh-tools");
   const loop = await load("dsh-agent-loop");
+  // g-747：0.4.x 线的 sessionProjections 注册依赖 `sessionData` 服务（0.3.x 线不需要）——
+  // 按包存在探测，两线共用同一夹具。
+  let sessionData: any = null;
+  try { sessionData = await load("dsh-session-data-persisted"); } catch { /* 0.3.x 线无该包 */ }
   return {
+    sessionData,
     scope: dir,
     Context: cordis.Context,
     llm,
     AgentRegistry: agent.AgentRegistry,
-    SessionStore: session.SessionStore,
+    SessionStore: sessionStore?.SessionStore ?? session.SessionStore,
     SessionProjections: projection.default,
     SystemPrompt: systemPrompt.SystemPrompt,
     ToolRuntime: tools.ToolRuntime,
@@ -236,12 +245,13 @@ function makeFakeAdapter(LlmAdapter: any, opts: { defaults?: boolean } = {}) {
 /** 真实公开宿主全栈（无持久化、无网络、无真实 provider）。 */
 async function makeRealHost(opts: { adapterDefaults?: boolean } = {}) {
   const {
-    Context, llm: llmMod, AgentRegistry, SessionStore, SessionProjections, SystemPrompt, ToolRuntime, AgentLoop, installToolRuntime,
+    Context, llm: llmMod, AgentRegistry, SessionStore, SessionProjections, SystemPrompt, ToolRuntime, AgentLoop, installToolRuntime, sessionData,
   } = await loadHostStack();
   const hostCtx = new Context();
   new SessionStore(hostCtx);
+  if (sessionData?.PersistedSessionDataService) new sessionData.PersistedSessionDataService(hostCtx);
   new SessionProjections(hostCtx);
-  const systemPrompt = new SystemPrompt(hostCtx, {});
+  const systemPrompt = new SystemPrompt(hostCtx, SystemPrompt.Config ? SystemPrompt.Config({}) : {});
   new ToolRuntime(hostCtx, {});
   await installToolRuntime(hostCtx);
   const reg = new AgentRegistry(hostCtx);

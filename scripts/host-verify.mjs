@@ -12,7 +12,7 @@
  *
  * 用法：
  *   node scripts/host-verify.mjs --cwd ../g-645-att-01 \
- *     [--profile 0.2.2-rc.5] [--stack <node_modules/@deepseek-ai>] \
+ *     [--profile 0.3.0] [--stack <node_modules/@deepseek-ai>] \
  *     [--suite g474-child-reuse.test.ts]… [--label <自由文本>] [--dry-run]
  *
  * 语义边界（如实，不得夸大）：

@@ -14,7 +14,7 @@
  *
  * 用法：
  *   node scripts/host-matrix.mjs                      # 三个 profile 跑观测模板专题
- *   node scripts/host-matrix.mjs --profile 0.2.3-alpha.2   # 只跑一个 profile
+ *   node scripts/host-matrix.mjs --profile 0.4.0-alpha.1   # 只跑一个 profile
  *   node scripts/host-matrix.mjs --suite g505-keepalive.test.ts --suite g506-care.test.ts
  *   node scripts/host-matrix.mjs --labels perf         # 只挑带 perf 标签的文件（透传 test-tier）
  *   node scripts/host-matrix.mjs --dry-run             # 只打印计划与预检结果，不跑测试

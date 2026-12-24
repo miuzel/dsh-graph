@@ -21,7 +21,7 @@ const SCRIPT = join(REPO_ROOT, "scripts", "host-profile.mjs");
 const SKIP = process.platform === "win32" ? "g-740 预置覆盖 linux/WSL2（chmod 只读位语义）；原生 Windows 未验证" : false;
 const created: string[] = [];
 
-function fakeShared(spec: Record<string, string | undefined>, profile = "0.2.2-rc.5") {
+function fakeShared(spec: Record<string, string | undefined>, profile = "0.3.0-rc.4") {
   mkdirSync(TMP_ROOT, { recursive: true });
   const root = mkdtempSync(join(TMP_ROOT, "g740-prep-shared-"));
   created.push(root);
@@ -48,7 +48,7 @@ function makeReadOnly(dir: string) {
   } else if (st.isFile()) chmodSync(dir, st.mode & ~0o222);
 }
 
-function cleanSpec(version = "0.2.2-rc.5"): Record<string, string> {
+function cleanSpec(version = "0.3.0-rc.4"): Record<string, string> {
   const spec: Record<string, string> = {};
   for (const n of ["dsh", "cordis", "dsh-host-webserver", "dsh-client-connection", "dsh-agent", "dsh-agent-loop", "dsh-llm", "dsh-session", "dsh-session-projection", "dsh-session-persistence-jsonl", "dsh-system-prompt", "dsh-tools", "dsh-fs-local", "dsh-working-directory", "dsh-subagent", "dsh-tool-executor-native"]) {
     spec[n] = n === "cordis" ? "4.1.0" : version;
@@ -80,37 +80,37 @@ test.after(() => {
     removeTree(real);
   }
   // 清理本套件生成的私有运行态（仅本次 profile）
-  try { rmSync(join(TMP_ROOT, "env", "0.2.2-rc.5"), { recursive: true, force: true }); } catch { /* ignore */ }
+  try { rmSync(join(TMP_ROOT, "env", "0.3.0-rc.4"), { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
 test("g-740 ①：共享栈缺失 → 非零退出 + 查找路径 + install-shared <version>，不回落全局宿主", { skip: SKIP }, () => {
   const absent = join(TMP_ROOT, "g740-absent-shared-root");
-  const r = runPrep(["--profile", "0.2.2-rc.5", "--", "node", "-e", "process.exit(0)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: absent });
+  const r = runPrep(["--profile", "0.3.0-rc.4", "--", "node", "-e", "process.exit(0)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: absent });
   assert.notEqual(r.status, 0, "共享栈缺失必须非零退出");
-  assert.match(r.stderr, /查找路径 .*0\.2\.2-rc\.5.*node_modules\/@deepseek-ai/, "必须输出实际查找路径");
-  assert.match(r.stderr, /node scripts\/host-profile\.mjs install-shared 0\.2\.2-rc\.5/, "必须给出含版本的预置命令");
+  assert.match(r.stderr, /查找路径 .*0\.3\.0-rc\.4.*node_modules\/@deepseek-ai/, "必须输出实际查找路径");
+  assert.match(r.stderr, /node scripts\/host-profile\.mjs install-shared 0\.3\.0-rc\.4/, "必须给出含版本的预置命令");
 });
 
 test("g-740 ②③④：共享栈只读就绪 → 一次导出私有运行态、幂等、写入失败、退出码透传与日志清理/保留", { skip: SKIP }, () => {
   const root = fakeShared(cleanSpec());
-  const sharedProfile = join(root, "0.2.2-rc.5");
+  const sharedProfile = join(root, "0.3.0-rc.4");
 
-  const writable = runPrep(["--profile", "0.2.2-rc.5", "--", "node", "-e", "process.exit(0)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
+  const writable = runPrep(["--profile", "0.3.0-rc.4", "--", "node", "-e", "process.exit(0)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
   assert.notEqual(writable.status, 0, "共享栈仍有写位必须拒绝");
   assert.match(writable.stderr, /SHARED-STACK-FAIL/);
-  assert.match(writable.stderr, /install-shared 0\.2\.2-rc\.5/);
+  assert.match(writable.stderr, /install-shared 0\.3\.0-rc\.4/);
   // 写位由预置流程固化：模拟 install-shared 完成 chmod a-w
   makeReadOnly(sharedProfile);
   const script = `const o={stack:process.env.DSH_GRAPH_HOST_STACK_DIR,home:process.env.DSH_HOME,tmp:process.env.TMPDIR,xdg:process.env.XDG_RUNTIME_DIR,npm:process.env.npm_config_cache,pnpm:process.env.pnpm_config_store_dir};console.log(JSON.stringify(o))`;
-  const ok1 = runPrep(["--profile", "0.2.2-rc.5", "--", "node", "-e", script], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
+  const ok1 = runPrep(["--profile", "0.3.0-rc.4", "--", "node", "-e", script], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
   assert.equal(ok1.status, 0, ok1.stderr);
   const first = JSON.parse(String(ok1.stdout).split("\n").find((l) => l.startsWith("{"))!);
   for (const key of ["home", "tmp", "xdg", "npm", "pnpm"]) {
-    assert.ok(String(first[key]).startsWith(join(REPO_ROOT, "tmp", "env", "0.2.2-rc.5") + sep), `${key} 必须在私有运行态：${first[key]}`);
+    assert.ok(String(first[key]).startsWith(join(REPO_ROOT, "tmp", "env", "0.3.0-rc.4") + sep), `${key} 必须在私有运行态：${first[key]}`);
     assert.ok(existsSync(first[key]), `${key} 目录应已创建`);
   }
-  assert.equal(first.stack, join(root, "0.2.2-rc.5", "node_modules", "@deepseek-ai"));
-  assert.match(ok1.stderr, /\[host-prep\] profile=0\.2\.2-rc\.5 exit=0 ms=\d+/, "成功摘要：退出码/耗时");
+  assert.equal(first.stack, join(root, "0.3.0-rc.4", "node_modules", "@deepseek-ai"));
+  assert.match(ok1.stderr, /\[host-prep\] profile=0\.3\.0-rc\.4 exit=0 ms=\d+/, "成功摘要：退出码/耗时");
   assert.doesNotMatch(ok1.stderr, /log=\/.*\/run\.log/, "成功不保留日志夹具 (log=(cleaned))");
   // 只断言“本次运行”的日志目录已清理（g-740 嵌套 prep 场景下同一 runs 目录里可能有外层运行的目录，不能要求目录为空）。
   const runMatch = /run=(\S+)/.exec(ok1.stderr);
@@ -118,7 +118,7 @@ test("g-740 ②③④：共享栈只读就绪 → 一次导出私有运行态、
   assert.equal(existsSync(runMatch[1]), false, "成功时本次临时日志目录已清理");
 
   // 幂等：重复运行结果一致、跳过安装（无 npm 调用）
-  const ok2 = runPrep(["--profile", "0.2.2-rc.5", "--", "node", "-e", script], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
+  const ok2 = runPrep(["--profile", "0.3.0-rc.4", "--", "node", "-e", script], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
   assert.equal(ok2.status, 0, ok2.stderr);
   assert.deepEqual(JSON.parse(String(ok2.stdout).split("\n").find((l) => l.startsWith("{"))!), first, "重复运行幂等");
 
@@ -126,42 +126,42 @@ test("g-740 ②③④：共享栈只读就绪 → 一次导出私有运行态、
   assert.throws(() => writeFileSync(join(sharedProfile, "node_modules", "@deepseek-ai", "dsh-tools", "x"), "x"), /EACCES|EPERM/);
 
   // 真实退出码透传；失败保留完整日志
-  const fail = runPrep(["--profile", "0.2.2-rc.5", "--", "node", "-e", "console.error('boom-reason'); process.exit(7)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
+  const fail = runPrep(["--profile", "0.3.0-rc.4", "--", "node", "-e", "console.error('boom-reason'); process.exit(7)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
   assert.equal(fail.status, 7, "真实退出码必须透传");
   const m = /log=(\S+)/.exec(fail.stderr);
   assert.ok(m && existsSync(m[1]), "失败必须保留日志路径");
   assert.match(readFileSync(m[1], "utf8"), /boom-reason/);
-  assert.match(fail.stderr, /\[host-prep\] profile=0\.2\.2-rc\.5 exit=7 ms=\d+/);
+  assert.match(fail.stderr, /\[host-prep\] profile=0\.3\.0-rc\.4 exit=7 ms=\d+/);
   // 版本不匹配（别的版本冒充）→ 拒绝
   const wrongRoot = fakeShared(cleanSpec("0.2.3-alpha.2"));
-  const wrong = runPrep(["--profile", "0.2.2-rc.5", "--", "node", "-e", "process.exit(0)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: wrongRoot });
+  const wrong = runPrep(["--profile", "0.3.0-rc.4", "--", "node", "-e", "process.exit(0)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: wrongRoot });
   assert.notEqual(wrong.status, 0, "版本不匹配必须拒绝");
   assert.match(wrong.stderr, /栈与 profile 不一致|SHARED-STACK-FAIL/);
-  assert.match(wrong.stderr, /install-shared 0\.2\.2-rc\.5/);
+  assert.match(wrong.stderr, /install-shared 0\.3\.0-rc\.4/);
 });
 
 test("g-740 ⑤：私有运行态软链越界（realpath）拒绝；共享栈文件缺失给可行动路径", { skip: SKIP }, () => {
   const root = fakeShared(cleanSpec());
-  makeReadOnly(join(root, "0.2.2-rc.5"));
+  makeReadOnly(join(root, "0.3.0-rc.4"));
   const envRoot = join(TMP_ROOT, "env");
-  const home = join(envRoot, "0.2.2-rc.5", "dsh-home");
-  try { rmSync(join(envRoot, "0.2.2-rc.5"), { recursive: true, force: true }); } catch { /* ignore */ }
+  const home = join(envRoot, "0.3.0-rc.4", "dsh-home");
+  try { rmSync(join(envRoot, "0.3.0-rc.4"), { recursive: true, force: true }); } catch { /* ignore */ }
   mkdirSync(envRoot, { recursive: true });
-  mkdirSync(join(envRoot, "0.2.2-rc.5"), { recursive: true });
+  mkdirSync(join(envRoot, "0.3.0-rc.4"), { recursive: true });
   // 把 dsh-home 指到 tmp 外（仓库根 docs/）→ realpath 复核拒绝
   try { symlinkSync(join(REPO_ROOT, "docs"), home); } catch { /* exists */ }
-  const escape = runPrep(["--profile", "0.2.2-rc.5", "--", "node", "-e", "process.exit(0)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
+  const escape = runPrep(["--profile", "0.3.0-rc.4", "--", "node", "-e", "process.exit(0)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: root });
   assert.notEqual(escape.status, 0, "软链越界必须拒绝");
   assert.match(escape.stderr, /PRIVATE-ENV-FAIL|realpath/);
-  try { rmSync(join(envRoot, "0.2.2-rc.5"), { recursive: true, force: true }); } catch { /* ignore */ }
+  try { rmSync(join(envRoot, "0.3.0-rc.4"), { recursive: true, force: true }); } catch { /* ignore */ }
 
   // 共享栈缺文件（dsh-subagent 缺失）→ 拒绝 + install-shared
   const broken = cleanSpec();
   delete broken["dsh-subagent"];
   const brokenRoot = fakeShared(broken);
-  makeReadOnly(join(brokenRoot, "0.2.2-rc.5"));
-  const r = runPrep(["--profile", "0.2.2-rc.5", "--", "node", "-e", "process.exit(0)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: brokenRoot });
+  makeReadOnly(join(brokenRoot, "0.3.0-rc.4"));
+  const r = runPrep(["--profile", "0.3.0-rc.4", "--", "node", "-e", "process.exit(0)"], { DSH_GRAPH_SHARED_HOST_STACK_DIR: brokenRoot });
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /dsh-subagent|SHARED-STACK-FAIL/);
-  assert.match(r.stderr, /install-shared 0\.2\.2-rc\.5/);
+  assert.match(r.stderr, /install-shared 0\.3\.0-rc\.4/);
 });

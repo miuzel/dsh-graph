@@ -949,6 +949,15 @@ function buildSubagentActivationSpec(payload) {
   return { provider, label, ...task, signal, delivery: "parent" };
 }
 
+/**
+ * 0.4.x 线（`0.4.0-alpha.1` 起）：`dsh-subagent` 把 provider 的可续轮能力由
+ * `prepareContinuable()` 方法改为 `continuable: true` 布尔位（`startActivation` 读它分流
+ * `manager.startLocal` / `manager.startExternal`）；扁平 spec 与 `delivery: "parent"`
+ * 不变，故只需 `probeContinuableProvider()` 的二条件并集（`continuable === true ||
+ * typeof provider?.prepareContinuable === "function"`）——不按宿主版本分流。
+ * `startActivation` 的返回 receipt（`childId` 可读）与 `sendMessage` / `rootOf` /
+ * `interrupt` 签名在 0.4.0-alpha.1 与 0.3.x 同形（见 docs/host-compat-0.4.0.md §2）。
+ */
 export async function startSubagentCompat(subagents, spec) {
   if (subagents && typeof subagents.startActivation === "function") {
     return subagents.startActivation(buildSubagentActivationSpec(spec));
@@ -964,7 +973,7 @@ export async function startSubagentCompat(subagents, spec) {
     }
   } catch { /* 探测失败不影响 fail-closed 结论 */ }
   throw new Error(
-    "subagents 服务缺少派发 API（需 startActivation，DSH ≥ 0.2.2-rc.5；"
+    "subagents 服务缺少派发 API（需 startActivation，DSH ≥ 0.3.0；"
     + "本插件已不再支持更早宿主）："
     + `无法启动子代理，已注册 provider：${registered}`,
   );

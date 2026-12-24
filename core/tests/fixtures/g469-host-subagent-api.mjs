@@ -26,7 +26,10 @@ import { readFileSync } from "node:fs";
 // g-627：宿主下限 >=0.2.2-rc.1 起只剩 `startActivation`（`startContinuable` 已删除）。
 // 夹具保留对各版真实实现里**仍存在**的派发方法做记录，但派发结论只认 `startActivation`。
 const DISPATCH_METHODS = ["startActivation", "startContinuable"];
+// g-747：0.4.0-alpha.1 起 provider 的可续轮能力由 `prepareContinuable()` 方法改为
+// `continuable: true` 布尔位；`SubagentProvider` 包本身提供该字段的类型声明真源。
 const PROVIDER_CAPABILITY = "prepareContinuable";
+const PROVIDER_PACKAGE = "@deepseek-ai/dsh-subagent";
 
 /** tarball 内单文件读取（只读，不落盘）：tar -xzOf <tgz> <path>。 */
 function readMember(tgz, member) {
@@ -186,6 +189,12 @@ function describeTarball(tgz) {
       ? "parent"
       : null;
 
+  // g-747：`SubagentProvider` 接口里 `continuable?: true` 的声明（由 provider 侧决定本地可续轮）。
+  // 0.4.0-alpha.1 提供/src/types.ts 的接口声明；旧线（0.2.x）无该字段 ⇒ false。
+  const providerTypes = tryReadMember(tgz, "package/lib/types/types.d.ts") ?? "";
+  const continuableDeclared = /continuable\??\s*:\s*true/.test(providerTypes)
+    || /readonly\s+continuable\??\s*:/.test(providerTypes);
+
   return {
     host_version: pkg.version,
     tarball: tgz.split("/").pop(),
@@ -218,6 +227,8 @@ function describeTarball(tgz) {
       present_in_manager_impls: Object.entries(managerBodies)
         .filter(([, body]) => body)
         .map(([name, body]) => ({ method: name, has_capability: body.includes(PROVIDER_CAPABILITY) })),
+      // g-747：0.4.x 线 provider 能力改名为布尔位 `continuable`（类型声明里的 readonly continuable?: true）。
+      continuable_declared: continuableDeclared,
 
     },
   };
