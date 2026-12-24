@@ -57,6 +57,7 @@ import {
   NOT_COLLECTED_MARKER,
   // g-690 证据模型（判据 5/6 复用同源）
   parseEvidenceBlock,
+  parseExecutorReportBlock,
   assessmentFactCollisions,
   EVIDENCE_REQUIRED_FIELDS,
   // g-721 缺陷 A：来源口径的唯一真源（测试按它断言，不另抄一份映射）
@@ -582,5 +583,155 @@ test("g-691 兼容：旧 attempt（无 baseline/无 worktree）不抛错，全�
     assert.equal(typeof text, "string");
   } finally {
     rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * g-749：冻结候选事实（不依赖 worktree 存活；经所属仓库 Git 对象重建）
+ * ========================================================================== */
+
+/** 追加一段真实改动并返回新 sha（用于构造与冻结候选不同的现场 HEAD）。 */
+function commitAnotherChange(repo: string): string {
+  writeFileSync(join(repo, "z.txt"), "extra\n");
+  git(repo, ["add", "."]);
+  git(repo, ["commit", "-qm", "later"]);
+  return git(repo, ["rev-parse", "HEAD"]).trim();
+}
+
+test("g-749 判据1：冻结 baseline/candidate 已知且 worktree 已删除 ⇒ 经所属仓库 Git 对象重建 changed_paths/change_scale（与存活时一致）", () => {
+  const s = setupWithRepo();
+  try {
+    let doc = loadGoal(s.file);
+    doc.meta.candidate_commit = s.cand;
+    // 真实看板形态：worktree 惯例放在仓根 `.worktrees/<goal>-att-NN`，canonical_root = 仓根下 `.dsh-graph`
+    doc.meta.worktree = {
+      path: join(s.repo, ".worktrees", "g-691-att-01"),
+      branch: "g-691-att-01",
+      canonical_root: join(s.repo, ".dsh-graph"),
+    };
+    saveGoal(s.file, doc);
+    // 现场 HEAD 前移（模拟主树/执行树 HEAD 已不是冻结候选）
+    const later = commitAnotherChange(s.repo);
+    assert.notEqual(later, s.cand, "前置：现场 HEAD 已前移到 later");
+
+    const alive = collectAttemptFacts(s.root, s.goal, s.attempt, {
+      meta: { ...doc.meta, candidate_commit: s.cand, worktree: { path: s.repo } },
+      runner: (cwd, args) => git(cwd, args),
+    });
+    const dead = collectAttemptFacts(s.root, s.goal, s.attempt, {
+      meta: doc.meta,
+      runner: (cwd, args) => git(cwd, args),
+    });
+    for (const key of ["git.changed_paths", "git.change_scale"] as const) {
+      assert.equal(dead.items[key].status, "collected", `${key} 必须能从所属仓库对象重建`);
+      assert.equal(dead.items[key].value, alive.items[key].value, `${key} 与 worktree 存活时一致`);
+    }
+    assert.equal(dead.items["git.changed_paths"].value, 2);
+    assert.equal(dead.items["git.change_scale"].value, "2f/+2/-0");
+    // 不把当前主树 HEAD 冒充候选：候选仍是冻结值，live_head 另存现场值且不得被当作候选
+    assert.equal(dead.items["git.candidate_commit"].value, s.cand);
+    assert.equal(dead.diff_basis?.candidate, s.cand);
+    assert.equal(dead.diff_basis?.candidate_source, "frozen");
+    assert.equal(dead.live_head, null, "已删除的执行树没有现场值（不得回落到主树 HEAD）");
+    assert.equal(dead.tree, null, "执行树目录语义不变（删除即 null）");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-749 判据2 负向对照：端点不可解析（仓库对象缺失/无归属仓库）⇒ 诚实 not_collected，不伪造 0", () => {
+  const s = setupWithRepo();
+  try {
+    const doc = loadGoal(s.file);
+    // ① 候选 SHA 在所属仓库对象库里不存在（非法/缺失对象）
+    doc.meta.candidate_commit = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    doc.meta.worktree = { path: join(s.repo, ".worktrees", "g-691-att-01"), canonical_root: join(s.repo, ".dsh-graph") };
+    saveGoal(s.file, doc);
+    const missingObj = collectAttemptFacts(s.root, s.goal, s.attempt, { runner: (cwd, args) => git(cwd, args) });
+    for (const key of ["git.changed_paths", "git.change_scale"] as const) {
+      assert.equal(missingObj.items[key].status, "not_collected", `${key} 必须未采集`);
+      assert.ok(String(missingObj.items[key].reason ?? "").trim().length > 0, "必须给出原因");
+    }
+    assert.equal(isNotCollectedMarker(renderCollected(missingObj.items["git.changed_paths"])), true, "不得渲染成 0");
+
+    // ② 仓库不可定位：无 worktree 路径、无 canonical_root ⇒ 不读取任何非所属仓库
+    const noPathDoc = loadGoal(s.file);
+    noPathDoc.meta.candidate_commit = s.cand;
+    noPathDoc.meta.worktree = { branch: "g-691-att-01" };
+    saveGoal(s.file, noPathDoc);
+    const unreachable = collectAttemptFacts(s.root, s.goal, s.attempt, { runner: (cwd, args) => git(cwd, args) });
+    for (const key of ["git.changed_paths", "git.change_scale"] as const) {
+      assert.equal(unreachable.items[key].status, "not_collected");
+      assert.match(String(unreachable.items[key].reason), /所属仓库|未采集|不可/);
+    }
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-749 判据5：collectFrozenCandidateFacts 导出接口可复用（委托 collectAttemptFacts，不复制实现）", async () => {
+  const mod = await import("../ops.ts");
+  assert.equal(typeof mod.collectFrozenCandidateFacts, "function", "冻结候选事实必须有稳定导出入口");
+  const s = setupWithRepo();
+  try {
+    const doc = loadGoal(s.file);
+    doc.meta.candidate_commit = s.cand;
+    doc.meta.worktree = { path: join(s.repo, ".worktrees", "g-691-att-01"), canonical_root: join(s.repo, ".dsh-graph") };
+    saveGoal(s.file, doc);
+    const viaApi = mod.collectFrozenCandidateFacts(s.root, s.goal, s.attempt, {
+      meta: doc.meta,
+      runner: (cwd, args) => git(cwd, args),
+    });
+    const direct = collectAttemptFacts(s.root, s.goal, s.attempt, {
+      meta: doc.meta,
+      runner: (cwd, args) => git(cwd, args),
+    });
+    assert.equal(viaApi.items["git.changed_paths"].value, direct.items["git.changed_paths"].value);
+    assert.equal(viaApi.items["git.change_scale"].value, direct.items["git.change_scale"].value);
+    assert.equal(viaApi.diff_basis?.candidate, s.cand);
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-749 判据3：graph_write_results 重写自述后机器证据仍保留冻结候选事实（不因重写丢失）", () => {
+  const s = setupWithRepo();
+  try {
+    const doc = loadGoal(s.file);
+    doc.meta.baseline_commit = s.base;
+    doc.meta.candidate_commit = s.cand;
+    doc.meta.worktree = {
+      path: join(s.repo, ".worktrees", "g-691-att-01"),
+      branch: "g-691-att-01",
+      canonical_root: join(s.repo, ".dsh-graph"),
+    };
+    saveGoal(s.file, doc);
+    const rep = ["## 结果", "", "完成了", "", "## 验证与未验证", "", "跑了", "", "## 风险与裁决", "", "无"].join("\n");
+    // 子代理首次落盘（subagent/end，捕获自动正文）
+    writeAttemptResults(s.root, { goal: s.goal, attempt: s.attempt, source: "subagent/end", text: rep });
+    // 主管/重写路径改写自述（manual，走 finalizeResultsContent 的合并/覆盖分支）
+    writeAttemptResults(s.root, { goal: s.goal, attempt: s.attempt, source: "manual", actor: "human:gui", text: rep + "\n补一句重写说明" });
+    const text = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    const block = parseExecutorReportBlock(text);
+    const fact = (key: string) => block.facts.find((f) => f.key === key)?.value;
+    assert.equal(fact("git.baseline_commit"), s.base, "重写后基线仍是冻结值");
+    assert.equal(fact("git.candidate_commit"), s.cand, "重写后候选仍是冻结值（不被现场 HEAD 替换）");
+    assert.equal(fact("git.changed_paths"), "2", "重写后 diff 事实仍来自所属仓库对象");
+    assert.equal(fact("git.change_scale"), "2f/+2/-0");
+    const ev = parseEvidenceBlock(text);
+    const evFact = (key: string) => ev.record?.facts.find((f) => String(f.key) === key)?.value;
+    assert.equal(evFact("git.candidate_commit"), s.cand, "证据段里的候选事实不因重写丢失");
+    assert.equal(evFact("git.worktree"), join(s.repo, ".worktrees", "g-691-att-01"), "证据段的工作树也未采集时保持记录值（不因对象形态丢失）");
+    assert.equal(String(evFact("git.changed_paths")), "2");
+    // 现场 HEAD 不是候选：把仓库 HEAD 再前移一位后重写，diff 仍量冻结候选
+    const later = commitAnotherChange(s.repo);
+    writeAttemptResults(s.root, { goal: s.goal, attempt: s.attempt, source: "manual", actor: "human:gui", text: rep });
+    const text2 = readFileSync(attemptResultsFile(findGoalFile(s.root, s.goal), s.attempt), "utf8");
+    const block2 = parseExecutorReportBlock(text2);
+    assert.equal(block2.facts.find((f) => f.key === "git.candidate_commit")?.value, s.cand);
+    assert.equal(block2.facts.find((f) => f.key === "git.changed_paths")?.value, "2", "现场 HEAD 前移不改变冻结候选的 diff");
+    assert.notEqual(later, s.cand);
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
   }
 });
