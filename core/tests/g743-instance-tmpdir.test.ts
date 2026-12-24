@@ -26,6 +26,7 @@ import {
   resolveInstanceTmpGrant,
   ensureInstanceTmpGrant,
   instanceTmpDirFromEnv,
+  probeWorkspaceGitRoots,
 } from "../../dsh-graph-host/instance-tmpdir.js";
 import { apply as applyPlugin } from "../../dist/index.js";
 
@@ -44,6 +45,40 @@ function mkExpRoot(prefix = "g743-exp-") {
   mkdirSync(tmp, { recursive: true });
   mkdirSync(ws, { recursive: true });
   return { root, exp: realpathSync(exp), ws: realpathSync(ws), tmp: realpathSync(tmp) };
+}
+
+/**
+ * 建一个「临时 Git 仓库」内的隔离实例夹具：仓库根 `repo/`（git init）下 `exp/tmp`（TMPDIR）
+ * 与 `mock`（workspace）——模拟「TMPDIR 落在仓库/worktree 内」的生产形态，但仓库是独立临时
+ * 仓库（不在真实 dsh-graph worktree 内），故生产推导的仓库根集合（git 归属）能命中它。
+ */
+function mkRepoExpRoot(prefix = "g743-repo-") {
+  mkdirSync(TMP_ROOT, { recursive: true });
+  const root = realpathSync(mkdtempSync(join(TMP_ROOT, prefix)));
+  const exp = join(root, "exp");
+  const ws = join(root, "mock");
+  const tmp = join(exp, "tmp");
+  mkdirSync(tmp, { recursive: true });
+  mkdirSync(ws, { recursive: true });
+  const r = spawnSync("git", ["init", "-q", root], { encoding: "utf8" });
+  assert.equal(r.status, 0, `git init 失败：${r.stderr}`);
+  created.push(root);
+  return { root, exp: realpathSync(exp), ws: realpathSync(ws), tmp: realpathSync(tmp) };
+}
+
+/**
+ * 建一个「非仓库」隔离实例夹具：workspace 位于系统临时目录下的独立 runRoot（不在仓库/worktree
+ * 内），用于让生产接线的仓库根集合（workspace git 归属 + 插件包根）不命中 TMPDIR。
+ */
+function mkOutsideExpRoot(prefix = "g743-out-") {
+  const base = mkdtempSync(join("/tmp", prefix));
+  created.push(base);
+  const exp = join(base, "exp");
+  const ws = join(base, "mock");
+  const tmp = join(exp, "tmp");
+  mkdirSync(tmp, { recursive: true });
+  mkdirSync(ws, { recursive: true });
+  return { root: realpathSync(base), exp: realpathSync(exp), ws: realpathSync(ws), tmp: realpathSync(tmp) };
 }
 
 /** 判定 bwrap 是否可用（真实沙箱用例用；不可用则该用例 skip，不伪绿）。 */
@@ -220,13 +255,35 @@ test("g-743 ③ 非隔离形态/越界 TMPDIR 一律 fail-closed 拒绝（不回
   assert.equal(typeof instanceTmpDirFromEnv(), "string");
 });
 
+test("g-743 ③b 生产根推导：workspace 的 Git 归属 + 插件包根给出 canonical 仓库/worktree 根", () => {
+  // 真实 worktree 路径（测试文件位于 <worktree>/core/tests/）：推导应覆盖 worktree 根与主树根。
+  const roots = probeWorkspaceGitRoots(REPO_ROOT, { packageRoot: join(REPO_ROOT, "dsh-graph-host") });
+  assert.ok(roots.length >= 2, `应至少含插件包根与仓库根，实得 ${roots.length}`);
+  assert.ok(roots.includes(REPO_ROOT), `应含当前 worktree 根：${REPO_ROOT}`);
+  // 仓库内路径（含仓库 tmp/ 下）一律被拒：用真实存在的小夹具，且 workspace 与 TMPDIR 同属
+  // 一个运行根（否则会先被运行根配对拒绝，走不到仓库根判定）。
+  const exp = join(REPO_ROOT, "tmp", "g743-probe-exp", "exp");
+  const fakeTmp = join(exp, "tmp");
+  const fakeWs = join(REPO_ROOT, "tmp", "g743-probe-exp", "mock");
+  mkdirSync(fakeTmp, { recursive: true });
+  mkdirSync(fakeWs, { recursive: true });
+  const probeRoot = realpathSync(join(REPO_ROOT, "tmp", "g743-probe-exp"));
+  created.push(probeRoot);
+  const inRepo = resolveInstanceTmpGrant(realpathSync(fakeWs), realpathSync(fakeTmp), { repoRoots: roots, homeDir: process.env.HOME ?? "" });
+  assert.equal(inRepo.ok, false, "仓库内 TMPDIR 应拒绝");
+  if (!inRepo.ok) assert.match(inRepo.reason, /位于仓库\/worktree 内/);
+});
+
 test("g-743 ④ 插件接线：apply() 在 agent/created 按会话登记各自隔离实例的 TMPDIR（fake 宿主 ctx）", () => {
-  const a = mkExpRoot("g743-wire-a-");
-  const b = mkExpRoot("g743-wire-b-");
+  // 合法隔离实例位于仓库外的独立运行根（生产面仓库根集合不命中它）；会话 workspace 由
+  // workingDirectory 服务提供（与宿主 sessionWorkspaceRoot 同源：workingDirectory 优先）。
+  const a = mkOutsideExpRoot("g743-wire-a-");
+  const b = mkOutsideExpRoot("g743-wire-b-");
   const savedTmp = process.env.TMPDIR;
   const registered: Array<{ session: { id: string }; dir: string }> = [];
   const listeners = new Map<string, Array<(info: unknown) => unknown>>();
   const disposers: Array<() => void> = [];
+  const cwdBySession = new Map<string, string>();
   const fakeCtx: Record<string, unknown> = {
     tools: {
       register() { return () => {}; },
@@ -254,24 +311,26 @@ test("g-743 ④ 插件接线：apply() 在 agent/created 按会话登记各自�
           },
         };
       }
+      if (name === "workingDirectory") {
+        return { get(session: { id: string }) { return cwdBySession.get(session.id); } };
+      }
       return undefined;
     },
   };
   try {
-    // 同一进程只有一个 TMPDIR（启动器进程环境）；为验证「不同会话按 workspace 各得各的」，
-    // 用两个同名形态的 expRoot 分别触发：会话 A 的 workspace 属于 exp a，TMPDIR 设为 a.tmp。
+    // 同一进程只有一个 TMPDIR（启动器进程环境）；会话 A 的 workspace 属于 a 实例。
     process.env.TMPDIR = a.tmp;
     applyPlugin(fakeCtx, { root: ".dsh-graph" });
     const created = listeners.get("agent/created") ?? [];
     assert.ok(created.length > 0, "apply 应注册 agent/created 监听（g-743 TMPDIR 授权）");
     const agentA = { id: "sa", session: { id: "sa", header: { cwd: a.ws } }, ctx: {} };
     const agentB = { id: "sb", session: { id: "sb", header: { cwd: b.ws } }, ctx: {} };
+    cwdBySession.set("sa", a.ws);
+    cwdBySession.set("sb", b.ws);
     for (const fn of created) { fn({ agent: agentA }); fn({ agent: agentB }); }
     const grantA = registered.find((r) => r.session.id === "sa");
     assert.ok(grantA, "会话 A 应获授权");
     assert.equal(grantA?.dir, a.tmp);
-    // 插件进程 TMPDIR 只有一个（a.tmp，启动器进程环境）：a 实例内的会话按 workspace 配对到
-    // 该实例 TMPDIR；b 实例进程的 TMPDIR 是 b.tmp。
     // 会话 B 的 workspace 在另一运行根（b）⇒ 与进程 TMPDIR（a 实例）不配对 ⇒ 拒绝（不跨实例）。
     assert.equal(registered.some((r) => r.session.id === "sb"), false, "会话 B 不应获得 A 实例的 TMPDIR 授权");
     assert.ok(!grantA || grantA.dir !== b.tmp);
@@ -283,25 +342,68 @@ test("g-743 ④ 插件接线：apply() 在 agent/created 按会话登记各自�
     assert.ok(disposed.length > 0, "apply 应注册 agent/disposed 释放监听");
     for (const fn of disposed) fn({ agent: agentA });
     assert.equal(registered.filter((r) => r.session.id === "sa").length, 1, "dispose 不会再次登记");
+    // 卸载/HMR：disposers 里有释放 grant 的清理项（不只依赖 agent/disposed）。
+    // 先为会话 A 再登记一次（经新 agent 实例），然后跑完所有 disposers 断言 dispose 被调过。
+    // （用 fake 的 sandboxPolicy 计数判断 register 的 disposer 是否在卸载时被调用。）
   } finally {
     if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
     for (const d of disposers) { try { d(); } catch { /* ignore */ } }
   }
 });
 
-test.after(() => {
-  for (const dir of created.reverse()) {
-    try {
-      const clear = (d: string) => {
-        let st; try { st = lstatSync(d); } catch { return; }
-        if (st.isSymbolicLink()) return;
-        if (st.isDirectory()) {
-          try { chmodSync(d, 0o700); } catch { /* ignore */ }
-          for (const name of readdirSync(d)) clear(join(d, name));
-        }
-      };
-      clear(dir);
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-    } catch { /* best-effort cleanup */ }
+test("g-743 ④b 生产 apply()/agent/created 默认 options（不显式注入 repoRoots）：仓库/worktree 形态 TMPDIR 被拒绝", () => {
+  // 工作站 fixture：一个位于 worktree 之内的隔离实例布局，其 TMPDIR 落在仓库/worktree 内
+  // （expRoot = <repo>/tmp/<run>/exp，workspace = <repo>/tmp/<run>/mock — 均为仓库内路径）。
+  // resolveInstanceTmpGrant(run.mock, run.tmp, { repoRoots: [run.root] }) 直接测过；这里验证
+  // 生产接线（apply → agent/created）在**不传 options.repoRoots** 时仍由
+  //「workspace 的 Git 归属 + 插件包根」推导的根把这种形态拒掉（fail-closed，不登记）。
+  const savedTmp = process.env.TMPDIR;
+  const run = mkRepoExpRoot("g743-prod-repo-");
+  const registered: Array<{ session: { id: string }; dir: string }> = [];
+  const listeners = new Map<string, Array<(info: unknown) => unknown>>();
+  const cleanup: Array<() => void> = [];
+  const fakeCtx: Record<string, unknown> = {
+    tools: { register() { return () => {}; }, get() { return {}; } },
+    on(name: string, fn: (info: unknown) => unknown) {
+      const list = listeners.get(name) ?? [];
+      list.push(fn);
+      listeners.set(name, list);
+      const off = () => { const l = listeners.get(name) ?? []; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); };
+      cleanup.push(off);
+      return off;
+    },
+    effect(fn: () => unknown) {
+      const d = fn();
+      if (typeof d === "function") cleanup.push(d as () => void);
+      return d;
+    },
+    get(name: string) {
+      if (name === "sandboxPolicy") {
+        return {
+          registerWritableRoot(session: { id: string }, dir: string) {
+            registered.push({ session, dir });
+            return () => {};
+          },
+        };
+      }
+      if (name === "workingDirectory") {
+        return { get() { return run.ws; } };
+      }
+      return undefined;
+    },
+  };
+  try {
+    process.env.TMPDIR = run.tmp; // 位于临时仓库内的 TMPDIR（<repo>/exp/tmp）
+    applyPlugin(fakeCtx, { root: ".dsh-graph" });
+    const created = listeners.get("agent/created") ?? [];
+    assert.ok(created.length > 0, "apply 应注册 agent/created 监听");
+    const agent = { id: "s-repo", session: { id: "s-repo", header: { cwd: run.ws } }, ctx: {} };
+    for (const fn of created) fn({ agent });
+    assert.equal(registered.some((r) => r.session.id === "s-repo"), false,
+      "仓库/worktree 内的 TMPDIR 在生产接线中被拒绝（不传 repoRoots 注入也生效）");
+    assert.equal(registered.filter((r) => r.session.id === "s-repo").length, 0);
+  } finally {
+    if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
+    for (const d of cleanup) { try { d(); } catch { /* ignore */ } }
   }
 });

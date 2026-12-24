@@ -153,10 +153,16 @@ Node `mkdtempSync` 于是在 executor 里报 `ENOENT ... mkdtemp '<expRoot>/tmp/
   「一次 mkdir 后下一次失效」。
 - **会话级隔离**：每个会话只登记自己 workspace 所属实例的 TMPDIR（登记表是 `WeakMap<Agent, …>`，宿主侧
   也按 session 隔离）；不同实例的 TMPDIR 互不相同、互不授权——A 实例的 workspace 不会拿到 B 实例的 TMPDIR。
+  会话 workspace 与宿主 `sandboxPolicy.sessionWorkspaceRoot` 同源：`workingDirectory.get(session)` 优先，
+  其次 `session.header.cwd`；两者皆空则不登记。插件卸载/HMR 时 `disposers` 会释放所有仍存活的会话级登记
+  （另由 `agent/disposed` 释放已销毁会话）。
 - **fail-closed（不回落）**：非 `<expRoot>/tmp` 形态、TMPDIR 不存在/非目录、workspace 与 expRoot 不同运行根、
   TMPDIR 位于仓库/worktree、`$HOME/.dsh`、`.dsh-graph` 或 `/tmp` 根、无 `sandboxPolicy`/`registerWritableRoot`
   或登记抛错 —— 一律**不授予**（打印 `[dsh-graph-host] TMPDIR 授权拒绝（fail-closed）：<原因>`），绝不
   回落到 `/tmp`、仓库 tmp、其他 worktree 或 `~/.dsh`；沙箱仍按既有 workspace 边界执行。
+  仓库/worktree 根集合由**生产接线自行推导**（不依赖测试注入）：workspace 的 Git 归属（`git worktree list`
+  全部 worktree、`--show-toplevel`、`--git-common-dir` 的父目录）＋ 插件自身包根（`import.meta.url` 所在
+  目录及其父目录）；因此仓库/worktree 内任何路径（含仓库 `tmp/` 内的实例布局）都会被拒。
 - **旧宿主 / 无沙箱**：缺 `ctx.sandboxPolicy.registerWritableRoot` 时静默跳过（无沙箱就不存在该问题）。
 
 ### 8.3 已知宿主限制（dsh 侧未修，需宿主改 profile 才能彻底解决）

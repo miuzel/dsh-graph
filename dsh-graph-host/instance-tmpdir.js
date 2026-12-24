@@ -26,6 +26,7 @@
  * 的 profile 级配置）；只接受来自 `ctx.sandboxPolicy.registerWritableRoot` 的运行时登记。
  * 宿主不提供该 API（旧宿主）或未注入 `sandboxPolicy` 时静默跳过——沙箱本就不存在，无可影响。
  */
+import { execFileSync } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
@@ -38,6 +39,86 @@ function canonical(p) {
 function isUnder(child, parent) {
   if (child === parent) return true;
   return child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+/**
+ * 规范化生产面「仓库/worktree 根」集合：去空、去重、canonical 化。
+ * 任一调用方传入的根若解析失败则原样保留（canonical 退回词法 resolve），不因探测失败而丢弃
+ * 已有根（fail-closed 方向：多拒不少拒）。
+ * @param {Iterable<string> | undefined | null} roots
+ * @returns {string[]}
+ */
+export function sanitizeRepoRoots(roots) {
+  const out = [];
+  const seen = new Set();
+  for (const r of roots ?? []) {
+    if (typeof r !== "string" || !r.trim()) continue;
+    const c = canonical(r);
+    if (!c || seen.has(c)) continue;
+    seen.add(c);
+    out.push(c);
+  }
+  return out;
+}
+
+/**
+ * 生产面从「workspace 本身 + 插件自身所在包」推导仓库/worktree 根（不依赖测试注入）。
+ *
+ * 判定是**目录归属**语义：只要 TMPDIR 落在某个 Git 仓库/worktree 或插件包根内即拒绝（不区分
+ * TMPDIR 是否 gitignored —— 仓库 tmp/ 同样是仓库内路径）。来源：
+ *   1. workspace 的 Git 归属：`git worktree list --porcelain` 的全部 worktree（含主树与每个 linked
+ *      worktree）；`git rev-parse --show-toplevel` 所得工作树根；`--git-common-dir` 的父目录
+ *      （main worktree 根；非 worktree 的 bare 仓库亦覆盖）。
+ *   2. 插件自身所在包根（`packageRoot`，由调用方从 `import.meta.url` 计算）及其包外公共层父目录
+ *      （source 布局 `../prompts` 的上一级）。
+ * workspace 不是 Git 工作树、git 不可用时仍返回包根（不抛、不猜）；生产接线把这些根传给
+ * `resolveInstanceTmpGrant` 的 `options.repoRoots`，使「TMPDIR 位于仓库/worktree 内」在生产面生效。
+ *
+ * @param {string} workspace 会话工作区
+ * @param {{ packageRoot?: string | null }} [opts]
+ * @returns {string[]} canonical 根列表（可能为空，但包根可用时不会空）
+ */
+export function probeWorkspaceGitRoots(workspace, opts = {}) {
+  const out = new Set();
+  const add = (p) => {
+    if (typeof p !== "string" || !p.trim()) return;
+    out.add(canonical(p));
+  };
+  // 插件包根（必然）与 source 布局的包外公共层父目录。
+  if (typeof opts.packageRoot === "string" && opts.packageRoot) {
+    add(opts.packageRoot);
+    add(dirname(opts.packageRoot));
+  }
+  if (typeof workspace !== "string" || !workspace.trim()) return [...out];
+  const run = (args) => {
+    try {
+      const text = execFileSync("git", args, {
+        cwd: workspace, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
+      });
+      return typeof text === "string" ? text : String(text);
+    } catch {
+      return null;
+    }
+  };
+  const list = run(["worktree", "list", "--porcelain"]);
+  if (list) {
+    for (const line of list.split(/\r?\n/)) {
+      if (line.startsWith("worktree ")) add(line.slice("worktree ".length).trim());
+    }
+  }
+  const top = run(["rev-parse", "--show-toplevel"]);
+  if (top) add(top.trim());
+  const common = run(["rev-parse", "--git-common-dir"]);
+  if (common) {
+    const c = common.trim();
+    if (c) {
+      // worktree 内 `--git-common-dir` 可为相对路径；以 workspace 为基准解析后取其父目录。
+      const dir = isAbsolute(c) ? c : resolve(workspace, c);
+      add(dir);
+      add(dirname(dir));
+    }
+  }
+  return [...out];
 }
 
 /**
@@ -86,8 +167,7 @@ export function resolveInstanceTmpGrant(workspace, tmpdir, options = {}) {
   }
   // 拒绝面：正式仓库及其 worktree、生产 ~/.dsh、.dsh-graph 数据目录、系统 /tmp 根。
   const homeReal = homeDir ? canonical(homeDir) : "";
-  for (const repoRoot of options.repoRoots ?? []) {
-    const rr = canonical(repoRoot);
+  for (const rr of sanitizeRepoRoots(options.repoRoots)) {
     if (isUnder(tmpDir, rr)) return { ok: false, reason: `TMPDIR 位于仓库/worktree 内：${tmpDir}（仓库 ${rr}）` };
   }
   if (homeReal) {
