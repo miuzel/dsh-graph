@@ -232,6 +232,7 @@ Review 严格度**不是全局默认值**。首次初始化/接手一个项目�
 预期节省按**包含集合**计：去掉的是被包含层/重复层（如重复的 `shakedown`，约 107 秒），不是把 `integration` 或 `full` 本身重复跑一遍（约 175 秒）。
 
 **测试门禁凭证（机器可核验，跨角色复用）**：派发时可传 `acceptance_tier`（`shakedown` / `integration` / `full` / `everything`）作为唯一最低最终验收层；执行者交付时用 `node scripts/test-gate-credential.mjs` 实际运行一次最终门禁，产出含真实命令/层级/套件配置、候选 commit/tree 与未提交/未跟踪输入哈希、环境指纹、退出码、pass/fail/skip/cancel 计数与日志引用的凭证（`<goalDir>/credentials/`）。`graph_start_review` 与 `graph_resolve_accept` 默认复用有效凭证并回传 `test_gate_credential`（复用原因、来源与三角色执行/复用计数）；评审/主管改用 `gate.credential.reused` / `gate.credential.rejected` 事件核对。候选/输入/环境/门禁范围任一变化，或凭证缺失、失败、空集、跳过、取消、层级不足、不可核验 ⇒ 拒绝复用并重跑受影响范围；需独立验证的合同/安全/领域门禁与人工裁决权保留。
+`acceptance_tier` 未设置时所需层级固定缺省为 `full`（不得由已产出的凭证自授层级）；凭证的 `--level` 只接受合法层级，且必须由命令实际覆盖的测试文件集合证明（`node --test <files>` / `node scripts/run-tests.mjs <files>` 的目标文件须覆盖该层全部文件；`node scripts/test-tier.mjs <tier>` 的命令层级须 ≥ 声明层级；无分层清单或无法解析目标的命令只能用 `files` / `focused/<topic>`），否则拒绝产凭证。
 
 **铁律**：一档只是「不强制为不值得单测的改动新增单测」，绝不是可以不验证；任何档位都不得以
 「轻量/文案」为由跳过、删改或削弱既有测试，也不得降低质量判据门禁与人工 gate。

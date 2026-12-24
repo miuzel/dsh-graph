@@ -23,6 +23,7 @@ import {
   evaluateCredentialReuse,
   isWellFormedCredential,
   TEST_GATE_CREDENTIAL_VERSION,
+  TEST_GATE_TIERS,
   type CredentialExpectation,
   type CredentialReuseDecision,
   type TestGateCandidate,
@@ -494,13 +495,24 @@ export function canonicalGoalDir(dir: string): string {
   }
 }
 
+/** 未设置 `acceptance_tier` 时的固定缺省所需层级（不得由凭证自授层级）。 */
+export const TEST_GATE_DEFAULT_REQUIRED_LEVEL = "full";
+
+/** 合法的所需层级枚举（四个日常层级；attempt/goal 的 `acceptance_tier` 只接受这些值）。 */
+export function isValidAcceptanceTier(v: unknown): v is string {
+  return typeof v === "string" && (TEST_GATE_TIERS as readonly string[]).includes(v.trim());
+}
+
 /**
  * 解析「所需门禁层级」：attempt 记录的 `acceptance_tier`（g-744 派发时写入）→ goal 的 `acceptance_tier`
- * → 本 attempt 最新凭证的层级（执行者实际跑的那层）→ `"full"` 缺省。
+ * → 固定缺省 `"full"`。
+ *
+ * **不得**用「本 attempt 最新凭证的层级」自授所需层级：那会让 `tierCovers(gate.level, required)` 恒成立，
+ * 低层（shakedown）凭证即可自我证明「所需层就是 shakedown」。未设置或取值非法 ⇒ 固定缺省 `full`
+ * （fail-closed：低层凭证覆盖不了 full）。
  * 读取均为只读；读不到就回落，绝不抛错。
  */
 export function resolveRequiredLevel(root: string, goal: string, attempt?: string | null, goalDirIn?: string | null): string {
-  // 先读 attempt meta（attempt.md frontmatter 里的 meta）。
   try {
     const dir = goalDirIn ?? goalDirFor(root, goal);
     if (attempt) {
@@ -511,7 +523,8 @@ export function resolveRequiredLevel(root: string, goal: string, attempt?: strin
         if (m) {
           try {
             const meta = JSON.parse(m[1]);
-            if (typeof meta?.acceptance_tier === "string" && meta.acceptance_tier.trim()) return meta.acceptance_tier.trim();
+            // 枚举校验：非法值不采纳（回落 goal / 缺省），不把任意字符串当所需层级。
+            if (isValidAcceptanceTier(meta?.acceptance_tier)) return meta.acceptance_tier.trim();
           } catch {
             /* 非 JSON frontmatter：忽略 */
           }
@@ -524,17 +537,15 @@ export function resolveRequiredLevel(root: string, goal: string, attempt?: strin
     if (gm) {
       try {
         const meta = JSON.parse(gm[1]);
-        if (typeof meta?.acceptance_tier === "string" && meta.acceptance_tier.trim()) return meta.acceptance_tier.trim();
+        if (isValidAcceptanceTier(meta?.acceptance_tier)) return meta.acceptance_tier.trim();
       } catch {
         /* 非 JSON frontmatter：忽略 */
       }
     }
-    const latest = latestCredentialFor(dir, { attempt: attempt ?? null });
-    if (latest && latest.gate.level) return latest.gate.level;
   } catch {
     /* 读取失败 ⇒ 回落缺省 */
   }
-  return "full";
+  return TEST_GATE_DEFAULT_REQUIRED_LEVEL;
 }
 
 /**

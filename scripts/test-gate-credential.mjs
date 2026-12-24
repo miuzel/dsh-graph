@@ -25,7 +25,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -61,6 +61,12 @@ if (!args.root || !args.goal || !args.attempt || !args.level) {
   usage("必填：--root <graph root> --goal <goalId> --attempt <att-NNN> --level <层级>");
 }
 if (!["executor", "reviewer", "supervisor"].includes(args.role)) usage(`非法 --role：${args.role}`);
+// --level 枚举校验（gate-credential 返工①）：只接受四个日常层级、`focused/<topic>` 与 `files`。
+// 任意字符串不得被当成门禁层级写进凭证（否则 `--level bogus` 也能自我声明）。
+const SHARED_LEVELS = ["shakedown", "integration", "full", "everything"];
+if (!SHARED_LEVELS.includes(args.level) && args.level !== "files" && !/^focused\/[A-Za-z0-9_-]+$/.test(args.level)) {
+  usage(`非法 --level：${args.level}（只接受 shakedown/integration/full/everything/focused/<topic>/files）`);
+}
 
 const root = resolve(args.root);
 const project = resolve(args.project ?? process.cwd());
@@ -95,6 +101,11 @@ function resolveGateCommand() {
     if (parts[0] === "node" && parts[1] === "--test") {
       return { argv: parts, kind: "node-test" };
     }
+    // 既有门禁入口脚本（test-tier / run-tests）是 gate-script 形态：覆盖面校验按「命令层级 / 目标文件集」核验，
+    // 不把它退化成无法解析目标的 shell（否则 `node scripts/test-tier.mjs full` 永远无法通过校验）。
+    if (parts[0] === "node" && (parts[1] === "scripts/test-tier.mjs" || parts[1] === "scripts/run-tests.mjs")) {
+      return { argv: parts, kind: "gate-script", display: String(args.command).trim() };
+    }
     return { argv: ["bash", "-lc", String(args.command)], kind: "shell", display: String(args.command).trim() };
   }
   if (args.files) {
@@ -105,6 +116,105 @@ function resolveGateCommand() {
 }
 
 const gate = resolveGateCommand();
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 返工②：`--level` 与 `--command` 的**覆盖面机器交叉校验**（fail-closed，先于运行）。
+ *  `--level` 声明的是「这次运行覆盖哪一层测试」：必须能由命令**实际执行的测试文件集合**证明
+ *  （读项目自己的 `core/tests/tier-manifest.json` 展开层级文件集）。
+ *   - 命令是 `node scripts/test-tier.mjs <tier>`：命令层级须 ≥ 声明层级（高层覆盖低层）；
+ *   - 命令是 `node --test <files>` / `node scripts/run-tests.mjs <files>`：目标文件集须 ⊇ 层级文件集；
+ *   - 其它 shell 命令（无法解析目标集合）或无分层清单的项目：不得自报日常层级（只能用 `files` 或
+ *     `focused/<topic>`）；声称层级却不被证明 ⇒ 拒绝（exit 2，不运行、不落凭证）。
+ * ──────────────────────────────────────────────────────────────────────────── */
+function loadProjectManifest() {
+  try {
+    return JSON.parse(readFileSync(join(project, "core", "tests", "tier-manifest.json"), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function expandTierFiles(manifest, tier, chain = []) {
+  if (tier === "everything" && !(manifest?.tiers?.everything)) {
+    try {
+      return readdirSync(join(project, "core", "tests")).filter((n) => n.endsWith(".test.ts")).sort().map((n) => `core/tests/${n}`);
+    } catch {
+      return [];
+    }
+  }
+  const def = manifest?.tiers?.[tier];
+  if (!def || chain.includes(tier)) return null;
+  const next = [...chain, tier];
+  const out = new Set();
+  for (const parent of def.include ?? []) {
+    const sub = expandTierFiles(manifest, parent, next);
+    if (sub === null) return null;
+    for (const f of sub) out.add(f);
+  }
+  for (const name of def.files ?? []) out.add(`core/tests/${String(name)}`);
+  return [...out].sort();
+}
+
+function normalizeTargets(argv, kind) {
+  const raw = kind === "shell" ? null : argv.slice(2);
+  if (!raw || raw.length === 0) return null;
+  const out = new Set();
+  for (const token of raw) {
+    if (token.startsWith("-")) continue;
+    if (/[*?[\]{}]/.test(token)) return null; // 通配无法静态证明覆盖面 ⇒ fail-closed
+    const abs = resolve(project, token);
+    out.add(abs);
+  }
+  return out;
+}
+
+function validateLevelCoverage() {
+  if (level === "files") return { ok: true };
+  if (level.startsWith("focused/")) {
+    const manifest = loadProjectManifest();
+    const topic = level.slice("focused/".length);
+    if (manifest?.focused?.topics?.[topic]) {
+      const T = normalizeTargets(gate.argv, gate.kind);
+      if (!T) return { ok: false, reason: `--level ${level} 需要可解析的测试文件目标（node --test <files> / run-tests <files>）` };
+      const L = (manifest.focused.topics[topic].files ?? []).map((n) => resolve(project, `core/tests/${String(n)}`));
+      const missing = L.filter((f) => !T.has(f));
+      if (missing.length > 0) return { ok: false, reason: `--level ${level} 声明专题未被命令覆盖（缺 ${missing.length} 个文件）` };
+    }
+    return { ok: true };
+  }
+  if (!SHARED_LEVELS.includes(level)) {
+    return { ok: false, reason: `非法 --level：${level}` };
+  }
+  // 日常层级：只能由「命令层级 ≥ 声明层级」或「目标文件集 ⊇ 层级文件集」证明。
+  if (gate.kind === "gate-script" && gate.argv[1] === "scripts/test-tier.mjs") {
+    const tiers = gate.argv.slice(2).filter((t) => !t.startsWith("-") && !t.includes("="));
+    const want = SHARED_LEVELS.indexOf(level);
+    const ok = tiers.some((t) => {
+      const base = t.split("+")[0];
+      return SHARED_LEVELS.indexOf(base) >= want;
+    });
+    if (!ok) return { ok: false, reason: `--level ${level} 与命令实际层级（${tiers.join("、") || "未给出"}）不符：低层命令不得自报更高层级` };
+    return { ok: true };
+  }
+  const manifest = loadProjectManifest();
+  if (!manifest) {
+    return { ok: false, reason: `无法证明命令覆盖声明层级 ${level}（项目无 core/tests/tier-manifest.json）：非 test-tier 命令不得自报日常层级，请改用 --level files 或 node scripts/test-tier.mjs <level>` };
+  }
+  const L = expandTierFiles(manifest, level);
+  if (!L || L.length === 0) return { ok: false, reason: `层级 ${level} 在清单中不存在或为空集` };
+  const T = normalizeTargets(gate.argv, gate.kind);
+  if (!T) return { ok: false, reason: `--level ${level} 需要可解析的测试文件目标（node --test <files> / run-tests <files>）；该命令无法证明覆盖面` };
+  const missing = L.map((f) => resolve(project, f)).filter((f) => !T.has(f));
+  if (missing.length > 0) {
+    return { ok: false, reason: `--level ${level} 声明覆盖面未被命令覆盖（层级 ${L.length} 个文件，缺 ${missing.length} 个）` };
+  }
+  return { ok: true };
+}
+
+{
+  const cov = validateLevelCoverage();
+  if (!cov.ok) usage(cov.reason);
+}
 
 /** 临时摘要路径（由 run-tests / node --test 通道写入真实计数）。 */
 const tmpDir = mkdtempSync(join(tmpdir(), "dsh-graph-gate-cred-"));
