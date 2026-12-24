@@ -72,7 +72,7 @@ const shot = async (page, name) => {
 // ── 宿主侧状态快照（会话目录 / 事件流）：用于「投递真的发生了」的前后对照 ───────────────
 const homeDir = join(repoRoot, "tmp", "dsh-test", "0.2.2", "home");
 const sessionsDir = join(homeDir, "sessions");
-const graphRoot = workspace ? join(workspace, ".dsh-graph") : join(repoRoot, "tmp", "dsh-test", "0.2.2-rc.5", "workspace", ".dsh-graph");
+const graphRoot = workspace ? join(workspace, ".dsh-graph") : join(repoRoot, "tmp", "dsh-test", "0.3.0", "workspace", ".dsh-graph");
 function snapshotSessions() {
   const out = {};
   const walk = (dir, depth) => {

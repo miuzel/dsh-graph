@@ -8,7 +8,7 @@
  *   ③ 栈解析散落在多个 helper 里，各自的回落顺序不同（`G505_HOST_STACK_DIR || G507_…`，g612 甚至重复同一变量）。
  *
  * 本文件收口三件事：
- *   · {@link HOST_PROFILES}：声明区间内的三个明确 profile（`0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3`）；
+ *   · {@link HOST_PROFILES}：声明区间内的两个明确 profile（`0.3.0-rc.4` / `0.4.0-alpha.1`）；
  *   · {@link resolveHostProfile}：显式栈（环境变量）**或**文档固定默认栈（`tmp/host-profiles/<version>/`），
  *     任何其它来源（本机全局安装、私有副本自动安装）都**不做隐式回落**——找不到就给出精确的修复命令；
  *   · {@link preflightHostProfile}：运行前核对*包齐备 + 版本 = profile + 三个关键包同版本（不混栈）+
@@ -22,18 +22,18 @@ import { basename, join, resolve, sep } from "node:path";
 
 /**
  * 声明支持的宿主 profile（与 `dsh-graph-host/package.json` 的 `engines.dsh` =
- * `>=0.2.2-rc.5 <0.3.1-0` 一一对应；`g466`/`g627` 守卫该区间，本表**不得**超出它）。
+ * `>=0.3.0 <0.5.0-0` 一一对应；`g466`/`g627` 守卫该区间，本表**不得**超出它）。
  *
  * 顺序有语义：第一个是「参考栈」——`scripts/run-tests.mjs` 全集默认用它（见 docs/host-test-environment.md）。
- * 三个 profile 都必须能跑真实宿主专题；矩阵**不**把完整全集乘三。
+ * 两个 profile 都必须能跑真实宿主专题；矩阵**不**把完整全集乘二。
  */
 export const HOST_PROFILES = Object.freeze([
-  /** 参考栈：声明区间下界，也是 v1.1.0 之后新装宿主的默认选择。 */
-  "0.2.2-rc.5",
-  /** 当前开发机全局宿主（g-610/g-642 系列的主要实测平台）。 */
-  "0.2.3-alpha.2",
-  /** 工具注册表（ToolRegistry）模型的第一个宿主：`dsh-tool-executor-native` 已移除。 */
-  "0.2.3-alpha.3",
+  /** 参考栈：0.3.x 线（本机 `dsh --version` 实测线；semver 正式版 0.3.0 在 npm 尚未发布，
+   * 用已发布的 0.3.0-rc.4 作真实参考栈，落在 `>=0.3.0` 区间内）。 */
+  "0.3.0-rc.4",
+  /** 声明区间上段（0.4.x 线）：`dsh-subagent` 把 provider 的 `prepareContinuable()` 方法换成
+   * `continuable: true` 布尔位，且 `dsh-session-store` 从 `dsh-session` 拆成独立包。 */
+  "0.4.0-alpha.1",
 ] as const);
 
 export type HostProfile = (typeof HOST_PROFILES)[number];

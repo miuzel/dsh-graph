@@ -139,7 +139,8 @@ test("g-466 判据：宿主兼容真源唯一（engines.dsh == peerDependencies�
 
   const range = enginesRange as string;
   // g-627：真源仍唯一，但下界**不再硬编码**成 0.1.5-rc.2（宿主下限已收窄）——只钉形态与上界。
-  assert.match(range, /^>=\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? <\d+\.\d+\.\d+-0$/, `兼容范围形态不符合仓库口径：${range}`);
+  // g-747：上界允许正式版（如 <0.5.0）或 `<X.Y.Z-0` 形式；下界允许预发布（如 0.3.0-rc.1）或正式版。
+  assert.match(range, /^>=\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? <\d+\.\d+\.\d+(?:-0)?$/, `兼容范围形态不符合仓库口径：${range}`);
   assert.notEqual(range, LEGACY_RANGE, `manifest 仍是旧上界 ${LEGACY_RANGE}`);
 
   const surfaces: Surface[] = [
@@ -221,7 +222,9 @@ test("g-466 负向对照：旧上界/编码变体（单写连字符、小写百�
   // ① 旧上界（正是本次真实漏检的形态；编码串现场推导，仓库内无字面量）
   expectRed(host.replace(encoded, legacyEncoded), "与 manifest 不符", "旧上界范围（推导形态）");
   // ② 单写连字符变体（解码回明文仍正确 ⇒ 只有「逐字比对」这条腿能接住）
-  const singleDash = host.replace(encoded, encoded.replace(/--0$/, "-0"));
+  // g-747：当前范围 `>=0.3.0 <0.5.0` 无连字符 ⇒ 用「等价的单写编码」作同一性质的变体
+  // （`%3D` 的 `=` 写成字面量 `=`，解码回明文仍正确 ⇒ 仍只有逐字比对腿接住）。
+  const singleDash = host.replace(encoded, /--/.test(encoded) ? encoded.replace(/--0$/, "-0") : encoded.replace("%3D", "="));
   expectRed(singleDash, "与 manifest 不符", "单写连字符变体");
   assert.deepEqual(
     badgeProblems(mutated(singleDash), range).filter((p) => p.includes("解码回明文")),

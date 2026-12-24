@@ -163,17 +163,18 @@ export function narrowingProblems(input: {
   } else {
     const { lower, upper } = parsed;
     assertEqualRangeShape(problems, lower, upper);
-    // 下界必须**恰好**是本轮声明的下限 `0.2.2-rc.5`（负责人裁决：rc.1/rc.2 从未真机验证，声称支持它们不实在）：
-    // 放宽会重新把已删除嵌套 spec 分支的宿主纳入声明范围（rc.1 的 startActivation 读 spec.request.parent.id
-    // ⇒ TypeError 静默误派）；抬高则会排除唯一真机验证过的宿主。
-    if (compareSemver(lower, "0.2.2-rc.5") !== 0) problems.push(`下界必须恰为 0.2.2-rc.5（实得 ${lower}）⇒ 超出本轮声明的下限`);
-    // 上界 g-664 由 `0.2.4-0` 抬到 `0.3.1-0`（覆盖 `0.3.0` 全系，负责人裁决 2026-12-14）。仍是**硬钉**：
+    // 下界 g-747：由 `0.2.2-rc.5` 收到 `0.3.0`（负责人裁决：适配 DSH 0.4.0，声明面收口到
+    // `>=0.3.0 <0.5.0-0`；0.2.x 支持放弃，不为保 0.2.x 硬堆分支）。仍是**硬钉**：
+    // 放宽会重新把 0.2.x 线（含已删除的 `prepareContinuable` 能力名与嵌套 spec 分支）纳入声明范围；
+    // 抬高则会排除本轮真机验证过的 0.3.0-rc.4（参考栈）。
+    if (compareSemver(lower, "0.3.0") !== 0) problems.push(`下界必须恰为 0.3.0（实得 ${lower}）⇒ 超出本轮声明的下限`);
+    // 上界 g-747：由 `0.3.1-0` 抬到 `0.5.0-0`（覆盖 0.3.x 与 0.4.x 两线，负责人裁决 2026-12-25）。仍是**硬钉**：
     // 判定强度不降（不是跟随 manifest 推导，否则「自洽地改宽」就不会红）。
-    // 为何不是 `<0.3.0`：`semver.satisfies("0.3.0-rc.2", ">=0.2.2-rc.5 <0.3.0", {includePrerelease:true})`
-    // 返回 **true**（预发布先于同号正式版），会误放行未实测的 rc.2 —— 看似收紧、实则放宽。
-    // 为何不是 `<=0.3.0-rc.1`：仓库两处守卫解析器只认 `>=X <Y` 形态（本文件 `parseHostRange`、
-    // `g647` 的 `satisfiesDeclaredRange`），`<0.3.1-0` 可沿用既有解析而不改正则。
-    if (upper !== "0.3.1-0") problems.push(`上界必须为 0.3.1-0（未实测的 0.3.1 线必须排除），实得 ${upper}`);
+    // 为何不是 `<0.4.0`：`semver.satisfies("0.4.0-alpha.1", ">=0.3.0 <0.4.0", {includePrerelease:true})`
+    // 返回 **true**（预发布先于同号正式版），会误放行未实测的 0.4.0 线 —— 看似收紧、实则放宽。
+    // 为何不是 `<0.5.0`（**无 -0**）：includePrerelease 下 `0.5.0-alpha.1 < 0.5.0` 为 true ⇒ 会把未实测的
+    // 0.5.0 预发布线误放行 —— 必须在预发布段之前截断，即 `<0.5.0-0`：0.5.0-0 是最小的 0.5.0 预发布。
+    if (upper !== "0.5.0-0") problems.push(`上界必须为 0.5.0-0（未实测的 0.5.0 线含预发布必须排除），实得 ${upper}`);
     problems.push(...crossFileConsistency(enginesRange, lower, input.compatDoc, input.g624Doc));
     problems.push(...proseRangeConsistency(enginesRange, lower, [
       { name: "dsh-graph-host/README.md", text: input.hostReadme },
@@ -271,10 +272,73 @@ function crossFileConsistency(
  *      声明范围**的措辞 ⇒ 红；若该条同时**明确**把它们标为不在支持范围（`已不在支持范围` /
  *      `不再支持` / no longer supported 等），则视为正确写法，放行。
  *   B. 源码注释：出现旧下界 `>=0.1.5-rc.2` 或 `不得抬高`/`维持` 一类**与当前下限相反的指令性**
- *      断言 ⇒ 红（正确写法是引用 `>=0.2.2-rc.5` 且说明「不改变下限」）。
- * C. 历史描述可留的唯一形态：把旧版本号放在**显式标注为非当前**的句子里（本函数的负向对照里
- *     `历史描述（**已不在支持范围**…）` 即该形态）。
+ *      断言 ⇒ 红（正确写法是引用 manifest 的 engines 范围且说明「不改变下限」）。
+ *   C. **按当前下界动态推导「低于下界的线」**（g-747 起）：g-747 把下界收到 `0.3.0` 之后，
+ *      `0.2.x` 线整条线（`0.2.1` / `0.2.2-rc.5` / `0.2.3-alpha.3`）都成了「低于下界」，
+ *      不能只盯 `0.1.x` / `0.2.0` / `0.2.1` 这几个写死的旧值；对 `0.2.2` / `0.2.3` 的旧范围声明
+ *      同样要接住。写法 = 把 manifest 下界翻成比较元组，散文里的 `X.Y.Z[...]` 低于下界即入选。
+ *   D. 历史描述可留的唯一形态：把旧版本号放在**显式标注为非当前**的句子里（本函数的负向对照里
+ *      `历史描述（**已不在支持范围**…）` 即该形态）。
  */
+function parseRangeBounds(enginesRange: string): { lower: string; upper: string } | null {
+  const m = /^\s*>=\s*([^\s]+)\s+<\s*([^\s]+)\s*$/.exec(enginesRange ?? "");
+  if (!m) return null;
+  return { lower: m[1]!, upper: m[2]! };
+}
+
+/** 把 `x.y.z-pre` 归一成可比较元组。 */
+function versionTuple(v: string): [number, number, number, string[]] {
+  const [core, pre = ""] = v.split("-");
+  const nums = core.split(".").map((n) => Number.parseInt(n, 10));
+  while (nums.length < 3) nums.push(0);
+  return [nums[0]!, nums[1]!, nums[2]!, pre ? pre.split(".") : []];
+}
+
+function compareTuples(a: [number, number, number, string[]], b: [number, number, number, string[]]): number {
+  for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i]! < b[i]! ? -1 : 1;
+  const ap = a[3], bp = b[3];
+  if (ap.length === 0 && bp.length === 0) return 0;
+  if (ap.length === 0) return 1; // 正式版高于同号预发布
+  if (bp.length === 0) return -1;
+  const n = Math.min(ap.length, bp.length);
+  for (let i = 0; i < n; i += 1) {
+    const x = ap[i]!, y = bp[i]!;
+    const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y);
+    if (xn && yn) { const d = Number(x) - Number(y); if (d !== 0) return d < 0 ? -1 : 1; continue; }
+    if (xn !== yn) return xn ? -1 : 1;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  if (ap.length !== bp.length) return ap.length < bp.length ? -1 : 1;
+  return 0;
+}
+
+/** 低于当前下界的版本号（散文里出现的版本引用）：动态从 manifest 下界推导，不写死旧线。 */
+function belowFloorVersionRegex(enginesRange: string): RegExp | null {
+  const bounds = parseRangeBounds(enginesRange);
+  if (!bounds) return null;
+  const floor = versionTuple(bounds.lower);
+  // 匹配任何 semver 形态的版本引用；命中后由调用方用 compareTuples 判定是否低于下界。
+  return /\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\b/g;
+}
+
+function versionsBelowFloor(text: string, enginesRange: string): string[] {
+  const bounds = parseRangeBounds(enginesRange);
+  if (!bounds) return [];
+  const floor = versionTuple(bounds.lower);
+  const re = belowFloorVersionRegex(enginesRange)!;
+  const found: string[] = [];
+  for (const m of text.matchAll(re)) {
+    const v = m[0]!;
+    // 需要小于下界（含预发布比较）；同时排除「下界自身的预发布同号族」被误当旧线
+    // （例如下界 0.3.0 时 `0.3.0-rc.4` 在真实 semver 下低于 `0.3.0`，但它是**当前线**的候选）。
+    const t = versionTuple(v);
+    const sameCore = t[0] === floor[0] && t[1] === floor[1] && t[2] === floor[2];
+    if (sameCore) continue; // 同号核心段的预发布属于「当前线」的候选，不作为旧线
+    if (compareTuples(t, floor) < 0) found.push(v);
+  }
+  return found;
+}
+
 function proseRangeConsistency(
   enginesRange: string,
   lower: string,
@@ -282,11 +346,9 @@ function proseRangeConsistency(
   sources: Array<{ name: string; text: string }>,
 ): string[] {
   const problems: string[] = [];
-  const belowFloor = /\b0\.1\.[0-9]|\b0\.1\.x|\b0\.2\.[01](?![0-9])/;
   // 「把它们算作声明范围」的措辞：未逐版验证 / 声明的其余宿主版本 / 不做收窄或扩张
   const countsAsInScope = /未逐版验证|未逐版核实|声明的其余宿主版本|其余宿主版本|不做收窄或扩张|neither narrows nor widens|does neither/i;
   // 「明确排除」的措辞：写了就等于正确（不是把它们当成在范围内）。
-  // 含「低于宿主下限 / 低于下限 / 已删除 / 不再支持」等 —— 历史描述必须**显式**落在这一族措辞里才放行。
   const explicitlyExcluded = /已不在支持范围|不再支持|不支持|已删除|低于宿主下限|低于下限|低于下界|no longer supported|not supported|below the (?:host )?(?:lower bound|floor)/i;
 
   for (const { name, text } of readmes) {
@@ -296,10 +358,12 @@ function proseRangeConsistency(
     }
     const lines = text.split("\n");
     lines.forEach((line, i) => {
-      if (!belowFloor.test(line) || !countsAsInScope.test(line)) return;
+      const oldVersions = versionsBelowFloor(line, enginesRange);
+      const hasOld = oldVersions.length > 0;
+      if (!hasOld || !countsAsInScope.test(line)) return;
       if (explicitlyExcluded.test(line)) return;
       problems.push(
-        `散文口径：${name}:${i + 1} 把低于下界 ${lower} 的旧宿主版本描述为声明范围内（「未逐版验证」一类）`
+        `散文口径：${name}:${i + 1} 把低于下界 ${lower} 的旧宿主版本描述为声明范围内（「未逐版验证」一类，如 ${oldVersions.slice(0, 3).join("/")}）`
         + " ⇒ 必须改为「只在历史轮次实测；当前声明范围未逐版验证」或显式标注已不在支持范围",
       );
     });
@@ -311,16 +375,16 @@ function proseRangeConsistency(
     lines.forEach((line, i) => {
       // 「与 engines 下限相反的指令性断言」必须**同时**满足两点才判红，避免误伤与下限无关的
       // 普通散文（如「维持一条定时器」「准入错误维持 400」）：
-      //   ① 出现**低于下界**的版本号（旧下界 `>=0.1.x` / `0.1.5-rc.x` / `0.1.x` / `0.2.0/0.2.1`），或
+      //   ① 出现**低于下界**的版本号（按当前下界动态判定，见 versionsBelowFloor），或
       //   ② 出现 `不得抬高` 这类**明说下限的升降**口吻（本身即指令性）。
-      const belowFloorInLine = /\b0\.1\.[0-9]|\b0\.1\.x|>=0\.1\.|\b0\.2\.[01](?![0-9])/.test(line);
+      const hasOld = versionsBelowFloor(line, enginesRange).length > 0;
       const directive = /不得抬高/.test(line);
       const maintainTone = /维持/.test(line) && /engines|下界|下限/.test(line);
-      if (!((directive || maintainTone) || (belowFloorInLine && /engines|下界|下限/.test(line)))) return;
+      if (!((directive || maintainTone) || (hasOld && /engines|下界|下限/.test(line)))) return;
       if (explicitlyExcluded.test(line)) return;
       problems.push(
         `散文口径：${src.name}:${i + 1} 出现与当前下限 ${lower} 相反的指令性断言（「不得抬高」/旧下界）`
-        + " ⇒ 应改为「engines 下界 = >=0.2.2-rc.5（见 package.json）；特性探测仅用于缺能力时静默降级，不改变下限」",
+        + " ⇒ 应改为「engines 下界 = " + lower + "（见 package.json）；特性探测仅用于缺能力时静默降级，不改变下限」",
       );
     });
   }

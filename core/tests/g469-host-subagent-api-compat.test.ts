@@ -79,7 +79,7 @@ test("g-469 A③ 派发 helper：API 缺失时 fail-closed 明确报错（绝不
   } catch (e: any) {
     assert.match(String(e?.message ?? e), /缺少派发 API/, "必须给出明确的「缺少派发 API」错误");
     assert.match(String(e?.message ?? e), /startActivation/, "错误须点名所需方法名（可操作）");
-    assert.match(String(e?.message ?? e), /0\.2\.2-rc\.5/, "错误须点名最低支持宿主版本（可操作；下限为 rc.5）");
+    assert.match(String(e?.message ?? e), /0\.3\.0/, "错误须点名最低支持宿主版本（可操作；下限为 0.3.0）");
     assert.match(String(e?.message ?? e), /已注册 provider/, "错误须带已注册 provider 便于定位");
     // 既有 g-321 友好化对「未知名错误」逐字透传 ⇒ 不吞掉可追溯信息
     assert.match(subagentSpawnErrorText(e), /缺少派发 API/);
@@ -327,16 +327,21 @@ test("g-469 D② 结构守卫：构建产物 dist/index.js 与源同形（派发
 
 /**
  * 冻结的 tarball 指纹：证据必须来自该份真实宿主包（换包时须显式更新本表并在提交说明里写清来源）。
- * g-642：契约证据覆盖当前最低支持线 `0.2.2-rc.5` 与指定目标 `0.2.3-alpha.2`。
+ * g-747：契约证据覆盖当前声明区间的 0.3.x 参考线 `0.3.0-rc.4` 与 0.4.x 线 `0.4.0-alpha.1`
+ * （g-627 下限收窄后 `0.2.2-rc.5` / `0.2.3-alpha.2` 已不在声明区间，保留为**历史已证**样本）。
  * 输入均来自 npm registry 精确版本官方 tarball；其他版本不由本夹具声称已验证。
  */
 const FROZEN_TARBALLS: Record<string, string> = {
   "0.2.2-rc.5": "09225c2f56fdcc75ae223200f9ce6c2d4ff732941966ece532995f8dcd8dc317",
   "0.2.3-alpha.2": "f64cc9010c402a33ed464b54a39205fad8d353bebd003ed35ee951b29603ae17",
+  "0.3.0-rc.4": "ffd555fe4baa50b2bcfcc44fcc5102de13ca305285eec61977ec658cb3dfd9b1",
+  "0.4.0-alpha.1": "0e82408abdc52472a93ae12b97585a38089e9d896fca8fecadf0696da0ff396c",
 };
 const EXPECTED: Record<string, { startActivation: boolean; startContinuable: boolean; impl: string }> = {
   "0.2.2-rc.5": { startActivation: true, startContinuable: false, impl: "startActivation" },
   "0.2.3-alpha.2": { startActivation: true, startContinuable: false, impl: "startActivation" },
+  "0.3.0-rc.4": { startActivation: true, startContinuable: false, impl: "startActivation" },
+  "0.4.0-alpha.1": { startActivation: true, startContinuable: false, impl: "startActivation" },
 };
 
 function readFixture(): any {
@@ -364,9 +369,15 @@ test("g-469 E① 真实宿主契约：最低支持线上只有 startActivation�
     assert.ok(v.dispatch_impl.source.includes("spec."), `${v.host_version}：实现体必须读取 spec.*`);
     assert.equal(sha256(v.dispatch_impl.source), v.dispatch_impl.sha256, `${v.host_version}：派发实现体自校验 sha256`);
     assert.equal(sha256(v.manager_impl.source), v.manager_impl.sha256, `${v.host_version}：manager 实现体自校验 sha256`);
-    // 能力探测名仍在服务门面里（我方 provider 探测依赖它）
+    // 能力探测名仍在服务门面里（我方 provider 探测依赖它）——g-747：0.3.x 线（含 0.3.0-rc.4）
+    // 服务门面也已删 `prepareContinuable` 字样（能力改在 provider 对象上以 `continuable: true`
+    // 布尔位表达）；0.2.x 线门面仍在。两条线都必须被「二条件并集」探测覆盖。
     assert.equal(v.provider_capability.name, "prepareContinuable");
-    assert.equal(v.provider_capability.present_in_entry, true, `${v.host_version}：入口必须含 prepareContinuable`);
+    const declaredLegacyCap = v.host_version.startsWith("0.2.");
+    assert.equal(v.provider_capability.present_in_entry, declaredLegacyCap,
+      `${v.host_version}：入口${declaredLegacyCap ? "必须" : "不应"}含 prepareContinuable（0.3.x/0.4.x 线改为 continuable 布尔位）`);
+    assert.equal(v.provider_capability.continuable_declared === true, !declaredLegacyCap,
+      `${v.host_version}：provider 的 continuable 声明只在 0.3.x/0.4.x 线出现（能力探测二条件并集依赖它）`);
     // 收窄证据：该版的服务方法表里**同时**包含 rootOf / interrupt（g-625 收口所依赖的单版本口径）
     for (const needed of ["startActivation", "rootOf", "interrupt", "getProvider", "sendMessage"]) {
       assert.ok(v.service_method_names.includes(needed), `${v.host_version}：服务方法表必须含 ${needed}`);
@@ -501,4 +512,25 @@ test("g-469 F① 真机演练件：惰性、不参与收集、且如实声明「
   assert.match(src, /--profile headless/, "文件头必须写明复跑命令（headless + --patch）");
   assert.match(src, /MISSING_CREDENTIAL/, "文件头必须说明无凭据时进程会以该错误结束（与派发探测无关）");
   assert.match(src, /DSH_HOME/, "文件头必须写明 DSH_HOME 隔离要求");
+});
+
+// ============================================================================
+// G. g-747：0.4.0-alpha.1 派发形态（`continuable: true` 布尔位）逐条断言
+// ============================================================================
+test("g-747 G① 真实宿主契约（0.4.0-alpha.1）：provider 能力由 prepareContinuable 方法改为 continuable 布尔位", () => {
+  const fx = JSON.parse(readFileSync(FIXTURE, "utf8"));
+  const v = fx.versions.find((x: any) => x.host_version === "0.4.0-alpha.1");
+  assert.ok(v, "夹具必须含 0.4.0-alpha.1");
+  assert.equal(v.provider_capability.name, "prepareContinuable", "探测名沿用历史真源（我方并集覆盖它）");
+  assert.equal(v.provider_capability.present_in_entry, false, "0.4.0-alpha.1 服务门面已无 prepareContinuable 字样");
+  assert.equal(v.provider_capability.continuable_declared, true, "provider 类型声明里出现 continuable 布尔位（新能力名）");
+  assert.equal(v.methods.startActivation, true, "startActivation 仍存在（派发主路径）");
+  assert.equal(v.methods.startContinuable, false, "startContinuable 不存在");
+  // 我方扁平 spec 字段（provider/label/parent/prompt/signal/*）必须在真实.SubagentActivationSpec 里被覆盖
+  const specFields = new Set((v.declared_types.SubagentActivationSpec.fields as any[]).map((f) => f.name));
+  for (const need of ["provider", "label"]) assert.ok(specFields.has(need), `SubagentActivationSpec 必须声明 ${need}`);
+  assert.ok(specFields.has("delivery"), "delivery 仍必填（局部后端与外部后端由它区分回传对象）");
+  // receipt 形状：childId 必在（我方只读 childId）
+  const receipt = new Set((v.declared_types.SubagentActivation.fields as any[]).map((f) => f.name));
+  assert.ok(receipt.has("childId"), "receipt.childId 必在（我方绑定依赖它）");
 });

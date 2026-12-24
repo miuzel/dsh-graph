@@ -51,8 +51,9 @@ import { loadHostPackages, resolveToolExecutorPackage, FakeGateAdapter } from ".
 import { initServiceInstances } from "./_host-stack.ts";
 import { installToolRuntimeCapability, profileScopeDir, sharedProfileScopeDir } from "./_host-profiles.ts";
 
-/** g-650 明确要求验证 0.2.3-alpha.3 的接口（`sessionQuery` / `subagents.interrupt` 的真实形状）。 */
-const ALPHA3 = "0.2.3-alpha.3";
+/** g-650 明确要求验证真实宿主的接口（`sessionQuery` / `subagents.interrupt` 的真实形状）。
+ *  g-747：0.2.3-alpha.3 已随 0.2.x 线放弃，改用参考栈 `0.3.0-rc.4`（HOST_PROFILES 第一个）。 */
+const ALPHA3 = "0.3.0-rc.4";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function waitFor(cond: () => boolean, label: string, timeoutMs = 8000) {
@@ -121,11 +122,19 @@ async function makeCapHost(opts: { cwd?: string } = {}) {
   mkdirSync(wsBase, { recursive: true });
   const ws = mkdtempSync(join(wsBase, "cap-"));
   await P.persist.apply(ctx, P.persist.Config({ root: join(ws, ".sessions") }));
-  new P.session.SessionStore(ctx);
+  // g-747：0.4.x 线 SessionStore 拆到 `dsh-session-store` + 需要 sessionData 服务（能力探测，不按版本分流）。
+  const sessionStore = await (async () => {
+    try { return await load("dsh-session-store"); } catch { return null; }
+  })();
+  new (sessionStore?.SessionStore ?? P.session.SessionStore)(ctx);
+  const sessionData = await (async () => {
+    try { return await load("dsh-session-data-persisted"); } catch { return null; }
+  })();
+  if (sessionData?.PersistedSessionDataService) new sessionData.PersistedSessionDataService(ctx);
   // 真实 sessionQuery 必须在 SubagentRuntime 之前装载（cold resume 需要）。
   new q.SessionQueryEngine(ctx);
   new P.projection.default(ctx);
-  const systemPrompt = new P.systemPrompt.SystemPrompt(ctx, {});
+  const systemPrompt = new P.systemPrompt.SystemPrompt(ctx, P.systemPrompt.SystemPrompt.Config ? P.systemPrompt.SystemPrompt.Config({}) : {});
   new P.tools.ToolRuntime(ctx, {});
   await installToolRuntimeCapability(S, ctx);
   new P.fs.LocalFileSystem(ctx, P.fs.LocalFileSystem.Config({}));
@@ -194,6 +203,8 @@ async function makeCapHost(opts: { cwd?: string } = {}) {
     name: "spawn",
     capabilities: { agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true },
     inheritsParentContext: false,
+    // g-747：0.4.x 线的可续轮能力是 `continuable: true` 布尔位，0.3.x 线是 `prepareContinuable()` 方法。
+    continuable: true,
     prepareContinuable: async () => ({}),
   });
   const parent = await loop.create("sess-g650-sup", { provider: "fake", model: "fake-model" }, { cwd: opts?.cwd ?? ws });

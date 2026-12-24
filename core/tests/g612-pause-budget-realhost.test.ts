@@ -43,11 +43,17 @@ function hostScope(): string {
 async function loadHostStack() {
   const dir = hostScope();
   const load = (pkg: string, file = "index.js") => import(pathToFileURL(join(dir, pkg, "lib", file)).href);
+  // g-747：0.4.x 线 SessionStore 拆到 `dsh-session-store` + 需要 sessionData 服务（能力探测）。
+  let sessionStore: any = null;
+  try { sessionStore = await load("dsh-session-store"); } catch { /* 0.3.x 线 */ }
+  let sessionData: any = null;
+  try { sessionData = await load("dsh-session-data-persisted"); } catch { /* 0.3.x 线 */ }
   return {
+    sessionData,
     Context: (await load("cordis")).Context,
     llm: await load("dsh-llm"),
     AgentRegistry: (await load("dsh-agent")).AgentRegistry,
-    SessionStore: (await load("dsh-session")).SessionStore,
+    SessionStore: sessionStore?.SessionStore ?? (await load("dsh-session")).SessionStore,
     SessionProjections: (await load("dsh-session-projection")).default,
     SystemPrompt: (await load("dsh-system-prompt")).SystemPrompt,
     ToolRuntime: (await load("dsh-tools")).ToolRuntime,
@@ -77,9 +83,11 @@ function makeFakeAdapter(LlmAdapter: any) {
   return new Adapter(LlmAdapter);
 }
 async function makeRealHost() {
-  const { Context, llm, AgentRegistry, SessionStore, SessionProjections, SystemPrompt, ToolRuntime, AgentLoop, installToolRuntime } = await loadHostStack();
+  const { Context, llm, AgentRegistry, SessionStore, SessionProjections, SystemPrompt, ToolRuntime, AgentLoop, installToolRuntime, sessionData } = await loadHostStack();
   const hostCtx = new Context();
-  new SessionStore(hostCtx); new SessionProjections(hostCtx); const systemPrompt = new SystemPrompt(hostCtx, {}); new ToolRuntime(hostCtx, {});
+  new SessionStore(hostCtx);
+  if (sessionData?.PersistedSessionDataService) new sessionData.PersistedSessionDataService(hostCtx);
+  new SessionProjections(hostCtx); const systemPrompt = new SystemPrompt(hostCtx, SystemPrompt.Config ? SystemPrompt.Config({}) : {}); new ToolRuntime(hostCtx, {});
   await installToolRuntime(hostCtx);
   const reg = new AgentRegistry(hostCtx);
   const llmRuntime = new llm.LlmRuntime(hostCtx);

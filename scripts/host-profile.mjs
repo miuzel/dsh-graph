@@ -254,7 +254,7 @@ async function prep(argv) {
   }
   const command = argv.slice(i);
   if (command.length === 0) {
-    process.stderr.write(`prep 需要一个命令（例：prep --profile 0.2.2-rc.5 -- node scripts/run-tests.mjs …）\n${USAGE}\n`);
+    process.stderr.write(`prep 需要一个命令（例：prep --profile 0.3.0 -- node scripts/run-tests.mjs …）\n${USAGE}\n`);
     return 2;
   }
   let profile;

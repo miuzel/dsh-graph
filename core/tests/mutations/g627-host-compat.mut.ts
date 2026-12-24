@@ -14,9 +14,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { narrowingProblems, realInput } from "../fixtures/g627-host-compat-rules.ts";
 
-/** att-002 的缺陷原文（B1）：把已退出的 `0.1.x` / `0.2.0` 说成仍在声明范围内，并称本版不收窄。 */
-const B1_DEFECTIVE_ZH = "- **实测范围（如实）**：本节的鉴权行为只在 **DSH `0.2.1-rc.2`** 上实测（真实宿主 `BrowserAuth` + 真实 Token 交换 + 真实 HTTP）。`engines.dsh` 声明的其余宿主版本（含 `0.1.x`、`0.2.0` 各版本）**本次未逐版验证**；若某宿主缺少公开 `admit`，按上表 HTTP 入口会 503，这一点**未经逐版核实**，因此不能把声明范围读成「当前 Web 鉴权结论」。兼容范围的取舍由维护者决定，本版不做收窄或扩张。";
-const B2_DEFECTIVE_EN = "- **Verified scope, stated plainly**: the behaviour in this section was measured **only on DSH `0.2.1-rc.2`** (real host `BrowserAuth`, real token exchange, real HTTP). The other host versions declared in `engines.dsh` (including `0.1.x` and the `0.2.0` line) were **not verified version by version** in this round. Widening or narrowing the range is the maintainer's call; this release does neither.";
+/** att-002 的缺陷原文（B1）：把已退出的 `0.2.x` 线说成仍在声明范围内，并称本版不收窄。 */
+const B1_DEFECTIVE_ZH = "- **实测范围（如实）**：本节的鉴权行为只在 **DSH `0.2.2-rc.5`** 上实测（真实宿主 `BrowserAuth` + 真实 Token 交换 + 真实 HTTP）。`engines.dsh` 声明的其余宿主版本（含 `0.2.2-rc.5`、`0.2.3-alpha.3` 各版本）**本次未逐版验证**；若某宿主缺少公开 `admit`，按上表 HTTP 入口会 503，这一点**未经逐版核实**，因此不能把声明范围读成「当前 Web 鉴权结论」。兼容范围的取舍由维护者决定，本版不做收窄或扩张。";
+const B2_DEFECTIVE_EN = "- **Verified scope, stated plainly**: the behaviour in this section was measured **only on DSH `0.2.2-rc.5`** (real host `BrowserAuth`, real token exchange, real HTTP). The other host versions declared in `engines.dsh` (including `0.2.2-rc.5` and the `0.2.3` line) were **not verified version by version** in this round. Widening or narrowing the range is the maintainer's call; this release does neither.";
 
 test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删迁移引用 必红；合法变更不误红", () => {
   const base = realInput();
@@ -27,10 +27,13 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
     assert.ok(problems.some((p) => p.includes(needle)), `期望判红且点名「${needle}」（${why}），实得：${JSON.stringify(problems)}`);
   };
 
-  // g-664：上界由 `0.2.4-0` 抬到 `0.3.1-0`。下面的变异体**只**保留各自要考的那一处缺陷，
-  // 其余部分用真源当前上界填平，避免「上界写旧值」把用例变成另一种缺陷（那会让 ⑤ 之外的分支假红/假绿）。
+  // g-747：下界 0.3.0，上界 0.5.0-0（覆盖 0.3.x 正式线 + 0.4.x 线；0.2.x 线已放弃，0.5.0 整线排除）。
+  // 下面的变异体**只**保留各自要考的那一处缺陷，其余部分用真源当前上界填平，
+  // 避免「上界写旧值」把用例变成另一种缺陷（那会让 ⑤ 之外的分支假红/假绿）。
   const UPPER = (base.manifest.engines!.dsh as string).split(" ")[1].replace(/^</, "");
-  assert.equal(UPPER, "0.3.1-0", `变异基线的上界应为 0.3.1-0（实得 ${UPPER}）——若声明再次调整，需同步复核本套件`);
+  assert.equal(UPPER, "0.5.0-0", `变异基线的上界应为 0.5.0-0（实得 ${UPPER}）——若声明再次调整，需同步复核本套件`);
+  assert.equal((base.manifest.engines!.dsh as string).split(" ")[0], ">=0.3.0",
+    "变异基线的下界应为 >=0.3.0 —— 若声明再次调整，需同步复核本套件");
 
   // ① 只改 engines（peer 未同步）⇒ 真源不唯一
   expectRed((i) => { i.manifest.engines!.dsh = `>=0.2.2-rc.2 <${UPPER}`; }, "真源必须唯一", "只改 engines");
@@ -40,32 +43,32 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
   expectRed((i) => {
     i.manifest.engines!.dsh = `>=0.1.5-rc.2 <${UPPER}`;
     i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.1.5-rc.2 <${UPPER}`;
-  }, "超出本轮声明的下限", "下界退回 0.1.5-rc.2");
-  // ④ 下界抬高到下一线（rc.3 之后）⇒ 不满足「恰为 0.2.2-rc.5」，且会排除当前已验证宿主
+  }, "下界必须恰为 0.3.0", "下界退回 0.1.5-rc.2");
+  // ④ 下界抬高到下一线（0.4.0）⇒ 不满足「恰为 0.3.0」，且会排除当前已验证宿主
   expectRed((i) => {
-    i.manifest.engines!.dsh = `>=0.2.3-rc.1 <${UPPER}`;
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.2.3-rc.1 <${UPPER}`;
-  }, "下界必须恰为 0.2.2-rc.5", "下界抬高到下一线");
-  // ④' 下界回落到 rc.1（att-001 的原始缺陷）⇒ 重新把只剩嵌套 spec 的宿主纳入声明范围
+    i.manifest.engines!.dsh = `>=0.4.0 <${UPPER}`;
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.4.0 <${UPPER}`;
+  }, "下界必须恰为 0.3.0", "下界抬高到下一线");
+  // ④' 下界回落到 0.2.2-rc.5（g-627 旧下限）⇒ 重新把已放弃的 0.2.x 线纳入声明范围
   expectRed((i) => {
-    i.manifest.engines!.dsh = `>=0.2.2-rc.1 <${UPPER}`;
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.2.2-rc.1 <${UPPER}`;
-  }, "下界必须恰为 0.2.2-rc.5", "下界退回 rc.1");
+    i.manifest.engines!.dsh = `>=0.2.2-rc.5 <${UPPER}`;
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.2.2-rc.5 <${UPPER}`;
+  }, "下界必须恰为 0.3.0", "下界退回 0.2.2-rc.5");
   // ⑤ 上界放宽到未实测的下一线
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.2.2-rc.5 <0.3.2-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.5 <0.3.2-0";
-  }, "上界必须为 0.3.1-0", "上界放宽到 0.3.2-0");
-  // ⑤' 上界**收紧回旧值**（`0.2.4-0`）⇒ 同样判红：旧上界会排除已实测的 0.3.0 线
+    i.manifest.engines!.dsh = ">=0.3.0 <0.5.1-0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.3.0 <0.5.1-0";
+  }, "上界必须为 0.5.0-0", "上界放宽到 0.5.1-0");
+  // ⑤' 上界**收紧回旧值**（`0.3.1-0`）⇒ 同样判红：旧上界会排除已实测的 0.4.x 线
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.2.2-rc.5 <0.2.4-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.5 <0.2.4-0";
-  }, "上界必须为 0.3.1-0", "上界收紧回 0.2.4-0");
-  // ⑤'' 上界误写成 `<0.3.0`（陷阱形态：includePrerelease 下会放行未实测的 rc.2）⇒ 必须判红
+    i.manifest.engines!.dsh = ">=0.3.0 <0.3.1-0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.3.0 <0.3.1-0";
+  }, "上界必须为 0.5.0-0", "上界收紧回 0.3.1-0");
+  // ⑤'' 上界误写成 `<0.5.0`（无 -0，陷阱形态：includePrerelease 下会放行未实测的 0.5.0 预发布线）⇒ 必须判红
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.2.2-rc.5 <0.3.0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.2.2-rc.5 <0.3.0";
-  }, "上界必须为 0.3.1-0", "上界写成 <0.3.0（rc.2 陷阱）");
+    i.manifest.engines!.dsh = ">=0.3.0 <0.5.0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.3.0 <0.5.0";
+  }, "上界必须为 0.5.0-0", "上界写成 <0.5.0（0.5.0 预发布陷阱）");
   // ⑥ 旧分支回潮（代码里重新调用已下线 API）
   expectRed((i) => { i.sources[0].text += "\nconst legacy = () => subagents.startContinuable({ provider: \"spawn\" });\n"; },
     "startContinuable", "旧派发名回潮");
@@ -81,49 +84,49 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
 
   // ⑧' **跨文件一致性**（评审要求）：三处口径任一处漂移必红且点名。三处 = manifest 下界 /
   //   迁移说明 §1「最低 DSH」/ g624 形态声明的「宿主下限 = `>=<版本>`」。
-  const LOWER = "0.2.2-rc.5";
+  const LOWER = "0.3.0";
   // (a) 只改迁移说明 ⇒ 与 manifest 漂移
-  expectRed((i) => { i.compatDoc = i.compatDoc!.replace("**`0.2.2-rc.5`**", "**`0.2.2-rc.1`**"); },
-    "迁移说明「最低 DSH」= 0.2.2-rc.1", "只改迁移说明最低 DSH");
+  expectRed((i) => { i.compatDoc = i.compatDoc!.replace("**`0.3.0`**", "**`0.3.0-rc.1`**"); },
+    "迁移说明「最低 DSH」= 0.3.0-rc.1", "只改迁移说明最低 DSH");
   // (b) 只改 g624 形态声明 ⇒ 与 manifest 漂移（att-001 的自相矛盾正属此形态）
-  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.2.2-rc.5`", "宿主下限 = `>=0.2.2-rc.1`"); },
-    "形态守卫声明的宿主下限 = 0.2.2-rc.1", "只改 g624 形态声明");
+  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.3.0`", "宿主下限 = `>=0.3.0-rc.1`"); },
+    "形态守卫声明的宿主下限 = 0.3.0-rc.1", "只改 g624 形态声明");
   // (c) 三处**一起**改回 rc.1 ⇒ 下界硬钉仍判红（自洽地错也必须红）
   expectRed((i) => {
-    i.manifest.engines!.dsh = `>=${"0.2.2-rc.1"} <${UPPER}`;
+    i.manifest.engines!.dsh = `>=${"0.3.0-rc.1"} <${UPPER}`;
     i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = i.manifest.engines!.dsh;
-    i.compatDoc = i.compatDoc!.replace("**`0.2.2-rc.5`**", "**`0.2.2-rc.1`**");
-    i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.2.2-rc.5`", "宿主下限 = `>=0.2.2-rc.1`");
-  }, "下界必须恰为 0.2.2-rc.5", "三处一起改回 rc.1（自洽地错）");
+    i.compatDoc = i.compatDoc!.replace("**`0.3.0`**", "**`0.3.0-rc.1`**");
+    i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.3.0`", "宿主下限 = `>=0.3.0-rc.1`");
+  }, "下界必须恰为 0.3.0", "三处一起改回 rc.1（自洽地错）");
   // (d) 迁移说明的「最低 DSH」行被删 ⇒ 无从核对，判红
   expectRed((i) => { i.compatDoc = i.compatDoc!.replace(/^\|\s*最低 DSH\s*\|.*$/m, ""); },
     "缺少可解析的「最低 DSH」行", "删最低 DSH 行");
   // (e) g624 形态声明被删 ⇒ 无从核对，判红
-  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.2.2-rc.5`", "宿主下限已定"); },
+  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.3.0`", "宿主下限已定"); },
     "缺少「宿主下限", "删 g624 形态声明");
 
   // ⑧'' **散文口径**（第三轮返工新增，B1/B2 复发的直接防线）：README 把旧线说成在范围内、
   //      index.js 写「不得抬高」这类相反指令 ⇒ 必红。
-  // (f) README 中文 —— **逐字复原 att-002 的缺陷原文**（B1 原形），必须判红
+  // (f) README 中文 —— **逐字复原 att-002 的缺陷原文**（B1 原形，把 0.2.x 线说成声明范围内），必须判红
   expectRed((i) => {
     i.hostReadme = i.hostReadme!.replace(
       /^- \*\*实测范围（如实）\*\*：.*$/m,
       B1_DEFECTIVE_ZH,
     );
-  }, "README.md:", "README 把 0.1.x/0.2.0 说成声明范围内（B1 原形）");
+  }, "README.md:", "README 把 0.2.x 说成声明范围内（B1 原形）");
   // (g) README 英文镜像复原缺陷原文
   expectRed((i) => {
     i.hostReadme = i.hostReadme!.replace(/^- \*\*Verified scope, stated plainly\*\*:.*$/m, B2_DEFECTIVE_EN);
-  }, "README.md:", "README 英文镜像把 0.1.x/0.2.0 说成声明范围内");
+  }, "README.md:", "README 英文镜像把 0.2.x 说成声明范围内");
   // (h) 「本版不做收窄或扩张」（与 :45 已收窄直接矛盾）
   expectRed((i) => {
     i.hostReadme = i.hostReadme!.replace(/^- \*\*Verified scope, stated plainly\*\*:.*$/m,
-      "- **Verified scope**: the other host versions declared in `engines.dsh` (including `0.1.x` and the `0.2.0` line) were **not verified version by version**; widening or narrowing the range is the maintainer's call; this release does neither.");
+      "- **Verified scope**: the other host versions declared in `engines.dsh` (including the `0.2.2` and `0.2.3` lines) were **not verified version by version**; widening or narrowing the range is the maintainer's call; this release does neither.");
   }, "README.md:", "README 称本版不做收窄或扩张");
   // (f') 仓库根 README 同一类散文（第四处残留，本轮全仓扫描发现）必须判红
   expectRed((i) => {
     i.rootReadme = i.rootReadme!.replace(/^鉴权行为已在 DSH `.*$/m,
-      "鉴权行为只在 DSH `0.2.1-rc.2` 实测；`engines.dsh` 声明的其它宿主版本未逐版验证。完整口径见下。");
+      "鉴权行为只在 DSH `0.2.2-rc.5` 实测；`engines.dsh` 声明的其它宿主版本未逐版验证。完整口径见下。");
   }, "README.md:", "根 README 把其它宿主版本说成仍在声明范围内");
 
   // (i) index.js 出现「engines 下界维持 >=0.1.5-rc.2，不得抬高」这类与当前下限相反的指令性注释（B2 原形）
@@ -146,13 +149,18 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
   // ⑨' 散文口径不得误红：把旧版本号写成**显式历史描述**是正确形态，必须放行
   const asHistory = structuredClone(base);
   asHistory.sources[0].text += "\n// 历史描述（**已不在支持范围**，仅解释代码为何仍容忍该字段被忽略）：0.1.5-rc.2 / 0.1.5-rc.3\n";
+  // 锚到当前 README 的「宿主兼容范围」段：在末尾补一句显式历史描述（旧线版本号 + 已不在支持范围）。
   asHistory.hostReadme = asHistory.hostReadme!.replace(
-    "当前声明范围 `>=0.2.2-rc.5` 上的鉴权**未逐版验证**",
-    "当前声明范围 `>=0.2.2-rc.5` 上的鉴权**未逐版验证**；`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围",
+    "**宿主兼容范围**：以 `engines.dsh` 为真源",
+    "**宿主兼容范围**：以 `engines.dsh` 为真源",
+  );
+  asHistory.hostReadme = asHistory.hostReadme!.replace(
+    "未逐版实测的版本均 **UNVERIFIED**。Node 下限不变",
+    "未逐版实测的版本均 **UNVERIFIED**。历史描述（已不在支持范围）：0.1.5-rc.2 / 0.1.5-rc.3 / 0.2.2-rc.5 曾在较早轮次实测。Node 下限不变",
   );
   // 防静默空操作：`replace` 无匹配时不报错，会让这条“不误红对照”退化为恒真。
   assert.ok(
-    asHistory.hostReadme!.includes("`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围"),
+    asHistory.hostReadme!.includes("历史描述（已不在支持范围）：0.1.5-rc.2 / 0.1.5-rc.3 / 0.2.2-rc.5 曾在较早轮次实测"),
     "⑨' 对照必须真正改到 README 文案（否则本用例静默变成空操作）",
   );
   assert.deepEqual(narrowingProblems(asHistory), [], "显式标注为历史描述的旧版本号不得误红");

@@ -25,7 +25,7 @@ goal-graph 本地服务模块：提供零配置 stdio MCP（`goal-graph mcp`，�
 | 项 | 要求 | 说明 |
 |---|---|---|
 | Node.js | ≥ 22 | `node -v` 自查 |
-| DeepSeek Harness | `>=0.2.2-rc.5 <0.3.1-0` | 与 `engines.dsh` / peer 逐字一致 |
+| DeepSeek Harness | `>=0.3.0 <0.5.0-0` | 与 `engines.dsh` / peer 逐字一致 |
 | 一个已初始化的看板 | `.dsh-graph/` 含 `events.jsonl` | 服务**不会**自动 init/claim 看板 |
 | 回环地址 | 仅 `127.0.0.1` | 拒绝 `0.0.0.0` / `::` / LAN / 主机名 |
 
@@ -97,8 +97,8 @@ npm uninstall -g goal-graph-service
 node -p "require('goal-graph-service/package.json').engines"
 ```
 
-要求 DSH `>=0.2.2-rc.5 <0.3.1-0`。超出上限（≥ `0.3.1-0`，含 `0.3.1-alpha.1` 这类预发布）本包未经适配。
-区间覆盖 `0.3.0` 全系（`0.3.0-rc.1` 已实测）；`0.3.0-rc.2` 与 `0.3.0` 正式版尚未发布 ⇒ **UNVERIFIED**。
+要求 DSH `>=0.3.0 <0.5.0-0`。超出上限（≥ `0.5.0`，含 `0.5.0-alpha.1` 这类预发布）本包未经适配。
+说明：`0.3.0` 正式版是声明下限；`0.3.0-alpha.*` / `0.3.0-rc.*` 按真实 semver 小于 `0.3.0` ⇒ 不满足声明区间（需 `allow-version` 豁免）；参考栈 `0.3.0-rc.4` 即该形态。声明不等于逐版验证，未逐版实测的版本均 **UNVERIFIED**。
 
 ### 5.2 端口占用
 
