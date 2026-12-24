@@ -670,6 +670,69 @@ test("g-744 判据2（返工②）：--level 枚举校验 + 与 --command 覆盖
     ]);
     assert.equal(okRun.status, 0, `合法覆盖面应通过（stderr=${okRun.stderr}）`);
     assert.equal(readTestGateCredential(goalDir, okRun.json.credential_id)?.gate.level, "integration");
+
+    // g) `--level files` 不是放行特例：不带 --command（默认命令 test-tier files 无目标）⇒ exit 2、零新增凭证、零运行。
+    //    （复评①：旧实现在此跑 0 个测试仍落盘 targets=0 的凭证并记 gate.credential.created。）
+    const credBase = credCount();
+    const runsBase = countLines(join(ws, "tmp-count", "full-gate-runs.log"));
+    const filesNoCmd = runCredentialProducer([...base, "--level", "files"]);
+    assert.equal(filesNoCmd.status, 2, `--level files 不带 --command 必须拒绝（stderr=${filesNoCmd.stderr}）`);
+    assert.match(filesNoCmd.stderr, /--level files (需要可解析的测试文件目标|声明的测试文件在项目下不存在)|无法证明|覆盖面/);
+    assert.equal(credCount(), credBase, "拒绝时不得落 level=files 凭证（凭证数不增）");
+    assert.equal(countLines(join(ws, "tmp-count", "full-gate-runs.log")), runsBase, "拒绝时不运行门禁命令");
+
+    // h) `--level files` 命令无目标（node --test 后无文件）⇒ exit 2、零新增凭证、零运行。
+    const filesNoTarget = runCredentialProducer([...base, "--level", "files", "--command", "node --test"]);
+    assert.equal(filesNoTarget.status, 2, `--level files 命令无目标必须拒绝（stderr=${filesNoTarget.stderr}）`);
+    assert.equal(credCount(), credBase);
+    assert.equal(countLines(join(ws, "tmp-count", "full-gate-runs.log")), runsBase);
+
+    // i) `--level files` 目标文件在项目下不存在 ⇒ exit 2、零新增凭证、零运行。
+    const filesMissing = runCredentialProducer([
+      ...base, "--level", "files", "--command", "node --test core/tests/does-not-exist.test.mjs",
+    ]);
+    assert.equal(filesMissing.status, 2, `--level files 目标不存在必须拒绝（stderr=${filesMissing.stderr}）`);
+    assert.match(filesMissing.stderr, /不存在/);
+    assert.equal(credCount(), credBase);
+    assert.equal(countLines(join(ws, "tmp-count", "full-gate-runs.log")), runsBase);
+
+    // j) `--level everything` 在**清单缺 tiers.everything** 的项目：不得静默回落磁盘通配列表。
+    //    （复评②：旧实现在只有 1 个 .test.ts 的项目把 everything 展开为磁盘那 1 个文件而放行。）
+    const noEverything = mkdtempSync(join(tmpdir(), "dsh-graph-g744-noeverything-"));
+    try {
+      git(noEverything, ["init", "-q", "-b", "main"]);
+      git(noEverything, ["config", "user.email", "t@e"]);
+      git(noEverything, ["config", "user.name", "t"]);
+      mkdirSync(join(noEverything, "core", "tests"), { recursive: true });
+      writeFileSync(join(noEverything, "core", "tests", "tier-manifest.json"), JSON.stringify({
+        tiers: {
+          shakedown: { files: ["only.test.ts"] },
+          integration: { include: ["shakedown"], files: [] },
+          full: { include: ["integration"], files: [] },
+        },
+      }, null, 2) + "\n", "utf8");
+      writeFileSync(join(noEverything, "core", "tests", "only.test.ts"), "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('x', () => assert.equal(1, 1));\n", "utf8");
+      git(noEverything, ["add", "."]);
+      git(noEverything, ["commit", "-qm", "init"]);
+      const everythingRun = runCredentialProducer([
+        "--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor",
+        "--project", noEverything, "--level", "everything",
+        "--command", "node --test core/tests/only.test.ts",
+      ]);
+      assert.equal(everythingRun.status, 2, `缺 tiers.everything 的清单不得放行 --level everything（stderr=${everythingRun.stderr}）`);
+      assert.match(everythingRun.stderr, /不存在|空集|覆盖面/);
+      assert.equal(credCount(), credBase, "不得落盘 level=everything 凭证");
+      // 该项目的注册层级仍可正常校验通过（证明拒绝只因 everything 缺失，而非清单整体不可用）。
+      const fullOk = runCredentialProducer([
+        "--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor",
+        "--project", noEverything, "--level", "full",
+        "--command", "node --test core/tests/only.test.ts",
+      ]);
+      assert.equal(fullOk.status, 0, `full（include 链到 shakedown）覆盖 only.test.ts 应通过（stderr=${fullOk.stderr}）`);
+      assert.equal(readTestGateCredential(goalDir, fullOk.json.credential_id)?.gate.level, "full");
+    } finally {
+      rmSync(noEverything, { recursive: true, force: true });
+    }
   } finally {
     rmSync(sim.ws, { recursive: true, force: true });
   }

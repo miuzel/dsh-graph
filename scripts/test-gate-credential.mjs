@@ -25,7 +25,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -135,13 +135,9 @@ function loadProjectManifest() {
 }
 
 function expandTierFiles(manifest, tier, chain = []) {
-  if (tier === "everything" && !(manifest?.tiers?.everything)) {
-    try {
-      return readdirSync(join(project, "core", "tests")).filter((n) => n.endsWith(".test.ts")).sort().map((n) => `core/tests/${n}`);
-    } catch {
-      return [];
-    }
-  }
+  // 清单存在但缺该层级（含 `everything`：dsh-graph 的 `everything` 按契约不登记进 tiers，磁盘全集只属于
+  // test-tier 入口）⇒ **不静默回落**磁盘通配列表（否则 1 个 .test.ts 的项目可自报 everything targets=1），
+  // 一律判为「清单中不存在或为空集」由调用方 fail-closed。空集由上层校验（L.length===0）拒绝。
   const def = manifest?.tiers?.[tier];
   if (!def || chain.includes(tier)) return null;
   const next = [...chain, tier];
@@ -162,24 +158,46 @@ function normalizeTargets(argv, kind) {
   for (const token of raw) {
     if (token.startsWith("-")) continue;
     if (/[*?[\]{}]/.test(token)) return null; // 通配无法静态证明覆盖面 ⇒ fail-closed
-    const abs = resolve(project, token);
-    out.add(abs);
+    out.add(resolve(project, token));
   }
-  return out;
+  return out.size > 0 ? out : null;
 }
 
 function validateLevelCoverage() {
-  if (level === "files") return { ok: true };
+  // `--level files` = 指定文件集补测（非层级）：不要求覆盖任何清单文件，但**必须给出可解析且存在的测试文件
+  // 目标**（`node --test <files…>` / `node scripts/run-tests.mjs <files…>`）。不得因默认命令缺失就放行
+  // （否则不带 `--command` 会跑 0 个测试仍落盘一张 targets=0 的凭证）。
+  if (level === "files") {
+    const T = normalizeTargets(gate.argv, gate.kind);
+    if (!T) {
+      return { ok: false, reason: `--level files 需要可解析的测试文件目标（node --test <files…> / node scripts/run-tests.mjs <files…>）` };
+    }
+    const missing = [...T].filter((f) => !existsSync(f));
+    if (missing.length > 0) {
+      return { ok: false, reason: `--level files 声明的测试文件在项目下不存在（缺 ${missing.length} 个）` };
+    }
+    return { ok: true };
+  }
   if (level.startsWith("focused/")) {
     const manifest = loadProjectManifest();
     const topic = level.slice("focused/".length);
-    if (manifest?.focused?.topics?.[topic]) {
-      const T = normalizeTargets(gate.argv, gate.kind);
+    const T = normalizeTargets(gate.argv, gate.kind);
+    if (manifest) {
+      // 有清单：专题必须真实登记且命令目标覆盖专题文件集（缺专题不得静默放行）。
+      const def = manifest?.focused?.topics?.[topic];
+      if (!def) return { ok: false, reason: `专题 focused/${topic} 在清单中不存在` };
       if (!T) return { ok: false, reason: `--level ${level} 需要可解析的测试文件目标（node --test <files> / run-tests <files>）` };
-      const L = (manifest.focused.topics[topic].files ?? []).map((n) => resolve(project, `core/tests/${String(n)}`));
+      const missingFiles = [...T].filter((f) => !existsSync(f));
+      if (missingFiles.length > 0) return { ok: false, reason: `--level ${level} 命令声明的测试文件在项目下不存在（缺 ${missingFiles.length} 个）` };
+      const L = (def.files ?? []).map((n) => resolve(project, `core/tests/${String(n)}`));
       const missing = L.filter((f) => !T.has(f));
       if (missing.length > 0) return { ok: false, reason: `--level ${level} 声明专题未被命令覆盖（缺 ${missing.length} 个文件）` };
+      return { ok: true };
     }
+    // 无清单：专题不是日常层级（不会被更高层覆盖），但仍要求可解析且存在的测试目标。
+    if (!T) return { ok: false, reason: `--level ${level} 需要可解析的测试文件目标（node --test <files> / run-tests <files>）` };
+    const missingFiles = [...T].filter((f) => !existsSync(f));
+    if (missingFiles.length > 0) return { ok: false, reason: `--level ${level} 命令声明的测试文件在项目下不存在（缺 ${missingFiles.length} 个）` };
     return { ok: true };
   }
   if (!SHARED_LEVELS.includes(level)) {
@@ -204,6 +222,8 @@ function validateLevelCoverage() {
   if (!L || L.length === 0) return { ok: false, reason: `层级 ${level} 在清单中不存在或为空集` };
   const T = normalizeTargets(gate.argv, gate.kind);
   if (!T) return { ok: false, reason: `--level ${level} 需要可解析的测试文件目标（node --test <files> / run-tests <files>）；该命令无法证明覆盖面` };
+  const missingFiles = [...T].filter((f) => !existsSync(f));
+  if (missingFiles.length > 0) return { ok: false, reason: `--level ${level} 命令声明的测试文件在项目下不存在（缺 ${missingFiles.length} 个）` };
   const missing = L.map((f) => resolve(project, f)).filter((f) => !T.has(f));
   if (missing.length > 0) {
     return { ok: false, reason: `--level ${level} 声明覆盖面未被命令覆盖（层级 ${L.length} 个文件，缺 ${missing.length} 个）` };
