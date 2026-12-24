@@ -263,6 +263,9 @@ test("g-507 S5：迁移清单上的旧套件全部经唯一门禁入口驱动（
   const G507_EVIDENCE_SUITES = new Set([
     "g507-http-auth-surface.test.ts",
     "g507-http-auth-real-host.test.ts",
+    // g-755：B2–B6 的 owner-mint 用例按用例粒度拆到独立文件（focused/owner-mint 专题），
+    // 仍是经唯一入口驱动的证据套件，不是遗漏迁移。
+    "g507-http-auth-owner-mint.test.ts",
     "g251-brief-source-contract.test.ts",
     "g474-baseline.test.ts",
     "g474-child-reuse.test.ts",

@@ -283,7 +283,6 @@ test("criterion 1/8（真实接线）：注册面与宿主工具定义表一致�
   }
 });
 
-
 // ── BLOCK#1（第 4 轮）：默认**相对根**配置下写→领用→结单必须全通 ──────────────────
 // 复核实证：把 `rootFor(ex)`（已含 .dsh-graph）当 workspace 传给 consume()，二次拼根成
 // `<ws>/.dsh-graph/.dsh-graph` ⇒ 领用 100% 失败。此前的 real-host 全部用绝对根夹具，旁路了该路径。
@@ -392,66 +391,6 @@ const getRequestStatus = async (h: any, cookie: string) => {
   const r = await h.http.request("GET", requestsUrl(h), { cookie });
   return { status: r.status, body: r.body };
 };
-
-test("g-668 BLOCKER#1（插件侧 HTTP GET）：活体主管在线 ⇒ GET 与 POST 都报 supervisorBound=true", async (t) => {
-  const h = await makeRealHost({ http: true });
-  t.after(() => h.shutdown());
-  const cookie = await h.http.mintOwnerCookie();
-
-  // 真实主管在线：makeRealHost 把 parent 真实会话登记进 project.yaml，且该 Agent 真实存在。
-  const get1 = await getRequestStatus(h, cookie);
-  assert.equal(get1.status, 200, `GET 必须 200：${JSON.stringify(get1.body)}`);
-  assert.equal(get1.body?.ok, true);
-  assert.equal(get1.body?.supervisorBound, true,
-    `活体主管在线时 GET 必须报 true（缺陷形态：恒 false）—— 实得 ${JSON.stringify(get1.body)}`);
-  assert.match(String(get1.body?.rootFingerprint), /^[a-f0-9]{16}$/, "GET 必须同时给出页面根指纹");
-
-  // 同一刻 POST 必须给出**相同**答案（缺陷形态：GET=false 而 POST=true，自相矛盾）。
-  const post = await h.http.request("POST", requestsUrl(h), { cookie },
-    { action: "note", reason: "两态交叉对账", expected_root_fingerprint: get1.body.rootFingerprint });
-  assert.equal(post.status, 201, `无接收方/有接收方都要照写：${JSON.stringify(post.body)}`);
-  assert.equal(post.body?.supervisorBound, get1.body?.supervisorBound,
-    "GET 与 POST 对同一刻接收方状态的结论必须一致（BLOCKER#1 的直接回归）");
-  assert.equal(post.body?.supervisorBound, true);
-});
-
-test("g-668 BLOCKER#1（插件侧 HTTP GET）：无主管登记 ⇒ GET 与 POST 都报 false，且纸条照写落盘", async (t) => {
-  const h = await makeRealHost({ http: true });
-  t.after(() => h.shutdown());
-  const cookie = await h.http.mintOwnerCookie();
-  // 真实指纹先取到，再抹掉登记（GET 本身不依赖主管，仅用来拿指纹）。
-  const fp = (await getRequestStatus(h, cookie)).body.rootFingerprint;
-  fs.writeFileSync(join(h.root, "project.yaml"), "modules:\n  request_notes: true\nsupervisor:\n  session: null\n");
-
-  const get2 = await getRequestStatus(h, cookie);
-  assert.equal(get2.status, 200);
-  assert.equal(get2.body?.supervisorBound, false, "无主管登记时 GET 必须如实报 false（UI 据此提示人工提醒）");
-  const post = await h.http.request("POST", requestsUrl(h), { cookie },
-    { action: "note", reason: "无主管也照写", expected_root_fingerprint: fp });
-  assert.equal(post.status, 201, "无接收方不得再被拒写");
-  assert.equal(post.body?.supervisorBound, false);
-  assert.equal(post.body?.supervisorBound, get2.body?.supervisorBound, "GET 与 POST 必须一致");
-  const todo = join(h.root, "requests", "todo");
-  assert.equal(fs.existsSync(todo) ? fs.readdirSync(todo).length : 0, 1, "纸条必须真实落盘 todo/");
-});
-
-test("g-668 BLOCKER#1（插件侧 HTTP GET）：陈旧主管（登记在册但 Agent 不活跃）⇒ GET 报 false（不误报已送达）", async (t) => {
-  const h = await makeRealHost({ http: true });
-  t.after(() => h.shutdown());
-  const cookie = await h.http.mintOwnerCookie();
-  const fp = (await getRequestStatus(h, cookie)).body.rootFingerprint;
-  fs.writeFileSync(join(h.root, "project.yaml"), "modules:\n  request_notes: true\nsupervisor:\n  session: sess-stale-supervisor\n");
-
-  const get3 = await getRequestStatus(h, cookie);
-  assert.equal(get3.status, 200);
-  assert.equal(get3.body?.supervisorBound, false,
-    "project.yaml 有静态字符串但无 live Agent ⇒ 绝不能被当成在线接收方");
-  const post = await h.http.request("POST", requestsUrl(h), { cookie },
-    { action: "note", reason: "陈旧主管也照写", expected_root_fingerprint: fp });
-  assert.equal(post.status, 201, "陈旧主管同样不是拒写条件");
-  assert.equal(post.body?.supervisorBound, false);
-  assert.equal(post.body?.supervisorBound, get3.body?.supervisorBound, "GET 与 POST 必须一致");
-});
 
 test("g-668 BLOCKER#1：插件侧不再有第二份只读诊断副本（snapshot 是唯一来源，fingerprint() 死代码已删）", async (t) => {
   const h = await makeRealHost();
