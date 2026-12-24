@@ -372,10 +372,12 @@ test("g-708 判据 4：guided × 非隔离产物不再同时出现「豁免隔�
   assert.ok(!r.text.includes(".worktrees/g-<goal>-att-<NN>"), "非隔离产物里出现隔离命名约定即自相矛盾");
   // 第三层必须真的给出共享落点步骤（不是靠「什么都不说」达成不矛盾）。
   assert.match(r.text, /不要\*\*建 `\.worktrees\/`/, "第三层必须给出共享工作区的落点约束");
-  // 而隔离派发的第三层**必须**给出 worktree 步骤（否则「解耦」等于把步骤弄丢了）。
+  // 而隔离派发的 prompt **必须**给出 worktree 步骤（否则「解耦」等于把步骤弄丢了）。
+  // g-724 F2：第三层 isolated 条不再复述步骤，收敛为指向上方 worktree 块的指针；
+  // 步骤本身（核实 / cd 绝对路径）由同一 prompt 内的 worktree 块承载 ⇒ 断言按「整篇 prompt」成立。
   const iso = RENDERED.find((x) => x.profile === "guided" && x.lang === "zh" && x.shape === "isolated")!;
-  assert.ok(iso.text.includes("git worktree list"), "隔离派发的第三层必须给出核实 worktree 的真实步骤");
-  assert.ok(iso.text.includes("`cd <该绝对路径>`"), "隔离派发的第三层必须给出 cd 到绝对路径的步骤");
+  assert.ok(iso.text.includes("git worktree list"), "隔离派发的整篇 prompt 必须给出核实 worktree 的真实步骤（由 worktree 块承载）");
+  assert.ok(iso.text.includes("`cd <绝对路径>`"), "隔离派发的整篇 prompt 必须给出 cd 到绝对路径的步骤（由 worktree 块承载）");
 });
 
 test("g-708 判据 5：Profile 档位不影响工作位置文字——第三层在同形态下逐字相等，第二层不随档位改写位置", () => {
@@ -669,9 +671,10 @@ test("g-708 判据 7：第三层渲染仍按触发事实逐条给出（条件资
     const iso = renderExecutionConditions(["isolated"], lang);
     const shared = renderExecutionConditions(["shared"], lang);
     assert.ok(iso.length > 0 && shared.length > 0, `${lang} 两条工作位置条件都必须有正文`);
-    // 隔离条件必须仍含「先核实、再 cd」的可执行步骤（不是只剩一句结论）。
-    assert.ok(/worktree list/.test(iso), `${lang} 隔离条件必须含核实步骤`);
-    assert.ok(/code>|<绝对路径>|absolute path/i.test(iso), `${lang} 隔离条件必须含绝对路径用法`);
+    // g-724 F2：第三层 isolated 条收敛为指向上方 worktree 块的指针（steps 由整篇 prompt 的
+    // worktree 块承载）；条件本身保留 `git worktree list` 与 `<绝对路径>` 两个锚点。
+    assert.ok(/worktree list/.test(iso), `${lang} 隔离条件必须含 worktree list 锚点（指向 worktree 块）`);
+    assert.ok(/<绝对路径>|<absolute path>/i.test(iso), `${lang} 隔离条件必须保留绝对路径锚点`);
   }
 });
 
