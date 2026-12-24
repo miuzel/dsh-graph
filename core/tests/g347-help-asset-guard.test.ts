@@ -56,6 +56,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { apply } from "../../dist/index.js";
+import { SERVER_I18N } from "../../dist/lib/server-i18n.js";
 import { init, unbindGoalChild, HARNESS_MODULE_IDS } from "../ops.ts";
 import { ownerConnectionStub } from "./_http-auth-harness.ts";
 
@@ -1107,4 +1108,33 @@ test("H 真实 UNION_WHITELIST 自保护：窄登记（扩宽/删项必红），
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("g-750（X-02/G-11/G-13/G-05）：帮助/使用说明资产与工具描述口径可核验（zh/en）", () => {
+  const assertAsk = (text: string, pattern: RegExp, label: string) => {
+    assert.match(text, pattern, `${label} 缺少口径`);
+  };
+  assertAsk(help.zh.text, /重复 claim 只返回简短幂等状态/, "help.zh 幂等 claim");
+  assertAsk(help.zh.text, /不重写\/归档 HANDOFF/, "help.zh 幂等 claim 不重写/归档");
+  assertAsk(help.en.text, /repeated claim from the same session returns only a short idempotent status/, "help.en idempotent claim");
+  assertAsk(USAGE.zh.text, /无需重试去清空/, "usage.zh G-11 软建议");
+  assertAsk(USAGE.en.text, /no retry is needed to clear/, "usage.en G-11 soft suggestion");
+  assertAsk(USAGE.zh.text, /仅更新看板，不投递、不唤醒/, "usage.zh G-13 report");
+  assertAsk(USAGE.en.text, /board only - delivers no messages and wakes no session/, "usage.en G-13 report");
+  // 工具描述生效面（server-i18n）：zh/en 对称键均可核验
+  const zhDict = SERVER_I18N.zh as Record<string, string>;
+  const enDict = SERVER_I18N.en as Record<string, string>;
+  // G-05：version 语义澄清为分组标签及默认归属
+  assertAsk(zhDict["tool.graph_create_goal"], /version 只是分组标签/, "server-i18n zh G-05 version");
+  assertAsk(enDict["tool.graph_create_goal"], /version is only a grouping label/, "server-i18n en G-05 version");
+  assertAsk(zhDict["tool.graph_create_goal"], /默认归属 backlog/i, "server-i18n zh G-05 default home");
+  assertAsk(enDict["tool.graph_create_goal"], /default home is backlog/i, "server-i18n en G-05 default home");
+  assertAsk(zhDict["tool.graph_claim_supervisor"], /同 session 已接管.*只返回简短幂等状态/, "server-i18n zh claim");
+  assertAsk(enDict["tool.graph_claim_supervisor"], /same session already claimed.*short idempotent status/, "server-i18n en claim");
+  assertAsk(zhDict["tool.graph_set_criteria"], /无需重试去清空/, "server-i18n zh criteria");
+  assertAsk(enDict["tool.graph_set_criteria"], /no retry is needed to clear warnings/, "server-i18n en criteria");
+  assertAsk(zhDict["tool.graph_report_status"], /仅更新看板，不投递、不唤醒/, "server-i18n zh report_status");
+  assertAsk(enDict["tool.graph_report_status"], /delivers no messages and wakes no session/, "server-i18n en report_status");
+  assertAsk(zhDict["tool.graph_report_supervisor_status"], /仅更新看板，不投递、不唤醒/, "server-i18n zh report_supervisor_status");
+  assertAsk(enDict["tool.graph_report_supervisor_status"], /delivers no messages and wakes no session/, "server-i18n en report_supervisor_status");
 });

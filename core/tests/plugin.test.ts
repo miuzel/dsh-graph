@@ -55,7 +55,9 @@ test("全部 graph_* 工具在 mock ctx 下可执行且输出无损 JSON", async
   };
 
   const { goal } = await call("graph_create_goal", { title: "t", version: "v-t" });
-  await call("graph_set_criteria", { goal, criteria: ["通过"] });
+  const critOut = await call("graph_set_criteria", { goal, criteria: ["通过"] });
+  assert.match(critOut.warnings_note, /已保存/, "g-750（G-11）：graph_set_criteria 返回说明明确已保存");
+  assert.match(critOut.warnings_note, /无需重试/, "g-750（G-11）：明确无需重试去清空 warnings");
   // g-137：带 version 的目标初始状态已是 planning，无需再迁移
   const { card } = await call("graph_add_card", { goal, title: "c", kind: "text", scope: "goal" });
   // 无宿主会话上下文时不得建立绑定；成功输出在 bind-collect-card.test.ts 验证。
@@ -82,9 +84,17 @@ test("全部 graph_* 工具在 mock ctx 下可执行且输出无损 JSON", async
     verification: "npm test",
   });
   assert.ok(hf.handoff, "返回 handoff id");
-  await call("graph_report_status", { goal, attempt: att.attempt, status: "测试中" });
+  const rs = await call("graph_report_status", { goal, attempt: att.attempt, status: "测试中" });
+  assert.match(rs.note, /仅更新看板/, "g-750（G-13）：graph_report_status 返回说明明确仅更新看板");
+  assert.match(rs.note, /不投递/, "g-750（G-13）：明确不投递");
+  assert.match(rs.note, /不唤醒/, "g-750（G-13）：明确不唤醒");
   await call("graph_abandon_attempt", { goal, attempt: att.attempt, reason: "放弃测试" });
-  await call("graph_report_supervisor_status", { status: "主管调度中" });
+  const rss = await call("graph_report_supervisor_status", { status: "主管调度中" });
+  assert.match(rss.note, /仅更新看板/, "g-750（G-13）：graph_report_supervisor_status 返回说明明确仅更新看板");
+  assert.match(rss.note, /不投递/);
+  assert.match(rss.note, /不唤醒/);
+  assert.match(byName.get("graph_report_supervisor_status").description, /仅更新看板，不投递、不唤醒/, "g-750（G-13）：工具说明明确仅更新看板、不投递/不唤醒");
+  assert.match(byName.get("graph_report_status").description, /仅更新看板，不投递、不唤醒/, "g-750（G-13）：工具说明明确仅更新看板、不投递/不唤醒");
   const { readSupervisorStatus, readSupervisorStatusAt } = await import("../ops.ts");
   assert.equal(readSupervisorStatus(root), "主管调度中");
   assert.equal(typeof readSupervisorStatusAt(root), "number");
@@ -311,9 +321,14 @@ test("g-117 graph_handoff / graph_claim_supervisor：生成交接 + claim 会话
   const c1 = await byName.get("graph_claim_supervisor")!.execute({}, exec);
   assert.equal(c1.supervisor_session, "session-claim");
   assert.equal(readSupervisorSession(root), "session-claim");
-  assert.match(c1.handoff, /# HANDOFF（换会话交接）/);
+  assert.equal(c1.changed, false, "g-750：同 session 再次 claim 不再重写 HANDOFF");
+  assert.equal(c1.handoff_updated, false);
+  assert.equal(c1.handoff, undefined, "g-750：同 session 再次 claim 不返回 HANDOFF 全文");
+  assert.match(JSON.stringify(c1), /HANDOFF/, "同 session 再次 claim 返回简短幂等说明");
   const c2 = await byName.get("graph_claim_supervisor")!.execute({}, exec);
   assert.equal(c2.supervisor_session, "session-claim");
+  assert.equal(c2.changed, false);
+  assert.equal(c2.handoff, undefined);
 });
 
 // ===== g-310：graph_get_settings / graph_update_settings 配置管理工具 =====

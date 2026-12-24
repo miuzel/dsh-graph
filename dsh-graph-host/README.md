@@ -113,10 +113,11 @@ curl -sL -b "" "<URL>" | grep -o '"@deepseek-ai/dsh-client-runtime"' | head -1
   支持文本（Text）、文件（File）、图片（Image）、数据（Data）等多种上下文类型。经历 `empty → collecting → filled → reviewed` 闭环生命周期，为执行子代理提供精确的上下文种子。
 - **二维泳道看板**：
   横向按生命周期阶段划分列，纵向按排期划分版本（Version）、暂存池（Backlog）与独立目标（Standalone）泳道；支持拖拽排期。
+  `version` 只是**分组标签**（不是产品版本号语义）：带该标签的目标归入 `versions/<version>/` 分组；未指定时默认归属 `backlog`（无版本分组）。
 - **目标间关系标记**：
   目标之间可标记「取代 / 调整 / 补充 / 相关」四类关系（也可解除），关系只记在目标文件（frontmatter）这一处真源；看板卡片显示关系徽标，目标弹窗在「目标描述」下方直接列出关系清单（含跨版本与已归档标注）。
 - **流畅跨会话交接（Handoff & Supervisor Claim）**：
-  支持生成包含看板投影、长期记忆与关键环境事实的 `HANDOFF.md`，换会话后新 Supervisor 可幂等认领上下文并快速接管。
+  支持生成包含看板投影、长期记忆与关键环境事实的 `HANDOFF.md`，换会话后新 Supervisor 可幂等认领上下文并快速接管。同 session 重复 claim 只返回简短幂等状态（不重写/归档 HANDOFF）；真正换主管或显式 `graph_handoff` 才刷新交接。
 - **现代交互与双主题适配**：
   完整适配深色与浅色双套主题（自动跟随 DSH 全局主题变量）；外部数据更新时支持微光动画提醒（支持系统的 `prefers-reduced-motion` 无障碍降级）；弹窗拖拽防误关。
 
@@ -218,7 +219,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
 
 | 分类 | 工具名称 | 核心说明 |
 |------|----------|----------|
-| **目标生命周期** | `graph_create_goal` | 创建目标（默认放入 Backlog，可指定版本） |
+| **目标生命周期** | `graph_create_goal` | 创建目标（默认放入 Backlog，可指定版本；version 只是分组标签，不是产品版本号语义：指定则归入对应版本分组 `versions/<标签>/`，未指定默认归属 Backlog） |
 | | `graph_rename_goal` | 重命名目标标题 |
 | | `graph_set_description` | 设置/更新目标描述正文（Markdown） |
 | | `graph_set_directive` | 为下一次 Attempt 注入补充指令与边界要求 |
@@ -234,7 +235,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
 | | `graph_clean_worktree` | 清理已验证的 worktree（用户确认后执行） |
 | | `graph_list_worktrees` | 查询 Git worktree 清理候选（只读，不自动删除） |
 | **目标关系** | `graph_set_relation` | 标记/解除目标间关系（取代/调整/补充/相关，可增可删；幂等，拒绝替代环） |
-| **质量判据** | `graph_set_criteria` | 登记目标验收判据（严格在执行前设定；只收产品行为断言） |
+| **质量判据** | `graph_set_criteria` | 登记目标验收判据（严格在执行前设定；只收产品行为断言；成功即已保存，warnings 为软建议、无需重试去清空） |
 | | `graph_set_goal_scope` | 设置目标执行边界（不许动的文件/分支/操作/范围；派发时与判据并列内联） |
 | **上下文卡片** | `graph_add_card` | 创建上下文卡片占位（text / file / image / data） |
 | | `graph_bind_collect_card` | 绑定收集子代理，卡片状态转为 collecting |
@@ -263,8 +264,8 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
 | | `graph_memory_recall` | 按关键词检索记忆 |
 | | `graph_memory_remove` | 删除指定记忆条目 |
 | | `graph_memory_replace` | 替换已有记忆条目内容 |
-| **状态汇报** | `graph_report_status` | 汇报当前 Attempt 进度（看板卡片实时显示） |
-| | `graph_report_supervisor_status` | Supervisor 汇报全局工作状态（顶部状态栏动画） |
+| **状态汇报** | `graph_report_status` | 汇报当前 Attempt 进度（看板卡片实时显示；仅更新看板，不投递、不唤醒） |
+| | `graph_report_supervisor_status` | Supervisor 汇报全局工作状态（顶部状态栏动画；仅更新看板，不投递、不唤醒） |
 | | `graph_care_outcome` | 子代理关照巡检回传（仅绑定主管；一次性、事件先行、有证据才计数） |
 | **评审裁决** | `graph_resolve_accept` | 裁决交付验收（verdict: accept / object） |
 | | `graph_batch_manage` | 批量管理操作（candidates 只读汇总同版本可批量集合 / accept 批量验收且逐目标经同一单目标门禁、逐目标独立授权记录 / record 按批次回看；失败不影响合格目标） |
@@ -274,7 +275,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
 | | `graph_delta` | 按游标只读读取自上次处理以来的增量变化（新完成/新阻塞/需要决策/可派发/正常执行计数；未变化目标不逐条出现；游标失效给恢复路径，不写盘） |
 | | `graph_decision_center` | 只读读取统一用户决策队列（目标验收/评审异议/执行阻塞/关照升级；每项带类型/依据/事件证据/排序编号与指向既有正式工具的可选项；普通活动不进入；不自动裁决、不写盘） |
 | | `graph_handoff` | 生成跨会话交接文档 `HANDOFF.md` |
-| | `graph_claim_supervisor` | 新会话接管 Supervisor 并更新会话元数据 |
+| | `graph_claim_supervisor` | 新会话接管 Supervisor 并更新会话元数据（同 session 重复 claim 只返回简短幂等状态；真正换主管才完整交接） |
 | | `graph_claim_request` | 领用看板纸条（todo → doing）。身份取宿主注入的当前会话，核心强制等于本工作区已登记主管；子代理不可用。纸条**永不自动执行**，是否处理由主管自主决定 |
 | | `graph_ack_request` | 纸条结单（doing → done）。身份口径同上；`verdict`=accepted/deferred/rejected + `note`，`done/` 留人读回执 |
 | | `graph_help` | 输出插件功能说明与 62 个工具速查清单 |
@@ -516,7 +517,7 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (62 in total
 
 | Category | Tool | Description |
 |----------|------|-------------|
-| **Goal Lifecycle** | `graph_create_goal` | Create a goal (defaults to Backlog, optional Version) |
+| **Goal Lifecycle** | `graph_create_goal` | Create a goal (defaults to Backlog, optional Version; version is only a grouping label, not a product-version semantic: when given, the goal is grouped under `versions/<label>/`; omitted, it defaults to Backlog) |
 | | `graph_rename_goal` | Rename goal title |
 | | `graph_set_description` | Set/update goal description body (Markdown) |
 | | `graph_set_directive` | Inject instructions and boundaries for the upcoming attempt |
@@ -532,7 +533,7 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (62 in total
 | | `graph_clean_worktree` | Clean up a verified worktree (requires user confirmation) |
 | | `graph_list_worktrees` | Query Git worktree cleanup candidates (read-only, no auto-delete) |
 | **Goal Relations** | `graph_set_relation` | Mark or unmark a relation between goals (supersedes / amends / extends / related; idempotent, rejects supersede cycles) |
-| **Quality Criteria** | `graph_set_criteria` | Define quality criteria (required prior to execution; product behavior only) |
+| **Quality Criteria** | `graph_set_criteria` | Define quality criteria (required prior to execution; product behavior only; on success the criteria are saved, warnings are soft suggestions and need no retry to clear) |
 | | `graph_set_goal_scope` | Set execution boundaries (files/branches/operations that must not be touched; inlined next to criteria at dispatch) |
 | **Context Cards** | `graph_add_card` | Create a context card placeholder (text / file / image / data) |
 | | `graph_bind_collect_card` | Bind collection subagent; marks card status as collecting |
@@ -561,8 +562,8 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (62 in total
 | | `graph_memory_recall` | Recall memory entries by keyword search |
 | | `graph_memory_remove` | Remove a specific memory entry |
 | | `graph_memory_replace` | Replace an existing memory entry's content |
-| **Status Reporting** | `graph_report_status` | Report progress of current attempt (live card display) |
-| | `graph_report_supervisor_status` | Report supervisor status (top status bar animation) |
+| **Status Reporting** | `graph_report_status` | Report progress of current attempt (live card display; board only, delivers no messages and wakes no session) |
+| | `graph_report_supervisor_status` | Report supervisor status (top status bar animation; board only, delivers no messages and wakes no session) |
 | | `graph_care_outcome` | Report a subagent-care inspection outcome (bound supervisor only; one-shot, event-first, evidence required for counting) |
 | **Review & Verdict** | `graph_resolve_accept` | Accept or object to delivered attempts |
 | | `graph_batch_manage` | Batch management (candidates: read-only summary of batch-suitable sets in a version / accept: batch acceptance through the same per-goal gate with independent per-goal authorization records / record: look up a batch; failures never affect eligible goals) |
@@ -572,7 +573,7 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (62 in total
 | | `graph_delta` | Read incremental changes since the last processed position by cursor (newly completed / newly blocked / needs decision / dispatchable / normal count; unchanged goals are not listed individually; invalid cursors get a recovery path; read-only) |
 | | `graph_decision_center` | Read the unified user decision queue (goal acceptance / review objection / execution blocked / care escalation; each item carries kind, basis, event evidence, sequence number and options pointing to existing formal tools; normal activity never enters; never decides automatically, read-only) |
 | | `graph_handoff` | Export cross-session handover document (`HANDOFF.md`) |
-| | `graph_claim_supervisor` | Claim supervisor role in new session & update metadata |
+| | `graph_claim_supervisor` | Claim supervisor role in new session & update metadata (a repeated claim from the same session returns only a short idempotent status) |
 | | `graph_claim_request` | Claim a board request note (todo → doing). Identity is the host-injected session; the core layer enforces it equals this workspace's registered supervisor. Not available to subagents. Notes **never auto-execute** |
 | | `graph_ack_request` | Close out a claimed note (doing → done). Same identity rules; `verdict`=accepted/deferred/rejected + `note`, with a human-readable receipt in `done/` |
 | | `graph_help` | Display usage instructions and the 62-tool checklist |

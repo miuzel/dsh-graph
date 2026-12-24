@@ -274,6 +274,10 @@ test("g-686 判据 4：setCriteria 返回并列口径与**软警告**（永不�
     assert.deepEqual(r.warnings.map((w) => w.kind).sort(), ["boundary", "gate"]);
     assert.match(r.summary, /判据 3 条/);
     assert.equal(r.milestone, false);
+    // g-750（G-11）：成功软建议明确「已保存、无需重试去清空 warnings」
+    assert.match(r.warnings_note, /已保存/, "warnings_note 必须明确判据已保存");
+    assert.match(r.warnings_note, /无需重试/, "warnings_note 必须明确无需重试去清空 warnings");
+    assert.match(r.warnings_note, /warnings/, "warnings_note 必须点名 warnings");
 
     // **永不拒绝**：判据照常写入
     const doc = loadGoal(findGoalFile(root, id));

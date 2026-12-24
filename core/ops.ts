@@ -1269,19 +1269,49 @@ function handoffTs(): string {
 /** supervisor 会话交接（g-117）：把 project.yaml 的 supervisor.session 更新为 sessionId，
  *  记 supervisor.claimed 事件（幂等：值未变不重复记事件），并返回 HANDOFF 交接全文。
  *  返回 HANDOFF 时同时落盘（写盘统一走 writeHandoff 归档逻辑，g-121 判据 3）。
- *  sessionId 取 ex.agent.session.id 同链（调用方注入）。 */
+ *  sessionId 取 ex.agent.session.id 同链（调用方注入）。
+ *
+ *  g-750（X-02）：当前会话已是 supervisor（同 session 重复 claim）时不重写/归档 HANDOFF，
+ *  也不返回全文，只回简短幂等状态（changed=false、handoff_updated=false）——避免每次重复
+ *  claim 都生成约 15KB HANDOFF 的写入与上下文开销。真正换主管（不同 session）仍走完整
+ *  交接 + 落盘；需要显式刷新 HANDOFF 用 graph_handoff。 */
+export interface ClaimSupervisorResult {
+  supervisor_session: string;
+  /** 仅真正换主管（不同 session）时为 true；同 session 幂等重复 claim 为 false。 */
+  changed: boolean;
+  /** 仅真正换主管时为 true（HANDOFF 随后落盘并返回全文）；同 session 幂等为 false。 */
+  handoff_updated: boolean;
+  /** 仅真正换主管时存在（HANDOFF 全文）。 */
+  handoff?: string;
+  /** 同 session 幂等时给出的一句话说明（不返回全文）。 */
+  message?: string;
+}
+
 export function claimSupervisor(
   root: string,
   sessionId: string,
   actor: string,
-): { supervisor_session: string; handoff: string } {
+): ClaimSupervisorResult {
   if (!sessionId || !sessionId.trim()) {
     throw new GraphError("无法确定当前会话 id（ex.agent.session.id 缺失）");
   }
-  if (readSupervisorSession(root) !== sessionId) {
-    writeSupervisorSession(root, sessionId, actor);
+  if (readSupervisorSession(root) === sessionId) {
+    return {
+      supervisor_session: sessionId,
+      changed: false,
+      handoff_updated: false,
+      message:
+        "本会话已是 supervisor（幂等重复 claim）：未重写/归档 HANDOFF，也未生成交接全文；"
+        + "需要刷新 HANDOFF 请显式调用 graph_handoff()",
+    };
   }
-  return { supervisor_session: sessionId, handoff: generateHandoff(root, { write: true, actor }) };
+  writeSupervisorSession(root, sessionId, actor);
+  return {
+    supervisor_session: sessionId,
+    changed: true,
+    handoff_updated: true,
+    handoff: generateHandoff(root, { write: true, actor }),
+  };
 }
 
 /** supervisor 汇报自己的状态摘要（看板顶部状态栏 status_line，g-a92e1406 判据 3① 扩展）。
@@ -6166,6 +6196,15 @@ export function createGoal(
  * 所有既有调用点（`if (x) setCriteria(...)` 之外的 `setCriteria(...)` 语句）均不受影响。
  * 若确需 `void`，用 `void setCriteria(...)` 即可。
  */
+/** g-750（G-11）：graph_set_criteria 成功软建议说明（文案可核验）。 */
+export const CRITERIA_WARNINGS_NOTE =
+  "判据已保存（成功）；warnings 只是软建议、永不拒绝，无需重试去清空 warnings。";
+
+/** g-750（G-13）：graph_report_status / graph_report_supervisor_status 的返回说明——
+ *  仅更新看板，不投递、不唤醒（不新增通知系统）。 */
+export const REPORT_STATUS_NOTE =
+  "已更新看板（仅更新看板，不投递、不唤醒）";
+
 export interface SetCriteriaResult {
   goal: string;
   /** 判据条数。 */
@@ -6176,6 +6215,8 @@ export interface SetCriteriaResult {
   summary: string;
   /** 目标是否为里程碑型（v1 豁免已生效时为 true）。 */
   milestone: boolean;
+  /** g-750（G-11）：成功软建议说明——判据已保存，warnings 只是软建议，无需重试去清空。 */
+  warnings_note: string;
 }
 
 export function setCriteria(
@@ -6223,6 +6264,7 @@ export function setCriteria(
     warnings: purityWarnings,
     summary: puritySummary,
     milestone: criteriaMilestone,
+    warnings_note: CRITERIA_WARNINGS_NOTE,
   };
 }
 

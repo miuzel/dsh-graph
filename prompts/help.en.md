@@ -18,7 +18,7 @@ Tool names, parameters and purposes are defined by the harness-injected tool def
 ## Claim supervisor
 **Do this only when the person in charge explicitly asks you to take over as supervisor**—by default no session may automatically claim:
 1. Old session: graph_handoff() — generate HANDOFF.md;
-2. New session: graph_claim_supervisor() — update supervisor.session, return full HANDOFF.
+2. New session: graph_claim_supervisor() — update supervisor.session, return full HANDOFF (a repeated claim from the same session returns only a short idempotent status without rewriting or archiving HANDOFF); call graph_handoff() explicitly to refresh HANDOFF.
 
 The complete supervisor work discipline is in the skill dsh-graph-supervisor; explicitly call it to load.
 Principle: deliverables are evidence; proactively transition cards and report status at key stages; throttle heartbeats for long tasks; ask first when uncertain.

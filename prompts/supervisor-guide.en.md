@@ -645,6 +645,7 @@ When things can be batched, use batch operations, but **keep criteria/evidence/c
    record a `supervisor.claimed` event (idempotent: repeated calls do not record duplicates), and inject the complete HANDOFF text directly as the return value
    (no need to read the file again). The board header's supervisor column reads
    `readSupervisorSession` and points to the new session immediately after claiming.
+   Repeating the claim from the same session returns only a short idempotent status (`changed=false`, `handoff_updated=false`; HANDOFF is neither rewritten nor archived and no full text is returned); a real supervisor switch (a different session) still gets the full handoff; call `graph_handoff` explicitly to refresh HANDOFF.
 
 ## Consolidation
 
