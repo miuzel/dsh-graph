@@ -1,10 +1,12 @@
-# dsh-graph v0.3 发布手册与商店上架清单（g-111）
+# dsh-graph 发布手册（现行）
 
-> 状态：**v2（att-003 执行阶段产物，含关键 bug 修复）**。
-> 前置缺口已补齐：g-112 已交付（root 通用化）、B7 打包结构已实现（**ship 编译后 .js**）、
-> 包元数据/LICENCE/README 完成、53/53 单测 + 冻结脚本全绿、**真实全新 profile 安装加载验证通过**（g-116 后单包）。
-> 剩余人工 gate 见 §1 表（B6 npm 登录凭据）。
-> 依据：调研卡 card-996e88de + docs/release-prep-gh-recon.md（att-003 实机侦查）。
+> 状态：**现行版**（每版本发布的操作真源）。本手册 §4 发布树标准流程 + §5 验收 + §8 存档说明；发布红线以仓库根 [`AGENTS.md`](../AGENTS.md) §5 为权威。§1/§2/§8 的 v0.3–v0.5 建仓期记录已过时，仅作历史存档，不再作为操作依据。
+>
+> **版本口径**：
+> - **发布记录**：`docs/release-checklist-v<版本>.md`（逐版本独立成文；`v<版本>` 独占一份，不覆盖旧版本）。
+> - **发布正文**：`docs/release-notes-v<版本>.md`（§4.1）。
+> - **当前线上版本对照**：以 registry 实际为准；未经发布的包留在上一发布版本（§4.0）。
+> - **§1–§3、§8 为 v0.3–v0.5 建仓期历史存档**；当前生效的操作流程以 §4、§5、§6 为准。
 
 > **现行打包口径（g-353，2026-10，覆盖下文 §2.1/§6.1 的旧描述）**：唯一打包入口是根目录
 > `bash scripts/build.sh`（= `pnpm build` = `prepare` 生命周期；根 `package.json` **没有**
@@ -15,12 +17,15 @@
 > 根 `prepare`（= 完整构建）并原子替换 `dist/`，随后才跑守卫。下文提到的「包内 `prepack`」属
 > v0.4.0 多包结构，**已废止**，勿照做。
 
-## 0. 总体路径（负责人定案）
+## 0. 总体路径（v0.3 建仓期历史存档）
+
+> ⚠️ 本节为 v0.3–v0.5 建仓期路径（单包 `dsh-graph` → PR awesome-dsh-plugin），**已不适用**；
+> 现行多包发布见 §4.0（五包按需发布），发布树与发布正文见 §4.1。
 
 补缺口 → 建公开 repo + 打 dsh-plugin topic → pnpm publish 单包（dsh-graph，g-116 合并，包名=repo 名）→
 本地 `dsh plugin add` 验收 → PR awesome-dsh-plugin（自动带出三家商店）。
 
-## 1. 前置阻塞清单（当前状态）
+## 1. 前置阻塞清单（v0.3–v0.5 建仓期历史存档，已过时）
 
 | # | 阻塞 | 归属 | 状态 |
 |---|------|------|------|
@@ -33,7 +38,7 @@
 | B7 | **跨包打包结构**：client/host 均依赖包外 core，client 跨包引 host | g-111 执行 | ✅ **已解决**（见 §6） |
 | B8 | **发布包带 .ts 源码不可加载**（node_modules 下 type-stripping 硬禁用） | g-111 执行 | ✅ **已修复**（编译 .js，见 §6.1） |
 
-## 2. 发布缺口补齐（B2/B3/B7——已完成）
+## 2. 发布缺口补齐（v0.3–v0.5 建仓期历史存档）
 
 ### 2.1 单包 package.json（0.4.0，g-116 合并后）
 
@@ -61,7 +66,7 @@ git config user.email "<github 绑定邮箱>"
 - **他机视角验证**：解包 tgz 后 node 直接 import —— host 14 工具注册 + boardPayload/resolveRoot 导出；
   client 9 条 web 路由注册 + apply OK（无任何包外引用）。
 
-## 3. 建公开 repo + 打 topic（B5）
+## 3. 建公开 repo + 打 topic（v0.3–v0.5 建仓期历史存档）
 
 ```sh
 # 本机 ssh 系统配置损坏，push 用 -F /dev/null 绕过（实机验证，见 recon §1）
@@ -72,7 +77,7 @@ gh repo edit miuzel/dsh-graph --add-topic dsh-plugin --add-topic dsh --add-topic
 
 > `miuzel/dsh-graph` 为 repo 名；npm 侧 `dsh-graph` 未占用（包名=repo 名，g-116 命名更正）；原 `dsh-graph-client` 名已废弃。
 
-## 4. pnpm publish 单包（发布树标准流程）
+## 4. 发布树标准流程（现行）
 
 **权威流程（自 v0.10.0 复盘确定）**：发布必须在「发布 tag 的独立 worktree」里执行，严禁在 `<version>-test` 集成分支或主工作区直接发布。
 集成分支在发布合并之后随时可能继续提交，从那里 publish 会让「发布物 ≠ tag 内容」的隐患成立。
@@ -447,13 +452,14 @@ gh pr create --repo awesome-dsh-plugin/awesome-dsh-plugin --fill
 
 PR 合并后，dsh-market / DshMarketPlace / DSH Get 三家自动带出（同源 awesome-dsh-plugin）。
 
-## 8. 发布 checklist（总）
+## 8. 发布 checklist（v0.3–v0.5 建仓期历史存档）
 
 > ⚠️ **本节为历史存档（v0.4.0 / v0.5.1 时期），已不作当前版本的操作依据。**
-> §0–§7 的流程仍然有效（尤其 **§4 发布树标准流程**），但**每版本的检查清单已按版本独立成文**：
+> 现行操作流程见 **§4 发布树标准流程**、**§5 本地验收**、**§6 打包结构**；发布红线以仓库根
+> [`AGENTS.md`](../AGENTS.md) §5 为权威。
 >
-> - 当前版本：**[`docs/release-checklist-v1.1.0.md`](release-checklist-v1.1.0.md)**
-> - 上一版本：`docs/release-checklist-v1.0.0.md`
+> **发布记录按版本独立成文**：`docs/release-checklist-v<版本>.md`（每个发布版本一份，不覆盖、不合并）；
+> 最近一份以 `docs/release-checklist-v*.md` 中版本号最高的为准，不在本手册硬编码「当前/上一版本」。
 >
 > 另注意：**跨版本发布红线（Windows 真机 T1–T5 门禁、版本号三处一致、tarball + sha256 对账）
 > 的权威定义在仓库根 [`AGENTS.md`](../AGENTS.md) 的「发布门禁」段，不在本手册内。**
