@@ -330,6 +330,16 @@ g-645 是否可交付由主管在 review 关口裁决，本文不做结论。
 
 凭 `connection.admit()` 的 401/403/503 负向用例不受影响（不需要 mint 面），在三 profile 上都可运行。
 
+### 9.0 隔离实例子代理 TMPDIR 的已知宿主限制（g-743）
+
+宿主 0.2.3-alpha.3 的 bwrap `workspace-write` profile 以 `--tmpfs /tmp` 覆盖 `/tmp`（单次调用内的
+临时挂载）⇒ 启动器设在 expRoot 上的 `TMPDIR=<expRoot>/tmp` 在每个被沙箱包装的命令里不可见：第一次
+`mkdir` 成功、下一条独立命令 ENOENT，Node `mkdtemp` 同样 ENOENT。dsh-graph 在可控范围内用宿主公开
+API `ctx.sandboxPolicy.registerWritableRoot(session, dir)` 为**每个会话**登记其 workspace 所属隔离
+实例的 TMPDIR（会话级、全或无、不符合隔离形态一律拒绝、不回落）。预期路径、跨调用语义与已知宿主限制
+见 [`docs/isolated-ab-instance.md` §8](isolated-ab-instance.md#8-子代理-tmpdir-的跨调用语义与已知宿主限制g-743)；
+自动化守卫在 `core/tests/g743-instance-tmpdir.test.ts`。
+
 ### 9.1 三 profile 实测结果（真实命令 + 真实计数）
 
 两套集合各自独立统计，**不合并成「更大的一个绿」**：

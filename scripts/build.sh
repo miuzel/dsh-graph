@@ -134,6 +134,8 @@ cd "$STAGE_ROOT"
 
 # 复制 dsh-graph-host 中的非构建产物（源码文件）
 cp dsh-graph-host/index.js dist/index.js
+# g-743：隔离实例子代理 TMPDIR 授权模块（index.js 的 `./instance-tmpdir.js` 同目录依赖）。
+cp dsh-graph-host/instance-tmpdir.js dist/instance-tmpdir.js
 mkdir -p dist/lib
 cp dsh-graph-host/lib/server-i18n.js dist/lib/server-i18n.js
 cp dsh-graph-host/cordis.patch.yml dist/cordis.patch.yml
