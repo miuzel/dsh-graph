@@ -278,7 +278,8 @@
         "g723-request-notes-module.test.ts",
         "g729-maintenance-channel.test.ts",
         "g730-read-path-perf.test.ts",
-        "g732-file-open-sidebar.test.ts"
+        "g732-file-open-sidebar.test.ts",
+        "g743-instance-tmpdir.test.ts"
       ]
     },
     "integration": {
@@ -773,6 +774,10 @@
         },
         {
           "file": "worktree-isolation-g283.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g743-instance-tmpdir.test.ts",
           "g713-family": "isolation"
         }
       ]

@@ -385,6 +385,9 @@ import { goalDelta } from "./core/delta.js";
 import { decisionCenter } from "./core/decisions.js";
 // g-701（v1.6.0-E）：版本级批量协作 —— 批量管理操作（逐目标经 resolveAccept 单目标门禁，逐目标独立授权记录）。
 import { batchAccept, batchCandidates, batchRecord } from "./core/batch.js";
+// g-743：隔离 DSH Web 实例子代理 TMPDIR 跨沙箱不可见 —— 会话级登记「该 workspace 所属隔离实例的
+// TMPDIR」为额外可写根（`ctx.sandboxPolicy.registerWritableRoot`，宿主公开 API），不改宿主/正式 profile。
+import { ensureInstanceTmpGrant, instanceTmpDirFromEnv } from "./instance-tmpdir.js";
 import { sT, TOOL_CATEGORIES, TOOL_TAXONOMY, helpToolTaxonomyProblems } from "./lib/server-i18n.js";
 // g-133：接入 DSH profile 级用户设置（dsh-settings）。为避免在 @deepseek-ai/* 不可解析的上下文
 // （工作树 link、仅 headless、无 settings 供应商的组合）导致整个插件加载失败、拖垮 GUI，
@@ -15519,6 +15522,59 @@ export function apply(ctx, config) {
         if (typeof offSurface === "function") disposers.push(offSurface);
       } catch { /* 事件面不支持 ⇒ 静默降级（工具面不受影响） */ }
     }
+    // ==== g-743：隔离 DSH Web 实例子代理 TMPDIR 跨沙箱不可见/丢失 ====
+    // 根因在宿主 0.2.3-alpha.3 的 bwrap `workspace-write` profile：`--tmpfs /tmp` 使 `/tmp` 成为
+    // **单次调用内**的临时挂载，启动器设在 expRoot 上的 `TMPDIR=<expRoot>/tmp` 位于 `/tmp` 之下，
+    // 每个被沙箱包装的命令都看不到它（一次 mkdir 成功、下一条独立命令 ENOENT；mkdtemp 同样 ENOENT）。
+    // 宿主只把 workspaceRoot 与 additionalWritableRoots 以 `--bind` 真实挂回 ⇒ 这里用宿主公开 API
+    // `ctx.sandboxPolicy.registerWritableRoot(session, dir)` 把「该会话 workspace 所属隔离实例的
+    // TMPDIR」登记为**会话级**额外可写根；每个会话只拿自己实例的 tmp（不同实例互不可写）。
+    // 判定与登记全部在 dsh-graph-host/instance-tmpdir.js（唯一真源）：非 `<expRoot>/tmp` 形态、
+    // 建不成、指向仓库/worktree、~/.dsh 或系统 /tmp 一律拒绝（fail-closed，不回落）；宿主缺
+    // `sandboxPolicy.registerWritableRoot`（旧宿主/无沙箱）时静默跳过。
+    // 登记在 `agent/created` 时进行（宿主在 setup 之后、首次提示词组装之前按序触发；所有 shell
+    // 调用 policy resolve 时读取该注册，见 dsh-sandbox-policy：`this.writableRootRegistrations`）。
+    const tmpDirEnv = instanceTmpDirFromEnv();
+    if (typeof ctx?.on === "function") {
+      const instanceTmpGrants = new WeakMap(); // agent → { tmpDir, dispose, workspace }
+      const grantInstanceTmp = (info) => {
+        try {
+          const agent = info?.agent ?? (info?.ctx?.tools ? info : null);
+          if (!agent) return;
+          const sandboxPolicy = ctx.get?.("sandboxPolicy");
+          if (!sandboxPolicy || typeof sandboxPolicy.registerWritableRoot !== "function") return;
+          const session = agent.session;
+          if (!session || instanceTmpGrants.has(agent)) return;
+          const ws = session.header?.cwd
+            ?? (() => { try { return ctx.get?.("workingDirectory")?.get?.(session); } catch { return undefined; } })();
+          if (typeof ws !== "string" || !ws) return; // 无工作区 ⇒ 不猜测、不登记
+          const r = ensureInstanceTmpGrant({
+            sandboxPolicy, session, workspace: ws, tmpdir: tmpDirEnv,
+            warn: (m) => { try { process.stderr.write(m + "\n"); } catch { /* 忽略 */ } },
+          });
+          if (r.granted) {
+            instanceTmpGrants.set(agent, { tmpDir: r.tmpDir, dispose: r.dispose, workspace: ws });
+          }
+        } catch (e) {
+          try { process.stderr.write(`[dsh-graph-host] TMPDIR 授权跳过：${e?.message ?? e}\n`); } catch { /* 忽略 */ }
+        }
+      };
+      try {
+        const offTmp = ctx.on("agent/created", (info) => grantInstanceTmp(info));
+        if (typeof offTmp === "function") disposers.push(offTmp);
+        // 会话销毁时释放该会话的登记（dispose 是幂等的；宿主侧亦随 session 生命周期回收）。
+        const offTmpDrop = ctx.on("agent/disposed", (info) => {
+          try {
+            const agent = info?.agent;
+            if (!agent) return;
+            instanceTmpGrants.get(agent)?.dispose?.();
+            instanceTmpGrants.delete(agent);
+          } catch { /* 忽略 */ }
+        });
+        if (typeof offTmpDrop === "function") disposers.push(offTmpDrop);
+      } catch { /* 事件面不支持 ⇒ 静默降级（特性探测） */ }
+    }
+
     if (moduleTrimSupported) {
       try {
         const off = ctx.on("agent/created", (info) => {

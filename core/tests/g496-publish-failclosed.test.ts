@@ -213,6 +213,8 @@ test("g-496 R4：source 形态下公共层资产归属 public、宿主专属资�
   try {
     const pkg = join(root, "source-form-pkg");
     cpSync(join(distRoot, "index.js"), join(pkg, "index.js"));
+    // 同目录静态依赖（index.js 的 `./instance-tmpdir.js`）：不复制则 source 形态包加载必失败。
+    cpSync(join(distRoot, "instance-tmpdir.js"), join(pkg, "instance-tmpdir.js"));
     cpSync(join(distRoot, "core"), join(pkg, "core"), { recursive: true });
     cpSync(join(distRoot, "lib"), join(pkg, "lib"), { recursive: true });
     mkdirSync(join(pkg, "prompts"), { recursive: true });
