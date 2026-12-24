@@ -1,0 +1,781 @@
+/**
+ * g-744：测试门禁凭证跨角色复用（同一候选同一套全量测试只跑一次）。
+ *
+ * 六条判据的断言面：
+ *  1. 小型独立模拟项目一次**真实三角色流程**（Executor → Reviewer → Supervisor）：同一资格的最终全量
+ *     门禁被三角色共享凭证、**实际全量命令执行次数 = 1**；凭证由实际运行产生（真实命令、层级/套件配置、
+ *     候选 commit/tree、未提交输入哈希、环境指纹、退出码、pass/fail/skip/cancel、时间、日志引用）。
+ *  2. 候选 / 环境 / 门禁范围任一变化，或凭证缺失、失败、空集、跳过、取消、层级不足、不可核验时，
+ *     复用被拒绝并触发必要重跑（负向对照证明不会假通过）。
+ *  3. Reviewer 默认复用有效凭证而不重复跑同一全量门禁（评审输入展示可复用 + 来源），并可在发现遗漏 /
+ *     风险时补做独立针对性测试（记为 reviewer 的 `gate.credential.created`，层级不同，不冒充全量）。
+ *  4. 三角色对门禁执行 / 复用次数与复用原因 / 来源有可核对记录（事件流 + 返回体计数 + 评审输入）。
+ *  5. 未提交 / 非版本化输入纳入有效身份（其变化即拒绝复用）。
+ *  6. 复用既有 attempt 证据 / 归档与测试入口（不新建测试管理系统）：凭证只是 `<goalDir>/credentials/`
+ *     少量 JSON + 若干 `gate.*` 事件；既有相关守卫测试全部通过（见该套件外回归）。
+ *
+ * 「实际全量命令次数 = 1」的证明：模拟项目的测试文件在**每次被真实执行**时向被忽略的计数文件追加一行；
+ * 断言三角色流程后计数恰为 1（不是检查提示词文本）。
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+import {
+  init,
+  createGoal,
+  setCriteria,
+  startAttempt,
+  ensureExecutionInProgress,
+  findGoalFile,
+  loadGoal,
+  saveGoal,
+  resolveAccept,
+} from "../ops.ts";
+import { readEvents } from "../events.ts";
+import {
+  buildTestGateCredential,
+  computeCandidateIdentity,
+  computeConfigDigest,
+  computeEnvironmentFingerprint,
+  decideTestGateReuse,
+  evaluateGateReuseForAttempt,
+  listTestGateCredentials,
+  readTestGateCredential,
+  repoDirForAttempt,
+  resolveRequiredLevel,
+  testGateCounts,
+  writeTestGateCredential,
+  GATE_EVENT_CREATED,
+  GATE_EVENT_REJECTED,
+  GATE_EVENT_REUSED,
+} from "../test-gate.ts";
+import {
+  evaluateCredentialReuse,
+  isWellFormedCredential,
+  resultIsCleanPass,
+  tierCovers,
+  TEST_GATE_CREDENTIAL_VERSION,
+  type TestGateCredential,
+} from "../domain/test-gate.ts";
+import { apply } from "../../dist/index.js";
+import { ownerConnectionStub, createRegisterStub } from "./_http-auth-harness.ts";
+// g-407：嵌套 runner 的唯一 env 清洗实现在共用 helper（cleanTestEnv 摘除 NODE_TEST_CONTEXT 等注入变量）。
+import { cleanTestEnv } from "./fixtures/nested-runner.ts";
+
+const REPO_ROOT = join(import.meta.dirname, "..", "..");
+
+/* ============================================================================
+ * 纯域判定：层级包含 / 有效通过计数 / 复用判定矩阵（判据 2、5）
+ * ========================================================================== */
+
+test("g-744 判据2：层级包含（g-741 口径）— 高层覆盖低层、低层不得冒充所需层、专题不跨范围", () => {
+  assert.equal(tierCovers("integration", "shakedown"), true, "integration 覆盖 shakedown");
+  assert.equal(tierCovers("full", "integration"), true);
+  assert.equal(tierCovers("everything", "full"), true);
+  assert.equal(tierCovers("full", "full"), true);
+  assert.equal(tierCovers("shakedown", "integration"), false, "低层不得冒充所需层");
+  assert.equal(tierCovers("integration", "full"), false);
+  assert.equal(tierCovers("focused/gate-integrity", "integration"), false, "专题不覆盖日常层级");
+  assert.equal(tierCovers("integration", "focused/gate-integrity"), false, "日常层级不覆盖专题");
+  assert.equal(tierCovers("focused/gate-integrity", "focused/gate-integrity"), true, "同专题可复用");
+  assert.equal(tierCovers("", "full"), false);
+});
+
+test("g-744 判据2：有效通过计数 — 失败/空集/跳过/取消/待办/非零退出/缺项一律不算通过", () => {
+  const ok = { exit_code: 0, pass: 5, fail: 0, skip: 0, cancel: 0, todo: 0, at: "t", log_ref: "l" };
+  assert.equal(resultIsCleanPass(ok).ok, true);
+  for (const [name, patch, re] of [
+    ["非零退出", { exit_code: 1 }, /退出码/],
+    ["失败用例", { fail: 1 }, /失败/],
+    ["空集", { pass: 0 }, /空集/],
+    ["跳过", { skip: 1 }, /跳过/],
+    ["取消", { cancel: 1 }, /取消/],
+    ["待办", { todo: 1 }, /待办/],
+    ["计数缺项", { pass: undefined as any }, /不完整/],
+  ] as const) {
+    const r = resultIsCleanPass({ ...ok, ...(patch as any) });
+    assert.equal(r.ok, false, `${name} 不得算有效通过`);
+    assert.match(r.detail, re);
+  }
+  assert.equal(resultIsCleanPass(null).ok, false);
+});
+
+function validCredential(over: Partial<TestGateCredential> = {}): TestGateCredential {
+  return {
+    version: TEST_GATE_CREDENTIAL_VERSION,
+    id: "cred-test-1",
+    goal: "g-sim",
+    attempt: "att-001",
+    role: "executor",
+    gate: { level: "integration", command: "node --test core/tests/calc.test.mjs core/tests/extra.test.mjs", config_digest: "cfg-x", targets: 2 },
+    candidate: { commit: "a".repeat(40), tree: "b".repeat(40), input_digest: "c".repeat(64) },
+    environment: { fingerprint: "env-1", node: "v26", platform: "linux", arch: "x64" },
+    result: { exit_code: 0, pass: 3, fail: 0, skip: 0, cancel: 0, todo: 0, at: "2026-12-25T00:00:00.000Z", log_ref: "logs/1.log" },
+    created_at: "2026-12-25T00:00:00.000Z",
+    ...over,
+  };
+}
+
+test("g-744 判据2：复用判定矩阵 — 同候选同环境同范围+有效通过才可复用，任一变化/缺失一律拒绝并给出可核对原因", () => {
+  const expect = {
+    level: "integration",
+    candidate: { commit: "a".repeat(40), tree: "b".repeat(40), input_digest: "c".repeat(64) },
+    environment_fingerprint: "env-1",
+  };
+  const good = evaluateCredentialReuse(validCredential(), expect);
+  assert.equal(good.reusable, true, "全部一致 ⇒ 可复用");
+  assert.match(good.summary, /复用有效凭证 cred-test-1/);
+
+  const cases: Array<[string, unknown, string]> = [
+    ["候选 commit 变", validCredential({ candidate: { ...expect.candidate, commit: "d".repeat(40) } }), "candidate_commit"],
+    ["候选 tree 变", validCredential({ candidate: { ...expect.candidate, tree: "e".repeat(40) } }), "candidate_tree"],
+    ["未提交/非版本化输入变", validCredential({ candidate: { ...expect.candidate, input_digest: "f".repeat(64) } }), "input_digest"],
+    ["环境变", validCredential({ environment: { fingerprint: "env-2", node: "v26", platform: "linux", arch: "x64" } }), "environment"],
+    ["层级不足", validCredential({ gate: { ...validCredential().gate, level: "shakedown" } }), "scope"],
+    ["空集", validCredential({ gate: { ...validCredential().gate, targets: 0 } }), "empty_set"],
+    ["失败", validCredential({ result: { ...validCredential().result, fail: 1 } }), "result"],
+    ["跳过", validCredential({ result: { ...validCredential().result, skip: 1 } }), "result"],
+    ["取消", validCredential({ result: { ...validCredential().result, cancel: 1 } }), "result"],
+    ["不可核验（结构破坏）", { ...validCredential(), gate: null }, "malformed"],
+  ];
+  for (const [name, cred, code] of cases) {
+    const d = evaluateCredentialReuse(cred, expect);
+    assert.equal(d.reusable, false, `${name} ⇒ 必须拒绝复用`);
+    assert.ok(d.reasons.some((r) => r.code === code), `${name} ⇒ 原因含 ${code}（实际：${JSON.stringify(d.reasons)}）`);
+    assert.match(d.summary, /拒绝复用/);
+  }
+  // 较高层凭证覆盖较低所需层：一切不变仍可复用。
+  assert.equal(
+    evaluateCredentialReuse(validCredential({ gate: { ...validCredential().gate, level: "full" } }), expect).reusable,
+    true,
+    "full 覆盖 integration 所需层",
+  );
+  assert.equal(isWellFormedCredential(validCredential()), true);
+  assert.equal(isWellFormedCredential({ ...validCredential(), version: 999 }), false, "版本不符 ⇒ 不完整");
+});
+
+/* ============================================================================
+ * 真实 IO：候选身份（含未提交/未跟踪输入）、环境指纹（判据 2/5）
+ * ========================================================================== */
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+/** 小型独立模拟项目：真实 git 仓库 + 真实 node --test 测试（计数文件写入被忽略目录以免改变输入身份）。 */
+function makeSimProject() {
+  const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g744-sim-"));
+  git(ws, ["init", "-q", "-b", "main"]);
+  git(ws, ["config", "user.email", "t@e"]);
+  git(ws, ["config", "user.name", "t"]);
+  mkdirSync(join(ws, "src"), { recursive: true });
+  mkdirSync(join(ws, "core", "tests"), { recursive: true });
+  writeFileSync(join(ws, ".gitignore"), ".dsh-graph/\ntmp-count/\n", "utf8");
+  writeFileSync(join(ws, "package.json"), JSON.stringify({ name: "sim-proj", type: "module", scripts: { test: "node --test core/tests/*.test.mjs" } }, null, 2) + "\n", "utf8");
+  writeFileSync(join(ws, "src", "calc.mjs"), "export function add(a, b) { return a + b; }\n", "utf8");
+  // 模拟项目自己的分层清单（供 --level 覆盖面机器交叉校验；层级语义与 dsh-graph 同构）：
+  //   shakedown = calc；integration = calc + extra；full = integration；everything = 全部。
+  writeFileSync(
+    join(ws, "core", "tests", "tier-manifest.json"),
+    JSON.stringify({
+      tiers: {
+        shakedown: { files: ["calc.test.mjs"] },
+        integration: { include: ["shakedown"], files: ["extra.test.mjs"] },
+        full: { include: ["integration"], files: [] },
+        everything: { include: ["full"], files: [] },
+      },
+    }, null, 2) + "\n",
+    "utf8",
+  );
+  // 每次测试文件被真实加载执行 ⇒ 记一次「全量门禁真实运行」。
+  writeFileSync(
+    join(ws, "core", "tests", "calc.test.mjs"),
+    `import { test } from "node:test";\nimport assert from "node:assert/strict";\n`
+      + `import { appendFileSync, mkdirSync } from "node:fs";\n`
+      + `import { add } from "../../src/calc.mjs";\n`
+      + `mkdirSync("tmp-count", { recursive: true });\n`
+      + `appendFileSync("tmp-count/full-gate-runs.log", "run\\n");\n`
+      + `test("add", () => { assert.equal(add(1, 2), 3); });\n`
+      + `test("add negative", () => { assert.equal(add(-1, 1), 0); });\n`,
+    "utf8",
+  );
+  writeFileSync(
+    join(ws, "core", "tests", "extra.test.mjs"),
+    `import { test } from "node:test";\nimport assert from "node:assert/strict";\n`
+      + `import { appendFileSync, mkdirSync } from "node:fs";\n`
+      + `import { add } from "../../src/calc.mjs";\n`
+      + `mkdirSync("tmp-count", { recursive: true });\n`
+      + `appendFileSync("tmp-count/targeted-extra.log", "run\\n");\n`
+      + `test("targeted: big numbers", () => { assert.equal(add(1000000, 1), 1000001); });\n`,
+    "utf8",
+  );
+  git(ws, ["add", "."]);
+  git(ws, ["commit", "-qm", "init sim project"]);
+  const head = git(ws, ["rev-parse", "HEAD"]).trim();
+  return { ws, head };
+}
+
+const countLines = (file: string): number => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0);
+
+/** 运行测试门禁凭证生产者（真实脚本；真实执行门禁命令并落盘凭证）。 */
+function runCredentialProducer(args: string[], env: Record<string, string | undefined> = {}) {
+  const script = join(REPO_ROOT, "scripts", "test-gate-credential.mjs");
+  const envOut = cleanTestEnv({ ...env });
+  const r = spawnSync(process.execPath, [script, ...args], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    env: envOut,
+    timeout: 120000,
+  });
+  let json: any = null;
+  try {
+    json = JSON.parse(String(r.stdout ?? "").trim());
+  } catch {
+    json = null;
+  }
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, json };
+}
+
+/* ============================================================================
+ * 三角色模拟项目（判据 1/3/4/5）
+ * ========================================================================== */
+
+/** 真实宿主 harness（与 g436 同构的极简版）：注册工具、subagents stub（记录 reviewer prompt）。 */
+function createHostHarness(ws: string, root: string) {
+  const capturedRequests: any[] = [];
+  const registeredTools: any[] = [];
+  const stub = createRegisterStub();
+  const ctx: any = {
+    get: (name: string) => {
+      if (name === "webServer") return stub.webServer;
+      if (name === "connection") return ownerConnectionStub();
+      if (name === "sandboxPolicy") return { workspaceRoot: ws };
+      if (name === "agents") return { get: () => ({ id: "sess-super" }) };
+      if (name === "subagents") {
+        return {
+          list: () => ["spawn"],
+          getProvider: () => ({ prepareContinuable: () => {} }),
+          startActivation: async (o: any) => {
+            capturedRequests.push(o);
+            return { childId: "child-review-1", parentSessionId: "sess-super" };
+          },
+          interruptByParent: () => {},
+        };
+      }
+      return undefined;
+    },
+    effect: (fn: () => unknown) => fn(),
+    webServer: stub.webServer,
+    tools: { register: (def: any) => { registeredTools.push(def); return () => {}; }, get: () => ({}) },
+    on: () => () => {},
+  };
+  apply(ctx, { root });
+  const toolsByName = new Map<string, any>(registeredTools.map((t: any) => [t.name, t]));
+  const execContext = {
+    agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } },
+    signal: new AbortController().signal,
+  };
+  return { toolsByName, execContext, capturedRequests };
+}
+
+test("g-744 判据1/3/4：小型独立模拟项目真实三角色流程 —— 同一资格最终全量门禁实际执行次数=1，三角色共享凭证", async () => {
+  const sim = makeSimProject();
+  try {
+    const { ws, head } = sim;
+    const root = join(ws, ".dsh-graph");
+    init(root);
+    writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+    const goal = createGoal(root, { title: "g-744 模拟项目", version: "v-sim", type: "feature", actor: "human:gui" });
+    setCriteria(root, goal, ["判据1：add 正确 ✅已验"], "human:gui");
+    // 派发时记录「唯一最低最终验收层」= integration（测试门禁凭证的所需层级真源）。
+    const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui", acceptanceTier: "integration" });
+    ensureExecutionInProgress(root, goal, { actor: "agent:exec", reason: "attempt 派发" });
+    const goalDir = dirname(findGoalFile(root, goal));
+    const fullCounter = join(ws, "tmp-count", "full-gate-runs.log");
+    const extraCounter = join(ws, "tmp-count", "targeted-extra.log");
+
+    // ① Executor：交付时实际运行一次最终全量门禁（真实 node --test），由脚本产出凭证。
+    const execR = runCredentialProducer([
+      "--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor",
+      "--project", ws, "--level", "integration",
+      "--command", "node --test core/tests/calc.test.mjs core/tests/extra.test.mjs",
+    ]);
+    assert.equal(execR.status, 0, `Executor 门禁应通过（stdout=${execR.stdout} stderr=${execR.stderr}）`);
+    assert.equal(countLines(fullCounter), 1, "Executor 实际运行全量门禁 1 次（calc）");
+    assert.equal(countLines(extraCounter), 1, "Executor 实际运行全量门禁 1 次（extra）");
+    assert.ok(execR.json?.credential_id, "凭证由真实运行产生并返回 id");
+    const cred = readTestGateCredential(goalDir, execR.json.credential_id);
+    assert.ok(cred, "凭证落盘在 <goalDir>/credentials/");
+    assert.equal(cred!.role, "executor");
+    assert.equal(cred!.candidate.commit, head, "候选 commit 与真实 HEAD 一致");
+    assert.ok(cred!.candidate.tree.length >= 40, "候选 tree 已采集");
+    assert.ok(cred!.candidate.input_digest.length === 64, "含未提交/非版本化输入哈希身份");
+    assert.equal(cred!.environment.fingerprint, computeEnvironmentFingerprint().fingerprint, "环境指纹来自真实环境采集");
+    assert.equal(cred!.result.exit_code, 0);
+    assert.equal(cred!.result.pass, 3, "pass 计数来自真实事件通道（3 个用例：calc 2 + extra 1）");
+    assert.equal(cred!.result.fail, 0);
+    assert.equal(cred!.result.skip, 0);
+    assert.equal(cred!.result.cancel, 0);
+    assert.ok(cred!.result.at && cred!.result.log_ref && existsSync(cred!.result.log_ref), "时间与真实日志引用");
+    assert.equal(cred!.gate.command, "node --test core/tests/calc.test.mjs core/tests/extra.test.mjs");
+    assert.equal(cred!.gate.level, "integration");
+    assert.match(cred!.gate.config_digest, /^cfg-/, "套件/配置版本已记录");
+    assert.ok(readFileSync(cred!.result.log_ref, "utf8").includes("add"), "日志引用指向真实输出");
+
+    // ② Reviewer：`graph_start_review` 真实入口 —— 默认复用有效凭证、不重复跑全量门禁；评审输入展示可复用与来源。
+    const h = createHostHarness(ws, root);
+    const res = await h.toolsByName.get("graph_start_review").execute(
+      { goal, attempt, candidate_commit: head, baseline_commit: head },
+      h.execContext,
+    );
+    assert.equal(res.test_gate_credential?.reusable, true, "Reviewer 复用有效凭证（返回体可核对）");
+    assert.equal(res.test_gate_credential.credential_id, execR.json.credential_id);
+    assert.match(res.test_gate_credential.summary, /复用有效凭证/);
+    assert.ok(res.test_gate_credential.source.includes(`credentials/${execR.json.credential_id}.json`), "展示来源");
+    const reviewerPrompt = String(h.capturedRequests[0]?.prompt?.[0]?.text ?? "");
+    assert.match(reviewerPrompt, /### 测试门禁凭证/, "评审输入含测试门禁凭证段");
+    assert.match(reviewerPrompt, /复用判定：可复用/, "评审输入展示复用判定与原因");
+    assert.match(reviewerPrompt, /不重复跑同一全量门禁/, "评审纪律：默认复用不重复跑同一全量门禁");
+    assert.equal(countLines(fullCounter), 1, "Reviewer 默认复用后全量门禁实际执行次数仍为 1");
+
+    // ③ Reviewer 发现遗漏 → 做独立针对性补测（不是全量门禁）：记为 reviewer 的凭证，不影响全量计数。
+    const revR = runCredentialProducer([
+      "--root", root, "--goal", goal, "--attempt", attempt, "--role", "reviewer",
+      "--project", ws, "--level", "files", "--command", "node --test core/tests/extra.test.mjs",
+    ]);
+    assert.equal(revR.status, 0, `Reviewer 补测应通过（stderr=${revR.stderr}）`);
+    assert.equal(countLines(extraCounter), 2, "Reviewer 针对性补测真实执行 1 次（extra 共 2 次）");
+    assert.equal(countLines(fullCounter), 1, "补测不重复全量门禁（全量计数仍为 1）");
+    assert.equal(readTestGateCredential(goalDir, revR.json.credential_id)?.role, "reviewer");
+
+    // ④ Supervisor：`resolveAccept` 默认复用有效凭证（不重跑）；补测的针对性凭证不顶掉执行者的全量凭证。
+    const supRes = resolveAccept(root, goal, { actor: "agent:sup", verdict: "accept", statePrep: true });
+    assert.equal(supRes.ok, true);
+    assert.equal(supRes.test_gate_credential?.reusable, true, "Supervisor 复用有效凭证");
+    assert.equal(supRes.test_gate_credential?.credential_id, execR.json.credential_id, "复用执行者的全量门禁凭证（不被针对性补测顶掉）");
+    assert.match(supRes.test_gate_credential?.summary ?? "", /复用有效凭证/);
+    assert.equal(countLines(fullCounter), 1, "三角色流程结束：全量门禁实际执行次数=1");
+
+    // ⑤ 三角色各自的执行/复用计数可核对（事件流回放 + 返回体计数）。
+    const counts = testGateCounts(root, goal);
+    assert.equal(counts.executions_total, 2, "实际门禁运行 2 次：执行者全量 1 + 评审者针对性 1");
+    assert.equal(counts.reuses_total, 2, "复用 2 次：Reviewer 1 + Supervisor 1");
+    assert.equal(counts.by_role.executor.executions, 1);
+    assert.equal(counts.by_role.reviewer.executions, 1, "Reviewer 针对性补测 1 次执行");
+    assert.equal(counts.by_role.reviewer.reuses, 1, "Reviewer 复用 1 次");
+    assert.equal(counts.by_role.supervisor.reuses, 1, "Supervisor 复用 1 次");
+    assert.equal(counts.by_role.supervisor.executions, 0, "Supervisor 没有重跑全量门禁");
+    const evs = readEvents(root).filter((e) => e.goal === goal && e.event.startsWith("gate.credential."));
+    assert.ok(evs.some((e) => e.event === GATE_EVENT_CREATED && e.details.role === "executor" && e.details.level === "integration"), "执行事件留痕");
+    const reviewReuse = evs.find((e) => e.event === GATE_EVENT_REUSED && e.details.role === "reviewer");
+    assert.ok(reviewReuse, "Reviewer 复用事件留痕（含原因/来源）");
+    assert.equal(reviewReuse!.details.reusable, true);
+    assert.equal(reviewReuse!.details.required_level, "integration");
+    assert.match(String(reviewReuse!.details.summary), /复用有效凭证/);
+    assert.ok(String(reviewReuse!.details.source).includes("credentials/"), "事件记录复用来源");
+    assert.ok(evs.some((e) => e.event === GATE_EVENT_REUSED && e.details.role === "supervisor"), "Supervisor 复用事件留痕");
+    assert.equal(res.test_gate_credential.counts?.reuses_total, 1, "start_review 返回体含当时计数");
+    assert.equal(supRes.test_gate_credential?.counts?.reuses_total, 2, "resolve_accept 返回体含当时计数");
+
+    // ⑥ 未提交/非版本化输入变化 ⇒ 拒绝复用（判据 5）：改一个未跟踪文件内容、再改一个已跟踪未提交文件。
+    writeFileSync(join(ws, "core", "tests", "scratch.test.mjs"), "export const x = 1;\n", "utf8");
+    const afterUntracked = evaluateGateReuseForAttempt(root, goal, attempt, "supervisor");
+    assert.equal(afterUntracked.decision.reusable, false, "新增未跟踪文件 ⇒ 输入身份变 ⇒ 拒绝复用");
+    assert.ok(afterUntracked.decision.reasons.some((r) => r.code === "input_digest"));
+    rmSync(join(ws, "core", "tests", "scratch.test.mjs"), { force: true });
+    writeFileSync(join(ws, "src", "calc.mjs"), "export function add(a, b) { return b + a; }\n", "utf8");
+    const afterDirty = evaluateGateReuseForAttempt(root, goal, attempt, "supervisor");
+    assert.equal(afterDirty.decision.reusable, false, "已跟踪文件未提交改动 ⇒ 输入身份变 ⇒ 拒绝复用");
+    assert.ok(afterDirty.decision.reasons.some((r) => r.code === "input_digest"));
+    git(ws, ["checkout", "--", "src/calc.mjs"]);
+    const restored = evaluateGateReuseForAttempt(root, goal, attempt, "supervisor");
+    assert.equal(restored.decision.reusable, true, "恢复干净后输入身份回到原值 ⇒ 再次可复用");
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-744 判据2：代码/套件/环境/层级/缺失/凭证不合格变化均触发必要重跑（负向对照，不假通过）", () => {
+  const sim = makeSimProject();
+  try {
+    const { ws } = sim;
+    const root = join(ws, ".dsh-graph");
+    init(root);
+    const goal = createGoal(root, { title: "g-744 负向", version: "v-sim", type: "feature", actor: "human:gui" });
+    setCriteria(root, goal, ["判据1 ✅已验"], "human:gui");
+    const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui", acceptanceTier: "integration" });
+    const goalDir = dirname(findGoalFile(root, goal));
+
+    // 无凭证 ⇒ 拒绝复用（missing）。
+    const missing = evaluateGateReuseForAttempt(root, goal, attempt, "supervisor");
+    assert.equal(missing.decision.reusable, false);
+    assert.ok(missing.decision.reasons.some((r) => r.code === "missing"));
+    const missingReview = decideTestGateReuse(root, goalDir, { goal, attempt, repoDir: ws, required_level: "integration" });
+    assert.equal(missingReview.decision.reusable, false);
+
+    // 生成执行者凭证：integration 层级真实通过。
+    const r = runCredentialProducer([
+      "--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor",
+      "--project", ws, "--level", "integration",
+      "--command", "node --test core/tests/calc.test.mjs core/tests/extra.test.mjs",
+    ]);
+    assert.equal(r.status, 0);
+    assert.equal(evaluateGateReuseForAttempt(root, goal, attempt, "supervisor").decision.reusable, true, "同候选同环境同范围 ⇒ 可复用");
+
+    // a) 代码变化（提交新 commit）⇒ candidate_commit 拒绝。
+    writeFileSync(join(ws, "src", "calc.mjs"), "export function add(a, b) { return a + b; } // v2\n", "utf8");
+    git(ws, ["add", "src/calc.mjs"]);
+    git(ws, ["commit", "-qm", "code change"]);
+    const afterCode = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(afterCode.decision.reusable, false, "代码变化 ⇒ 拒绝复用");
+    assert.ok(afterCode.decision.reasons.some((x) => x.code === "candidate_commit"));
+    git(ws, ["reset", "--hard", "-q", "HEAD~1"]);
+
+    // b) 套件变化（新增未跟踪测试文件）⇒ input_digest 拒绝。
+    writeFileSync(join(ws, "core", "tests", "new-suite.test.mjs"), "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('new', () => assert.equal(1, 1));\n", "utf8");
+    const afterSuite = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(afterSuite.decision.reusable, false, "套件变化 ⇒ 拒绝复用");
+    assert.ok(afterSuite.decision.reasons.some((x) => x.code === "input_digest"));
+    rmSync(join(ws, "core", "tests", "new-suite.test.mjs"), { force: true });
+
+    // c) 环境变化（影响测试的环境变量变化）⇒ environment 拒绝。
+    const afterEnv = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer", { env: { ...process.env, TEST_GATE_ENV: "changed" } });
+    assert.equal(afterEnv.decision.reusable, false, "环境变化 ⇒ 拒绝复用");
+    assert.ok(afterEnv.decision.reasons.some((x) => x.code === "environment"));
+
+    // d) 所需层级高于凭证层级 ⇒ scope 拒绝（shakedown 凭证不能顶 integration 所需）。
+    verifyTierRejection(goalDir, ws, root, goal, attempt);
+
+    // e) 凭证失败/空集 ⇒ 拒绝复用。
+    const failing = buildTestGateCredential({
+      id: "cred-failing", goal, attempt, role: "executor", repoDir: ws, level: "integration",
+      command: "node --test core/tests/calc.test.mjs core/tests/extra.test.mjs", targets: 2,
+      result: { exit_code: 1, pass: 1, fail: 1, skip: 0, cancel: 0, todo: 0, at: "2026-12-25T00:00:00.000Z", log_ref: "logs/failing.log" },
+      created_at: "2099-01-01T00:00:00.000Z",
+    });
+    writeTestGateCredential(root, goalDir, failing);
+    assert.ok(listTestGateCredentials(goalDir).some((c) => c.id === "cred-failing"));
+    // 用显式凭证 id 判定该失败凭证 ⇒ 拒绝（result）。
+    const failingDecision = decideTestGateReuse(root, goalDir, {
+      goal, attempt, repoDir: ws, required_level: "integration", credential_id: "cred-failing",
+    });
+    assert.equal(failingDecision.decision.reusable, false, "失败凭证不得复用");
+    assert.ok(failingDecision.decision.reasons.some((x) => x.code === "result"));
+    // 即使池里有失败凭证，仍能选到可复用的执行者凭证（最新优先但只采用可复用的）。
+    const pickGood = decideTestGateReuse(root, goalDir, { goal, attempt, repoDir: ws, required_level: "integration" });
+    assert.equal(pickGood.decision.reusable, true, "失败凭证不会顶掉有效凭证的复用");
+    assert.equal(pickGood.credential_id, r.json.credential_id);
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});
+
+function verifyTierRejection(goalDir: string, ws: string, root: string, goal: string, attempt: string) {
+  const shakedown = buildTestGateCredential({
+    id: "cred-shakedown-only", goal, attempt, role: "executor", repoDir: ws, level: "shakedown",
+    command: "node scripts/test-tier.mjs shakedown", targets: 1,
+    result: { exit_code: 0, pass: 2, fail: 0, skip: 0, cancel: 0, todo: 0, at: "2026-12-25T00:00:00.000Z", log_ref: "logs/shakedown.log" },
+    created_at: "2099-01-01T00:00:00.000Z",
+  });
+  writeTestGateCredential(root, goalDir, shakedown);
+  const d = decideTestGateReuse(root, goalDir, {
+    goal, attempt, repoDir: ws, required_level: "integration", credential_id: "cred-shakedown-only",
+  });
+  assert.equal(d.decision.reusable, false, "shakedown 凭证不足以满足 integration 所需层");
+  assert.ok(d.decision.reasons.some((x) => x.code === "scope"));
+  rmSync(join(goalDir, "credentials", "cred-shakedown-only.json"), { force: true });
+}
+
+test("g-744 判据5：未提交/非版本化输入纳入有效身份（其变化即拒绝复用）；环境指纹随环境变量变化", () => {
+  const sim = makeSimProject();
+  try {
+    const { ws } = sim;
+    const base = computeCandidateIdentity(ws);
+    assert.equal(base.commit, sim.head);
+    assert.match(base.input_digest, /^[0-9a-f]{64}$/);
+    // 未跟踪文件：新增即变化；内容变化亦变化；删除后恢复原身份。
+    const untracked = join(ws, "core", "tests", "tmp-note.test.mjs");
+    writeFileSync(untracked, "x\n", "utf8");
+    const withUntracked = computeCandidateIdentity(ws);
+    assert.notEqual(withUntracked.input_digest, base.input_digest, "新增未跟踪文件 ⇒ 输入身份变");
+    writeFileSync(untracked, "y\n", "utf8");
+    const withUntrackedChanged = computeCandidateIdentity(ws);
+    assert.notEqual(withUntrackedChanged.input_digest, withUntracked.input_digest, "未跟踪文件内容变 ⇒ 输入身份变");
+    rmSync(untracked, { force: true });
+    assert.equal(computeCandidateIdentity(ws).input_digest, base.input_digest, "删除后恢复原身份");
+    // 已跟踪文件未提交改动：变化；恢复后回原值。
+    writeFileSync(join(ws, "src", "calc.mjs"), "export function add(a, b) { return a + b + 0; }\n", "utf8");
+    const dirty = computeCandidateIdentity(ws);
+    assert.notEqual(dirty.input_digest, base.input_digest, "未提交改动 ⇒ 输入身份变");
+    assert.equal(dirty.commit, base.commit, "commit 未变，仅输入身份变");
+    git(ws, ["checkout", "--", "src/calc.mjs"]);
+    assert.equal(computeCandidateIdentity(ws).input_digest, base.input_digest);
+    // 配置/套件文件变化也纳入身份（tier-manifest 存在时）。
+    const cfgBefore = computeConfigDigest(ws);
+    writeFileSync(join(ws, "core-tests-config.json"), "{}", "utf8");
+    // 非配置清单文件不影响 config_digest；但作为未跟踪文件仍影响 input_digest。
+    assert.notEqual(
+      computeCandidateIdentity(ws).input_digest,
+      base.input_digest,
+      "新增未跟踪配置/文件 ⇒ input_digest 变",
+    );
+    rmSync(join(ws, "core-tests-config.json"), { force: true });
+    assert.equal(computeConfigDigest(ws), cfgBefore);
+    // 环境指纹：同环境一致；环境变量变化 ⇒ 指纹变化。
+    const env1 = computeEnvironmentFingerprint({ ...process.env, TEST_GATE_ENV: "a" });
+    const env2 = computeEnvironmentFingerprint({ ...process.env, TEST_GATE_ENV: "a" });
+    const env3 = computeEnvironmentFingerprint({ ...process.env, TEST_GATE_ENV: "b" });
+    assert.equal(env1.fingerprint, env2.fingerprint, "同环境指纹一致");
+    assert.notEqual(env1.fingerprint, env3.fingerprint, "环境变量变化 ⇒ 环境指纹变化");
+    assert.equal(env1.node, process.version);
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-744 判据2（返工①）：默认路径（不传 acceptance_tier）下低层凭证不得复用 —— 不得用凭证自授所需层级", async () => {
+  const sim = makeSimProject();
+  try {
+    const { ws } = sim;
+    const root = join(ws, ".dsh-graph");
+    init(root);
+    writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+    const goal = createGoal(root, { title: "g-744 默认路径", version: "v-sim", type: "feature", actor: "human:gui" });
+    setCriteria(root, goal, ["判据1 ✅已验"], "human:gui");
+    // 关键：**不传** acceptanceTier（真实派发默认路径）。
+    const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui" });
+    ensureExecutionInProgress(root, goal, { actor: "agent:exec", reason: "attempt 派发" });
+    const goalDir = dirname(findGoalFile(root, goal));
+
+    // ① 未设置时所需层级是固定缺省 full（不是任何凭证的层级）。
+    assert.equal(resolveRequiredLevel(root, goal, attempt), "full", "未设 acceptance_tier ⇒ 固定缺省 full；不得由凭证自授层级");
+
+    // ② 产一张低层（shakedown = calc 一个文件）真实通过凭证。
+    const low = runCredentialProducer([
+      "--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor",
+      "--project", ws, "--level", "shakedown", "--command", "node --test core/tests/calc.test.mjs",
+    ]);
+    assert.equal(low.status, 0, `低层凭证真实运行应通过（stderr=${low.stderr}）`);
+    const lowCred = readTestGateCredential(goalDir, low.json.credential_id);
+    assert.equal(lowCred?.gate.level, "shakedown");
+
+    // ③ 默认路径判定：所需层级仍是 full（不是 shakedown），低层凭证 ⇒ 拒绝复用（scope 原因）。
+    const rev = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(rev.required_level, "full", "凭证存在也不得把所需层级改成凭证自己的层级");
+    assert.equal(rev.decision.reusable, false, "默认路径（无 acceptance_tier）下 shakedown 凭证不得复用");
+    assert.ok(rev.decision.reasons.some((r) => r.code === "scope"), "拒绝原因须点名 scope（层级不足）");
+    // Host 入口（graph_start_review）同一条判定：返回体 reusable=false 且原因含 scope。
+    const h = createHostHarness(ws, root);
+    const res = await h.toolsByName.get("graph_start_review").execute(
+      { goal, attempt, candidate_commit: sim.head, baseline_commit: sim.head },
+      h.execContext,
+    );
+    assert.equal(res.test_gate_credential?.reusable, false, "graph_start_review 默认路径同样拒绝低层凭证");
+    assert.equal(res.test_gate_credential?.required_level, "full");
+    assert.ok((res.test_gate_credential?.reasons ?? []).some((r: any) => r.code === "scope"));
+    // 主管（resolveAccept）同一条判定：拒绝复用（不改变接受语义本身）。
+    const sup = resolveAccept(root, goal, { actor: "agent:sup", verdict: "accept", statePrep: true });
+    assert.equal(sup.test_gate_credential?.reusable, false, "resolveAccept 默认路径同样拒绝低层凭证");
+    assert.equal(sup.test_gate_credential?.required_level, "full");
+    assert.ok((sup.test_gate_credential?.reasons ?? []).some((r: any) => r.code === "scope"));
+
+    // ④ 反之，覆盖 full 的全量凭证（calc + extra）在默认路径可复用。
+    const fullRun = runCredentialProducer([
+      "--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor",
+      "--project", ws, "--level", "full",
+      "--command", "node --test core/tests/calc.test.mjs core/tests/extra.test.mjs",
+    ]);
+    assert.equal(fullRun.status, 0, `full 层级凭证真实运行应通过（stderr=${fullRun.stderr}）`);
+    const after = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(after.decision.reusable, true, "full 凭证覆盖缺省 full 所需层 ⇒ 可复用");
+    assert.equal(after.credential_id, fullRun.json.credential_id);
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-744 判据2（返工②）：--level 枚举校验 + 与 --command 覆盖面的机器交叉校验（不得自报高层级）", () => {
+  const sim = makeSimProject();
+  try {
+    const { ws } = sim;
+    const root = join(ws, ".dsh-graph");
+    init(root);
+    const goal = createGoal(root, { title: "g-744 覆盖面", version: "v-sim", type: "feature", actor: "human:gui" });
+    setCriteria(root, goal, ["判据1 ✅已验"], "human:gui");
+    const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui" });
+    const goalDir = dirname(findGoalFile(root, goal));
+    const credDir = join(goalDir, "credentials");
+    const credCount = () => (existsSync(credDir) ? readdirSync(credDir).filter((n) => n.endsWith(".json")).length : 0);
+    const base = ["--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor", "--project", ws];
+
+    // a) 非法 --level 枚举（任意字符串不得当层级）⇒ exit 2，不运行、不落凭证。
+    const bogus = runCredentialProducer([...base, "--level", "bogus", "--command", "node --test core/tests/calc.test.mjs"]);
+    assert.equal(bogus.status, 2, `非法 --level 必须拒绝（stderr=${bogus.stderr}）`);
+    assert.match(bogus.stderr, /非法 --level/);
+    assert.equal(credCount(), 0, "拒绝时不落任何凭证");
+    assert.equal(countLines(join(ws, "tmp-count", "full-gate-runs.log")), 0, "拒绝时不运行门禁命令");
+
+    // b) 声明 full 但命令只覆盖一个文件（shakedown 层）⇒ 覆盖面不交叉 ⇒ 拒绝（不运行、不落凭证）。
+    const overclaim = runCredentialProducer([
+      ...base, "--level", "full", "--command", "node --test core/tests/calc.test.mjs",
+    ]);
+    assert.equal(overclaim.status, 2, `只跑一个文件不得自报 full（stderr=${overclaim.stderr}）`);
+    assert.match(overclaim.stderr, /未被命令覆盖|覆盖面|cross|覆盖/);
+    assert.equal(credCount(), 0, "拒绝时不得落声明 full 的凭证");
+    assert.equal(countLines(join(ws, "tmp-count", "full-gate-runs.log")), 0, "拒绝时不运行门禁命令");
+
+    // c) 同理 integration（calc + extra 两个文件）只跑 calc ⇒ 拒绝。
+    const partial = runCredentialProducer([
+      ...base, "--level", "integration", "--command", "node --test core/tests/calc.test.mjs",
+    ]);
+    assert.equal(partial.status, 2, "integration 只覆盖 calc（缺 extra）不得声明 integration");
+    assert.equal(credCount(), 0);
+
+    // d) 无分层清单的项目不得自报日常层级（非 test-tier 命令）。
+    const noManifest = mkdtempSync(join(tmpdir(), "dsh-graph-g744-nomanifest-"));
+    try {
+      git(noManifest, ["init", "-q", "-b", "main"]);
+      git(noManifest, ["config", "user.email", "t@e"]);
+      git(noManifest, ["config", "user.name", "t"]);
+      writeFileSync(join(noManifest, "a.test.mjs"), `import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("a", () => assert.equal(1, 1));\n`, "utf8");
+      git(noManifest, ["add", "."]);
+      git(noManifest, ["commit", "-qm", "init"]);
+      const r = runCredentialProducer([
+        "--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor",
+        "--project", noManifest, "--level", "full", "--command", "node --test a.test.mjs",
+      ]);
+      assert.equal(r.status, 2, "无分层清单的项目不得自报 full 层级");
+      assert.match(r.stderr, /tier-manifest|无法证明|覆盖/);
+    } finally {
+      rmSync(noManifest, { recursive: true, force: true });
+    }
+
+    // e) `node scripts/test-tier.mjs <tier>` 命令层级低于声明层级 ⇒ 拒绝（无需真跑 test-tier）。
+    const tierMismatch = runCredentialProducer([
+      ...base, "--level", "full", "--command", "node scripts/test-tier.mjs shakedown",
+    ]);
+    assert.equal(tierMismatch.status, 2, "低层 test-tier 命令不得自报更高层级");
+    assert.match(tierMismatch.stderr, /不符|低层/);
+    assert.equal(credCount(), 0);
+
+    // f) 合法声明：integration + 覆盖 calc + extra ⇒ 通过并落凭证 level=integration。
+    const okRun = runCredentialProducer([
+      ...base, "--level", "integration",
+      "--command", "node --test core/tests/calc.test.mjs core/tests/extra.test.mjs",
+    ]);
+    assert.equal(okRun.status, 0, `合法覆盖面应通过（stderr=${okRun.stderr}）`);
+    assert.equal(readTestGateCredential(goalDir, okRun.json.credential_id)?.gate.level, "integration");
+
+    // g) `--level files` 不是放行特例：不带 --command（默认命令 test-tier files 无目标）⇒ exit 2、零新增凭证、零运行。
+    //    （复评①：旧实现在此跑 0 个测试仍落盘 targets=0 的凭证并记 gate.credential.created。）
+    const credBase = credCount();
+    const runsBase = countLines(join(ws, "tmp-count", "full-gate-runs.log"));
+    const filesNoCmd = runCredentialProducer([...base, "--level", "files"]);
+    assert.equal(filesNoCmd.status, 2, `--level files 不带 --command 必须拒绝（stderr=${filesNoCmd.stderr}）`);
+    assert.match(filesNoCmd.stderr, /--level files (需要可解析的测试文件目标|声明的测试文件在项目下不存在)|无法证明|覆盖面/);
+    assert.equal(credCount(), credBase, "拒绝时不得落 level=files 凭证（凭证数不增）");
+    assert.equal(countLines(join(ws, "tmp-count", "full-gate-runs.log")), runsBase, "拒绝时不运行门禁命令");
+
+    // h) `--level files` 命令无目标（node --test 后无文件）⇒ exit 2、零新增凭证、零运行。
+    const filesNoTarget = runCredentialProducer([...base, "--level", "files", "--command", "node --test"]);
+    assert.equal(filesNoTarget.status, 2, `--level files 命令无目标必须拒绝（stderr=${filesNoTarget.stderr}）`);
+    assert.equal(credCount(), credBase);
+    assert.equal(countLines(join(ws, "tmp-count", "full-gate-runs.log")), runsBase);
+
+    // i) `--level files` 目标文件在项目下不存在 ⇒ exit 2、零新增凭证、零运行。
+    const filesMissing = runCredentialProducer([
+      ...base, "--level", "files", "--command", "node --test core/tests/does-not-exist.test.mjs",
+    ]);
+    assert.equal(filesMissing.status, 2, `--level files 目标不存在必须拒绝（stderr=${filesMissing.stderr}）`);
+    assert.match(filesMissing.stderr, /不存在/);
+    assert.equal(credCount(), credBase);
+    assert.equal(countLines(join(ws, "tmp-count", "full-gate-runs.log")), runsBase);
+
+    // j) `--level everything` 在**清单缺 tiers.everything** 的项目：不得静默回落磁盘通配列表。
+    //    （复评②：旧实现在只有 1 个 .test.ts 的项目把 everything 展开为磁盘那 1 个文件而放行。）
+    const noEverything = mkdtempSync(join(tmpdir(), "dsh-graph-g744-noeverything-"));
+    try {
+      git(noEverything, ["init", "-q", "-b", "main"]);
+      git(noEverything, ["config", "user.email", "t@e"]);
+      git(noEverything, ["config", "user.name", "t"]);
+      mkdirSync(join(noEverything, "core", "tests"), { recursive: true });
+      writeFileSync(join(noEverything, "core", "tests", "tier-manifest.json"), JSON.stringify({
+        tiers: {
+          shakedown: { files: ["only.test.ts"] },
+          integration: { include: ["shakedown"], files: [] },
+          full: { include: ["integration"], files: [] },
+        },
+      }, null, 2) + "\n", "utf8");
+      writeFileSync(join(noEverything, "core", "tests", "only.test.ts"), "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('x', () => assert.equal(1, 1));\n", "utf8");
+      git(noEverything, ["add", "."]);
+      git(noEverything, ["commit", "-qm", "init"]);
+      const everythingRun = runCredentialProducer([
+        "--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor",
+        "--project", noEverything, "--level", "everything",
+        "--command", "node --test core/tests/only.test.ts",
+      ]);
+      assert.equal(everythingRun.status, 2, `缺 tiers.everything 的清单不得放行 --level everything（stderr=${everythingRun.stderr}）`);
+      assert.match(everythingRun.stderr, /不存在|空集|覆盖面/);
+      assert.equal(credCount(), credBase, "不得落盘 level=everything 凭证");
+      // 该项目的注册层级仍可正常校验通过（证明拒绝只因 everything 缺失，而非清单整体不可用）。
+      const fullOk = runCredentialProducer([
+        "--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor",
+        "--project", noEverything, "--level", "full",
+        "--command", "node --test core/tests/only.test.ts",
+      ]);
+      assert.equal(fullOk.status, 0, `full（include 链到 shakedown）覆盖 only.test.ts 应通过（stderr=${fullOk.stderr}）`);
+      assert.equal(readTestGateCredential(goalDir, fullOk.json.credential_id)?.gate.level, "full");
+    } finally {
+      rmSync(noEverything, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-744 判据5：acceptance_tier 持久化与所需层级解析；未设时回落固定缺省 full", () => {
+  const sim = makeSimProject();
+  try {
+    const { ws } = sim;
+    const root = join(ws, ".dsh-graph");
+    init(root);
+    const goal = createGoal(root, { title: "g-744 层级", version: "v-sim", type: "feature", actor: "human:gui" });
+    setCriteria(root, goal, ["判据1 ✅已验"], "human:gui");
+    const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui", acceptanceTier: "integration" });
+    const attFile = join(dirname(findGoalFile(root, goal)), "attempts", attempt, "attempt.md");
+    assert.equal(loadGoal(attFile).meta.acceptance_tier, "integration", "attempt meta 持久化 acceptance_tier");
+    assert.equal(resolveRequiredLevel(root, goal, attempt), "integration");
+    assert.equal(repoDirForAttempt(root, goal, attempt), resolve(ws), "无隔离树 ⇒ 项目根 dirname(root)");
+    // 未设 acceptance_tier 的新目标：无凭证时回落缺省 full。
+    const goal2 = createGoal(root, { title: "g-744 层级2", version: "v-sim", type: "feature", actor: "human:gui" });
+    setCriteria(root, goal2, ["判据1 ✅已验"], "human:gui");
+    const attempt2 = startAttempt(root, goal2, { executor: "agent:exec", actor: "human:gui" });
+    assert.equal(loadGoal(join(dirname(findGoalFile(root, goal2)), "attempts", attempt2, "attempt.md")).meta.acceptance_tier, undefined);
+    assert.equal(resolveRequiredLevel(root, goal2, attempt2), "full");
+    // goal meta / attempt meta 的非法 acceptance_tier 不采纳（枚举校验）⇒ 回落固定缺省 full。
+    const goal2File = findGoalFile(root, goal2);
+    const g2doc = loadGoal(goal2File);
+    g2doc.meta.acceptance_tier = "bogus-tier";
+    saveGoal(goal2File, g2doc);
+    assert.equal(resolveRequiredLevel(root, goal2, attempt2), "full", "goal meta 非法 tier 不采纳");
+    const att2File = join(dirname(findGoalFile(root, goal2)), "attempts", attempt2, "attempt.md");
+    const a2doc = loadGoal(att2File);
+    a2doc.meta.acceptance_tier = "not-a-tier";
+    saveGoal(att2File, a2doc);
+    assert.equal(resolveRequiredLevel(root, goal2, attempt2), "full", "attempt meta 非法 tier 不采纳");
+    // 合法 goal meta 层级被采纳（无 attempt 级值时）。
+    g2doc.meta.acceptance_tier = "integration";
+    saveGoal(goal2File, g2doc);
+    assert.equal(resolveRequiredLevel(root, goal2, attempt2), "integration", "attempt meta 非法值不采纳，回落到 goal 的合法层级");
+    delete a2doc.meta.acceptance_tier;
+    saveGoal(att2File, a2doc);
+    assert.equal(resolveRequiredLevel(root, goal2, attempt2), "integration", "attempt 未设时读 goal meta 合法层级");
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});

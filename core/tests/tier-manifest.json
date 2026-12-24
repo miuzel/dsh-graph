@@ -356,7 +356,8 @@
         "g667-plugin-revoke-http.test.ts",
         "g696-real-host-e2e.test.ts",
         "g699-review-facts.test.ts",
-        "g697-observation-ui.test.ts"
+        "g697-observation-ui.test.ts",
+        "g744-test-gate-credential.test.ts"
       ]
     },
     "full": {
@@ -835,6 +836,10 @@
         },
         {
           "file": "g629-tier-manifest.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g744-test-gate-credential.test.ts",
           "g713-family": "gateIntegrity"
         }
       ]

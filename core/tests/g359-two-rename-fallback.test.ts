@@ -110,7 +110,8 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-700: 统一用户决策中心编译到 dist/core/decisions.js（+1）⇒ 144 + 1 = 145。
 // g-699 att-002: 可审事实派生编译到 dist/core/review-facts.js（+1）⇒ 146 + 1 = 147（基线实测 146）。
 // g-743: 隔离实例子代理 TMPDIR 授权模块随包复制到 dist/instance-tmpdir.js（+1）⇒ 147 + 1 = 148。
-const DIST_FILE_COUNT = 148;
+// g-744: 测试门禁凭证纯域模型 dist/core/domain/test-gate.js 与 IO 层 dist/core/test-gate.js（+2）⇒ 148 + 2 = 150。
+const DIST_FILE_COUNT = 150;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）
