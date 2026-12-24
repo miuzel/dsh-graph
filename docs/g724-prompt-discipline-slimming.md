@@ -1,8 +1,10 @@
 # g-724 执行提示词减负分析（重复规则 / 非指令 / 可折叠 / P1 试点）
 
-> 状态：**分析完成，未改产品提示词**。基线 worktree `g-724-att-01` 的 HEAD=`047226f6ed47f4b50f1f67de4cb35e4cf83bcc64`（v1.6.0-test 最终形态）。工作树干净；所有试点改动只在 `dist/prompts/` 临时覆盖，测完已按校验和恢复，`prompts/` 源资产未动。
+> 状态：**分析完成 → 已实施（方案 B = P1 + F1 + F2）**。原分析基线 worktree `g-724-att-01` 的 HEAD=`047226f6ed47f4b50f1f67de4cb35e4cf83bcc64`（v1.6.0-test 最终形态）；实施基线 v1.8.0 集成分支 `v1.8.0-test` @ `82eab73`（隔离 worktree `g-724-att-02`）。
 >
 > 所有字节数均为 UTF-8 **字节**，口径是 `scripts/measure-execution-prompt.mjs` 的 `bytes` 字段或对渲染文本/资产逐行 `Buffer.byteLength` 累加。不把字节说成 token，也不据此声称延迟收益。
+>
+> **实施口径（2026-12-25 负责人确认）**：落方案 B —— **P1 + F1 + F2**；**F3–F6 不做**（把测试分层细则 / 证据禁令 / worktree 事故背景折叠到 docs/help 已被本报告否决）。P1 已由 g-726 先落（6 份 zh 资产 + en 镜像），本次 F1/F2 及验收见 §9。
 
 ## 0. 结论摘要
 
@@ -332,3 +334,48 @@ sha256sum -c tmp/pilot/dist-prompts-zh.sha256
 ```
 
 关键产物（均在 `tmp/`，不提交）：`tmp/measure.json`、`tmp/dump/S1..S7*.md`、`tmp/pilot/p1/*.zh.md`、`tmp/pilot/p1-measure.json`、`tmp/pilot/p1-dump/`、`tmp/pilot/check-p1-keys.mjs`。本文档是唯一计划提交的产品外分析物。
+
+## 9. 实施记录（2026-12-25，方案 B = P1 + F1 + F2）
+
+### 9.1 范围与落地
+
+| 项 | 状态 | 落点 |
+| --- | --- | --- |
+| P1（去重/去解释，不删规则） | 已实施（g-726） | `prompts/worktree`、`execution-conditional`、`execution-profile-discipline`、`minor-batch-verification`、`attempt-report-skeleton`、`minor-task`（zh + en 镜像） |
+| F1（小改动豁免批次口径交还主管指南） | 已实施 | `prompts/minor-batch-verification.{zh,en}.md` 压成一行执行者口径；主管流程真源留在 `prompts/supervisor-guide.{zh,en}.md` 既有小节 |
+| F2（第三层 isolated 重复步骤 → 指针） | 已实施 | `prompts/execution-conditional.{zh,en}.md` 的 isolated 条指向上方「强制 worktree 隔离」块，保留 `git worktree list`、`<绝对路径>` 锚点 |
+| F3–F6 | **不做** | 按本报告 §5 否决：字面守卫多、docs 不在发布闭包、minimal mode 无 `graph_help` |
+
+### 9.2 契约迁移（等价新断言，未删守卫）
+
+- **F1 → `g-649`**：原 `KEYS_ZH`/`KEYS_EN` 里锁在**执行者**资产上的「批次执行 / 证据口径」6 条键，逐条迁到 `GUIDE_BATCH_KEYS_ZH`/`GUIDE_BATCH_KEYS_EN` 并在**主管指南**侧断言（含小节切片 + 唯一句「删掉必红」对照）；执行者侧改为断言一行口径本身（`批次执行与证据口径`、`主管成批执行`、`prompts/supervisor-guide.zh.md`、`只报自跑证据`、`不得冒充本目标的独立证据`），并断言原来那两条长文本标题（`**批次执行**`、`**证据口径**` / en 对应）**不再出现**。承重语义一条未减。
+- **F2 → `g-708`**：两条「第三层必须给出 cd 步骤」的断言改为「整篇 prompt 必须含 `git worktree list` / `cd <绝对路径>`（由 worktree 块承载）」；条件条断言保留 `worktree list` 与 `<绝对路径>` 两锚点。另把 `scripts/measure-execution-prompt.mjs` 的 `frameworkVerbatimCheck` 对条件片做等价迁移：`isolated` 片必须**逐字**出现在 prompt（仍在第三层），且它所指的 worktree 块正文（`resolveWorktreeGuide` 真源渲染）必须**同时逐字**在场（`pointerTarget: {resolved, inPrompt}`），避免「删掉块、只留指针」判绿。其余片段仍走原「逐字出现在极端层」口径。
+- 未新增元守卫、未削弱既有断言、未增依赖。
+
+### 9.3 提交后实测（v1.8.0-test @ 82eab73 基线 → 本候选；`--profiles --no-variant`）
+
+| 样本 | 基线 B | 本候选 B | Δ | 降幅 |
+| --- | ---: | ---: | ---: | ---: |
+| S1 | 11,506 | 11,193 | -313 | -2.72% |
+| S2 | 12,872 | 12,524 | -348 | -2.70% |
+| S3 | 12,870 | 12,522 | -348 | -2.70% |
+| S4 | 13,024 | 12,676 | -348 | -2.67% |
+| S5 | 14,033 | 13,685 | -348 | -2.48% |
+| S6 | 14,495 | 14,147 | -348 | -2.40% |
+| S7 | 12,979 | 12,631 | -348 | -2.68% |
+
+- 基线取本实施分支父提交（`82eab73`）的同一 `measure --no-variant --json` 实测；P1 先于本实施（g-726）落地，故本表是 **F1+F2 的增量**。相对 v1.6.0 原基线（§6.2 P1 实测）的累计回收为 S1 **-940 B**、S2–S7 **-2,195 B**；F1+F2 增量与报告 §5.2 预估（S1 ≈ -600、S2–S7 ≈ -867）的差距来自 P1 已先改 baseline 以及 F1/F2 的实测取整（执行者侧一行口径 + 指针替换的实际字数）。
+- `frameworkVerbatim` / `guardsV14F.failed` 提交后全部通过（7/7）；G2 签名行数保持（S1 worktree 5、S2–S7 worktree 9）；成本表已用 `report-prompt-cost.mjs --write-doc` 重生成到 `docs/execution-prompt-cost-baseline.md`，数字与实测一致。
+- zh/en 对偶：6 对资产行数相等、`##` 标题数相等、占位符多重集相等、技术 token 集合相等（`prompt-i18n-parity` 通过）。
+
+### 9.4 验证命令
+
+```
+node scripts/host-profile.mjs prep --profile 0.2.3-alpha.3 -- bash scripts/build.sh
+node --check dist/lib/client.js
+node scripts/host-profile.mjs prep --profile 0.2.3-alpha.3 -- node scripts/measure-execution-prompt.mjs --profiles --no-variant --json --out tmp/measure-profiles.json
+node scripts/host-profile.mjs prep --profile 0.2.3-alpha.3 -- node scripts/report-prompt-cost.mjs --measure tmp/measure-profiles.json --write-doc docs/execution-prompt-cost-baseline.md
+node scripts/host-profile.mjs prep --profile 0.2.3-alpha.3 -- node scripts/test-tier.mjs integration
+```
+
+受影响的 focused（g-649、g-708、prompt-i18n-parity、g-692、g-707/G2、g-715 成本表）均通过；最终验收层 `integration` 为唯一最低验收层（不叠跑 shakedown/full）。
