@@ -14663,10 +14663,19 @@ export function attemptGitFacts(
   const m = attemptMeta && typeof attemptMeta === "object" ? attemptMeta : {};
   const pick = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
   const truth = opts.gitTruth ?? null;
+  // g-749：`worktree` 在 attempt 记录里是对象（{path, branch, canonical_root}），不是字符串；
+  // 此前 `pick(m.worktree)` 恒为 null，即使有记录字段也会被 truth 顶掉。按记录优先取 path。
+  const wtPath = (() => {
+    const w = m.worktree;
+    if (w && typeof w === "object" && typeof (w as any).path === "string" && String((w as any).path).trim()) {
+      return String((w as any).path).trim();
+    }
+    return pick(w);
+  })();
   return {
     baseline_commit: pick(m.baseline_commit) ?? truth?.baseline_commit ?? null,
     candidate_commit: pick(m.candidate_commit) ?? pick(m.commit) ?? pick(m.candidate_sha) ?? truth?.candidate_commit ?? null,
-    worktree: pick(m.worktree) ?? truth?.worktree ?? null,
+    worktree: wtPath ?? truth?.worktree ?? null,
   };
 }
 
@@ -14984,6 +14993,154 @@ export interface CollectAttemptFactsOptions {
   runner?: (cwd: string, args: string[]) => string;
 }
 
+/**
+ * g-749：冻结候选事实的 diff 走**所属仓库** Git 对象，而不是已删 worktree 的目录。
+ *
+ * 背景：worktree 被清理后 `collectionTreeDir` 返回 null，`runGit` 随即抛「没有可绑定的执行树」，
+ * 于是即使 baseline/candidate SHA 都已冻结且仍在仓库对象库里，`changed_paths` / `change_scale`
+ * 也被标成未采集 —— 冻结候选的证据死在「树还在不在」上。
+ *
+ * 口径（与 `gitRaw` 同一 runner/同一条命令，不复制第二套 diff 解析）：
+ *  - 只接受**所属仓库**：`attempt.md` 的 `worktree.path`（或 `worktree=false` 的看板父目录）；
+ *    该路径不存在时，**仅当** `meta.worktree.canonical_root` 存在、且它是上面那个路径的祖先时才回落到
+ *    那个**已登记的看板根**（它是本看板的仓库根，不是别的仓库）；非所属仓库、非本祖先链一律拒绝。
+ *  - 只读 Git 对象：命令在 `repoDir` 内以 `GIT_CEILING_DIRECTORIES=<repoDir 的父目录>` 执行，
+ *    git 向上发现仓库时不得越过 `repoDir`（`rev-parse --show-toplevel` 必须等于 realpath(repoDir)）；
+ *    否则该路径只是嵌在另一个仓库里的普通目录（例如 workspace 下的非仓库子目录），会读到**别人的**仓库。
+ *  - 不冒充候选：这里只用冻结的 baseline/candidate 两端，不读 HEAD。因此 `tree`（执行树）保持
+ *    `collectionTreeDir` 的真实语义（删除后仍为 null），`live_head` 同样为 null，不会读主树 HEAD。
+ */
+function frozenCandidateRepo(
+  root: string,
+  meta: Record<string, any> | null,
+): { dir: string; toplevel: string; ceiling: string } | null {
+  const wt = meta?.worktree;
+  let recorded: string | null = null;
+  if (wt && typeof wt === "object" && typeof (wt as any).path === "string" && String((wt as any).path).trim()) {
+    recorded = resolve(String((wt as any).path).trim());
+  } else if (wt === false) {
+    recorded = resolve(dirname(root));
+  }
+  if (!recorded) return null;
+  let repoDir: string | null = null;
+  try {
+    if (statSync(recorded).isDirectory()) repoDir = recorded;
+  } catch {
+    repoDir = null;
+  }
+  if (!repoDir) {
+    // 记录的树不存在：**仅当**登记过的 canonical_root 指向记录路径所在的父级（真实看板里
+    // canonical_root = 仓库根下的 `.dsh-graph`，worktree 惯例在仓根下 `.worktrees/<goal>-att-NN`）
+    // 时，回落到那个已登记看板根所在的仓库根。其它路径一律拒绝，绝不读别人的仓库。
+    const canonicalRaw = typeof (wt as any)?.canonical_root === "string" ? String((wt as any).canonical_root).trim() : "";
+    if (!canonicalRaw) return null;
+    const canonical = resolve(canonicalRaw);
+    let canonicalReal = "";
+    try {
+      canonicalReal = realpathSync(canonical);
+    } catch {
+      // 看板目录本身可能还未创建；按字面路径判祖先，但要求其后仓库根存在且是 git 仓库。
+      canonicalReal = canonical;
+    }
+    // 祖先判定统一按 realpath 后的路径做（macOS /tmp → /private/tmp 等软链场景）。
+    let recordedReal = recorded;
+    try { recordedReal = resolve(realpathSync(recorded)); } catch { /* 已删除的树：沿字面记录路径 */ }
+    const under = (parent: string): boolean => {
+      let p = parent;
+      try { p = resolve(realpathSync(parent)); } catch { /* 同字面 */ }
+      const rel = relative(p, recordedReal);
+      return !!rel && rel.split(/[\\/]/)[0] !== ".." && !isAbsolute(rel);
+    };
+    const parents = [dirname(canonicalReal), canonicalReal];
+    let found: string | null = null;
+    for (const p of parents) {
+      if (!under(p)) continue;
+      try {
+        if (!statSync(p).isDirectory()) continue;
+        if (!existsSync(join(p, ".git"))) continue;
+      } catch {
+        continue;
+      }
+      found = p;
+      break;
+    }
+    if (!found) return null;
+    repoDir = found;
+  }
+  try {
+    if (!existsSync(join(repoDir, ".git"))) return null;
+    const toplevel = resolve(realpathSync(repoDir));
+    const gitPath = join(toplevel, ".git");
+    // 目录是真仓库根（.git 是目录）或 linked worktree（.git 是文件）。linked worktree 的 .git
+    // 文件只指向主仓库的 `.git/worktrees/<n>`（链接存储），**不**意味着「另一个仓库」：
+    // 它的 toplevel 仍是本 worktree 自身。用 ceiling 探测确认它确实以此为 toplevel。
+    let isGitRoot = false;
+    try {
+      isGitRoot = statSync(gitPath).isDirectory();
+    } catch {
+      isGitRoot = false;
+    }
+    if (!isGitRoot) {
+      try {
+        if (!statSync(gitPath).isFile()) return null;
+        const probeTop = String(execFileSync("git", ["rev-parse", "--show-toplevel"], {
+          cwd: repoDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+          env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(toplevel) },
+        })).trim();
+        if (!probeTop || resolve(realpathSync(probeTop)) !== toplevel) return null;
+      } catch {
+        return null;
+      }
+    }
+    return { dir: repoDir, toplevel, ceiling: dirname(toplevel) };
+  } catch {
+    return null;
+  }
+}
+
+/** g-749：在所属仓库内运行 git（ceiling = 仓库父目录，向上发现不得越出该仓库）。 */
+function gitRawWithCeiling(cwd: string, ceiling: string, args: string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_CEILING_DIRECTORIES: ceiling },
+  });
+}
+
+/** g-749：冻结候选事实的可复用入口（g-744 同源复用，不复制实现）。 */
+export interface FrozenCandidateFactsOptions {
+  /** 给 g-744/评审输入展示用：是否把 `git.changed_paths` / `git.change_scale` 的采集方式写成本次实际端点。 */
+  includeDiffMethods?: boolean;
+}
+
+/**
+ * g-749：导出**冻结候选事实**的冷读契约（只读 Git 对象，不读 HEAD、不写盘、不抛错）。
+ *
+ * 契约：
+ *  - `baseline` / `candidate` 两端都来自 attempt 记录的冻结 SHA（`meta.baseline_commit` +
+ *    `resolveAttemptCandidate` 结果），**不**取当前主树/执行树 HEAD 冒充候选；
+ *  - `changed_paths` / `change_scale` 经所属仓库对象计算 `baseline..candidate`，与 worktree 存活时
+ *    由 `collectAttemptFacts` 走同一 `git diff --numstat -z` 口径，结果一致；
+ *  - 端点不可解析（SHA 无效/对象缺失/仓库不可定位）⇒ `not_collected` + 原因，**不伪造 0**；
+ *  - 无 worktree 路径 ⇒ `not_collected`，且不读取任何非所属仓库。
+ *
+ * 实现委托 `collectAttemptFacts`（同一实现、同一 runner），因此不存在第二套事实口径。
+ */
+export function collectFrozenCandidateFacts(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: { meta?: Record<string, any> | null; runner?: (cwd: string, args: string[]) => string; collectedAt?: string | null } = {},
+): AttemptFactsCollection {
+  return collectAttemptFacts(root, goalId, attempt, {
+    meta: opts.meta ?? null,
+    runner: opts.runner,
+    collectedAt: opts.collectedAt,
+  });
+}
+
 /** 解析 attempt 记录里可绑定的执行树目录（与门禁③同一绑定口径，但**只读不校验注册状态**）。 */
 function collectionTreeDir(root: string, meta: Record<string, any> | null): string | null {
   const wt = meta?.worktree;
@@ -15058,6 +15215,32 @@ export function collectAttemptFacts(
     if (!tree) throw new Error("attempt 记录里没有可绑定的执行树（worktree 既非含 path 的对象也不是 false）");
     return runner(tree, args);
   };
+  // g-749：冻结候选事实不依赖 worktree 存活 —— 记录的执行树目录不存在时，经**所属仓库** Git 对象
+  // 计算 `baseline..candidate`（只读对象：不读 HEAD、不冒充候选；非所属仓库一律不读）。
+  // 这里只在 `runGit` 不可用（tree 已删除）时启用；命令环境用每次 spawn 的 env 传
+  // `GIT_CEILING_DIRECTORIES`（不写全局 env、不并行共享），runner 注入点沿用测试 runner。
+  const frozenRepo = frozenCandidateRepo(root, meta);
+  const runOwned = (args: string[]): string => {
+    if (!frozenRepo) {
+      throw new Error("所属仓库不可定位（worktree 路径不存在且未登记可用的 canonical_root）");
+    }
+    const r = frozenRepo;
+    const exec = opts.runner
+      ? (a: string[]) => opts.runner!(r.dir, a)
+      : (a: string[]) => gitRawWithCeiling(r.dir, r.ceiling, a);
+    // 防「目录只是嵌在别的仓库里的普通子目录」：向上发现不得越过 repoDir 自身。
+    const topRaw = String(exec(["rev-parse", "--show-toplevel"])).trim();
+    let topReal = "";
+    try {
+      topReal = topRaw ? resolve(realpathSync(topRaw)) : "";
+    } catch {
+      topReal = "";
+    }
+    if (!topReal || topReal !== r.toplevel) {
+      throw new Error(`目录 ${r.dir} 不属于其自身仓库（toplevel=${topRaw || "unknown"}）`);
+    }
+    return exec(args);
+  };
 
   // ── 基线提交：派发记录（attempt.md 的 meta.baseline_commit）───────────────
   const baselineRaw = typeof meta?.baseline_commit === "string" ? meta.baseline_commit.trim() : "";
@@ -15117,9 +15300,14 @@ export function collectAttemptFacts(
     changeScale = notCollected(why);
   } else {
     const diffTry = collectT("git diff --numstat", () => {
-      const base = String(runGit(["rev-parse", "--verify", "--quiet", `${baselineSha}^{commit}`])).trim();
+      // g-749：执行树还在 ⇒ 原口径逐字不变（在 tree 内跑，行为与既有测试一致）；
+      // 执行树已删除 ⇒ 走所属仓库的 Git 对象（冻结 SHA 两端都从对象库解析，不读 HEAD）。
+      const run = tree ? runGit : runOwned;
+      const base = String(run(["rev-parse", "--verify", "--quiet", `${baselineSha}^{commit}`])).trim();
       if (!base) throw new Error(`基线 ${baselineSha} 在本仓库不可解析`);
-      return parseNumstatTotals(runGit(["diff", "--numstat", "-z", base, candidateSha]));
+      const cand = String(run(["rev-parse", "--verify", "--quiet", `${candidateSha}^{commit}`])).trim();
+      if (!cand) throw new Error(`候选 ${candidateSha} 在本仓库不可解析`);
+      return parseNumstatTotals(run(["diff", "--numstat", "-z", base, cand]));
     });
     // 采集方式写**本次实际端点**（不是声明表里的 `<baseline> <candidate>` 占位符）：评审者据此
     // 可以自己重跑同一条命令核对，而不必回去猜那次到底 diff 的是谁。

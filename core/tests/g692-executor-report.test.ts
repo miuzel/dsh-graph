@@ -715,3 +715,66 @@ test("g-692 兼容：证据段（g-690）位置与内容逐字不变，执行报
     rmSync(s.ws, { recursive: true, force: true });
   }
 });
+
+/* ============================================================================
+ * g-749（G-02）：中文括号 SHA 样本 —— legacy 与 structured 两形态 + 真实不一致仍阻断
+ * ========================================================================== */
+
+test("g-749 G-02：legacy 中文括号 SHA 样本可复现对账（基线、候选、变更规模均被抽出）", () => {
+  // 真实历史形态（取自 g692 旧样本的写法）：`commit \`sha\` / 基线 \`sha\`（N 文件 +A/-D）`
+  const legacy = [
+    "### 交付位置与改动",
+    "",
+    "- 工作区 worktree `.worktrees/g-1-att-01` / 分支 `g-1-att-01` / commit `88bc746` / 基线 `111b0d4`（18 文件 +1998/-8）。",
+    "- 候选（`88bc746`）与基线（`111b0d4`）。",
+    "",
+  ].join("\n");
+  const p = parseExecutorReport(legacy);
+  assert.equal(p.format, "legacy", "未识别三段标题、含自述机器事实 ⇒ legacy（解析不因中文括号报错）");
+  assert.deepEqual(p.problems, []);
+  const claims = extractLegacyMachineClaims(legacy);
+  assert.equal(claims.find((c) => c.key === "git.baseline_commit")?.value, "111b0d4");
+  assert.equal(claims.find((c) => c.key === "git.candidate_commit")?.value, "88bc746");
+  assert.equal(claims.find((c) => c.key === "git.change_scale")?.value.trim(), "18 文件 +1998/-8");
+});
+
+test("g-749 G-02：structured 中文括号槽位可抽出；负向对照：真实不一致仍判 conflict、不假通过", () => {
+  const structured = [
+    "## 结果",
+    "",
+    "- baseline（111b0d4）",
+    "",
+    "## 验证与未验证",
+    "",
+    "- candidate_commit（deadbee）",
+    "",
+  ].join("\n");
+  const p = parseExecutorReport(structured);
+  assert.equal(p.format, "structured");
+  const claims = extractExplicitStructuredClaims(p);
+  assert.equal(claims.find((c) => c.key === "git.baseline_commit")?.value, "111b0d4", "中文括号显式槽位被识别");
+  assert.equal(claims.find((c) => c.key === "git.candidate_commit")?.value, "deadbee", "中文括号显式槽位被识别");
+  // 复合句不被拆成第二份声明（窄修：括号闭合后只允许行尾/标点/空白）
+  const compound = extractExplicitStructuredClaims(parseExecutorReport("## 结果\n\n- candidate_commit（deadbee）与基线（111b0d4）\n"));
+  assert.equal(compound.length, 0, "复合句不得被拆出第二份声明");
+
+  // 负向对照：自述值与采集值不一致 ⇒ conflict 仍在（中文括号样本不得假通过）
+  const collectedItems = {
+    "git.baseline_commit": collected("111b0d4"),
+    "git.candidate_commit": collected("a1b2c3d"),
+    "git.changed_paths": collected(2),
+    "git.change_scale": collected("2f/+2/-0"),
+    "git.worktree": collected("/x/.worktrees/g-1-att-01"),
+  } as any;
+  const rows = reconcileReportFacts(claims, collectedItems);
+  const candRow = rows.find((r) => r.key === "git.candidate_commit")!;
+  assert.equal(candRow.state, "conflict", "真实不一致必须判 conflict（不得因中文括号宽容而假通过）");
+  assert.equal(candRow.claimed, "deadbee");
+  assert.equal(candRow.collected, "a1b2c3d");
+  const baseRow = rows.find((r) => r.key === "git.baseline_commit")!;
+  assert.equal(baseRow.state, "agree", "一致样本为 agree");
+
+  // 负向对照 2：括号值非 sha 形态 ⇒ 不入账（不把散文变成声明）
+  const prose = extractExplicitStructuredClaims(parseExecutorReport("## 结果\n\n- 基线（见下）\n"));
+  assert.equal(prose.length, 0, "非 sha 值不得被抽成声明");
+});
