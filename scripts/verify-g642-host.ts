@@ -1,6 +1,10 @@
 /** Real installed host contract smoke; only the LLM transport is deterministic.
  * Run with G505_HOST_STACK_DIR, DSH_HOME and TMPDIR pointing inside a private tmp.
- * Example: node scripts/verify-g642-host.ts 0.2.3-alpha.2
+ * Example: node scripts/verify-g642-host.ts 0.4.0-alpha.1
+ *
+ * g-747：宿主栈白名单收到**当前声明区间**的两条实测线（0.3.x 参考栈 `0.3.0-rc.4` 与 0.4.x
+ * `0.4.0-alpha.1`）；0.2.x 线已随声明收口放弃。边界断言改用**真实宿主自带的 semver**
+ * （与宿主门禁同口径），并与日常层 `g647` 的③互为独立两条腿。
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -10,7 +14,8 @@ import { makeRealHost, makeGoal } from '../core/tests/_g610-real-host.ts';
 import { initServiceInstances } from '../core/tests/_host-stack.ts';
 import { transition, setGoalDescription, readSupervisorSession, goalDetail } from '../core/ops.ts';
 const expected = process.argv[2];
-assert.ok(['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'].includes(expected));
+assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(expected),
+  `verify-g642-host: 仅接受声明区间内的实测宿主（0.3.0-rc.4 / 0.4.0-alpha.1），实得 ${expected}`);
 const tmp = resolve('tmp');
 for (const name of ['DSH_HOME', 'TMPDIR', 'G505_HOST_STACK_DIR']) {
   assert.ok(resolve(process.env[name] ?? '').startsWith(tmp + '/'), `${name} must be private`);
@@ -33,24 +38,26 @@ try {
   const manifest = JSON.parse(readFileSync('dsh-graph-host/package.json', 'utf8'));
   const range = manifest.engines.dsh;
   assert.equal(range, manifest.peerDependencies['@deepseek-ai/dsh-settings']);
-  // g-664 判据 3：用**真实宿主自带的 semver**（与宿主门禁 `satisfies(..., {includePrerelease:true})`
-  // 同口径）逐版本钉住区间边界。9 个版本 = 区间内 7 + 区间外 2。
+  // g-747 判据 3：用**真实宿主自带的 semver**（与宿主门禁 `satisfies(..., {includePrerelease:true})`
+  // 同口径）逐版本钉住区间边界 `>=0.3.0 <0.5.0-0`。
   // 与日常层 `g647` 的「③ 边界逐版本断言」互为独立两条腿：g647 用手写比较器（未装宿主也能跑），
   // 这里用真实 semver（在真实栈上跑）⇒ 两者一致才算边界真的对。
   const SATISFIES = (v: string) => semver.satisfies(v, range, { includePrerelease: true });
-  const INSIDE = ['0.2.2-rc.5', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '0.3.0+build.1'];
-  const OUTSIDE = ['0.3.1-alpha.1', '0.3.1'];
+  // 区间内：0.3.0 正式/补丁与 0.4.x 全系（含预发布）。
+  const INSIDE = ['0.3.0', '0.3.0+build.1', '0.3.1-alpha.1', '0.3.1', '0.4.0-alpha.1', '0.4.0', '0.4.9', '0.4.9-alpha.1'];
+  const OUTSIDE = ['0.2.3-alpha.3', '0.3.0-alpha.1', '0.3.0-rc.4', '0.5.0-0', '0.5.0-alpha.1', '0.5.0', '0.5.1-alpha.1'];
   for (const v of INSIDE) assert.ok(SATISFIES(v), `${v} 必须在声明区间内（实得拒绝；range=${range}）`);
   for (const v of OUTSIDE) assert.equal(SATISFIES(v), false, `${v} 必须在声明区间外（实得放行；range=${range}）`);
-  // 上界端点自身必须被拒绝（`<` 为开区间）——防止把上界写成 `<=0.3.1-0`。
-  assert.equal(SATISFIES('0.3.1-0'), false, '上界 0.3.1-0 自身必须被拒绝');
-  // 仍受支持的下侧：`0.2.x` 声明线内的历史 profile 与 `0.2.4-0`（上界抬升后已落在区间内）。
-  for (const v of ['0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.4-0']) assert.ok(SATISFIES(v), `${v}：${JSON.stringify(range)}`);
-  // 下侧反例：rc.3 / rc.4 从未声明支持。
-  for (const v of ['0.2.2-rc.3', '0.2.2-rc.4']) assert.equal(SATISFIES(v), false, `${v} 必须在声明区间外`);
-  // 陷阱钉子：若把上界改成 `<0.3.0`，未实测的 `0.3.0-rc.2` 会被误放行 ⇒ 记录该事实，防止回退。
-  assert.equal(semver.satisfies('0.3.0-rc.2', '>=0.2.2-rc.5 <0.3.0', { includePrerelease: true }), true,
-    '0.3.0-rc.2 在 <0.3.0 下被判满足 ⇒ <0.3.0 是「看似收紧实则放宽」的陷阱，必须用 <0.3.1-0');
+  // 上界端点自身必须被拒绝（`<` 为开区间）——防止把上界写成 `<=0.5.0-0`。
+  assert.equal(SATISFIES('0.5.0-0'), false, '上界 0.5.0-0 自身必须被拒绝');
+  // 下侧反例：0.3.0 的预发布（alpha/rc）小于 0.3.0 ⇒ 不满足 `>=0.3.0`（安装期会被宿主拒，需 allow-version 豁免）。
+  for (const v of ['0.3.0-alpha.1', '0.3.0-rc.4']) assert.equal(SATISFIES(v), false, `${v} 不满足 >=0.3.0（真实 semver 语义）`);
+  // 陷阱钉子：若把上界写成 `<0.5.0`（无 -0），未实测的 `0.5.0-alpha.1` 会被误放行 ⇒ 必须 `<0.5.0-0`。
+  assert.equal(semver.satisfies('0.5.0-alpha.1', '>=0.3.0 <0.5.0', { includePrerelease: true }), true,
+    '0.5.0-alpha.1 在 <0.5.0 下被判满足 ⇒ <0.5.0 是「看似收紧实则放宽」的陷阱，必须用 <0.5.0-0');
+  // 同理 `<0.4.0` 会放行 0.4.0-alpha.1。
+  assert.equal(semver.satisfies('0.4.0-alpha.1', '>=0.3.0 <0.4.0', { includePrerelease: true }), true,
+    '0.4.0-alpha.1 在 <0.4.0 下被判满足 ⇒ <0.4.0 同样会误放行未实测的 0.4.0 线');
   const exec = { agent: h.parent, signal: new AbortController().signal };
   const claim = await h.tools.get('graph_claim_supervisor').execute({}, exec);
   assert.equal(readSupervisorSession(h.root), h.parent.id, JSON.stringify(claim));

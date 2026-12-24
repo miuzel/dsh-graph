@@ -21,9 +21,9 @@ import { createRequire } from "node:module";
 /**
  * 选出一个具备**可续轮派发能力**的 subagent provider（g-627 收窄后为**单版本**探测）。
  *
- * g-627 把宿主下限提到 `>=0.2.2-rc.5`：该线起 `subagents.list()`（provider 枚举）已被删除，
+ * g-627 把宿主下限提到 `>=0.3.0`（g-747 收口）：该线起 `subagents.list()`（provider 枚举）已被删除，
  * 官方只保留**具名查询** `getProvider(name)`，默认 provider 名固定为 `spawn` / `fork`。
- * 旧的 `list()` 枚举分支（`0.2.2-rc.2` 及更早）因此删除 —— 只在高于下限的宿主上才会用到，
+ * 旧的 `list()` 枚举分支（`0.2.2-rc.2` 及更早，已不在支持范围）因此删除 —— 只在高于下限的宿主上才会用到，
  * 且走的是同一条 `getProvider` 能力判定，不改变任何仍受支持宿主的行为。
  *
  * 能力形状（g-664，单分支**二条件并集**，宿主差异只是成员改名）：
@@ -918,7 +918,7 @@ export const inject = ["tools"];
  * `0.2.2-rc.3` 又把 spec 的 `request` 嵌套层扁平化（`docs/upgrade-guide/v0.2.1-rc.2/
  * subagent-activation-options`：`request: task` 换成 `...task`，label/signal 保留在 spread 之后）。
  *
- * g-627 收窄（宿主下限 = `>=0.2.2-rc.5`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
+ * g-627 收窄（g-747 起宿主下限 = `>=0.3.0 <0.5.0-0`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
  *   · `startContinuable` 旧名回退**删除** —— 只有它能用的宿主是 `≤ 0.2.1-alpha.1`，已在声明范围外；
  *   · 嵌套 `request` 形态**删除** —— 最后用到它的是 `0.2.2-rc.2`，同样在声明范围外。
  * 现只剩一条路径：`startActivation` + **扁平** spec。缺 `startActivation` ⇒ **fail-closed**：
@@ -987,8 +987,8 @@ export async function startSubagentCompat(subagents, spec) {
 // `.../v0.2.1-rc.2/subagent-user-controls`、`.../v0.2.1-rc.3/subagent-runtime-ownership`）删除了三个
 // 旧 API，本模块早期为「同时支持 rc.1 与 rc.3」保留了双路径（旧 API 优先、缺失才走新 API）。
 //
-// g-627：宿主下限提到 `>=0.2.2-rc.5` ⇒ `0.2.2-rc.1` / `rc.2` 已不在
-// 声明范围内 ⇒ 删除 rc.1 专用分支，只保留 rc.3 及之后的公开面：
+// g-627：宿主下限提到 `>=0.3.0`（g-747 收口）⇒ `0.2.x` 线已不在支持范围（含 `0.2.2-rc.1` / `rc.2`）；
+// 因此删除 rc.1 专用分支，只保留 rc.3 及之后的公开面：
 //   1. 中断：`subagents.interrupt(target, {kind:"ancestor", agent})`（插件派出 child 时持有确切
 //      父 Agent）。`interruptByUser` 只是 **Remote face**（user 语义），**不得**冒充本地收敛 ——
 //      本收口只用 ancestor 身份；
@@ -1741,7 +1741,7 @@ function spawnErrorProvesNoChild(error) {
  * 处理，绝不把「读不到」当成「没有 child」。
  *
  * g-627：旧服务方法 `subagents.listChildren()`（rc.1 专用）分支已删除 —— 它在 rc.3 之前被移除，
- * 且下限（`0.2.2-rc.3`）之上的宿主都不再暴露它。`services.subagents` 仍作为参数保留，
+ * 且当前下限（`0.3.0`）之上的宿主都不再暴露它。`services.subagents` 仍作为参数保留，
  * 因为调用点传的是同一份服务包（仅不再读取该属性）。
  *
  * @param services `{ subagents?, sessionQuery? }`（分别来自 `ctx.get("subagents")` / `ctx.get("sessionQuery")`）
@@ -15419,7 +15419,7 @@ export function apply(ctx, config) {
 
     // g-374 F1：注册完成摘要截获（宿主生命周期事件；O(1) 回调，非轮询 / 非 fs watcher）。
     // 特性探测：宿主无 ctx.on（不支持该事件面的旧宿主）⇒ **不注册、静默降级**（不写文件、不抛错、
-    // 不影响 attempt 生命周期与既有功能）。engines 下界 = `>=0.2.2-rc.5`（见 `package.json`）；
+    // 不影响 attempt 生命周期与既有功能）。engines 下界 = `>=0.3.0`（见 `package.json`）；
     // 此处特性探测仅用于缺能力时静默降级，**不改变下限**。
     if (typeof ctx?.on === "function") {
       try {
@@ -15497,7 +15497,7 @@ export function apply(ctx, config) {
     //      `tools.get(name)`（**全局视图**）与 `tools.get(name, agent)`（**该 agent 视图**）双向确认：
     //      只有「全局存在且对该 agent 可见」的名字才放进 deny。作用域自有注册永不出现在全局视图 ⇒ 被排除。
     //   ② **特性探测 + 静默降级**：旧宿主（或测试夹具）没有 `ctx.on` / `tools.restrict` ⇒ **不注册监听**、
-    //      不抛错、不改变任何东西（51 个工具照常注册可见）。engines 下界 = `>=0.2.2-rc.5`（见
+    //      不抛错、不改变任何东西（51 个工具照常注册可见）。engines 下界 = `>=0.3.0`（见
     //      `package.json`）；此处特性探测仅用于缺能力时静默降级，**不改变下限**。
     //   ③ **注册期无条件**：apply 期 51 个 `graph_*` 工具**照常全部注册**（判据 4 的 51 红线），
     //      裁剪只发生在**会话可见面**，绝不写成「按配置跳过注册」——否则工具计数会随配置漂移。
@@ -16164,7 +16164,7 @@ export function apply(ctx, config) {
     //   ① dsh-graph-guide-hint（order 10）—— 本地化资产 guide-hint.<lang>.md；
     //   ② dsh-graph-supervisor-discipline（order 11）—— 本地化资产 discipline.<lang>.md；
     //   ③ dsh-graph-standing-memory（order 92）—— **用户/Agent 动态文本**（记忆库正文）。
-    // 当前声明范围（`engines.dsh` = `>=0.2.2-rc.5 <0.3.1-0`，见 `package.json`）：范围内的宿主
+    // 当前声明范围（`engines.dsh` = `>=0.3.0 <0.5.0-0`，见 `package.json`）：范围内的宿主
     // renderPrompt 均认 `interpolate: false` ⇒ 逐字保留（修复生效）；本插件据此无条件传该字段。
     // 历史描述（**已不在支持范围**，仅解释代码为何仍容忍该字段被忽略）：0.1.5-rc.2 / 0.1.5-rc.3
     // 旧 renderPrompt **忽略**该字段并仍无条件插值；0.2.0-rc.2 / 0.1.6-alpha.1 已认该字段。
