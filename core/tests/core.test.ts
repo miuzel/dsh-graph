@@ -936,9 +936,55 @@ test("claimSupervisor：更新 session + 记事件（幂等）+ 返回 HANDOFF �
   // 幂等：同会话重复调用不重复记事件
   const r2 = claimSupervisor(root, "session-new", "agent:new");
   assert.equal(readEvents(root).filter((e) => e.event === "supervisor.claimed").length, 1);
-  assert.ok(r2.handoff.length > 0);
+  assert.equal(r2.changed, false, "g-750：同 session 重复 claim 不重写 HANDOFF");
+  assert.equal(r2.handoff_updated, false);
+  assert.equal(r2.handoff, undefined, "g-750：同 session 重复 claim 不返回 HANDOFF 全文");
+  assert.ok((r2.message ?? "").length > 0, "g-750：同 session 重复 claim 返回简短说明");
   // 缺 session id 抛错
   assert.throws(() => claimSupervisor(root, "", "agent:new"), GraphError);
+});
+
+test("g-750 判据1：同 session 重复 claim 不重写/归档 HANDOFF；换主管仍完整交接；graph_handoff 仍可刷新", () => {
+  const root = tmpRoot();
+  createGoal(root, { title: "g750 幂等目标", version: "v-t", actor: "test" });
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: old-session\n");
+  const r1 = claimSupervisor(root, "session-a", "agent:a");
+  assert.equal(r1.changed, true);
+  assert.equal(r1.handoff_updated, true);
+  assert.match(r1.handoff ?? "", /# HANDOFF（换会话交接）/);
+  const first = readFileSync(join(root, "HANDOFF.md"), "utf8");
+  assert.equal(first, r1.handoff, "首 claim 落盘");
+  // 看板变化后再同 session claim：不重写、不归档、不返回全文（即使 board 已变）
+  createGoal(root, { title: "g750 新目标", version: "v-t", actor: "test" });
+  const r2 = claimSupervisor(root, "session-a", "agent:a");
+  assert.equal(r2.changed, false);
+  assert.equal(r2.handoff_updated, false);
+  assert.equal(r2.handoff, undefined);
+  assert.ok(!/HANDOFF（换会话交接）/.test(JSON.stringify(r2)), "幂等返回不含 HANDOFF 全文");
+  assert.deepEqual(r2, {
+    supervisor_session: "session-a",
+    changed: false,
+    handoff_updated: false,
+    message: r2.message,
+  });
+  assert.equal(readFileSync(join(root, "HANDOFF.md"), "utf8"), first, "重复 claim 不重写 HANDOFF.md");
+  assert.equal(existsSync(join(root, "handoffs")), false, "重复 claim 不归档");
+  // 显式 graph_handoff 仍可刷新（旧版归档语义不变）
+  const refreshed = generateHandoff(root, { write: true, actor: "agent:a" });
+  assert.notEqual(refreshed, first);
+  assert.equal(readFileSync(join(root, "HANDOFF.md"), "utf8"), refreshed);
+  const archivedAfterExplicit = readdirSync(join(root, "handoffs")).filter((f) => f.startsWith("HANDOFF-")).length;
+  assert.equal(archivedAfterExplicit, 1, "显式刷新仍归档旧版");
+  // 真正换主管（不同 session）：完整交接 + 落盘 + 旧版先归档（归档只发生在写新 HANDOFF 之前，
+  // 不依赖归档文件名是否因同毫秒覆盖而新增条数）
+  const r3 = claimSupervisor(root, "session-b", "agent:b");
+  assert.equal(r3.changed, true);
+  assert.equal(r3.handoff_updated, true);
+  assert.match(r3.handoff ?? "", /# HANDOFF（换会话交接）/);
+  assert.equal(readFileSync(join(root, "HANDOFF.md"), "utf8"), r3.handoff);
+  assert.ok(readdirSync(join(root, "handoffs")).filter((f) => f.startsWith("HANDOFF-")).length >= archivedAfterExplicit, "换主管旧版仍走归档");
+  assert.equal(readSupervisorSession(root), "session-b");
+  assert.equal(readEvents(root).filter((e) => e.event === "supervisor.claimed").length, 2);
 });
 
 // ---- g-121：HANDOFF 旧版归档 ----
@@ -986,13 +1032,20 @@ test("claimSupervisor g-121：返回 HANDOFF 时同时落盘（写盘走归档�
   assert.equal(existsSync(join(root, "handoffs")), false, "首写不归档");
   // 二次 claim：board 变化 → 旧 HANDOFF 归档
   createGoal(root, { title: "claim 归档目标2", version: "v-t", actor: "test" });
+  // g-750：同 session 二次 claim 不再重写/归档 HANDOFF；旧版归档语义由换主管路径覆盖
   const r2 = claimSupervisor(root, "session-new", "agent:new");
+  assert.equal(r2.handoff_updated, false);
+  assert.equal(r2.handoff, undefined);
+  assert.equal(existsSync(join(root, "handoffs")), false, "同 session 重复 claim 不归档");
+  assert.equal(readFileSync(join(root, "HANDOFF.md"), "utf8"), r1.handoff, "同 session 重复 claim 不重写");
+  // 换主管：旧 HANDOFF 归档
+  const r3 = claimSupervisor(root, "session-switch", "agent:switch");
   const files = readdirSync(join(root, "handoffs")).filter((f) => f.startsWith("HANDOFF-"));
-  assert.equal(files.length, 1, "二次 claim 应归档旧版");
+  assert.equal(files.length, 1, "换主管应归档旧版");
   assert.equal(readFileSync(join(root, "handoffs", files[0]), "utf8"), r1.handoff);
-  assert.equal(readFileSync(join(root, "HANDOFF.md"), "utf8"), r2.handoff);
-  // 幂等（事件）不受影响：仍只记一条
-  assert.equal(readEvents(root).filter((e) => e.event === "supervisor.claimed").length, 1);
+  assert.equal(readFileSync(join(root, "HANDOFF.md"), "utf8"), r3.handoff);
+  // 幂等（事件）不受影响：同 session 仍只记一条；换主管新增一条
+  assert.equal(readEvents(root).filter((e) => e.event === "supervisor.claimed").length, 2);
 });
 
 test("g-121：归档目录不进 git（仓库根 .gitignore 排除 handoffs/）", () => {

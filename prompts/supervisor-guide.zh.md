@@ -645,6 +645,7 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
    更新为当前会话 id、记 `supervisor.claimed` 事件（幂等：重复调用不重复记），并把
    HANDOFF 全文作为返回值直接注入上下文（无需再读文件）。看板顶部主管栏读
    `readSupervisorSession`，claim 后立即指向新会话。
+   同 session 已接管后再次 claim 只返回简短幂等状态（`changed=false`、`handoff_updated=false`，不重写/归档 HANDOFF、不返回全文）；真正换主管（不同 session）仍完整交接；需要显式刷新 HANDOFF 用 `graph_handoff`。
 
 ## 沉淀
 

@@ -18,7 +18,7 @@
 ## 接管 supervisor
 **仅在负责人明确要求你接管 supervisor 时执行**——默认任何会话都不得自动 claim：
 1. 旧会话：graph_handoff() —— 生成 HANDOFF.md；
-2. 新会话：graph_claim_supervisor() —— 更新 supervisor.session，返回 HANDOFF 全文。
+2. 新会话：graph_claim_supervisor() —— 更新 supervisor.session，返回 HANDOFF 全文（同 session 重复 claim 只返回简短幂等状态，不重写/归档 HANDOFF）；需显式刷新用 graph_handoff()。
 
 完整 supervisor 工作守则见 skill dsh-graph-supervisor，显式调用加载。
 原则：产出物才是证据；关键阶段主动迁移卡片、自报状态；长任务节流心跳；不确定先问。

@@ -88,6 +88,8 @@ import {
   readRepoHead,
   reportStatus,
   reportSupervisorStatus,
+  REPORT_STATUS_NOTE,
+  CRITERIA_WARNINGS_NOTE,
   readSupervisorStatus,
   readSupervisorStatusAt,
   generateHandoff,
@@ -11540,12 +11542,12 @@ export function apply(ctx, config) {
           "登记目标的质量判据（判据先于执行；自动快照规则库版本）。"
           + "只收「会因实现错误而失败的产品行为断言」：门禁命令（build/tsc/测试层级）不算成就、"
           + "越界禁令与通用纪律不是验收条件。门禁归 AGENTS.md §1/§3/§4/§5；边界用 graph_set_goal_scope；"
-          + "纪律归长期记忆与 AGENTS.md §3。写入时对高置信流程性判据返回 warnings 软提示（永不拒绝）。",
+          + "纪律归长期记忆与 AGENTS.md §3。写入时对高置信流程性判据返回 warnings 软提示（永不拒绝；判据已保存，warnings 只是软建议，无需重试去清空）。",
         parameters: params({ goal: str, criteria: strArr }, ["goal", "criteria"]),
       },
       run: (a, ex) => {
         const r = setCriteria(rootFor(ex), a.goal, a.criteria, actorOf(ex));
-        return { ok: true, criteria_count: r.criteria_count, summary: r.summary, warnings: r.warnings };
+        return { ok: true, criteria_count: r.criteria_count, summary: r.summary, warnings: r.warnings, warnings_note: CRITERIA_WARNINGS_NOTE };
       },
     },
     {
@@ -12194,15 +12196,15 @@ export function apply(ctx, config) {
         description: sT("reportStatus"),
         parameters: params({ goal: str, attempt: str, status: str, state: ATTEMPT_STATUS_STATE_SCHEMA }, ["goal", "attempt", "status"]),
       },
-      run: (a, ex) => { reportStatus(rootFor(ex), a.goal, a.attempt, a.status, actorOf(ex), a.state); return { ok: true }; },
+      run: (a, ex) => { reportStatus(rootFor(ex), a.goal, a.attempt, a.status, actorOf(ex), a.state); return { ok: true, note: REPORT_STATUS_NOTE }; },
     },
     {
       def: {
         name: "graph_report_supervisor_status",
-        description: "supervisor 汇报自己的一句最新工作状态（显示在看板顶部状态栏，带运行动画）。status 要简短（一句人话）。",
+        description: "supervisor 汇报自己的一句最新工作状态（显示在看板顶部状态栏，带运行动画）。status 要简短（一句人话）。仅更新看板，不投递、不唤醒。",
         parameters: params({ status: str }, ["status"]),
       },
-      run: (a, ex) => { reportSupervisorStatus(rootFor(ex), a.status, actorOf(ex)); return { ok: true }; },
+      run: (a, ex) => { reportSupervisorStatus(rootFor(ex), a.status, actorOf(ex)); return { ok: true, note: REPORT_STATUS_NOTE }; },
     },
     {
       def: {
@@ -12263,7 +12265,7 @@ export function apply(ctx, config) {
     {
       def: {
         name: "graph_claim_supervisor",
-        description: "新会话接手时调用：把 project.yaml 的 supervisor.session 更新为当前会话 id（ex.agent.session 链），记 supervisor.claimed 事件（幂等：重复调用不重复记），返回 HANDOFF 交接全文并同时落盘 HANDOFF.md（写盘统一走归档逻辑：旧版先归档到 <root>/handoffs/）。成功 claim 后自动开启本会话的维护通道（纯内存态）：先用 graph_get_settings 读取项目 settings（如 reviewer、regions 等），用 graph_update_settings 修改；完成项目设置后调用 graph_maintenance_mode(action=\"disable\") 自行关闭（无需 compact）。",
+        description: "新会话接手时调用：把 project.yaml 的 supervisor.session 更新为当前会话 id（ex.agent.session 链），记 supervisor.claimed 事件（幂等：重复调用不重复记），返回 HANDOFF 交接全文并同时落盘 HANDOFF.md（写盘统一走归档逻辑：旧版先归档到 <root>/handoffs/）。同 session 已接管（重复 claim）只返回简短幂等状态（changed=false、handoff_updated=false），不重写/归档 HANDOFF、不返回全文；真正换主管（不同 session）才完整交接；需显式刷新 HANDOFF 用 graph_handoff。成功 claim 后自动开启本会话的维护通道（纯内存态）：先用 graph_get_settings 读取项目 settings（如 reviewer、regions 等），用 graph_update_settings 修改；完成项目设置后调用 graph_maintenance_mode(action=\"disable\") 自行关闭（无需 compact）。",
         parameters: params({}, []),
       },
       run: (a, ex) => {
@@ -12288,7 +12290,11 @@ export function apply(ctx, config) {
         } catch { /* 忽略 */ }
         return {
           supervisor_session: res.supervisor_session,
-          handoff: res.handoff,
+          changed: res.changed,
+          handoff_updated: res.handoff_updated,
+          // g-750（X-02）：同 session 重复 claim 只回简短幂等状态，不带 HANDOFF 全文。
+          ...(res.handoff_updated ? { handoff: res.handoff } : {}),
+          ...(res.message ? { message: res.message } : {}),
           maintenance: {
             enabled: maintenanceOn,
             tools: maintenanceOn ? [...MAINTENANCE_TOOLS] : [],

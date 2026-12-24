@@ -42,6 +42,7 @@ import {
   removeMemory,
   renameGoal,
   reportSupervisorStatus,
+  REPORT_STATUS_NOTE,
   setGoalBudget,
   setGoalTags,
   setGoalType,
@@ -205,13 +206,13 @@ const WRITE_MODE_COMMAND_LIST: WriteCommand[] = [
       "登记并确认目标质量判据（core setCriteria：写 rules_snapshot + criteria.confirmed）。判据先于执行。"
       + "只收「会因实现错误而失败的产品行为断言」；门禁命令、越界禁令、通用纪律不进判据"
       + "（门禁归 AGENTS.md §1/§3/§4/§5，边界用 graph_set_goal_scope，纪律归长期记忆与 AGENTS.md §3）。"
-      + "写入时对高置信的流程性判据返回 warnings 软提示（永不拒绝）。",
+      + "写入时对高置信的流程性判据返回 warnings 软提示（永不拒绝；判据已保存，warnings 只是软建议，无需重试去清空）。",
     input: { goal: "string", criteria: "string[]" },
     required: ["goal", "criteria"],
     run: (ctx, a) => {
       const id = assertGoalId(a.goal);
       const r = setCriteria(ctx.graphRoot, id, strList(a.criteria, "criteria"), MCP_WRITE_ACTOR);
-      return { ok: true, goal: id, criteria_count: r.criteria_count, summary: r.summary, warnings: r.warnings };
+      return { ok: true, goal: id, criteria_count: r.criteria_count, summary: r.summary, warnings: r.warnings, warnings_note: r.warnings_note };
     },
   },
   {
@@ -382,12 +383,12 @@ const WRITE_MODE_COMMAND_LIST: WriteCommand[] = [
   },
   {
     name: "graph_report_supervisor_status",
-    description: "汇报主管一句话状态（写 supervisor.status 事件；不改变主管身份）。",
+    description: "汇报主管一句话状态（写 supervisor.status 事件；不改变主管身份）。仅更新看板，不投递、不唤醒。",
     input: { status: "string" },
     required: ["status"],
     run: (ctx, a) => {
       reportSupervisorStatus(ctx.graphRoot, str(a.status, "status"), MCP_WRITE_ACTOR);
-      return { ok: true };
+      return { ok: true, note: REPORT_STATUS_NOTE };
     },
   },
   {
