@@ -35,8 +35,84 @@
       return mask;
     }
 
+    // g-736：目标描述里的图片附件渲染（最小版）。
+    // 白名单单一真源仍在 core：`description_attachments` 是 goalDetail 下发的
+    // 安全元数据（name/exists/previewable/contentType）；客户端只认 `previewable === true`，
+    // 不按扩展名猜。非图片引用仍按普通 @att 链接渲染（点击走 /api/dsh-graph/attachment）。
+    // 渲染为纯 React 元素（零 innerHTML），src 走 graphUrl（同源 + 带 workspace 参数）。
+    function descriptionAttachmentInfo(attachments, name) {
+      const list = Array.isArray(attachments) ? attachments : attachments && Array.isArray(attachments.list) ? attachments.list : [];
+      for (const a of list) {
+        if (a && a.name === name) return a;
+      }
+      return null;
+    }
+
+    /** 是否为可内联在描述里的图片：只认 core 下发的 previewable（唯一真源）。 */
+    function isDescriptionImageAttachment(attachments, name) {
+      const info = descriptionAttachmentInfo(attachments, name);
+      return !!(info && info.previewable === true);
+    }
+
+    /**
+     * 渲染描述图片附件节点（img + 缺失/失败占位）。
+     * 存在且可预览 → <img loading=lazy decoding=async>；缺失 → 固定文案占位；
+     * 加载失败 → onError 后降级为链接（不破坏描述阅读）。
+     */
+    function descriptionImageNode(attName, attachments, key) {
+      const info = descriptionAttachmentInfo(attachments, attName);
+      const exists = !!(info && info.exists === true);
+      const src = graphUrl("/api/dsh-graph/attachment?name=" + encodeURIComponent(attName));
+      if (!exists) {
+        return h("span", {
+          key,
+          className: "dg-desc-att-missing",
+          style: { ...S.meta, fontSize: 11, opacity: 0.8 },
+          title: dgT("attachment.missing") + " @att/" + attName,
+        }, dgT("attachment.missing") + "：@att/" + attName);
+      }
+      return h(ImageAttachmentFigure, { key, attName, src });
+    }
+
+    /** 图片附件图：懒加载 + 失败降级为链接（React 组件，独立 hook 作用域）。 */
+    function ImageAttachmentFigure(props) {
+      const [failed, setFailed] = React.useState(false);
+      const { attName, src } = props;
+      if (failed || !src) {
+        return h("a", {
+          className: "dg-desc-att-link",
+          href: src || graphUrl("/api/dsh-graph/attachment?name=" + encodeURIComponent(attName)),
+          target: "_blank",
+          rel: "noopener noreferrer",
+          style: { color: "var(--dsw-alias-label-link, #4c8dff)", textDecoration: "underline" },
+        }, "@att/" + attName);
+      }
+      return h("img", {
+        className: "dg-desc-att-img",
+        src,
+        alt: dgT("proof.imageAlt", { name: attName }),
+        loading: "lazy",
+        decoding: "async",
+        onError: () => setFailed(true),
+        style: { maxWidth: "100%", maxHeight: 360, objectFit: "contain", display: "block", margin: "4px 0", borderRadius: 4 },
+      });
+    }
+
+    /** 文本里是否引用了 core 判定为可预览的图片附件（用于决定走内置渲染器还是 DSH MarkdownText）。 */
+    function hasDescriptionImageRef(text, attachments) {
+      if (!text || typeof text !== "string") return false;
+      const list = Array.isArray(attachments) ? attachments : attachments && Array.isArray(attachments.list) ? attachments.list : [];
+      if (list.length === 0) return false;
+      const re = /@att\/([A-Za-z0-9._\-\/]+)/g;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        if (isDescriptionImageAttachment(attachments, m[1])) return true;
+      }
+      return false;
+    }
+
     // g-270：轻量行内 Markdown 解析器（纯 React 元素树，零 innerHTML，天然免疫 XSS）
-    function parseInlineMarkdown(text) {
+    function parseInlineMarkdown(text, attachments) {
       if (!text) return [];
       const tokens = [];
       const regex = /(`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|(@att\/[a-zA-Z0-9_./-]+)|\[([^\]]+)\]\(([^)]+)\))/g;
@@ -61,19 +137,23 @@
             }
           }, code));
         } else if (bold !== undefined) {
-          tokens.push(h("strong", { key: `b-${key++}` }, parseInlineMarkdown(bold)));
+          tokens.push(h("strong", { key: `b-${key++}` }, parseInlineMarkdown(bold, attachments)));
         } else if (italic !== undefined) {
           tokens.push(h("em", { key: `i-${key++}` }, italic));
         } else if (attRef !== undefined) {
           const attName = attRef.slice(5);
-          tokens.push(h("a", {
-            key: `att-${key++}`,
-            href: graphUrl("/api/dsh-graph/attachment?name=" + encodeURIComponent(attName)),
-            target: "_blank",
-            rel: "noopener noreferrer",
-            title: dgT("common.open"),
-            style: { color: "var(--dsw-alias-label-link, #4c8dff)", textDecoration: "underline" }
-          }, attRef));
+          if (isDescriptionImageAttachment(attachments, attName)) {
+            tokens.push(descriptionImageNode(attName, attachments, `att-img-${key++}`));
+          } else {
+            tokens.push(h("a", {
+              key: `att-${key++}`,
+              href: graphUrl("/api/dsh-graph/attachment?name=" + encodeURIComponent(attName)),
+              target: "_blank",
+              rel: "noopener noreferrer",
+              title: dgT("common.open"),
+              style: { color: "var(--dsw-alias-label-link, #4c8dff)", textDecoration: "underline" }
+            }, attRef));
+          }
         } else if (linkText !== undefined && linkUrl !== undefined) {
           const safeUrl = /^(https?:|\/|\.\/|\.\.\/)/i.test(linkUrl.trim()) ? linkUrl.trim() : "#";
           tokens.push(h("a", {
@@ -93,7 +173,7 @@
     }
 
     // g-270：轻量 Markdown 块级解析器（标题、列表、代码块、引用、段落）
-    function renderSimpleMarkdown(rawText) {
+    function renderSimpleMarkdown(rawText, attachments) {
       if (!rawText) return null;
       const lines = rawText.split("\n");
       const elements = [];
@@ -151,7 +231,7 @@
                 margin: "8px 0 4px",
                 color: "var(--dsw-alias-label-primary, inherit)",
               }
-            }, parseInlineMarkdown(headingContent))
+            }, parseInlineMarkdown(headingContent, attachments))
           );
           i++;
           continue;
@@ -171,7 +251,7 @@
             h("ul", {
               key: `ul-${key++}`,
               style: { margin: "4px 0", paddingLeft: 20, listStyleType: "disc" }
-            }, items.map((item, idx) => h("li", { key: `li-${idx}`, style: { margin: "2px 0" } }, parseInlineMarkdown(item))))
+            }, items.map((item, idx) => h("li", { key: `li-${idx}`, style: { margin: "2px 0" } }, parseInlineMarkdown(item, attachments))))
           );
           continue;
         }
@@ -190,7 +270,7 @@
             h("ol", {
               key: `ol-${key++}`,
               style: { margin: "4px 0", paddingLeft: 22, listStyleType: "decimal" }
-            }, items.map((item, idx) => h("li", { key: `li-${idx}`, style: { margin: "2px 0" } }, parseInlineMarkdown(item))))
+            }, items.map((item, idx) => h("li", { key: `li-${idx}`, style: { margin: "2px 0" } }, parseInlineMarkdown(item, attachments))))
           );
           continue;
         }
@@ -214,7 +294,7 @@
                 paddingLeft: 8,
                 opacity: 0.85,
               }
-            }, parseInlineMarkdown(quoteLines.join(" ")))
+            }, parseInlineMarkdown(quoteLines.join(" "), attachments))
           );
           continue;
         }
@@ -247,7 +327,7 @@
           h("p", {
             key: `p-${key++}`,
             style: { margin: "4px 0", whiteSpace: "pre-wrap" }
-          }, parseInlineMarkdown(pLines.join("\n")))
+          }, parseInlineMarkdown(pLines.join("\n"), attachments))
         );
       }
 
@@ -269,7 +349,7 @@
       render() {
         if (this.state.hasError) {
           const fallbackFn = this.props.fallback || renderSimpleMarkdown;
-          return fallbackFn(this.props.text);
+          return fallbackFn(this.props.text, this.props.attachments);
         }
         return this.props.children;
       }
@@ -317,7 +397,7 @@
     // g-270 / g-275：Markdown 展示组件（优先 DSH 官方 MarkdownText 并传递完备 props，降级内置解析器）
     // 支持 viewMode="markdown"（默认阅读模式渲染）与 viewMode="raw"（原文态），统一容器与底纹样式
     function GoalMarkdown(props) {
-      const { text, viewMode = "markdown", className = "", style = {} } = props;
+      const { text, viewMode = "markdown", className = "", style = {}, attachments = null } = props;
       if (!text) return null;
 
       // 组装 DSH MarkdownText 必需的 labels 与 streaming 等 props（避免 Lg 在非空代码块读 copyLabel 崩溃）
@@ -330,17 +410,22 @@
       }), []);
 
       const isRaw = viewMode === "raw";
+      // g-736：描述正文里若引用了「core 判定为可预览的图片附件」（previewable===true），
+      // 走内置解析器（它能把这些 @att 引用渲染成 <img>）；DSH MarkdownText 只认 http(s)
+      // 和外链，不认同源 /api/dsh-graph/attachment，会把 @att/ 原样当文字。普通文本仍走
+      // MarkdownText（保留既有完整语法与交互）。
+      const hasImageAttachment = !isRaw && hasDescriptionImageRef(text, attachments);
       const content = isRaw
         ? text
-        : (MarkdownText
-            ? h(MarkdownErrorBoundary, { text, fallback: renderSimpleMarkdown },
+        : (MarkdownText && !hasImageAttachment
+            ? h(MarkdownErrorBoundary, { text, attachments, fallback: renderSimpleMarkdown },
                 h(MarkdownText, {
                   text,
                   streaming: false,
                   labels: markdownLabels,
                 })
               )
-            : renderSimpleMarkdown(text));
+            : renderSimpleMarkdown(text, attachments));
 
       const classes = ["dg-markdown-body", "dg-description-preview", className].filter(Boolean).join(" ");
 
@@ -371,5 +456,6 @@ export {
   segStyle,
   MarkdownViewToggle,
   computeClosedFenceMask,
+  hasDescriptionImageRef,
 };
 // <<<ESM-EXPORTS-END<<<
