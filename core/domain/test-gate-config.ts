@@ -71,11 +71,68 @@ function shellQuote(token: string): string {
 }
 
 /**
- * 把一条 `test_gate` 命令归一成**可证明覆盖**的 argv（相对项目根执行）：
- *   - `node --test`（裸）⇒ 展开为 `node --test` + 磁盘测试文件（`readTestFiles()` 由调用方提供，
- *     相对项目根）；空集 ⇒ 返回 error（fail-closed，不跑 0 个测试）。
- *   - `node --test <files…>` ⇒ 校验文件存在（相对项目根）后原样保留。
- *   - 其它命令 ⇒ 不支持（无法证明覆盖面；请用 `node --test …`）。
+ * 完整覆盖 Node 默认发现规则（g-760 att-003）：Node 默认模式见 {@link nodeDefaultTestPattern}
+ * （`**\/{test,test/**,test-*,**​*.test,**​*_test,**​*-test}.{js,mjs,cjs,ts,mts,cts}`，排除 `node_modules`）。
+ * 本模块返回的候选文件集合必须与裸 `node --test` 实际加载的文件集合**逐字相等**，否则拒绝复用
+ * （绝不拿部分文件冒充全部）。只枚举普通文件（不做符号链接跟随/自定义 exclude）。
+ *
+ * g-760 att-002 的旧实现只扫 test/ tests/ core/tests/ src/ 下 `*.test.{ts,..}`，会静默漏掉
+ * `a/b/c.test.js`、`test/**\/*.js`（无 .test 后缀）、`test-*.js`、`foo_test.js` 等，
+ * 导致部分通过冒充全部 —— 本实现按 Node 规则重写。
+ */
+export const NODE_TEST_DEFAULT_EXTENSIONS = ["js", "mjs", "cjs", "ts", "mts", "cts"] as const;
+
+/** Node 默认测试发现通配（与 Node 内置 `**\/{test,test/**,test-*,**\/*[._-]test}.{js,mjs,cjs(,ts,mts,cts)}` 等价；排除 node_modules）。 */
+export function nodeDefaultTestPattern(): string {
+  const exts = [...NODE_TEST_DEFAULT_EXTENSIONS].join(",");
+  return "**/{test,test/**,test-*,**/*.test,**/*_test,**/*-test}.{js,mjs,cjs,ts,mts,cts}";
+}
+
+/** 某 basename 是否命中 Node 默认测试文件名规则（用于 IO 层遍历）。 */
+export function isNodeDefaultTestFileName(name: string, stripTypes: boolean): boolean {
+  let ext = "";
+  for (const e of NODE_TEST_DEFAULT_EXTENSIONS) {
+    if (e === "ts" || e === "mts" || e === "cts") {
+      if (!stripTypes) continue;
+    }
+    if (name.endsWith("." + e)) {
+      ext = "." + e;
+      break;
+    }
+  }
+  if (!ext) return false;
+  const base = name.slice(0, -ext.length);
+  if (base === "test") return true;
+  return /^(test-|.*(\.test|_test|-test)$)/.test(base);
+}
+
+/** 裸 `node --test`：恰好两个 token（`node` 与 `--test`），且无任何选项/目标。 */
+export function isBareNodeTest(tokens: readonly string[]): boolean {
+  return tokens.length === 2 && tokens[0] === "node" && tokens[1] === "--test";
+}
+
+/**
+ * 从 `package.json` 中判断 `scripts.test` 是否就是 `node --test`（裸）/ `npm test` 是它的正常入口。
+ * 返回自身脚本命令（`node --test`）或 null（非 `node --test` / 不认识）。
+ * 仅用于「优先项目已有测试入口」：只有裸 `node --test` 能由本模块完整证明覆盖，其它入口原样保留、不采用。
+ */
+export function bareNodeTestScript(scripts: unknown): string | null {
+  if (!scripts || typeof scripts !== "object" || Array.isArray(scripts)) return null;
+  const t = (scripts as Record<string, unknown>).test;
+  if (typeof t !== "string") return null;
+  const tokens = splitCommandTokens(t);
+  if (isBareNodeTest(tokens)) return "node --test";
+  if (tokens[0] === "npm" && tokens[1] === "test") return "node --test";
+  return null;
+}
+
+/**
+ * 归一 `test_gate` 命令为可证明覆盖的 argv：
+ *   - 裸 `node --test`：必须由调用方给出**完整 Node 默认发现集合**
+ *     `readNodeTestFiles()`（与裸 `node --test` 实际加载集合逐字相等的相对路径）；
+ *     集合为空 ⇒ fail-closed；集合无法证明完整 ⇒ 调用方返回 `{ok:false}`。
+ *   - `node --test <files…>`：保留原 argv（文件存在性由调用方校验；用于 `--files` 定向）。
+ *   - 其它 ⇒ 不支持。
  */
 export function normalizeGateCommand(
   command: string,
@@ -83,7 +140,7 @@ export function normalizeGateCommand(
     readTestFiles: () => string[];
     fileExists: (rel: string) => boolean;
   },
-): { ok: true; argv: string[]; display: string } | { ok: false; reason: string } {
+): { ok: true; argv: string[]; display: string; level?: string } | { ok: false; reason: string } {
   const tokens = splitCommandTokens(command);
   if (!isNodeTestCommand(tokens)) {
     return { ok: false, reason: `test_gate 命令不是 node --test 形态（无法证明覆盖面）：${String(command).trim() || "（空）"}` };
@@ -96,12 +153,16 @@ export function normalizeGateCommand(
     }
     return { ok: true, argv: tokens, display: tokens.map(shellQuote).join(" ") };
   }
+  // 裸 `node --test` 必须完整无选项（任何其它选项如 --test-name-pattern/--test-reporter 改变加载集合/行为）
+  if (!isBareNodeTest(tokens)) {
+    return { ok: false, reason: `test_gate 命令不是裸 node --test（${String(command).trim()}）；带选项或未知形态无法证明发现集合完整` };
+  }
   const discovered = opts.readTestFiles();
   if (discovered.length === 0) {
     return { ok: false, reason: "test_gate 命令 node --test 未发现任何测试文件（空集不得判绿）" };
   }
   const argv = ["node", "--test", ...discovered];
-  return { ok: true, argv, display: argv.map(shellQuote).join(" ") };
+  return { ok: true, argv, display: argv.map(shellQuote).join(" "), level: "test" };
 }
 
 /**
@@ -159,4 +220,80 @@ export function resolveConfiguredCommand(config: unknown, level: string): { comm
   const byTest = pick("test");
   if (byTest) return { command: byTest, key: "test" };
   return null;
+}
+
+/* ============================================================================
+ * g-760 att-003：普通项目首次初始化/首次派发前的门禁自动发现（纯判定；IO 在 core/test-gate.ts）
+ * ============================================================================ */
+
+export type AutoTestGatePlan =
+  | { kind: "keep"; reason: string; hint_en?: string }
+  | { kind: "configure"; test_gate: { level: "test"; test_commands: { test: "node --test" } }; source: string; reason: string; hint_en?: string }
+  | { kind: "no-auto"; reason: string; hint: string; hint_en?: string };
+
+/**
+ * 已有配置是否「正确」（原样保留，不覆写）：
+ *   - 有 tier-manifest ⇒ 保留（dsh-graph 分层清单项目）；
+ *   - 已有 `test_gate.level` + `test_gate.test_commands[level 或 test]` 且命令为裸 `node --test`
+ *     或带 + 存在文件的 `node --test <files…>` ⇒ 保留；
+ *   - 其它（非 node --test 命令、命令不可解析、缺 level）⇒ 不覆写，标记需要人工处理。
+ */
+export function planAutoTestGate(input: {
+  hasTierManifest: boolean;
+  existing: { level?: string | null; test_commands?: Record<string, string>; levels?: Record<string, unknown> } | null;
+  /** 项目 package.json 的 scripts.test（已读；不存在为 null）。 */
+  packageTestScript: string | null;
+  packageJsonPresent: boolean;
+  /** 项目可发现的完整 Node 默认测试文件集合（相对项目根排序）；未提供/null 表示无法枚举/未知。 */
+  nodeTestFiles: string[] | null;
+  /** 项目内是否有 `node --test` 可用（仅知道可执行 node 本身）。 */
+}): AutoTestGatePlan {
+  const notes: string[] = [];
+  if (input.hasTierManifest) {
+    return { kind: "keep", reason: "项目已有 core/tests/tier-manifest.json（dsh-graph 分层清单）；保留原配置，不写入 test_gate" };
+  }
+  const existing = input.existing;
+  if (existing && existing.level) {
+    const lvl = existing.level;
+    const cmd = existing.test_commands?.[lvl] ?? existing.test_commands?.test ?? null;
+    if (cmd) {
+      const tokens = splitCommandTokens(cmd);
+      if (isBareNodeTest(tokens)) {
+        return { kind: "keep", reason: `已有 test_gate 配置（level=${lvl}，命令 node --test）；原样保留` };
+      }
+      if (isNodeTestCommand(tokens)) {
+        return { kind: "keep", reason: `已有 test_gate 配置（level=${lvl}，命令 node --test <files…>）；原样保留（不自动改写）` };
+      }
+      return { kind: "no-auto", reason: `已有 test_gate 配置但命令不是 node --test（${cmd}）；不覆写、不伪造可复用门禁`, hint: "保留现有配置（不覆写）；该命令无法证明覆盖面、不能产出可复用凭证；如需自动门禁覆盖，请将 test_gate.test_commands.test 改为 \"node --test\"", hint_en: "existing test_gate command is not `node --test`; kept as-is (not overwritten). Set test_gate.test_commands.test to \"node --test\" to get a reusable gate credential" };
+    }
+    return { kind: "no-auto", reason: `已有 test_gate.level=${lvl} 但缺 test_commands；不覆写`, hint: "添加 test_gate.test_commands（如 {\"test\": \"node --test\"}）", hint_en: "test_gate.level is set but test_gate.test_commands is missing; add e.g. {\"test\": \"node --test\"}" };
+  }
+  // 已有 levels 映射但无 level / test_commands（如只写 levels）—— 不猜测、不覆写。
+  if (existing && existing.levels && Object.keys(existing.levels).length > 0) {
+    return { kind: "no-auto", reason: "已有 test_gate.levels 映射但缺 level/test_commands；不覆写", hint: "补齐 test_gate.level 与 test_gate.test_commands 后再派发", hint_en: "test_gate.levels exists but level/test_commands are missing; add them before dispatching" };
+  }
+  // 普通 Node 项目：优先项目已有测试入口（package.json scripts.test 为 node --test 等价），其次明确 node --test 可用且完整发现集非空。
+  const scriptOk = bareNodeTestScript({ test: input.packageTestScript ?? "" }) === "node --test";
+  if (!input.packageJsonPresent) {
+    return { kind: "no-auto", reason: "未发现项目 package.json（无 Node 项目入口）", hint: "如需自动门禁，请在项目根提供 package.json 且 scripts.test = \"node --test\"；或在 .dsh-graph/config.json 配置 test_gate", hint_en: "no package.json found (not a Node project); provide package.json with scripts.test = \"node --test\" or configure test_gate in .dsh-graph/config.json" };
+  }
+  if (input.nodeTestFiles === null) {
+    return { kind: "no-auto", reason: "无法枚举 Node 默认测试发现集合（目录不可读或未知）", hint: "无法证明裸 node --test 覆盖集合完整，不自动配置 test_gate", hint_en: "cannot enumerate the Node default test discovery set; refusing to auto-configure test_gate" };
+  }
+  if (input.nodeTestFiles.length === 0) {
+    return { kind: "no-auto", reason: "项目未发现任何 Node 默认测试文件（test/ tests/ *.test.js 等）", hint: "在项目中添加 Node 测试（如 test/*.test.js），或在 .dsh-graph/config.json 配置 test_gate", hint_en: "no Node default test files found (test/ tests/ *.test.js ...); add tests or configure test_gate" };
+  }
+  if (!scriptOk) {
+    if (input.packageTestScript) {
+      return { kind: "no-auto", reason: `package.json scripts.test 不是 node --test（${input.packageTestScript}）；不覆写、不猜测`, hint: "若希望自动门禁覆盖，请确认裸 node --test 覆盖完整后手动配置 test_gate", hint_en: "package.json scripts.test is not `node --test`; not overwritten. Confirm bare `node --test` covers everything and configure test_gate manually" };
+    }
+    notes.push("package.json 无 scripts.test；但项目符合 Node 默认发现且发现集非空");
+  }
+  return {
+    kind: "configure",
+    test_gate: { level: "test", test_commands: { test: "node --test" } },
+    source: scriptOk ? "package.json scripts.test = node --test" : "Node 默认测试发现（node --test 可用）",
+    reason: `${scriptOk ? "项目已有测试入口（package.json scripts.test = node --test）" : "普通 Node 项目明确 node --test 可用"}；Node 默认发现集 ${input.nodeTestFiles.length} 个文件；采用 test 层（test_commands.test = "node --test"）`,
+    hint_en: "test_gate was auto-configured (level=test, test_commands.test=\"node --test\")",
+  };
 }

@@ -34,7 +34,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -104,32 +104,30 @@ const role = String(args.role);
 const createdDom = new Date();
 const stamp = createdDom.toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
 
-// ── g-760：项目测试命令配置（普通用户项目无 tier-manifest 时用自己的 `test_gate` 配置）──
-const projectConfig = coreGate.readProjectTestGateConfig(root);
-const hasTierManifest = () => existsSync(join(project, "core", "tests", "tier-manifest.json"));
+// ── g-760 att-003：项目测试命令配置（普通用户项目无 tier-manifest 时用自己的 `test_gate` 配置）──
+// 共享看板配置（`.dsh-graph/config.json`，`--root` 所在）优先；候选 worktree 自身的 `.dsh-graph/config.json`
+// 在共享未配置时兜底（自动配置可能写在候选目录；不覆写共享配置）。
+const candidateConfig = coreGate.readTestGateConfigInDir ? coreGate.readTestGateConfigInDir(project) : null;
+const rootConfig = coreGate.readProjectTestGateConfig(root);
+const projectConfig = (rootConfig && (rootConfig.level || (rootConfig.test_commands && Object.keys(rootConfig.test_commands).length > 0)))
+  ? rootConfig
+  : (candidateConfig && (candidateConfig.level || (candidateConfig.test_commands && Object.keys(candidateConfig.test_commands).length > 0)) ? candidateConfig : rootConfig ?? candidateConfig);
 
-/** 项目磁盘测试文件（相对项目根）：常见测试目录下的 `*.test.*`（与 run-tests 的磁盘展开同口径）。 */
+/** 与裸 `node --test` 实际加载集合等价的完整发现（Node 默认规则；无法证明完整时返回错误）。 */
 function readProjectTestFiles() {
-  const out = [];
-  const re = /\.test\.(?:ts|mts|cts|js|mjs|cjs)$/;
-  const visit = (absDir, relDir) => {
-    let entries = [];
-    try {
-      entries = readdirSync(absDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (e.name === "node_modules" || e.name === ".git" || e.name === ".dsh-graph") continue;
-      const rel = relDir ? `${relDir}/${e.name}` : e.name;
-      if (e.isDirectory()) visit(join(absDir, e.name), rel);
-      else if (e.isFile() && re.test(e.name)) out.push(rel);
-    }
-  };
-  for (const dir of ["test", "tests", "core/tests", "src"]) {
-    if (existsSync(join(project, dir))) visit(join(project, dir), dir);
+  if (typeof coreGate.discoverNodeDefaultTestFiles === "function") {
+    const r = coreGate.discoverNodeDefaultTestFiles(project);
+    if (!r.ok) return { ok: false, reason: r.reason };
+    return { ok: true, files: r.files };
   }
-  return out.sort();
+  return { ok: false, reason: "缺少 Node 默认发现实现（安装包不完整）" };
+}
+
+/** 发现集合转为 normalizeGateCommand 可用的结果（不抛错；失败转 error 文案）。 */
+function expandBareNodeTest() {
+  const disc = readProjectTestFiles();
+  if (!disc.ok) return { error: disc.reason };
+  return { files: disc.files };
 }
 
 let goalFile;
@@ -187,8 +185,10 @@ function resolveGateCommand() {
       if (!gateConfig.isNodeTestCommand(baseTokens)) return { error: `test_gate.files/test 命令不是 node --test 形态：${configured.command}` };
       const hasFileTargets = gateConfig.nodeTestFileTargets(baseTokens) !== null;
       const argv = hasFileTargets ? baseTokens : [...baseTokens, ...files];
+      const expanded4 = gateConfig.nodeTestFileTargets(baseTokens) !== null ? { files: [] } : expandBareNodeTest();
+      if (expanded4.error) return { error: expanded4.error };
       const normalized = gateConfig.normalizeGateCommand(argv.join(" "), {
-        readTestFiles: readProjectTestFiles,
+        readTestFiles: () => expanded4.files ?? [],
         fileExists: (rel) => existsSync(resolve(project, rel)),
       });
       if (!normalized.ok) return { error: normalized.reason };
@@ -199,7 +199,21 @@ function resolveGateCommand() {
   if (typeof args.command === "string" && args.command.trim()) {
     const command = args.command.trim();
     const tokens = gateConfig.splitCommandTokens(command);
-    if (gateConfig.isNodeTestCommand(tokens)) return { argv: tokens, kind: "node-test", display: command };
+    if (gateConfig.isNodeTestCommand(tokens)) {
+      // `--level files` 配裸 `node --test`（无目标）必须拒绝：files 需要可解析的测试文件目标。
+      if (level === "files" && gateConfig.nodeTestFileTargets(tokens) === null) {
+        return { error: "--level files 需要可解析的测试文件目标（node --test <files…>），裸 node --test 无目标被拒绝" };
+      }
+      // --command 裸 node --test 必须完整发现（与配置口径一致）；带目标的原样保留。
+      const expanded = gateConfig.nodeTestFileTargets(tokens) !== null ? { files: [] } : expandBareNodeTest();
+      if (expanded.error) return { error: expanded.error };
+      const normalized = gateConfig.normalizeGateCommand(command, {
+        readTestFiles: () => expanded.files ?? [],
+        fileExists: (rel) => existsSync(resolve(project, rel)),
+      });
+      if (!normalized.ok) return { error: normalized.reason };
+      return { argv: normalized.argv, kind: "node-test", display: command };
+    }
     if (tokens[0] === "node" && (tokens[1] === "scripts/test-tier.mjs" || tokens[1] === "scripts/run-tests.mjs")) {
       return { argv: tokens, kind: "gate-script", display: command };
     }
@@ -209,8 +223,15 @@ function resolveGateCommand() {
   if (args["use-configured-command"] || projectConfig) {
     const configured = projectConfig ? gateConfig.resolveConfiguredCommand(projectConfig, level) : null;
     if (configured) {
+      const tokens0 = gateConfig.splitCommandTokens(configured.command);
+      const hasTargets = gateConfig.nodeTestFileTargets(tokens0) !== null;
+      let expanded = { files: [] };
+      if (!hasTargets) {
+        expanded = expandBareNodeTest();
+        if (expanded.error) return { error: expanded.error };
+      }
       const normalized = gateConfig.normalizeGateCommand(configured.command, {
-        readTestFiles: readProjectTestFiles,
+        readTestFiles: () => expanded.files ?? [],
         fileExists: (rel) => existsSync(resolve(project, rel)),
       });
       if (!normalized.ok) return { error: normalized.reason };

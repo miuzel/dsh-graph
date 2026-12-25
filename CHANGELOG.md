@@ -7,6 +7,13 @@ dsh-graph 面向用户的变更史，版本倒序（最新在前）。每个版�
 
 本表承接自 README 迁移的用户可见变更（v0.17.0 / v0.16.1 / v0.16.0），以及原 README「当前功能状态」小节所记的特性 —— 后者按**真实落地版本**分节（v0.11.0 / v0.9.2 / v0.7.1 / v0.6.1），而非 README 记下它们的版本。其他版本中，v0.10.0 与 v0.15.0 有独立发布清单 `docs/release-checklist-v*.md`；v0.11.x / v0.12.0 等中间版本没有独立清单，其变更见对应的 git tag 与提交。
 
+## v1.8.0-alpha.4 — 2026-12-26
+
+- **首次派发前自动发现并一次配置门禁**：普通项目首次初始化/首次派发前自动发现并一次配置实际可执行的门禁（已有正确 `test_gate` 或 Graph `tier-manifest` 原样保留；优先项目已有测试入口；普通 Node 且 `node --test` 可用则采用 `test` 层；记录 `project.config_set`）；无法确定时不伪造、明确提示所需配置，不向所有语言写死 Node、不静默降低 `full`。
+- **派发上下文给出可复制命令**：`--root` 指向 `.dsh-graph` 看板根、`--project` 指向候选 worktree，含空格/Windows 路径按原样引用；执行者日常只跑必要定向测试，最终提交后只运行一次配置层测试，评审/主管同候选同层级同输入同环境复用不再全量。
+- **发现集合与 `node --test` 等价**：普通项目裸 `node --test` 的测试发现按 Node 默认规则完整等价（`test/`、`tests/`、`*.test.*`、`*_test.*`、`*-test.*` 等），无法证明完整时明确拒绝复用，不拿部分通过冒充全部。
+- **公开配置命令**：`goal-graph test-gate-config --root <看板根> [--project <候选/项目目录>]` 提供自动发现并配置门禁的公开入口。
+
 ## v1.8.0-alpha.3 — 2026-12-25
 
 - **测试门禁凭证随包提供**：安装后的 `dsh-graph` / `goal-graph` 包自带门禁凭证生产入口（`node <包>/scripts/test-gate-credential.mjs` 或 `goal-graph test-gate-credential`），普通用户项目无需 dsh-graph 源码树也能真实运行自有测试并产出可复用凭证。

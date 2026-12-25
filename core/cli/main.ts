@@ -272,6 +272,57 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
     return { exitCode: typeof r.status === "number" ? r.status : 1, stdout: "", stderr: "" };
   }
 
+  // g-760 att-003：`test-gate-config`（公开配置工作流）——普通项目自动发现并一次配置测试门禁：
+  // 已有正确 test_gate / Graph tier-manifest 原样保留；优先项目已有测试入口（package.json scripts.test
+  // 为 node --test）；普通 Node 且 node --test 可用且 Node 默认发现集非空 ⇒ 写入 test 层并记录
+  // project.config_set；无法确定/不支持时明确提示所需配置、不伪造。`--project` 可指向候选/项目目录。
+  if (args.command === "test-gate-config") {
+    const { autoConfigureTestGate } = await import("../ops.ts");
+    const tail = (args as any).hookArgv ?? [];
+    const { existsSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    let rootArg = args.root ?? null;
+    let projectArg: string | null = null;
+    let actor = "human:cli";
+    let asJson = args.json;
+    for (let i = 0; i < tail.length; i++) {
+      const t = tail[i];
+      if (t === "--root") rootArg = tail[++i] ?? null;
+      else if (t.startsWith("--root=")) rootArg = t.slice(7);
+      else if (t === "--project") projectArg = tail[++i] ?? null;
+      else if (t.startsWith("--project=")) projectArg = t.slice(10);
+      else if (t === "--actor") actor = tail[++i] ?? actor;
+      else if (t.startsWith("--actor=")) actor = t.slice(8);
+      else if (t === "--json") asJson = true;
+      else if (t === "--help" || t === "-h") {
+        const usage = "用法：goal-graph test-gate-config --root <看板根 .dsh-graph> [--project <候选/项目目录>] [--actor <actor>] [--json]\n";
+        return { exitCode: 0, stdout: usage, stderr: "" };
+      }
+    }
+    if (!rootArg) return failure("缺少 --root <看板根 .dsh-graph>（或设置 DSH_GRAPH_ROOT）");
+    const { resolve, dirname } = await import("node:path");
+    const root = resolve(rootArg);
+    const projectDir = projectArg ? resolve(projectArg) : resolve(dirname(root));
+    if (!existsSync(join(root, "project.yaml")) && !existsSync(root)) {
+      return failure(`找不到看板根：${root}`);
+    }
+    const res = autoConfigureTestGate(root, {
+      actor: actor.startsWith("agent:") || actor.startsWith("human:") || actor.startsWith("system:") ? actor : `human:${actor}`,
+      projectDir,
+    });
+    if (asJson) return { exitCode: res.configured ? 0 : 2, stdout: JSON.stringify(res, null, 2) + "\n", stderr: res.hint ? res.hint + "\n" : "" };
+    const lines = [
+      res.configured
+        ? (res.written
+          ? `已自动配置 test_gate（level=${res.level}，test_commands=${res.command ?? "?"}），已记录 project.config_set`
+          : `已有可用门禁配置（level=${res.level ?? "?"}，command=${res.command ?? "?"}），原样保留`)
+        : `未能自动配置测试门禁`,
+      `原因：${res.reason}`,
+    ];
+    if (res.hint) lines.push(`提示：${res.hint}`);
+    return { exitCode: res.configured ? 0 : 2, stdout: lines.join("\n") + "\n", stderr: "" };
+  }
+
   // 其余命令都需要定位 graph root。
   let located;
   try {

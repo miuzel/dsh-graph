@@ -347,6 +347,7 @@ import {
   // g-760：执行派发上下文携带测试门禁凭证的真实入口与项目测试命令（普通用户项目自有命令）。
   renderTestGateEntrySection,
   resolveTestGateEntryContext,
+  ensureTestGateAutoConfigured,
 } from "./core/ops.js";
 import {
   classifyCareSignal,
@@ -10563,6 +10564,20 @@ export function apply(ctx, config) {
         baseline_fallback_reason: wtResult.baseline_fallback_reason ?? null,
       };
 
+      // g-760 att-003：普通项目首次初始化/首次派发前自动发现并一次配置门禁（写入共享 workspace 的
+      // `.dsh-graph/config.json` 一次，记录 project.config_set；已有正确配置/清单原样保留；无法确定时
+      // 如实提示、不伪造）。候选目录 = 隔离 worktree 或项目根（`--root` 为 `.dsh-graph`，`--project` 指向候选）。
+      let autoTestGate = null;
+      try {
+        const gp = wtResult.worktree && typeof wtResult.worktree === "object" && typeof wtResult.worktree.path === "string"
+          ? wtResult.worktree.path
+          : (reuseChildId ? workspace : resolve(dirname(root)));
+        autoTestGate = { result: ensureTestGateAutoConfigured(root, { actor: `system:auto-test-gate (${actor})`, projectDir: gp }) };
+      } catch (e) {
+        process.stderr.write(`[dsh-graph-host] ⚠️ 自动测试门禁配置失败（不阻断派发）：${e?.message ?? e}\n`);
+        autoTestGate = null;
+      }
+
       const prompt = formatAttemptPrompt({
         goal,
         attempt: nextAttId,
@@ -10597,7 +10612,14 @@ export function apply(ctx, config) {
         promptLanguage,
         // g-760：执行派发上下文携带测试门禁凭证的真实入口与项目自有测试命令
         //（已安装插件入口 / `.dsh-graph/config.json` 的 test_gate；普通项目无 tier-manifest 也可用）。
-        testGateEntry: resolveTestGateEntryContext(root, { goal, attempt: nextAttId, cwd: workspace, pluginDir: currentPluginDir() }),
+        testGateEntry: resolveTestGateEntryContext(root, {
+          goal,
+          attempt: nextAttId,
+          cwd: workspace,
+          pluginDir: currentPluginDir(),
+          candidateDir: wtResult.worktree && typeof wtResult.worktree === "object" && typeof wtResult.worktree.path === "string" ? wtResult.worktree.path : null,
+          auto: autoTestGate,
+        }),
         // v1.4.0-B：第二层密度由 profile 决定；第三层条件由**真实派发事实**决定（不传则渲染器自行判定，
         // 这里显式传入以便把 goal.type 与 isWorktree 一并纳入判定，避免只在 brief 文本里猜）。
         executionProfile: effProfileRes.profile,

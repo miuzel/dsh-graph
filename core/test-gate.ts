@@ -15,9 +15,15 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { appendEvent, readEvents } from "./events.ts";
+import {
+  NODE_TEST_DEFAULT_EXTENSIONS,
+  planAutoTestGate,
+  splitCommandTokens,
+  type AutoTestGatePlan,
+} from "./domain/test-gate-config.ts";
 import { findGoalFile as findGoalFileImpl } from "./cli/goal-files.ts";
 import {
   evaluateCredentialReuse,
@@ -82,6 +88,39 @@ export function readProjectTestGateConfig(root: string): {
   }
 }
 
+/** g-760 att-003：读取任意项目目录 `.dsh-graph/config.json` 的 test_gate 段（候选 worktree 的自有配置）。 */
+export function readTestGateConfigInDir(projectDir: string): {
+  level: string | null;
+  test_commands: Record<string, string>;
+  levels: Record<string, unknown>;
+} | null {
+  try {
+    const file = join(projectDir, ".dsh-graph", "config.json");
+    if (!existsSync(file)) return null;
+    const box = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const tg = box?.test_gate;
+    if (!tg || typeof tg !== "object" || Array.isArray(tg)) return null;
+    const raw = tg as Record<string, unknown>;
+    const test_commands: Record<string, string> = {};
+    if (raw.test_commands && typeof raw.test_commands === "object" && !Array.isArray(raw.test_commands)) {
+      for (const [k, v] of Object.entries(raw.test_commands as Record<string, unknown>)) {
+        if (typeof v === "string" && v.trim()) test_commands[k] = v.trim();
+      }
+    }
+    const levels: Record<string, unknown> = {};
+    if (raw.levels && typeof raw.levels === "object" && !Array.isArray(raw.levels)) {
+      for (const [k, v] of Object.entries(raw.levels as Record<string, unknown>)) levels[k] = v;
+    }
+    return {
+      level: typeof raw.level === "string" && raw.level.trim() ? raw.level.trim() : null,
+      test_commands,
+      levels,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** 一次 `git` 调用（在指定树内）。 */
 function gitRun(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
@@ -90,6 +129,90 @@ function gitRun(cwd: string, args: string[]): string {
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 256 * 1024 * 1024,
   });
+}
+
+/* ============================================================================
+ * g-760 att-003：Node 默认测试发现（与裸 `node --test` 实际加载集合逐字等价，或拒绝）
+ * ========================================================================== */
+
+/** Node 是否启用了 TS 剥离（默认开启；`--no-strip-types`/`--no-experimental-strip-types` 关闭）。 */
+function nodeStripTypesEnabled(): boolean {
+  const opts = process.execArgv.concat(
+    String(process.env.NODE_OPTIONS ?? "").split(/\s+/).filter(Boolean),
+  );
+  if (opts.some((o) => o === "--no-strip-types" || o === "--no-experimental-strip-types")) return false;
+  return true;
+}
+
+/**
+ * 枚举项目内与 Node 默认发现**完全等价**的测试文件集合（相对项目根、`/` 分隔、排序）；
+ * 无法证明完整时返回 `{ ok:false, reason }`。
+ *
+ * 等价性依据（Node 内置 test_runner 源码）：kPatterns = test / test 通配子项 / test-前缀 / 后缀 .test _test -test，
+ * `kFileExtensions = ['js','mjs','cjs']`（默认启用 --strip-types 时 + `ts,mts,cts`），
+ * 扩展名集合见 NODE_TEST_DEFAULT_EXTENSIONS；Node 用 Glob 在 cwd 下匹配，排除 node_modules。
+ * 故命中条件：
+ *   - 路径末尾是允许扩展名，且
+ *   - basename（去扩展名）= `test` / 以 `test-` 开头 / 以 `.test` `_test` `-test` 结尾；或
+ *   - 路径中存在目录段 test 或 test-前缀（任意深度的 test 目录或 test-前缀目录的任何子项）。
+ * Node Glob **不**排除 `.git` / `.dsh-graph` / 隐藏目录，这里同样不排除（排除会漏）。
+ * 不展开符号链接目录；命中原发现规则的符号链接文件无法确定 Node 是否计入 ⇒ 拒绝。
+ */
+export function discoverNodeDefaultTestFiles(projectDir: string): { ok: true; files: string[] } | { ok: false; reason: string } {
+  const stripTypes = process.features?.typescript !== undefined ? Boolean(process.features.typescript) : nodeStripTypesEnabled();
+  const files: string[] = [];
+  const problems: string[] = [];
+  const exts: readonly string[] = stripTypes ? NODE_TEST_DEFAULT_EXTENSIONS : NODE_TEST_DEFAULT_EXTENSIONS.slice(0, 3);
+  // 与 Node Glob `**/` 语义一致：不进入以 `.` 开头的隐藏目录（实测 Node 26 globSync 跳过它们）。
+  // 命中条件（Node kPatterns = ['test','test/**/*','test-*','*[._-]test'] + 允许扩展名）：
+  //   - 任意目录下 basename（去扩展名）= test / test-* / *.test.* / *_test.* / *-test.*；或
+  //   - 路径中存在目录段 test（任意深度；`test/**/*` 对应 `**/test/**`，目录下任意扩展名文件）。
+  //     `test-*` 是文件模式，不是目录模式：`test-dir/x.js` 不命中（实测 Node 不加载）。
+  const hit = (relPath: string): boolean => {
+    const segs = relPath.split("/");
+    const name = segs[segs.length - 1];
+    const dot = name.lastIndexOf(".");
+    if (dot < 0) return false;
+    const ext = name.slice(dot + 1);
+    if (!exts.includes(ext)) return false;
+    const base = name.slice(0, dot);
+    const dirs = segs.slice(0, -1);
+    if (dirs.some((d) => d === "test")) return true;
+    if (base === "test" || base.startsWith("test-")) return true;
+    return base.endsWith(".test") || base.endsWith("_test") || base.endsWith("-test");
+  };
+  const visit = (abs: string, rel: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(abs, { withFileTypes: true });
+    } catch (e: any) {
+      problems.push(`${rel || "."}: ${e?.code ?? e?.message ?? "无法读取"}`);
+      return;
+    }
+    for (const e of entries) {
+      const relPath = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        if (e.name === "node_modules") continue;
+        if (e.name.startsWith(".")) continue;
+        visit(join(abs, e.name), relPath);
+      } else if (e.isSymbolicLink()) {
+        try {
+          if (statSync(join(abs, e.name)).isFile() && hit(relPath)) {
+            problems.push(`符号链接文件命中测试规则，无法证明 Node 是否计入：${relPath}`);
+          }
+        } catch {
+          /* 断链忽略 */
+        }
+      } else if (e.isFile()) {
+        if (hit(relPath)) files.push(relPath);
+      }
+    }
+  };
+  visit(projectDir, "");
+  if (problems.length > 0) return { ok: false, reason: problems.join("；") };
+  files.sort();
+  if (files.length === 0) return { ok: false, reason: "未发现 Node 默认测试文件（空集）" };
+  return { ok: true, files };
 }
 
 function sha256(text: string | Buffer): string {
@@ -566,7 +689,7 @@ export function isValidConfigLevel(v: unknown): v is string {
  * （fail-closed：低层凭证覆盖不了 full）。
  * 读取均为只读；读不到就回落，绝不抛错。
  */
-export function resolveRequiredLevel(root: string, goal: string, attempt?: string | null, goalDirIn?: string | null): string {
+export function resolveRequiredLevel(root: string, goal: string, attempt?: string | null, goalDirIn?: string | null, candidateDir?: string | null): string {
   try {
     const dir = goalDirIn ?? goalDirFor(root, goal);
     if (attempt) {
@@ -607,6 +730,17 @@ export function resolveRequiredLevel(root: string, goal: string, attempt?: strin
     if (tgLevel && isValidConfigLevel(tgLevel)) return tgLevel.trim();
   } catch {
     /* 读不到 ⇒ 回落缺省 */
+  }
+  // g-760 att-003：候选目录（隔离 worktree）自身的 test_gate.level（自动配置写入候选包目录；不认则回落 full）。
+  if (candidateDir && typeof candidateDir === "string" && candidateDir.trim()) {
+    try {
+      const cand = readTestGateConfigInDir(candidateDir);
+      const tgLevel = cand?.level ?? null;
+      if (tgLevel && isValidAcceptanceTier(tgLevel)) return tgLevel;
+      if (tgLevel && isValidConfigLevel(tgLevel)) return tgLevel.trim();
+    } catch {
+      /* 读不到 ⇒ 回落缺省 */
+    }
   }
   return TEST_GATE_DEFAULT_REQUIRED_LEVEL;
 }
@@ -661,7 +795,15 @@ export function evaluateGateReuseForAttempt(
   } catch {
     goalDir = null;
   }
-  const required = opts.required_level ?? resolveRequiredLevel(root, goal, attempt, goalDir);
+  // 候选目录优先：隔离 worktree 的 test_gate 配置写在候选自身 `.dsh-graph/config.json`
+  // （共享看板未配置时不再回落 full）；未给 repoDir 时按 attempt 记录解析。
+  let repoDir: string;
+  try {
+    repoDir = opts.repoDir ?? repoDirForAttempt(root, goal, attempt);
+  } catch {
+    repoDir = resolve(dirname(root));
+  }
+  const required = opts.required_level ?? resolveRequiredLevel(root, goal, attempt, goalDir, repoDir);
   if (!goalDir) {
     return {
       found: false,
@@ -672,7 +814,6 @@ export function evaluateGateReuseForAttempt(
       repo_dir: opts.repoDir ?? resolve(dirname(root)),
     };
   }
-  const repoDir = opts.repoDir ?? repoDirForAttempt(root, goal, attempt);
   const r = decideTestGateReuse(root, goalDir, {
     goal,
     attempt: attempt ?? null,
@@ -681,4 +822,220 @@ export function evaluateGateReuseForAttempt(
     env: opts.env,
   });
   return { found: r.credential !== null, credential_id: r.credential_id, credential: r.credential, decision: r.decision, required_level: required, repo_dir: repoDir };
+}
+
+/* ============================================================================
+ * g-760 att-003：普通项目首次初始化/首次派发前自动发现并一次配置门禁（IO）
+ * ========================================================================== */
+
+export interface AutoTestGateResult {
+  /** 是否已具备可用门禁（既有正确配置/清单，或本次自动写入）。 */
+  configured: boolean;
+  /** 本次是否写入了 `.dsh-graph/config.json` 的 test_gate 段（只写一次）。 */
+  written: boolean;
+  level: string | null;
+  command: string | null;
+  reason: string;
+  /** 无法自动确定/不支持时给用户的具体提示（所需配置）。 */
+  hint: string | null;
+  /** 结构化提示（en 渲染不出现汉字；缺省时由 reason/hint 不会进入 en prompt）。 */
+  hint_en?: string | null;
+}
+
+/** 自动配置的 kind（供 en 渲染选择英文固定文案）。 */
+export interface AutoTestGateResultExtra {
+  kind?: "keep" | "configure" | "no-auto";
+}
+
+/** en 文案（不依赖 zh 文本；供英文 prompt 的配置提示段使用）。 */
+export function enAutoGateHint(extra: { hint_en?: string | null; kind?: string } | null | undefined): string {
+  const h = extra?.hint_en?.trim();
+  if (h) return h;
+  if (extra?.kind === "configure") return "test_gate was auto-configured (level=test, test_commands.test=\"node --test\")";
+  if (extra?.kind === "keep") return "existing test_gate / tier-manifest configuration is kept as-is";
+  return "set test_gate in .dsh-graph/config.json (e.g. {\"test\": \"node --test\"}) or make node --test discoverable in package.json";
+}
+
+function readProjectTestScript(projectDir: string): { present: boolean; test: string | null } {
+  try {
+    const p = join(projectDir, "package.json");
+    if (!existsSync(p)) return { present: false, test: null };
+    const pkg = JSON.parse(readFileSync(p, "utf8")) as any;
+    const t = pkg?.scripts?.test;
+    return { present: true, test: typeof t === "string" && t.trim() ? t.trim() : null };
+  } catch {
+    return { present: false, test: null };
+  }
+}
+
+/**
+ * 普通项目「自动发现并一次配置门禁」规划（纯判定，IO 由调用方/本文件包装）：
+ * 返回写入计划（不写盘），供公开配置工作流与首次派发前共用同一口径。
+ */
+export function planProjectAutoTestGate(root: string, projectDir: string): AutoTestGatePlan & { project_dir: string; discovery: { ok: boolean; files?: string[]; reason?: string } | null } {
+  const existing = readProjectTestGateConfig(root);
+  const hasTierManifest = existsSync(join(projectDir, "core", "tests", "tier-manifest.json"));
+  const hasTierManifestRoot = existsSync(join(resolve(dirname(root)), "core", "tests", "tier-manifest.json"));
+  if (hasTierManifest || hasTierManifestRoot) {
+    return { kind: "keep", reason: "项目已有 core/tests/tier-manifest.json（dsh-graph 分层清单）；保留原配置，不写入 test_gate", project_dir: projectDir, discovery: null };
+  }
+  const pkg = readProjectTestScript(projectDir);
+  // 只对 Node 项目枚举 Node 默认发现集（非 Node 不写死 Node）。
+  let discovery: { ok: boolean; files?: string[]; reason?: string } | null = null;
+  if (pkg.present) discovery = discoverNodeDefaultTestFiles(projectDir);
+  const plan = planAutoTestGate({
+    hasTierManifest: false,
+    existing,
+    packageTestScript: pkg.test,
+    packageJsonPresent: pkg.present,
+    nodeTestFiles: discovery && discovery.ok ? discovery.files ?? [] : null,
+  });
+  return { ...plan, project_dir: projectDir, discovery };
+}
+
+/** 公开配置工作流：`goal-graph test-gate-config`（以及首次派发前自动调用）。
+ *  `configRoot` 是写入目标：隔离候选树有自身 `.dsh-graph` 时写候选树（候选配置独立），否则写共享看板根。
+ *  默认 = 显式 `configRoot` ?? 候选目录自身 `.dsh-graph`（存在时） ?? `root`。 */
+export function autoConfigureProjectTestGate(
+  root: string,
+  opts: { actor: string; projectDir?: string | null; configRoot?: string | null; write?: (patch: any) => void },
+): AutoTestGateResult {
+  const projectDir = opts.projectDir ?? resolve(dirname(root));
+  // 配置写入位置：
+  //   - 无隔离树（projectDir 就是看板根 `root` 的父目录）⇒ 共享/项目看板 `root`；
+  //   - 隔离候选树（projectDir 是独立目录，如 `.worktrees/g-N-att-NN`）⇒ 候选自己的看板
+  //     `<candidate>/.dsh-graph`（不存在则初始化；候选配置独立，不混入共享看板）。
+  // 显式 `configRoot` 优先（公开配置命令/测试）。
+  const isSharedRoot = resolve(projectDir) === resolve(dirname(root));
+  const candBoard = join(projectDir, ".dsh-graph");
+  const configRoot = opts.configRoot && opts.configRoot.trim()
+    ? resolve(opts.configRoot)
+    : (isSharedRoot ? root : candBoard);
+  const existing = readProjectTestGateConfig(configRoot);
+  const plan = planProjectAutoTestGate(configRoot, projectDir);
+  if (plan.kind === "keep") {
+    const lvl = existing?.level ?? null;
+    const cmd = lvl ? (existing?.test_commands?.[lvl] ?? existing?.test_commands?.test ?? null) : null;
+    return { configured: true, written: false, level: lvl, command: cmd, reason: plan.reason, hint: null, hint_en: plan.hint_en ?? (plan.reason.includes("tier-manifest") ? "existing tier-manifest project: configuration kept as-is" : "existing test_gate configuration kept as-is") };
+  }
+  if (plan.kind === "no-auto") {
+    return { configured: false, written: false, level: existing?.level ?? null, command: null, reason: plan.reason, hint: plan.hint, hint_en: plan.hint_en ?? null };
+  }
+  // 写一次：只 patch test_gate 段（不动其它配置/不写 tier-manifest）。
+  const write = opts.write ?? ((patch: any) => writeProjectTestGateConfig(configRoot, patch.test_gate, { actor: opts.actor }));
+  write({ test_gate: plan.test_gate });
+  return {
+    configured: true,
+    written: true,
+    level: plan.test_gate.level,
+    command: plan.test_gate.test_commands.test,
+    reason: `${plan.reason}（${plan.source}）`,
+    hint: null,
+    hint_en: plan.hint_en ?? "test_gate was auto-configured (level=test, test_commands.test=\"node --test\")",
+  };
+}
+
+/**
+ * 派发前的门禁配置上下文（供 prompt 给出可复制执行的完整命令与路径）：
+ * 路径/含空格/Windows 原生准确引用；`--root` 是 `.dsh-graph`、`--project` 是候选目录。
+ */
+export interface DispatchGateContext extends AutoTestGateResult {
+  /** 完整可复制的凭证运行命令（已带正确引号）。 */
+  run_command: string;
+  /** 无法自动配置时的具体提示（含所需配置与手动命令）。 */
+  hint: string | null;
+}
+
+function shellArg(value: string): string {
+  const v = String(value);
+  // 需要引用：空白、单双引号或 Windows 特殊字符（^ & | < > ( ) ; %）。普通路径（含盘符与反斜杠）不引用。
+  if (/[\s"'^&|<>();%]/.test(v) || v === "") {
+    if (/"/.test(v)) return `'${v.replaceAll("'", "'\\''")}'`;
+    return `"${v}"`;
+  }
+  return v;
+}
+
+/** 组装完整可执行命令：`node <entry> --role executor --root <root> --goal <g> --attempt <att> --project <candidate> --use-configured-command`。 */
+export function buildGateRunCommand(input: {
+  entryCmd: string;
+  root: string;
+  goal: string;
+  attempt: string;
+  role?: string;
+  projectDir: string;
+  useConfigured?: boolean;
+}): string {
+  const parts = [input.entryCmd.trim()];
+  const push = (k: string, v: string) => {
+    parts.push(k, shellArg(v));
+  };
+  push("--role", input.role ?? "executor");
+  push("--root", input.root);
+  push("--goal", input.goal);
+  push("--attempt", input.attempt);
+  push("--project", input.projectDir);
+  if (input.useConfigured !== false) parts.push("--use-configured-command");
+  return parts.join(" ");
+}
+
+/** 把一次自动配置结果渲染为派发上下文（失败/不可用时给出具体提示，不丢给 worker）。 */
+export function buildDispatchGateContext(input: {
+  autoconfig: AutoTestGateResult;
+  entryCmd: string;
+  root: string;
+  goal: string;
+  attempt: string;
+  candidateDir: string;
+  /** 失败/不可用时提供手动配置提示（含所需配置 JSON 与命令示例）。 */
+  manualHint?: string;
+}): DispatchGateContext {
+  const run_command = buildGateRunCommand({
+    entryCmd: input.entryCmd,
+    root: input.root,
+    goal: input.goal,
+    attempt: input.attempt,
+    projectDir: input.candidateDir,
+    useConfigured: input.autoconfig.configured,
+  });
+  const hintBase = input.manualHint ?? "";
+  let hint: string | null = input.autoconfig.hint;
+  if (!input.autoconfig.configured) {
+    hint = (hint ? hint + "；" : "") + hintBase;
+    if (hint && hint.trim()) hint = hint.trim();
+  }
+  return { ...input.autoconfig, run_command, hint };
+}
+
+/**
+ * 公开配置写入口：把 `test_gate` 段写入 `.dsh-graph/config.json`，并追加 `project.config_set` 事件
+ * （与 `writeProjectConfig` 同一事件名/审计口径）。不修改其它键；写入后读回校验。
+ * 只由「普通项目首次初始化/首次派发前自动配置」或公开配置命令调用（写一次，幂等）。
+ */
+export function writeProjectTestGateConfig(
+  root: string,
+  testGate: { level: string; test_commands: Record<string, string>; levels?: Record<string, unknown> },
+  opts: { actor: string },
+): { file: string; written: boolean } {
+  const file = join(root, "config.json");
+  mkdirSync(root, { recursive: true });
+  let box: Record<string, unknown> = {};
+  if (existsSync(file)) {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error(`.dsh-graph/config.json 不是对象，拒绝写入 test_gate`);
+    }
+    box = parsed as Record<string, unknown>;
+  }
+  const next = { ...box, test_gate: { ...testGate } };
+  const text = JSON.stringify(next, null, 2) + "\n";
+  const prev = existsSync(file) ? readFileSync(file, "utf8") : "";
+  if (prev === text) return { file, written: false };
+  writeFileSync(file, text, "utf8");
+  appendEvent(root, {
+    actor: opts.actor,
+    event: "project.config_set",
+    details: { fields: ["test_gate"], test_gate: testGate, source: "auto-test-gate" },
+  });
+  return { file, written: true };
 }

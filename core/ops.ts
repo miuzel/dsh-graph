@@ -472,7 +472,34 @@ import {
   formatInProgressGateError,
 } from "./machine.ts";
 import { readBoardNotes } from "./board-notes.ts";
-import { evaluateGateReuseForAttempt, recordGateReuseDecision, testGateCounts, readProjectTestGateConfig, resolveRequiredLevel, CREDENTIALS_DIR as TEST_GATE_CREDENTIALS_DIR } from "./test-gate.ts";
+import {
+  evaluateGateReuseForAttempt,
+  recordGateReuseDecision,
+  testGateCounts,
+  readProjectTestGateConfig,
+  resolveRequiredLevel,
+  autoConfigureProjectTestGate,
+  buildDispatchGateContext,
+  readTestGateConfigInDir,
+  writeProjectTestGateConfig,
+  CREDENTIALS_DIR as TEST_GATE_CREDENTIALS_DIR,
+  type AutoTestGateResult,
+  type DispatchGateContext,
+} from "./test-gate.ts";
+
+/** g-760 att-003：公开配置工作流——普通项目自动发现并一次配置测试门禁（写入 .dsh-graph/config.json 的 test_gate，记录 project.config_set）。 */
+export function autoConfigureTestGate(root: string, opts: { actor: string; projectDir?: string | null; configRoot?: string | null } = { actor: "human:cli" }): AutoTestGateResult {
+  return autoConfigureProjectTestGate(root, {
+    actor: opts.actor ?? "human:cli",
+    projectDir: opts.projectDir ?? null,
+    configRoot: opts.configRoot ?? null,
+  });
+}
+
+/** g-760 att-003：首次派发前的自动门禁配置（只写一次；已有正确配置/清单原样保留；无法确定时不伪造）。 */
+export function ensureTestGateAutoConfigured(root: string, opts: { actor: string; projectDir: string; configRoot?: string | null }): AutoTestGateResult {
+  return autoConfigureTestGate(root, { actor: opts.actor, projectDir: opts.projectDir, configRoot: opts.configRoot ?? null });
+}
 
 /**
  * g-760：执行派发上下文携带的「测试门禁凭证入口」段（普通用户项目自有测试命令 / 安装包真实入口）。
@@ -496,6 +523,18 @@ export interface TestGateEntryContext {
   required_level: string;
   /** 是否 dsh-graph 分层清单项目（core/tests/tier-manifest.json 存在）。 */
   has_tier_manifest: boolean;
+  /** g-760 att-003：完整可复制的凭证运行命令（`--root <看板根> --project <候选目录>`；已带正确引号）。 */
+  run_command?: string | null;
+  /** g-760 att-003：无法自动配置/不支持时给用户的具体提示（所需配置与命令）；已配置时为 null。 */
+  setup_hint?: string | null;
+  /** g-760 att-003：en 提示（en prompt 不得含汉字）。 */
+  setup_hint_en?: string | null;
+  /** g-760 att-003：派发前是否已具备可用门禁配置（既有正确配置/清单或本次自动写入）。 */
+  gate_configured?: boolean;
+  /** g-760 att-003：看板根（`.dsh-graph`）绝对路径。 */
+  graph_root?: string | null;
+  /** g-760 att-003：候选目录（隔离 worktree 或项目根）绝对路径。 */
+  candidate_dir?: string | null;
 }
 
 export function renderTestGateEntrySection(ctx: TestGateEntryContext | null | undefined, language: "zh" | "en" = "zh"): string {
@@ -519,24 +558,39 @@ export function renderTestGateEntrySection(ctx: TestGateEntryContext | null | un
   } else {
     lines.push(`- 真实入口：\`${entryCmd} --root <看板根> --goal <目标> --attempt <attempt> --role <executor|reviewer|supervisor>\`（已安装插件真实入口；无需仓库 scripts/，在源码树外运行）。`);
   }
+  const hasRunCmd = typeof ctx.run_command === "string" && ctx.run_command.trim().length > 0;
   if (ctx.configured_command) {
     if (isEn) {
       lines.push(`- Project test command: \`${ctx.configured_command}\` (configured in \`.dsh-graph/config.json\` → \`test_gate\`; level \`${ctx.configured_level ?? "test"}\`).`);
-      lines.push(`- Run it via the entry with \`--use-configured-command --project <candidate dir>\` (the board root lives in the shared workspace; the candidate dir is the isolated tree when applicable); the command must be \`node --test\` or an existing gate-script runner (only those give real counts; other commands are rejected).`);
     } else {
       lines.push(`- 项目测试命令：\`${ctx.configured_command}\`（配置在 \`.dsh-graph/config.json\` 的 \`test_gate\`；层级 \`${ctx.configured_level ?? "test"}\`）。`);
-      lines.push(`- 用真实入口执行（加 \`--use-configured-command --project <候选目录>\`；看板根在共享 workspace，候选可以是独立树）；命令仅支持 \`node --test\` 或既有 gate-script runner（只有它们有真实计数，其它命令被拒绝）。`);
     }
-  } else {
+  } else if (ctx.gate_configured === false) {
+    // g-760 att-003：未配置/无法自动确定时由派发上下文给出明确提示与所需配置，不把缺配置职责丢给 worker。
     if (isEn) {
-      lines.push("- Project test command: not configured (`.dsh-graph/config.json` has no `test_gate` section).");
-      lines.push("- The supervisor configures it ONCE in the shared workspace's `.dsh-graph/config.json` (an attempt or isolated tree must not edit that shared file): `test_gate.test_commands` (e.g. `{\"test\": \"node --test\"}`; only `node --test` or a gate-script runner has real counts) and `test_gate.level` (e.g. `\"test\"`). dsh-graph does NOT inject its own tier-manifest into ordinary projects.");
-      lines.push("- While unconfigured, the required level stays `full` (dsh-graph tier-manifest semantics) and a custom `test` level is NOT accepted: do not treat `full` as a satisfied gate — configure the project command first, or report the missing configuration.");
+      lines.push("- Project test command: NOT auto-configured — this project needs a manual `test_gate` configuration before a reusable credential can be produced.");
     } else {
-      lines.push("- 项目测试命令：未配置（`.dsh-graph/config.json` 没有 `test_gate` 段）。");
-      lines.push("- 由主管在**共享 workspace** 的 `.dsh-graph/config.json` 一次建立（候选用 `--project` 指代，不得改共享看板配置）：`test_gate.test_commands`（如 `{\"test\": \"node --test\"}`；仅 `node --test` 或既有 gate-script runner 有真实计数，其它命令被拒绝）与 `test_gate.level`（如 `\"test\"`）；dsh-graph 不会向普通项目植入自己的 tier-manifest。");
-      lines.push("- 未配置时所需层级仍是 `full`（dsh-graph 清单语义），自定义 `test` 层不被接受：不得把 `full` 当作已满足的门禁——请先完成项目命令配置，或如实报告配置缺失。");
+      lines.push("- 项目测试命令：未能自动配置——本项目需要手动配置 `test_gate` 后才能产出可复用凭证。");
     }
+    if (isEn) {
+      const enHint = ctx.setup_hint_en?.trim();
+      if (enHint) lines.push(`- Setup hint (for the supervisor/owner, not the worker): ${enHint}`);
+      else if (ctx.setup_hint && !/[\u3400-\u9fff]/.test(ctx.setup_hint)) lines.push(`- Setup hint (for the supervisor/owner, not the worker): ${ctx.setup_hint}`);
+    } else if (ctx.setup_hint) {
+      lines.push(`- 配置提示（给主管/负责人，不是给执行者的任务）：${ctx.setup_hint}`);
+    }
+  }
+  if (hasRunCmd) {
+    lines.push(isEn
+      ? `- Run the gate once, after the final commit, via the real entry (copy as-is; board root \`${ctx.graph_root ?? "<graph root>"}\`, candidate \`${ctx.candidate_dir ?? "<candidate dir>"}\`):\n\`\`\`sh\n${ctx.run_command}\n\`\`\``
+      : `- 最终提交后执行一次真实入口（原样复制；看板根 \`${ctx.graph_root ?? "<看板根>"}\`，候选 \`${ctx.candidate_dir ?? "<候选目录>"}\`）：\n\`\`\`sh\n${ctx.run_command}\n\`\`\``);
+    lines.push(isEn
+      ? "- Run only the targeted tests you need while developing; run the configured gate command exactly once after the final commit, and rerun only on a real failure or a candidate/input change. Reviewer/supervisor reuse the same credential (same candidate+input+environment+level) and do not rerun the full gate."
+      : "- 日常只跑必要的定向测试；最终提交后只运行一次上述配置层测试，真实失败或候选/输入变更才重跑；评审/主管对同一候选+输入+环境+层级复用凭证，不再重跑全量门禁。");
+  } else if (ctx.configured_command) {
+    lines.push(isEn
+      ? `- Run it once after the final commit via the entry: \`${entryCmd ?? "<entry>"} --role executor --root <graph root> --goal <goal> --attempt <attempt> --project <candidate dir> --use-configured-command\` (only \`node --test\` or an existing gate-script runner give real counts; other commands are rejected).`
+      : `- 最终提交后执行一次真实入口：\`${entryCmd ?? "<入口>"} --role executor --root <看板根> --goal <目标> --attempt <attempt> --project <候选目录> --use-configured-command\`（仅 \`node --test\` 或既有 gate-script runner 有真实计数，其它命令被拒绝）。`);
   }
   lines.push(isEn
     ? `- Required level for this dispatch: \`${ctx.required_level}\`${ctx.has_tier_manifest ? " (dsh-graph tier-manifest project)" : ""}.`
@@ -616,7 +670,17 @@ export function resolveTestGateEntry(pluginDir: string | null | undefined, cwd?:
 /** g-760：构造派发上下文的门禁凭证入口段（读项目配置；失败不阻断派发，如实回退）。 */
 export function resolveTestGateEntryContext(
   root: string,
-  opts: { goal: string; attempt?: string | null; pluginDir?: string | null; cwd?: string | null; env?: NodeJS.ProcessEnv },
+  opts: {
+    goal: string;
+    attempt?: string | null;
+    pluginDir?: string | null;
+    cwd?: string | null;
+    env?: NodeJS.ProcessEnv;
+    /** g-760 att-003：候选目录（隔离 worktree 或项目根）；缺省为 `dirname(root)`。 */
+    candidateDir?: string | null;
+    /** g-760 att-003：派发前自动门禁配置结果（调用方已执行 ensureTestGateAutoConfigured 则传入，避免重复规划）。 */
+    auto?: { result: AutoTestGateResult; has_tier_manifest?: boolean } | null;
+  },
 ): TestGateEntryContext {
   let cfg = null as ReturnType<typeof readProjectTestGateConfig>;
   try {
@@ -625,20 +689,83 @@ export function resolveTestGateEntryContext(
     cfg = null;
   }
   let required = "full";
+  const candidateDir = typeof opts.candidateDir === "string" && opts.candidateDir.trim() ? resolve(opts.candidateDir) : null;
   try {
-    required = resolveRequiredLevel(root, opts.goal, opts.attempt ?? null);
+    // g-760 att-003：所需层级同样读候选目录的 test_gate（自动配置的 test 层在候选 worktree 内生效；不存在回落）。
+    // 当前派发目标看板（`root`）优先；隔离候选树自身的 test_gate 兜底（候选配置独立）。
+    required = resolveRequiredLevel(root, opts.goal, opts.attempt ?? null, null, candidateDir);
   } catch {
     required = "full";
   }
+  let auto = opts.auto ?? null;
+  if (!auto) {
+    try {
+      auto = { result: ensureTestGateAutoConfigured(root, { actor: "system:auto-test-gate", projectDir: candidateDir ?? resolve(dirname(root)) }) };
+    } catch {
+      auto = null;
+    }
+  }
+  if (auto) {
+    try {
+      cfg = readProjectTestGateConfig(root);
+    } catch {
+      /* ignore */
+    }
+  }
+  // 隔离候选 worktree 的配置写在候选自己的 `.dsh-graph/config.json`（共享看板不混入候选配置）：
+  // 共享 `root` 未配置时以候选配置为准（level/command/所需层级同源）。
+  if (!cfg && candidateDir) {
+    try {
+      const cand = readTestGateConfigInDir(candidateDir);
+      if (cand && (cand.level || Object.keys(cand.test_commands).length > 0)) cfg = { path: join(candidateDir, ".dsh-graph", "config.json"), ...cand };
+    } catch {
+      /* ignore */
+    }
+  }
   const projectCwd = opts.cwd && typeof opts.cwd === "string" ? opts.cwd : null;
   const entry = resolveTestGateEntry(opts.pluginDir ?? null, projectCwd, opts.env ?? process.env);
+  const entryCmd = entry ? formatTestGateEntryCommand(entry) : null;
+  const configuredCommand = cfg && typeof cfg.test_commands === "object" ? (cfg.test_commands[cfg.level ?? "test"] ?? cfg.test_commands.test ?? null) : null;
+  const hasTierManifest = Boolean(opts.candidateDir && existsSync(join(opts.candidateDir, "core", "tests", "tier-manifest.json")))
+    || existsSync(join(resolve(dirname(root)), "core", "tests", "tier-manifest.json"));
+  const effectiveCandidate = candidateDir ?? resolve(dirname(root));
+  const gateConfigured = auto ? auto.result.configured : Boolean(configuredCommand);
+  let runCmd: string | null = null;
+  let setupHint: string | null = auto?.result.hint ?? null;
+  if (entryCmd) {
+    const dispatch = buildDispatchGateContext({
+      autoconfig: auto
+        ? auto.result
+        : { configured: gateConfigured, written: false, level: cfg?.level ?? null, command: configuredCommand, reason: "equipoise", hint: null },
+      entryCmd,
+      root,
+      goal: opts.goal,
+      attempt: opts.attempt ?? "<att-NNN>",
+      candidateDir: effectiveCandidate,
+    });
+    runCmd = dispatch.configured ? dispatch.run_command : null;
+    setupHint = dispatch.hint;
+  } else if (!gateConfigured) {
+    setupHint = [setupHint, "已安装插件入口不可用：设置 DSH_GRAPH_INSTALL_DIR 指向已安装 dsh-graph 包后重新派发；不得猜测命令，也不得隐式联网获取"].filter(Boolean).join("；");
+  }
+  const setupHintEn = gateConfigured
+    ? null
+    : (auto?.result.hint_en && !/[\u3400-\u9fff]/.test(auto.result.hint_en)
+      ? auto.result.hint_en
+      : (entryCmd ? null : "installed plugin entry unavailable: set DSH_GRAPH_INSTALL_DIR to the installed dsh-graph package and re-dispatch"));
   return {
     entry,
-    entry_cmd: entry ? formatTestGateEntryCommand(entry) : null,
-    configured_command: cfg && typeof cfg.test_commands === "object" ? (cfg.test_commands[cfg.level ?? "test"] ?? cfg.test_commands.test ?? null) : null,
+    entry_cmd: entryCmd,
+    configured_command: configuredCommand,
     configured_level: cfg?.level ?? null,
     required_level: required,
-    has_tier_manifest: Boolean(projectCwd && existsSync(join(projectCwd, "core", "tests", "tier-manifest.json"))),
+    has_tier_manifest: hasTierManifest,
+    run_command: runCmd,
+    setup_hint: gateConfigured ? null : setupHint,
+    setup_hint_en: setupHintEn,
+    gate_configured: gateConfigured,
+    graph_root: root,
+    candidate_dir: effectiveCandidate,
   };
 }
 import { withTx, withLocalLock, TxError, TxCasError, commitPrepared, type TxContext } from "./transaction.ts";

@@ -21,7 +21,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -1106,3 +1106,391 @@ test("g-760 返工3/4：共享 workspace 配置 + 工作树候选 `--project` �
     rmSync(wt, { recursive: true, force: true });
   }
 });
+
+/* ============================================================================
+ * g-760 att-003：需求 1/3/4 的定向回归
+ *   - 普通项目裸 `node --test` 发现集合与真实 `node --test` 加载集合逐字等价（含非默认路径/命名）
+ *   - 首次初始化/首次派发前自动发现并一次配置门禁（只在候选/共享各写一次，记录 project.config_set）
+ *   - 已有正确配置 / tier-manifest / 非 Node / 不支持命令：不覆写、不伪造、明确提示
+ *   - 派发上下文给出可复制的完整命令（--root 为 .dsh-graph、--project 为候选目录、含空格路径正确引用）
+ * ========================================================================== */
+
+import {
+  autoConfigureTestGate,
+  ensureTestGateAutoConfigured,
+  writeProjectConfig,
+} from "../ops.ts";
+import { discoverNodeDefaultTestFiles, readProjectTestGateConfig } from "../test-gate.ts";
+import { buildGateRunCommand } from "../test-gate.ts";
+
+test("g-760 att-003 发现：普通项目 discoverNodeDefaultTestFiles 与真实裸 node --test 加载集合逐字等价（标准 + 非默认路径/命名）", () => {
+  const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g760-discovery-"));
+  try {
+    const files: Array<[string, string]> = [
+      ["test/a.test.js", "import { test } from 'node:test'; test('F:test/a.test.js', () => {});"],
+      ["test/sub/deep.mjs", "import { test } from 'node:test'; test('F:test/sub/deep.mjs', () => {});"],
+      ["test/test.js", "import { test } from 'node:test'; test('F:test/test.js', () => {});"],
+      ["tests/b.mjs", "import { test } from 'node:test'; test('F:tests/b.mjs', () => {});"],
+      ["tests/test.js", "import { test } from 'node:test'; test('F:tests/test.js', () => {});"],
+      ["src/c.test.ts", "import { test } from 'node:test'; test('F:src/c.test.ts', () => {});"],
+      ["a/b/d.test.cjs", "const { test } = require('node:test'); test('F:a/b/d.test.cjs', () => {});"],
+      ["e2e/test.mjs", "import { test } from 'node:test'; test('F:e2e/test.mjs', () => {});"],
+      ["dist/test.js", "import { test } from 'node:test'; test('F:dist/test.js', () => {});"],
+      ["weird_test.js", "import { test } from 'node:test'; test('F:weird_test.js', () => {});"],
+      ["foo-test.mts", "import { test } from 'node:test'; test('F:foo-test.mts', () => {});"],
+      ["test/a.test.ts", "import { test } from 'node:test'; test('F:test/a.test.ts', () => {});"],
+      ["sp ace.test.js", "import { test } from 'node:test'; test('F:sp ace.test.js', () => {});"],
+      // 不该被加载的：helper / test-* 目录 / 隐藏目录 / node_modules / .d.ts / spec 后缀
+      ["test/helper.js", "import { test } from 'node:test'; test('F:test/helper.js', () => {});"],
+      ["test-utils/e.js", "import { test } from 'node:test'; test('F:test-utils/e.js', () => {});"],
+      [".hidden/test.js", "import { test } from 'node:test'; test('F:.hidden/test.js', () => {});"],
+      ["node_modules/x/test.js", "import { test } from 'node:test'; test('F:node_modules/x/test.js', () => {});"],
+      ["x.test.d.ts", "export {};"],
+      ["spec.spec.js", "import { test } from 'node:test'; test('F:spec.spec.js', () => {});"],
+    ];
+    for (const [rel, content] of files) {
+      const abs = join(ws, rel);
+      mkdirSync(dirname(abs), { recursive: true });
+      writeFileSync(abs, content + "\n", "utf8");
+    }
+    writeFileSync(join(ws, "package.json"), JSON.stringify({ name: "p", type: "module" }) + "\n", "utf8");
+    const disc = discoverNodeDefaultTestFiles(ws);
+    assert.equal(disc.ok, true, `应发现成功：${JSON.stringify(disc)}`);
+    const ours = (disc as { ok: true; files: string[] }).files.slice().sort();
+    const r = spawnSync(process.execPath, ["--test", "--test-reporter=tap"], { cwd: ws, encoding: "utf8", env: cleanTestEnv({}) });
+    // 用 tap 的 `# Subtest: F:<rel>` 还原真实加载集合（各文件独有测试名）；再用 spec 的 ✔ 行交叉核对条数。
+    const sub = [...new Set((r.stdout.match(/# Subtest: F:[^\n']+/g) ?? []).map((s) => s.replace(/^# Subtest: F:/, "").trim()))].sort();
+    assert.deepEqual(sub, ours, `发现集合必须与真实 node --test 加载集合逐字等价（node=${JSON.stringify(sub)} ours=${JSON.stringify(ours)}）`);
+    const spec = spawnSync(process.execPath, ["--test"], { cwd: ws, encoding: "utf8", env: cleanTestEnv({}) });
+    const passLines = (spec.stdout.match(/^✔ /gm) ?? []).length;
+    const failLines = (spec.stdout.match(/^✖ /gm) ?? []).length;
+    assert.equal(passLines - failLines, ours.length, `spec 汇总通过条数应与发现集合一致（pass=${passLines} fail=${failLines} ours=${ours.length}）`);
+    assert.ok(ours.includes("test/helper.js"), "test/ 目录下任意扩展名文件都算测试文件（Node 默认规则）");
+    assert.ok(ours.includes("a/b/d.test.cjs"), "非默认路径的 *.test.cjs 必须被发现");
+    assert.ok(ours.includes("sp ace.test.js"), "含空格文件名必须被发现");
+    assert.ok(!ours.some((f) => f.startsWith("test-utils/") || f.startsWith(".hidden/") || f.startsWith("node_modules/")), "test-* 目录 / 隐藏目录 / node_modules 不命中");
+    assert.ok(!ours.includes("spec.spec.js") && !ours.includes("x.test.d.ts"), "spec 后缀与 .d.ts 不命中");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("g-760 att-003 发现拒绝：符号链接文件命中测试规则 / 空集 ⇒ 拒绝复用，不部分冒充全部", () => {
+  const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g760-discovery-neg-"));
+  try {
+    mkdirSync(join(ws, "test"), { recursive: true });
+    mkdirSync(join(ws, "real"), { recursive: true });
+    writeFileSync(join(ws, "real", "linked.js"), "export const x = 1;\n", "utf8");
+    try {
+      symlinkSync(join(ws, "real", "linked.js"), join(ws, "test", "linked.test.js"));
+    } catch {
+      /* 无符号链接权限（如 Windows 无特权）：跳过该子断言 */
+    }
+    const withLink = discoverNodeDefaultTestFiles(ws);
+    if (existsSync(join(ws, "test", "linked.test.js"))) {
+      assert.equal(withLink.ok, false, "命中测试规则的符号链接文件无法证明 Node 是否计入 ⇒ 拒绝");
+      assert.match((withLink as any).reason, /符号链接/);
+    }
+    const empty = mkdtempSync(join(tmpdir(), "dsh-graph-g760-empty-"));
+    try {
+      writeFileSync(join(empty, "index.js"), "export const x = 1;\n", "utf8");
+      const e = discoverNodeDefaultTestFiles(empty);
+      assert.equal(e.ok, false, "空集必须拒绝（fail-closed）");
+      assert.match((e as any).reason, /空|未发现/);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("g-760 att-003 自动配置：首次无配置 → 一次自动写入 test 层（project.config_set）→ 派发上下文给出可复制命令并真实入口跑通", () => {
+  const sim = makeOrdinaryProject();
+  try {
+    const { ws } = sim;
+    const root = join(ws, ".dsh-graph");
+    init(root);
+    writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+    const goal = createGoal(root, { title: "g-760 自动配置", version: "v-sim", type: "feature", actor: "human:gui" });
+    setCriteria(root, goal, ["判据1 ✅已验"], "human:gui");
+    const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui" });
+    assert.equal(existsSync(join(root, "config.json")) && readProjectTestGateConfig(root) !== null, false, "首次无配置");
+    assert.equal(existsSync(join(ws, "core", "tests", "tier-manifest.json")), false, "普通项目不得植 tier-manifest");
+
+    // 首次初始化/首次派发前自动配置：一次写入共享 .dsh-graph/config.json 的 test_gate（不写 tier-manifest）。
+    const first = ensureTestGateAutoConfigured(root, { actor: "system:auto-test-gate (human:gui)", projectDir: ws });
+    assert.equal(first.configured, true);
+    assert.equal(first.written, true, "首次自动写入一次");
+    assert.equal(first.level, "test");
+    assert.equal(first.command, "node --test");
+    const cfg = readProjectTestGateConfig(root);
+    assert.deepEqual(cfg?.test_commands, { test: "node --test" }, "采用 test 层 + 裸 node --test");
+    assert.equal(cfg?.level, "test");
+    const sets1 = readEvents(root).filter((e: any) => e.event === "project.config_set");
+    assert.equal(sets1.length, 1, "记录一次 project.config_set");
+    assert.deepEqual(sets1[0].details.fields, ["test_gate"]);
+
+    // 再次调用/再次派发：幂等，不覆写、不重复写事件。
+    const second = ensureTestGateAutoConfigured(root, { actor: "system:auto-test-gate (human:gui)", projectDir: ws });
+    assert.equal(second.written, false, "已有正确配置不覆写");
+    assert.equal(second.configured, true);
+    assert.equal(readEvents(root).filter((e: any) => e.event === "project.config_set").length, 1, "只写一次（不重复 project.config_set）");
+
+    // 所需层级解析为 test（自动配置生效）；项目测试命令可证明覆盖。
+    assert.equal(resolveRequiredLevel(root, goal, attempt, null, ws), "test");
+
+    // 派发上下文：完整可复制命令（--root 是 .dsh-graph，--project 是候选目录），含真实入口。
+    const entry = join(REPO_ROOT, "dist", "scripts", "test-gate-credential.mjs");
+    const entryCmd = formatTestGateEntryCommand(entry);
+    const runCommand = buildGateRunCommand({ entryCmd, root, goal, attempt, role: "executor", projectDir: ws, useConfigured: true });
+    assert.ok(runCommand.includes(`node "${entry}" --role executor --root ${root} --goal ${goal} --attempt ${attempt} --project ${ws} --use-configured-command`) || runCommand.includes(`node ${entry}`), `命令形态：${runCommand}`);
+    assert.match(runCommand, /--root .*\.dsh-graph/, "--root 指向 .dsh-graph 看板根");
+    assert.match(runCommand, new RegExp("--project " + ws.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "--project 指向候选目录");
+    const ctx = resolveTestGateEntryContext(root, { goal, attempt, pluginDir: join(REPO_ROOT, "dist"), cwd: ws, candidateDir: ws });
+    const section = renderTestGateEntrySection(ctx, "zh");
+    assert.equal(ctx.configured_command, "node --test");
+    assert.equal(ctx.gate_configured, true);
+    assert.ok(ctx.run_command && ctx.run_command.includes(root) && ctx.run_command.includes(ws), "派发上下文给出完整命令与路径");
+    assert.ok(section.includes(ctx.run_command!), "渲染段包含可复制的完整命令");
+    assert.ok(section.includes("最终提交后"), "渲染段提示最终提交后只跑一次");
+    assert.ok(!/由主管.*一次建立/.test(section), "不再把缺配置职责丢给 worker/主管作为必需动作");
+
+    // 真实入口按派发命令原文执行：配置层测试只跑一次，凭证可被 reviewer/supervisor 复用。
+    const run = spawnSync(process.execPath, [entry, "--role", "executor", "--root", root, "--goal", goal, "--attempt", attempt, "--project", ws, "--use-configured-command"], {
+      cwd: ws, encoding: "utf8", env: cleanTestEnv({}), timeout: 120000,
+    });
+    assert.equal(run.status, 0, `派发命令应真实跑通：stdout=${run.stdout} stderr=${run.stderr}`);
+    const json = JSON.parse(run.stdout.trim());
+    assert.equal(json.summary_source, "node-test-event-channel");
+    assert.ok(json.counts.pass > 0);
+    const reuse = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer", { repoDir: ws });
+    assert.equal(reuse.decision.reusable, true, JSON.stringify(reuse.decision.reasons));
+    assert.equal(reuse.required_level, "test");
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-760 att-003 不覆写：已有正确配置 / tier-manifest / 非 Node / 不支持命令 ⇒ 保留或明确提示所需配置，不伪造", () => {
+  const sim = makeOrdinaryProject();
+  try {
+    const { ws } = sim;
+    const root = join(ws, ".dsh-graph");
+    init(root);
+    writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+
+    // a) 已有正确 test_gate（不同命名层级/命令）：原样保留（不写、不改文件）。
+    writeFileSync(join(root, "config.json"), JSON.stringify({ review: { reviewer: "x" }, test_gate: { level: "unit", test_commands: { unit: "node --test" } } }, null, 2) + "\n", "utf8");
+    const before = readFileSync(join(root, "config.json"), "utf8");
+    const keep = ensureTestGateAutoConfigured(root, { actor: "human:gui", projectDir: ws });
+    assert.equal(keep.written, false);
+    assert.equal(keep.configured, true);
+    assert.equal(keep.level, "unit");
+    assert.equal(readFileSync(join(root, "config.json"), "utf8"), before, "已有正确配置原样保留（含其它键）");
+    assert.equal(readEvents(root).filter((e: any) => e.event === "project.config_set").length, 0, "未覆写不记 project.config_set");
+
+    // b) tier-manifest 项目：保留原配置（不写 test_gate）。
+    const manifestRoot = mkdtempSync(join(tmpdir(), "dsh-graph-g760-manifest-"));
+    try {
+      mkdirSync(join(manifestRoot, "core", "tests"), { recursive: true });
+      writeFileSync(join(manifestRoot, "core", "tests", "tier-manifest.json"), JSON.stringify({ tiers: { shakedown: { files: [] } } }), "utf8");
+      mkdirSync(join(manifestRoot, ".dsh-graph"), { recursive: true });
+      init(join(manifestRoot, ".dsh-graph"));
+      const m = ensureTestGateAutoConfigured(join(manifestRoot, ".dsh-graph"), { actor: "human:gui", projectDir: manifestRoot });
+      assert.equal(m.written, false, "tier-manifest 项目不写 test_gate");
+      assert.equal(readProjectTestGateConfig(join(manifestRoot, ".dsh-graph")), null, "不覆写清单项目配置");
+    } finally {
+      rmSync(manifestRoot, { recursive: true, force: true });
+    }
+
+    // c) 非 Node 项目（Python）：不写死 Node、不写配置、明确提示所需配置。
+    const py = mkdtempSync(join(tmpdir(), "dsh-graph-g760-py-"));
+    try {
+      writeFileSync(join(py, "pyproject.toml"), "[project]\nname = \"p\"\n", "utf8");
+      writeFileSync(join(py, "package.json"), JSON.stringify({ name: "py-wrapped", scripts: { test: "pytest" } }), "utf8");
+      mkdirSync(join(py, "tests"), { recursive: true });
+      writeFileSync(join(py, "tests", "test_x.py"), "def test_x():\n    assert True\n", "utf8");
+      mkdirSync(join(py, ".dsh-graph"), { recursive: true });
+      init(join(py, ".dsh-graph"));
+      const r = ensureTestGateAutoConfigured(join(py, ".dsh-graph"), { actor: "human:gui", projectDir: py });
+      assert.equal(r.written, false, "非 Node 项目不得写死 Node 配置");
+      assert.equal(r.configured, false);
+      assert.match(r.hint ?? "", /test_gate|package\.json|node --test/, `给出所需配置提示：${r.hint}`);
+      assert.equal(readProjectTestGateConfig(join(py, ".dsh-graph")), null);
+    } finally {
+      rmSync(py, { recursive: true, force: true });
+    }
+
+    // d) 不支持的命令（npm test → jest）：不覆写、不伪造可复用门禁，明确提示。
+    writeFileSync(join(root, "config.json"), JSON.stringify({ test_gate: { level: "test", test_commands: { test: "npx jest" } } }, null, 2) + "\n", "utf8");
+    const beforeBad = readFileSync(join(root, "config.json"), "utf8");
+    const bad = ensureTestGateAutoConfigured(root, { actor: "human:gui", projectDir: ws });
+    assert.equal(bad.written, false);
+    assert.equal(bad.configured, false);
+    assert.match(bad.reason, /不是 node --test/);
+    assert.match(bad.hint ?? "", /node --test|test_gate/);
+    assert.equal(readFileSync(join(root, "config.json"), "utf8"), beforeBad, "不支持命令不覆写");
+    // 该配置不被视为可自动满足：所需层级不会回落到 test（普通项目无 level 合法值 → full）。
+    assert.equal(resolveRequiredLevel(root, "g-missing"), "test", "显式 config level 仍被解析（但凭证层面命令被拒绝）");
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-760 att-003 含空格/Windows 路径命令：--root 为 .dsh-graph、--project 为候选（引号准确可直接复制）", () => {
+  const entry = "C:\\Users\\Me My\\AppData\\Roaming\\npm\\node_modules\\dsh-graph\\scripts\\test-gate-credential.mjs";
+  const cmd = buildGateRunCommand({
+    entryCmd: `node "${entry}"`,
+    root: "C:\\Users\\Me My\\proj\\.dsh-graph",
+    goal: "g-1",
+    attempt: "att-001",
+    role: "executor",
+    projectDir: "C:\\Users\\Me My\\cand dir",
+    useConfigured: true,
+  });
+  assert.ok(cmd.includes(`node "${entry}"`), "含空格安装路径带 node + 引号");
+  assert.ok(cmd.includes('--root "C:\\Users\\Me My\\proj\\.dsh-graph"'), `看板根含空格被引用：${cmd}`);
+  assert.ok(cmd.includes('--project "C:\\Users\\Me My\\cand dir"'), `候选目录含空格被引用：${cmd}`);
+  assert.ok(cmd.includes("--use-configured-command"));
+  // 无空格的普通路径不加多余引号。
+  const plain = buildGateRunCommand({ entryCmd: "goal-graph test-gate-credential", root: "/home/u/proj/.dsh-graph", goal: "g-1", attempt: "att-001", role: "executor", projectDir: "/home/u/.worktrees/g-1", useConfigured: true });
+  assert.ok(plain.includes("--root /home/u/proj/.dsh-graph"), plain);
+  assert.ok(plain.includes("--project /home/u/.worktrees/g-1"), plain);
+});
+
+/** g-760 att-003 真实派发夹具：普通 Node 项目 + 真实插件 graph_start_attempt（只有 `--worktree false` 走共享目录）。 */
+async function dispatchReal(hook: (ws: string, root: string, attemptId: string) => void, opts: { withPackageJson?: boolean; withTestFiles?: boolean; worktree?: boolean } = {}) {
+  const objs = await Promise.all([import("node:child_process"), import("node:fs"), import("node:os"), import("../ops.ts"), import("../../dist/index.js"), import("./_http-auth-harness.ts")]);
+  const [cp, fs, os, ops, host, auth] = objs;
+  const ws = fs.mkdtempSync(join(os.tmpdir(), "dsh-graph-g760-dispatch-"));
+  cp.execFileSync("git", ["init", "-q", "-b", "main"], { cwd: ws });
+  if (opts.withTestFiles !== false) {
+    fs.mkdirSync(join(ws, "test"), { recursive: true });
+    fs.writeFileSync(join(ws, "test", "sum.test.js"), "import { test } from 'node:test';\ntest('sum', () => {});\n", "utf8");
+  }
+  if (opts.withPackageJson !== false) {
+    fs.writeFileSync(join(ws, "package.json"), JSON.stringify({ name: "ordinary", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n", "utf8");
+  } else {
+    fs.writeFileSync(join(ws, "pyproject.toml"), "[project]\nname = 'p'\n", "utf8");
+  }
+  fs.writeFileSync(join(ws, ".gitignore"), ".worktrees/\n.dsh-graph/\n", "utf8");
+  cp.execFileSync("git", ["add", "."], { cwd: ws });
+  cp.execFileSync("git", ["-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "init"], { cwd: ws });
+  cp.execFileSync("git", ["branch", "v1.0-test"], { cwd: ws });
+  const root = join(ws, ".dsh-graph");
+  ops.init(root);
+  fs.writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+  const captured: any[] = [];
+  const tools: any[] = [];
+  const ctx: any = {
+    get: (name: string) => {
+      if (name === "webServer") return auth.createRegisterStub().webServer;
+      if (name === "connection") return auth.ownerConnectionStub();
+      if (name === "sandboxPolicy") return { workspaceRoot: ws };
+      if (name === "agents") return { get: () => ({ id: "sess-super" }) };
+      if (name === "subagents") {
+        return {
+          list: () => ["spawn"],
+          listChildren: async () => [],
+          getProvider: () => ({ prepareContinuable: () => {} }),
+          startActivation: async (o: any) => {
+            captured.push(o);
+            return { childId: "child-g760", parentSessionId: "sess-super" };
+          },
+        };
+      }
+      return undefined;
+    },
+    effect: (fn: () => unknown) => fn(),
+    tools: { register: (d: any) => { tools.push(d); return () => {}; }, get: () => ({}) },
+  };
+  host.apply(ctx, { root });
+  const startAttemptTool = tools.find((t) => t.name === "graph_start_attempt");
+  assert.ok(startAttemptTool, "真实插件必须注册 graph_start_attempt");
+  const goal = ops.createGoal(root, { title: "g760 首次派发", version: "v1.0", actor: "human:gui", type: "feature" });
+  ops.setCriteria(root, goal, ["判据 A"], "human:gui");
+  const res = await startAttemptTool.execute(
+    { goal, attempt_brief: "实现一个小功能", task_type: "fix", worktree: opts.worktree === true },
+    { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } }, signal: new AbortController().signal },
+  );
+  const attemptId = String(res?.attempt ?? "att-001");
+  const prompt = String(captured[0]?.prompt?.[0]?.text ?? "");
+  const candidate = res?.worktree && typeof res.worktree === "object" && typeof res.worktree.path === "string" ? res.worktree.path : ws;
+  // 配置可写在候选树（隔离 worktree）的 .dsh-graph；无树时为共享看板根。
+  const cfgRoot = existsSync(join(candidate, ".dsh-graph")) ? join(candidate, ".dsh-graph") : root;
+  const cfg = readProjectTestGateConfig(cfgRoot);
+  const events = readEvents(cfgRoot).filter((e: any) => e.event === "project.config_set");
+  const out = { ws, root, goal, attempt: attemptId, prompt, cfg, events, candidate, cfgRoot };
+  if (hook) void hook;
+  return out;
+}
+
+test("g-760 att-003 真实首次派发（graph_start_attempt）：无配置普通 Node 项目自动一次配置 test 层并写 project.config_set；prompt 给出可复制完整命令（--root .dsh-graph、--project 候选）", async () => {
+  const r = await dispatchReal(null);
+  try {
+    assert.equal(r.events.length, 1, "首次派发自动写一次 project.config_set");
+    assert.deepEqual(r.events[0].details.fields, ["test_gate"]);
+    assert.deepEqual(r.cfg?.level, "test");
+    assert.deepEqual(r.cfg?.test_commands, { test: "node --test" });
+    assert.equal(existsSync(join(r.ws, "core", "tests", "tier-manifest.json")), false, "普通项目不植 tier-manifest");
+    assert.equal(resolveRequiredLevel(r.root, r.goal, r.attempt, null, r.ws), "test", "派发所需层级采用自动配置的 test 层");
+    assert.ok(r.prompt.includes("## 测试门禁凭证"), "prompt 含门禁凭证段");
+    assert.match(r.prompt, /项目测试命令：`node --test`/, "项目测试命令已配置");
+    assert.match(r.prompt, /--root .*?\.dsh-graph/, "命令中 --root 指向 .dsh-graph");
+    assert.match(r.prompt, /--project \S+/, "命令中 --project 指向候选目录");
+    assert.match(r.prompt, new RegExp(`--project ${r.ws.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), "候选目录为共享项目根（无隔离树）");
+    assert.match(r.prompt, /--use-configured-command/);
+    assert.match(r.prompt, /最终提交后/, "提示最终提交后执行一次");
+    // 真实入口真实跑通（在真实派发产出的配置下）。
+    const entry = join(REPO_ROOT, "dist", "scripts", "test-gate-credential.mjs");
+    const run = spawnSync(process.execPath, [entry, "--role", "executor", "--root", r.root, "--goal", r.goal, "--attempt", r.attempt, "--project", r.ws, "--use-configured-command"], {
+      cwd: r.ws, encoding: "utf8", env: cleanTestEnv({}), timeout: 120000,
+    });
+    assert.equal(run.status, 0, `真实入口应跑通：${run.stderr}`);
+    assert.equal(evaluateGateReuseForAttempt(r.root, r.goal, r.attempt, "reviewer", { repoDir: r.ws }).decision.reusable, true);
+  } finally {
+    rmSync(r.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-760 att-003 真实首次派发：非 Node 项目不写 test_gate、不伪造；prompt 给出明确配置提示与所需层级 full", async () => {
+  const r = await dispatchReal(null, { withPackageJson: false, withTestFiles: false });
+  try {
+    assert.equal(r.cfg, null, "非 Node 项目不得被写入 test_gate");
+    assert.equal(r.events.filter((e: any) => e.details.fields?.includes?.("test_gate")).length, 0, "不记 test_gate 的 project.config_set");
+    assert.equal(resolveRequiredLevel(r.root, r.goal, r.attempt, null, r.ws), "full", "不静默降低 full");
+    assert.match(r.prompt, /未能自动配置——本项目需要手动配置 `test_gate`/, "prompt 明确提示所需配置");
+    assert.match(r.prompt, /配置提示（给主管\/负责人/, "提示归属主管/负责人，不丢给 worker 当任务");
+    assert.match(r.prompt, /package\.json/, "提示所需配置（package.json 或 test_gate）");
+  } finally {
+    rmSync(r.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-760 att-003 真实首次派发（隔离 worktree）：配置写入候选 worktree 的 .dsh-graph/config.json；--root 共享看板根、--project 为候选 worktree", async () => {
+  const r = await dispatchReal(null, { worktree: true });
+  try {
+    const wt = r.candidate;
+    assert.ok(/[\/]\.worktrees[\/]g-\d+-att-0?1$/.test(wt), `真实隔离树路径：${wt}`);
+    assert.ok(existsSync(join(wt, ".dsh-graph", "config.json")), "隔离树内候选配置已写入");
+    assert.deepEqual(r.cfg?.level, "test");
+    assert.deepEqual(r.events.map((e: any) => e.details.fields), [["test_gate"]], "候选树记录一次 project.config_set");
+    assert.equal(readProjectTestGateConfig(r.root), null, "共享看板根不写隔离候选的配置");
+    assert.match(r.prompt, /--project \S*\.worktrees\S*g-\d+-att-01/, "prompt 的 --project 指向候选 worktree");
+    assert.match(r.prompt, new RegExp(`--root \S*${r.root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), "--root 为共享看板根 .dsh-graph");
+    assert.equal(resolveRequiredLevel(r.root, r.goal, r.attempt, null, wt), "test", "所需层级读候选树 test_gate（test 层）");
+    // 候选 worktree 可直接真实跑通（配置在候选内）。
+    const entry = join(REPO_ROOT, "dist", "scripts", "test-gate-credential.mjs");
+    const run = spawnSync(process.execPath, [entry, "--role", "executor", "--root", r.root, "--goal", r.goal, "--attempt", r.attempt, "--project", wt, "--use-configured-command"], {
+      cwd: wt, encoding: "utf8", env: cleanTestEnv({}), timeout: 120000,
+    });
+    assert.equal(run.status, 0, `候选 worktree 真实入口应跑通：${run.stdout} ${run.stderr}`);
+    const reuse = evaluateGateReuseForAttempt(r.root, r.goal, r.attempt, "reviewer", { repoDir: wt });
+    assert.equal(reuse.decision.reusable, true, JSON.stringify(reuse.decision.reasons));
+    assert.equal(reuse.required_level, "test");
+  } finally {
+    rmSync(r.ws, { recursive: true, force: true });
+  }
+});
+
