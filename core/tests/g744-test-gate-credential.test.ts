@@ -1639,6 +1639,7 @@ test("g-760 att-004：reviewer 提示词单一门禁决策先于复核指导与�
     assert.ok(p.includes("不得要求或自行对同一候选同一层级再实跑同一全量门禁"), `${lang}：可复用决策不得要求再实跑同一门禁`);
     assert.ok(p.includes("复核指导若提出该要求，与本决策冲突，按本决策改为核对"), `${lang}：明确冲突时以门禁决策为准`);
     assert.ok(p.includes("不把「可复用」或 reused 事件当作已省下测试") || p.includes('do not treat "reusable" or a reused event as proof'), `${lang}：不把 reused 当作实际省下测试`);
+    assert.ok(p.includes("不重复跑同一候选同一层级的全量门禁") || p.includes("do not re-run the full gate for the same candidate and same level"), `${lang}：通用纪律含可复用不重复同一门禁的同义指引`);
     assert.equal(p.includes("门禁决策（优先于其后复核指导与通用纪律）：按下方原因重跑受影响范围"), false, `${lang}：可复用时不得出现拒绝复用的重跑决策`);
     if (lang === "zh") {
       assert.ok(p.includes("**复核指导（从属：以上方「测试门禁凭证」决策为准）**"), "zh：复核指导显式从属");
@@ -1695,6 +1696,7 @@ test("g-760 att-004：supervisor-guide / 工具描述 / review-task 双侧的 gu
       assert.ok(review.includes("不把「可复用」或 reused 事件当作已省下测试"), "zh review-task：reused 不等于省下测试");
       assert.ok(review.includes("普通项目在首次派发前自动配置 `test_gate`"), "zh review-task：普通项目自动配置");
       assert.ok(!review.includes("见执行派发上下文「测试门禁凭证」段"), "zh review-task：移除错误上下文引用");
+      assert.ok(!review.includes("执行派发上下文"), "zh review-task：不再出现执行派发上下文词面");
     } else {
       assert.ok(guide.includes("**never** demand re-running `node --test` or the same full gate for the same candidate and same level"), "en guide：guidance 不得要求再实跑同一门禁");
       assert.ok(guide.includes("verify the credential and collected evidence (candidate / inputs / environment / command / counts / logs)"), "en guide：可复用 guidance 的措辞");
@@ -1707,6 +1709,7 @@ test("g-760 att-004：supervisor-guide / 工具描述 / review-task 双侧的 gu
       assert.ok(review.includes('do not treat "reusable" or a reused event as proof'), "en review-task：reused 不等于省下测试");
       assert.ok(review.includes("configure `test_gate` automatically before the first dispatch"), "en review-task：普通项目自动配置");
       assert.ok(!review.includes('see the "Test gate credential" section of the execution dispatch context'), "en review-task：移除错误上下文引用");
+      assert.ok(!review.includes("execution dispatch context"), "en review-task：不再出现 execution dispatch context 词面");
     }
   }
   assert.ok(SERVER_I18N.zh["tool.graph_start_review"].includes("guidance 必须服从单一门禁决策"));
