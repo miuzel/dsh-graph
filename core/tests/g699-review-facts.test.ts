@@ -77,7 +77,9 @@ function commitIn(tree: string, file: string, content: string, msg: string): str
 
 function realHostHarness(prefix: string) {
   const ws = mkdtempSync(join(tmpdir(), `dsh-graph-g699-rf-${prefix}-`));
-  execFileSync("git", ["init", "-q", "-b", "main", ws]);
+  // g-756 att-002：显式建 main 分支 + 自带提交身份，不依赖机器全局 git 配置（并发/干净环境可复现）。
+  execFileSync("git", ["init", "-q", ws]);
+  git(ws, ["symbolic-ref", "HEAD", "refs/heads/main"]);
   git(ws, ["config", "user.email", "test@example.invalid"]);
   git(ws, ["config", "user.name", "g699-review-facts"]);
   writeFileSync(join(ws, ".gitignore"), ".dsh-graph/\n.sessions/\n.worktrees/\n");

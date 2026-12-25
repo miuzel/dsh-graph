@@ -317,8 +317,13 @@
         "g505-keepalive-ui-effective.test.ts",
         "g506-care-ui.test.ts",
         "g506-g505-g610-combined-real-host.test.ts",
+        "g507-http-auth-owner-mint.test.ts",
+        "g610-owner-mint-real-host.test.ts",
         "g610-single-active-real-host.test.ts",
+        "g612-att011-F-owner-mint.test.ts",
         "g612-care-real-host.test.ts",
+        "g612-goal-budget-http-owner-mint.test.ts",
+        "g612-goal-budget-ui-owner-mint.test.ts",
         "g612-goal-budget-ui.test.ts",
         "g612-legacy-pause-upgrade-cooldown.test.ts",
         "g612-legacy-unknown-run.test.ts",
@@ -339,28 +344,31 @@
         "g635-standalone.test.ts",
         "g642-tool-registry-stack-shape.test.ts",
         "g647-host-profile-matrix.test.ts",
-        "g740-host-prep.test.ts",
         "g649-minor-batch-verification.test.ts",
-        "g685-package-readme-guard.test.ts",
-        "g652-ensure-gitignores.test.ts",
-        "prompt-newline-escape-g331.test.ts",
-        "root.test.ts",
         "g650-care-capabilities.test.ts",
         "g651-care-panel-config.test.ts",
-        "requests-g661-real-host.test.ts",
-        "g702-tool-surface-real-host.test.ts",
-        "g739-child-maintenance-real-host.test.ts",
-        "g723-request-notes-claim-surface-real-host.test.ts",
+        "g652-ensure-gitignores.test.ts",
+        "g667-plugin-archive-http-owner-mint.test.ts",
         "g667-plugin-archive-http.test.ts",
+        "g667-plugin-revoke-http-owner-mint.test.ts",
         "g667-plugin-revoke-http.test.ts",
+        "g685-package-readme-guard.test.ts",
         "g696-real-host-e2e.test.ts",
-        "g699-review-facts.test.ts",
         "g697-observation-ui.test.ts",
-        "g744-test-gate-credential.test.ts"
+        "g699-review-facts.test.ts",
+        "g702-tool-surface-real-host.test.ts",
+        "g723-request-notes-claim-surface-real-host.test.ts",
+        "g739-child-maintenance-real-host.test.ts",
+        "g740-host-prep.test.ts",
+        "g744-test-gate-credential.test.ts",
+        "prompt-newline-escape-g331.test.ts",
+        "requests-g661-real-host-owner-mint.test.ts",
+        "requests-g661-real-host.test.ts",
+        "root.test.ts"
       ]
     },
     "full": {
-      "description": "integration + 重且低风险/平台专属/待核验（不含 microTests）。full 是「值得按需完整回归」的边界；比它更细小的低风险测试只在 everything（= full ∪ microTests）里。 g-755：owner launch-token mint 面用例按「用例粒度」从 shakedown/integration 迁到 focused/owner-mint 专题（*-owner-mint.test.ts），非 mint 用例仍留在原文件与日常层；专题文件不进日常层，保留在 full 与 everything（真实运行需含公开 mint 面的 0.2.2-rc.5 共享栈）。",
+      "description": "integration + 重且低风险/平台专属/待核验（不含 microTests）。full 是「值得按需完整回归」的边界；比它更细小的低风险测试只在 everything（= full ∪ microTests）里。 g-756：g-755 拆出的 8 个 *-owner-mint.test.ts（24 例）已改用真实宿主鉴权夹具（core/tests/_host-auth.ts，经 webserver/entry-url 公开入口登录）并迁回 integration；g756-host-auth-fixture.test.ts（夹具自证 6 例）归 full。",
       "include": [
         "integration"
       ],
@@ -369,18 +377,11 @@
         "g359-macos-gate.test.ts",
         "g362-platform-gate.test.ts",
         "g428-win-os-ledger.test.ts",
-        "g507-http-auth-owner-mint.test.ts",
-        "g610-owner-mint-real-host.test.ts",
-        "g612-att011-F-owner-mint.test.ts",
-        "g612-goal-budget-http-owner-mint.test.ts",
-        "g612-goal-budget-ui-owner-mint.test.ts",
         "g613-reuse-idle-child-real-host.test.ts",
         "g613-reuse-idle-child.test.ts",
         "g618-care-wake-compact.test.ts",
         "g667-note-archive-perf.test.ts",
-        "g667-plugin-archive-http-owner-mint.test.ts",
-        "g667-plugin-revoke-http-owner-mint.test.ts",
-        "requests-g661-real-host-owner-mint.test.ts"
+        "g756-host-auth-fixture.test.ts"
       ]
     }
   },
@@ -462,14 +463,22 @@
         ]
       },
       "auth-surface": {
-        "description": "安全/鉴权面：HTTP 鉴权守卫与负向对照、token 起点与脱敏、面板可见性、锁归属。为 g-383/g-507 系列「未鉴权即读看板 / token 落盘明文 / 并发写撕裂」而定；防鉴权只在正向路径被验证、负向绕过未被断言的复发。",
+        "description": "安全/鉴权面：HTTP 鉴权守卫与负向对照、token 起点与脱敏、面板可见性、锁归属。为 g-383/g-507 系列「未鉴权即读看板 / token 落盘明文 / 并发写撕裂」而定；防鉴权只在正向路径被验证、负向绕过未被断言的复发。 g-756：8 个 *-owner-mint.test.ts（24 例，真实宿主登录夹具 _host-auth.ts）同属本专题（并与 integration 层重叠）。",
         "files": [
           "g383-lock-ownership.test.ts",
           "g507-auth-negative-controls.test.ts",
           "g507-evidence-collect.test.ts",
           "g507-http-auth-guard.test.ts",
+          "g507-http-auth-owner-mint.test.ts",
           "g507-http-auth-real-host.test.ts",
-          "g507-http-auth-surface.test.ts"
+          "g507-http-auth-surface.test.ts",
+          "g610-owner-mint-real-host.test.ts",
+          "g612-att011-F-owner-mint.test.ts",
+          "g612-goal-budget-http-owner-mint.test.ts",
+          "g612-goal-budget-ui-owner-mint.test.ts",
+          "g667-plugin-archive-http-owner-mint.test.ts",
+          "g667-plugin-revoke-http-owner-mint.test.ts",
+          "requests-g661-real-host-owner-mint.test.ts"
         ]
       },
       "event-first": {
@@ -496,7 +505,6 @@
           "g612-budget-cooldown-fake-clock.test.ts",
           "g612-d1-budget-edit-after-care.test.ts",
           "g612-d2-old-outcome-multitarget.test.ts",
-          "g612-goal-budget-http-owner-mint.test.ts",
           "g612-idle-cold-resume.test.ts",
           "g612-legacy-pause-upgrade-cooldown.test.ts",
           "g612-legacy-unknown-run.test.ts",
@@ -568,19 +576,6 @@
           "g672-archived-terminal-guard.test.ts",
           "g667-revoke-service-http.test.ts",
           "g667-plugin-revoke-http.test.ts"
-        ]
-      },
-      "owner-mint": {
-        "description": "g-755 owner launch-token mint 面专题：只收**用例粒度**依赖真实宿主签发 owner cookie 的用例（原文件按用例拆分出的 *-owner-mint.test.ts，断言原样不改）。参考栈 0.3.0-rc.4（alpha.2+ 不导出 BrowserAuth）无公开 mint 面，ownerAuthSurface() 如实 fail-closed；非 mint 用例继续留在原文件的 shakedown/integration 日常层。本专题在仍存在的 0.2.2-rc.5 共享栈上全量真实运行（prep 的 profile 校验只接受声明区间的 profile，见 docs/test-tiers.md §3）。",
-        "files": [
-          "g507-http-auth-owner-mint.test.ts",
-          "g610-owner-mint-real-host.test.ts",
-          "g612-att011-F-owner-mint.test.ts",
-          "g612-goal-budget-http-owner-mint.test.ts",
-          "g612-goal-budget-ui-owner-mint.test.ts",
-          "g667-plugin-archive-http-owner-mint.test.ts",
-          "g667-plugin-revoke-http-owner-mint.test.ts",
-          "requests-g661-real-host-owner-mint.test.ts"
         ]
       }
     }

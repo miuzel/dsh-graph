@@ -65,6 +65,13 @@ async function until(fn: () => boolean, label: string, timeoutMs = 8_000) {
 /** 汇总主管会话日志（真实 transcript）。 */
 const transcriptOf = (h: any) => JSON.stringify(h.parent.session.log ?? []);
 
+/** 经**真实插件 HTTP** 取只读诊断（g-755 用例拆分时漏迁的 helper，从原文件原样恢复）。 */
+const requestsUrl = (h: any) => `/api/dsh-graph/requests?workspace=${encodeURIComponent(h.ws)}`;
+const getRequestStatus = async (h: any, cookie: string) => {
+  const r = await h.http.request("GET", requestsUrl(h), { cookie });
+  return { status: r.status, body: r.body };
+};
+
 test("g-668 BLOCKER#1（插件侧 HTTP GET）：活体主管在线 ⇒ GET 与 POST 都报 supervisorBound=true", async (t) => {
   const h = await makeRealHost({ http: true });
   t.after(() => h.shutdown());

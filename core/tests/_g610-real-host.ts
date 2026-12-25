@@ -18,7 +18,8 @@ import { init, createGoal, setCriteria, goalDetail, CRITERIA_VERIFIED_MARK } fro
 import { apply, startSubagentCompat } from "../../dist/index.js";
 import { loadServicePlugin } from "./_http-auth-harness.ts";
 import { initServiceInstances, loadHostStack } from "./_host-stack.ts";
-import { resolveVerifiedHostStack, installToolRuntimeCapability, ownerAuthSurface } from "./_host-profiles.ts";
+import { resolveVerifiedHostStack, installToolRuntimeCapability } from "./_host-profiles.ts";
+import { applyHostAuthToken, loginOwner } from "./_host-auth.ts";
 
 const INIT = Symbol.for("cordis.init");
 
@@ -257,8 +258,11 @@ export async function makeRealHost(opts: {
   let webState: any = null;
   let webFiber: any = null;
   let connFiber: any = null;
+  let authStackDir = "";
   if (opts.http) {
-    const { WebServer, connectionApi } = await loadHostStack();
+    const stack = await loadHostStack();
+    const { WebServer, connectionApi } = stack;
+    authStackDir = (stack as any).dir;
     const loaded = await loadServicePlugin(ctx, "g610-test-webserver", (c: any) => {
       const server = new WebServer(c, { host: "127.0.0.1", port: 0 });
       c.effect(() => server[INIT](), "g610: webServer.listen");
@@ -268,6 +272,8 @@ export async function makeRealHost(opts: {
     for (let i = 0; i < 400 && !webState?.server?.listening; i++) await new Promise((r) => setTimeout(r, 5));
     connFiber = ctx.plugin({ name: connectionApi.name, inject: connectionApi.inject, apply: connectionApi.apply, Config: connectionApi.Config }, {});
     await connFiber;
+    // g-756：宿主的公开认证插件（webserver/entry-url 入口）；无公开入口时夹具抛可读错误（不是 skip）。
+    await applyHostAuthToken(ctx, authStackDir);
   }
 
   const registered: any[] = [];
@@ -300,13 +306,11 @@ export async function makeRealHost(opts: {
       if (payload) req.write(payload);
       req.end();
     });
-  // g-647：owner mint 面按**宿主能力**取（rc.5 连接句柄自带；alpha.2+ 拆到认证插件且不导出实例 ⇒
-  // 明确 fail-closed 并点名缺口，而不是 TypeError 或自造签名器）。
+  // g-756：真实登录 —— 走宿主公开入口 `webserver/entry-url` 取带 launch token 的登录 URL，
+  // 再发真实 HTTP GET 完成 token 交换，拿到宿主签发的 owner Cookie。不用私有字段/自造签名器。
   const mintOwnerCookie = async (): Promise<string> => {
-    const connection = ctx.get("connection");
-    assert(connection, "真实 connection 必须已引导");
-    const surface = await ownerAuthSurface(connection, resolveVerifiedHostStack().profile);
-    try { return await surface.mint(origin()); } finally { await surface.dispose(); }
+    assert(ctx.get("connection"), "真实 connection 必须已引导");
+    return (await loginOwner(ctx, webState)).cookie;
   };
   const api = {
     ws, root, ctx, reg, parent, fake, subagents, registered, modules: P, llm,

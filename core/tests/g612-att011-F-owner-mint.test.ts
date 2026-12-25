@@ -1,7 +1,7 @@
 /**
  * g-755 owner-mint 专题：g-612 att-011 的 F 用例（真实 owner HTTP pause/resume）。
- * 原样从 g612-att011-start-budget-race.test.ts 迁入，断言不改；需要宿主公开 owner mint 面
- * （0.2.2-rc.5 共享栈）；参考栈 0.3.0-rc.4 无公开 mint 面 ⇒ ownerAuthSurface() 如实 fail-closed。
+ * 原样从 g612-att011-start-budget-race.test.ts 迁入，断言不改；
+ * g-756：真实登录改走 _host-auth.ts（webserver/entry-url 公开入口），不再依赖 ownerAuthSurface()。
  */
 import test from "node:test";
 import assert from "node:assert/strict";

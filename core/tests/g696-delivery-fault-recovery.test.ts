@@ -98,7 +98,9 @@ function git(cwd: string, args: string[]): string {
 
 function realRepo(ws: string) {
   const repo = join(ws, "repo");
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  // g-756 att-002：不依赖机器全局 init.defaultBranch，显式建 main 分支。
+  execFileSync("git", ["init", "-q", repo]);
+  git(repo, ["symbolic-ref", "HEAD", "refs/heads/main"]);
   git(repo, ["config", "user.email", "test@example.invalid"]);
   git(repo, ["config", "user.name", "g696-test"]);
   writeFileSync(join(repo, "a.txt"), "l1\n");
