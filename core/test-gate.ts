@@ -28,6 +28,7 @@ import { findGoalFile as findGoalFileImpl } from "./cli/goal-files.ts";
 import {
   evaluateCredentialReuse,
   isWellFormedCredential,
+  resultIsCleanPass,
   TEST_GATE_CREDENTIAL_VERSION,
   TEST_GATE_TIERS,
   type CredentialExpectation,
@@ -416,6 +417,135 @@ export function listTestGateCredentials(goalDir: string): TestGateCredential[] {
   }
   out.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
   return out;
+}
+
+/** g-760 att-005：一棵已测树（按 commit/tree 归并的凭证事实；只读、确定性）。 */
+export interface TestGateTestedTreeRecord {
+  credential_id: string;
+  role: string;
+  attempt: string;
+  level: string;
+  command: string;
+  clean_pass: boolean;
+  exit_code: number | null;
+  pass: number;
+  fail: number;
+  skip: number;
+  cancel: number;
+  todo: number;
+  environment_fingerprint: string;
+  input_digest: string;
+  log_ref: string;
+  created_at: string;
+}
+
+export interface TestGateTestedTree {
+  /** 树身份：凭证真实运行时的 commit / tree（可辨候选树与合并后/最终树）。 */
+  commit: string;
+  tree: string;
+  /** candidate = 匹配某 attempt 记录的候选 commit；workspace-head = 共享工作区当前 HEAD；other = 合并后/最终/其他树。 */
+  kind: "candidate" | "workspace-head" | "other";
+  /** kind=candidate 时对应的 attempt id（可能多个）。 */
+  attempts: string[];
+  records: TestGateTestedTreeRecord[];
+}
+
+function sameCommitPrefix(a: string, b: string): boolean {
+  const x = String(a ?? "").trim().toLowerCase();
+  const y = String(b ?? "").trim().toLowerCase();
+  if (!x || !y) return false;
+  return x === y || (x.length >= 7 && y.startsWith(x)) || (y.length >= 7 && x.startsWith(y));
+}
+
+/** 读取目标内各 attempt 记录的候选 commit（收尾固化的 candidate_commit，回落 worktree.head）。 */
+function attemptCandidateCommits(goalDir: string): Array<{ attempt: string; commit: string }> {
+  const out: Array<{ attempt: string; commit: string }> = [];
+  let names: string[] = [];
+  try {
+    names = readdirSync(join(goalDir, "attempts"));
+  } catch {
+    return out;
+  }
+  for (const name of names) {
+    if (!name.startsWith("att-")) continue;
+    try {
+      const txt = readFileSync(join(goalDir, "attempts", name, "attempt.md"), "utf8");
+      const m = /^---\n([\s\S]*?)\n---/.exec(txt);
+      if (!m) continue;
+      const meta = JSON.parse(m[1]) as any;
+      const frozen = typeof meta?.candidate_commit === "string" ? meta.candidate_commit.trim() : "";
+      const wt = meta?.worktree && typeof meta.worktree === "object" && typeof meta.worktree.head === "string" ? meta.worktree.head.trim() : "";
+      const commit = frozen || wt;
+      if (commit) out.push({ attempt: name, commit });
+    } catch {
+      /* 单个 attempt 读不到不影响其余事实 */
+    }
+  }
+  out.sort((a, b) => a.attempt.localeCompare(b.attempt));
+  return out;
+}
+
+/**
+ * g-760 att-005：收集本目标**全部凭证**按树身份（commit/tree）归并的「已测层级」记录。
+ *
+ * 只认真实运行落盘的凭证（`<goalDir>/credentials/*.json`）；未经凭证的裸测试没有机器记录，
+ * 不在此表、不算「已测」。只读、零写盘、确定性（同一文件集给同一结果，不含当前时刻）。
+ */
+export function collectTestGateTestedTrees(root: string, goal: string): TestGateTestedTree[] {
+  let goalDir: string;
+  try {
+    goalDir = goalDirFor(root, goal);
+  } catch {
+    return [];
+  }
+  const creds = listTestGateCredentials(goalDir);
+  if (creds.length === 0) return [];
+  const attempts = attemptCandidateCommits(goalDir);
+  let workspaceHead: string | null = null;
+  try {
+    workspaceHead = gitRun(resolve(dirname(root)), ["rev-parse", "HEAD"]).trim() || null;
+  } catch {
+    workspaceHead = null;
+  }
+  const groups = new Map<string, TestGateTestedTree>();
+  for (const c of creds) {
+    const commit = String(c.candidate?.commit ?? "").trim();
+    const tree = String(c.candidate?.tree ?? "").trim();
+    const key = `${commit}:${tree}`;
+    let g = groups.get(key);
+    if (!g) {
+      const matched = attempts.filter((a) => sameCommitPrefix(a.commit, commit)).map((a) => a.attempt);
+      const kind: TestGateTestedTree["kind"] = matched.length > 0
+        ? "candidate"
+        : (workspaceHead && sameCommitPrefix(workspaceHead, commit) ? "workspace-head" : "other");
+      g = { commit, tree, kind, attempts: matched, records: [] };
+      groups.set(key, g);
+    }
+    const clean = resultIsCleanPass(c.result);
+    g.records.push({
+      credential_id: c.id,
+      role: String(c.role ?? ""),
+      attempt: String(c.attempt ?? ""),
+      level: String(c.gate?.level ?? ""),
+      command: String(c.gate?.command ?? ""),
+      clean_pass: clean.ok,
+      exit_code: c.result?.exit_code ?? null,
+      pass: c.result?.pass ?? -1,
+      fail: c.result?.fail ?? -1,
+      skip: c.result?.skip ?? -1,
+      cancel: c.result?.cancel ?? -1,
+      todo: c.result?.todo ?? -1,
+      environment_fingerprint: String(c.environment?.fingerprint ?? ""),
+      input_digest: String(c.candidate?.input_digest ?? ""),
+      log_ref: String(c.result?.log_ref ?? ""),
+      created_at: String(c.created_at ?? ""),
+    });
+  }
+  const order: Record<string, number> = { candidate: 0, "workspace-head": 1, other: 2 };
+  return [...groups.values()].sort((a, b) =>
+    (order[a.kind] - order[b.kind])
+    || a.commit.localeCompare(b.commit)
+    || a.tree.localeCompare(b.tree));
 }
 
 /** 共享凭证只读接口：给评审/主管侧「按 attempt 找最新凭证」。 */
@@ -889,8 +1019,12 @@ function readProjectTestScript(projectDir: string): { present: boolean; test: st
  * 普通项目「自动发现并一次配置门禁」规划（纯判定，IO 由调用方/本文件包装）：
  * 返回写入计划（不写盘），供公开配置工作流与首次派发前共用同一口径。
  */
-export function planProjectAutoTestGate(root: string, projectDir: string): AutoTestGatePlan & { project_dir: string; discovery: { ok: boolean; files?: string[]; reason?: string; code?: NodeTestDiscoveryFailure } | null } {
-  const existing = readProjectTestGateConfig(root);
+export function planProjectAutoTestGate(
+  root: string,
+  projectDir: string,
+  existingOverride?: { level: string | null; test_commands: Record<string, string>; levels: Record<string, unknown> } | null,
+): AutoTestGatePlan & { project_dir: string; discovery: { ok: boolean; files?: string[]; reason?: string; code?: NodeTestDiscoveryFailure } | null } {
+  const existing = existingOverride ?? readProjectTestGateConfig(root);
   const hasTierManifest = existsSync(join(projectDir, "core", "tests", "tier-manifest.json"));
   const hasTierManifestRoot = existsSync(join(resolve(dirname(root)), "core", "tests", "tier-manifest.json"));
   if (hasTierManifest || hasTierManifestRoot) {
@@ -921,29 +1055,43 @@ export function planProjectAutoTestGate(root: string, projectDir: string): AutoT
 }
 
 /** 公开配置工作流：`goal-graph test-gate-config`（以及首次派发前自动调用）。
- *  `configRoot` 是写入目标：隔离候选树有自身 `.dsh-graph` 时写候选树（候选配置独立），否则写共享看板根。
- *  默认 = 显式 `configRoot` ?? 候选目录自身 `.dsh-graph`（存在时） ?? `root`。 */
+ *  **落点对齐（g-760 att-005）**：普通项目的 `test_gate` 写在共享 workspace `.dsh-graph/config.json`
+ *  （`root`；合并后/最终树与 reviewer/supervisor 都读它），并在共享事件流记录一次 `project.config_set`。
+ *  隔离候选树若存在/需要，再镜像一份到 `<candidate>/.dsh-graph/config.json`（纳入候选输入身份，
+ *  不重复记事件；候选已有不同配置时原样保留）。显式 `configRoot` 只用于公开配置/测试的定向写入。 */
 export function autoConfigureProjectTestGate(
   root: string,
   opts: { actor: string; projectDir?: string | null; configRoot?: string | null; write?: (patch: any) => void },
 ): AutoTestGateResult {
   const projectDir = opts.projectDir ?? resolve(dirname(root));
-  // 配置写入位置：
-  //   - 无隔离树（projectDir 就是看板根 `root` 的父目录）⇒ 共享/项目看板 `root`；
-  //   - 隔离候选树（projectDir 是独立目录，如 `.worktrees/g-N-att-NN`）⇒ 候选自己的看板
-  //     `<candidate>/.dsh-graph`（不存在则初始化；候选配置独立，不混入共享看板）。
-  // 显式 `configRoot` 优先（公开配置命令/测试）。
   const isSharedRoot = resolve(projectDir) === resolve(dirname(root));
-  const candBoard = join(projectDir, ".dsh-graph");
-  const configRoot = opts.configRoot && opts.configRoot.trim()
-    ? resolve(opts.configRoot)
-    : (isSharedRoot ? root : candBoard);
-  const existing = readProjectTestGateConfig(configRoot);
-  const plan = planProjectAutoTestGate(configRoot, projectDir);
+  const candBoard = isSharedRoot ? null : join(projectDir, ".dsh-graph");
+  const configRoot = opts.configRoot && opts.configRoot.trim() ? resolve(opts.configRoot) : resolve(root);
+  const mirrorSameRoot = candBoard !== null && configRoot === resolve(root);
+  const sharedCfg = readProjectTestGateConfig(configRoot);
+  const candCfg = mirrorSameRoot ? readTestGateConfigInDir(projectDir) : null;
+  // 共享配置不存在但候选已有 test_gate（旧版只写候选）：保留候选并把它迁到共享看板，避免继续分裂。
+  const existing = sharedCfg ?? candCfg;
+  const plan = planProjectAutoTestGate(configRoot, projectDir, existing);
+  const mirror = (cfg: { level: string | null; test_commands: Record<string, string>; levels: Record<string, unknown> } | null) => {
+    if (!mirrorSameRoot || !candBoard || !cfg || !cfg.level) return;
+    if (candCfg) return; // 候选已有自己的配置：不覆写
+    const tg = { level: cfg.level, test_commands: cfg.test_commands, ...(Object.keys(cfg.levels).length ? { levels: cfg.levels } : {}) };
+    writeTestGateConfigFile(candBoard, tg);
+  };
   if (plan.kind === "keep") {
     const lvl = existing?.level ?? null;
     const cmd = lvl ? (existing?.test_commands?.[lvl] ?? existing?.test_commands?.test ?? null) : null;
-    return { configured: true, written: false, level: lvl, command: cmd, reason: plan.reason, hint: null, hint_en: plan.hint_en ?? (plan.reason.includes("tier-manifest") ? "existing tier-manifest project: configuration kept as-is" : "existing test_gate configuration kept as-is") };
+    let written = false;
+    if (!sharedCfg && candCfg && lvl) {
+      // 迁移旧版候选配置到共享根（记录共享 project.config_set）；候选原样保留。
+      const tg = { level: lvl, test_commands: candCfg.test_commands, ...(Object.keys(candCfg.levels).length ? { levels: candCfg.levels } : {}) };
+      writeProjectTestGateConfig(configRoot, tg, { actor: opts.actor });
+      written = true;
+    } else if (sharedCfg) {
+      mirror(sharedCfg);
+    }
+    return { configured: true, written, level: lvl, command: cmd, reason: plan.reason, hint: null, hint_en: plan.hint_en ?? (plan.reason.includes("tier-manifest") ? "existing tier-manifest project: configuration kept as-is" : "existing test_gate configuration kept as-is") };
   }
   if (plan.kind === "no-auto") {
     return { configured: false, written: false, level: existing?.level ?? null, command: null, reason: plan.reason, hint: plan.hint, hint_en: plan.hint_en ?? null };
@@ -951,6 +1099,7 @@ export function autoConfigureProjectTestGate(
   // 写一次：只 patch test_gate 段（不动其它配置/不写 tier-manifest）。
   const write = opts.write ?? ((patch: any) => writeProjectTestGateConfig(configRoot, patch.test_gate, { actor: opts.actor }));
   write({ test_gate: plan.test_gate });
+  mirror({ level: plan.test_gate.level, test_commands: plan.test_gate.test_commands, levels: (plan.test_gate as any).levels ?? {} });
   return {
     configured: true,
     written: true,
@@ -1039,10 +1188,9 @@ export function buildDispatchGateContext(input: {
  * （与 `writeProjectConfig` 同一事件名/审计口径）。不修改其它键；写入后读回校验。
  * 只由「普通项目首次初始化/首次派发前自动配置」或公开配置命令调用（写一次，幂等）。
  */
-export function writeProjectTestGateConfig(
+function writeTestGateConfigFile(
   root: string,
   testGate: { level: string; test_commands: Record<string, string>; levels?: Record<string, unknown> },
-  opts: { actor: string },
 ): { file: string; written: boolean } {
   const file = join(root, "config.json");
   mkdirSync(root, { recursive: true });
@@ -1059,10 +1207,22 @@ export function writeProjectTestGateConfig(
   const prev = existsSync(file) ? readFileSync(file, "utf8") : "";
   if (prev === text) return { file, written: false };
   writeFileSync(file, text, "utf8");
-  appendEvent(root, {
-    actor: opts.actor,
-    event: "project.config_set",
-    details: { fields: ["test_gate"], test_gate: testGate, source: "auto-test-gate" },
-  });
   return { file, written: true };
+}
+
+export function writeProjectTestGateConfig(
+  root: string,
+  testGate: { level: string; test_commands: Record<string, string>; levels?: Record<string, unknown> },
+  opts: { actor: string; recordEvent?: boolean },
+): { file: string; written: boolean } {
+  const res = writeTestGateConfigFile(root, testGate);
+  if (!res.written) return res;
+  if (opts.recordEvent !== false) {
+    appendEvent(root, {
+      actor: opts.actor,
+      event: "project.config_set",
+      details: { fields: ["test_gate"], test_gate: testGate, source: "auto-test-gate" },
+    });
+  }
+  return res;
 }

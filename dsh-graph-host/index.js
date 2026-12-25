@@ -370,7 +370,7 @@ import {
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
 import { readEvents, readEventsSkipped, appendEvent } from "./core/events.js";
-import { evaluateGateReuseForAttempt, recordGateReuseDecision, testGateCounts, CREDENTIALS_DIR } from "./core/test-gate.js";
+import { evaluateGateReuseForAttempt, recordGateReuseDecision, testGateCounts, collectTestGateTestedTrees, CREDENTIALS_DIR } from "./core/test-gate.js";
 import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revokeBoardNotes } from "./core/board-notes.js";
 // g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
 //   · `RequestAuthority` 来自 `core/requests.ts` 编译产物 —— 与独立服务（g-660）**同一模块**，
@@ -6548,7 +6548,7 @@ const ATTEMPT_ACCEPTANCE_TIER_SCHEMA = {
   type: "string",
   enum: ["shakedown", "integration", "full", "everything"],
   nullable: true,
-  description: "唯一最低最终验收层（shakedown/integration/full/everything）：作为测试门禁凭证的「所需层级」来源（较高层凭证可覆盖较低所需层）；传 null 或省略表示未提供。",
+  description: "唯一最低最终验收层（shakedown/integration/full/everything）：作为测试门禁凭证的「所需层级」来源（较高层凭证可覆盖较低所需层）；传 null 或省略表示未提供。普通项目（无 core/tests/tier-manifest.json、test_gate.level 为自定义层级如 test）请省略此参数，由项目 test_gate.level 解析；传 full 无法由 test 层凭证覆盖（不会静默降低，层级不足仍拒绝），会在返回体 test_gate.level_warning 给出冲突提示。",
 };
 const ATTEMPT_STATUS_STATE_SCHEMA = {
   type: "string",
@@ -10023,7 +10023,7 @@ export function apply(ctx, config) {
    * 由 dispatch 的既有失败收敛把该 attempt 结算为 child_error（**零残留**：不投递、不迁移）。
    * 绑定成功后 closeFailure 失效，后续投递失败只改本 attempt 的记录与事件，绝不误伤别的目标。
    */
-  const buildReuseIntake = (root, { goal, attempt, childId, actor, parentSessionId, callerAgent, prompt, promptHash, contextDigest, modelRoute, mode, modeSource, injectedCards, injectedHandoffs, brief, briefSource, baselineCommit, baselineInfo }) => {
+  const buildReuseIntake = (root, { goal, attempt, childId, actor, parentSessionId, callerAgent, prompt, promptHash, contextDigest, modelRoute, mode, modeSource, injectedCards, injectedHandoffs, brief, briefSource, baselineCommit, baselineInfo, testGate }) => {
     let closeFailure = true;
     const fail = (message) => {
       if (!closeFailure) return;
@@ -10067,6 +10067,7 @@ export function apply(ctx, config) {
     return {
       root, goal, attempt, childId, bindingVersion, prior, actor, callerAgent, prompt, promptHash, contextDigest,
       modelRoute, mode, modeSource, injectedCards, injectedHandoffs, brief, briefSource, baselineCommit, baselineInfo,
+      testGate: testGate ?? null,
       closeFailure: () => closeFailure,
     };
   };
@@ -10098,6 +10099,7 @@ export function apply(ctx, config) {
       worktree: false,
       isolated: false,
       worktree_reason: "reused_child",
+      test_gate: r.testGate ?? null,
       worktree_created: false,
       worktree_reused: false,
       baseline_commit: r.baselineCommit ?? null,
@@ -10564,11 +10566,10 @@ export function apply(ctx, config) {
         baseline_fallback_reason: wtResult.baseline_fallback_reason ?? null,
       };
 
-      // g-760 att-003：普通项目首次初始化/首次派发前自动发现并一次配置门禁：
-      //   - 无隔离树（候选 = 项目根）：写入共享看板 `.dsh-graph/config.json`（项目根下的看板 = `root`）；
-      //   - 隔离 worktree（候选 = 隔离目录）：写入候选自己的 `<candidate>/.dsh-graph/config.json`，
-      //     不把候选配置混入共享看板（派发提示的 `--root` 仍为共享看板根、`--project` 指向候选）；
-      //   只写一次并记录 project.config_set；已有正确配置/清单原样保留；无法确定时如实提示、不伪造。
+      // g-760 att-003/att-005：普通项目首次初始化/首次派发前自动发现并一次配置门禁：
+      //   - 配置落在共享 workspace `.dsh-graph/config.json`（合并后/最终树与 reviewer/supervisor 读同一份），
+      //     并在共享事件流记录一次 `project.config_set`；隔离候选树再镜像一份（纳入候选输入身份）；
+      //   已有正确配置/清单原样保留；无法确定时如实提示、不伪造。
       let autoTestGate = null;
       try {
         const gp = wtResult.worktree && typeof wtResult.worktree === "object" && typeof wtResult.worktree.path === "string"
@@ -10579,6 +10580,29 @@ export function apply(ctx, config) {
         process.stderr.write(`[dsh-graph-host] ⚠️ 自动测试门禁配置失败（不阻断派发）：${e?.message ?? e}\n`);
         autoTestGate = null;
       }
+      // g-760 att-005：派发上下文（真实入口/项目命令/所需层级/层级冲突提示）。主管也能在返回体
+      // `test_gate` 看到同一份，不必等 reviewer 提示词。
+      const testGateEntry = resolveTestGateEntryContext(root, {
+        goal,
+        attempt: nextAttId,
+        cwd: workspace,
+        pluginDir: currentPluginDir(),
+        candidateDir: wtResult.worktree && typeof wtResult.worktree === "object" && typeof wtResult.worktree.path === "string" ? wtResult.worktree.path : null,
+        auto: autoTestGate,
+        requestedTier: acceptance_tier ?? null,
+      });
+      const testGateReply = testGateEntry ? {
+        required_level: testGateEntry.required_level,
+        configured_level: testGateEntry.configured_level,
+        configured_command: testGateEntry.configured_command,
+        gate_configured: testGateEntry.gate_configured,
+        run_command: testGateEntry.run_command,
+        graph_root: testGateEntry.graph_root,
+        candidate_dir: testGateEntry.candidate_dir,
+        acceptance_tier_requested: testGateEntry.acceptance_tier_requested ?? null,
+        level_warning: testGateEntry.level_warning ?? null,
+        setup_hint: testGateEntry.setup_hint ?? null,
+      } : null;
 
       const prompt = formatAttemptPrompt({
         goal,
@@ -10614,14 +10638,7 @@ export function apply(ctx, config) {
         promptLanguage,
         // g-760：执行派发上下文携带测试门禁凭证的真实入口与项目自有测试命令
         //（已安装插件入口 / `.dsh-graph/config.json` 的 test_gate；普通项目无 tier-manifest 也可用）。
-        testGateEntry: resolveTestGateEntryContext(root, {
-          goal,
-          attempt: nextAttId,
-          cwd: workspace,
-          pluginDir: currentPluginDir(),
-          candidateDir: wtResult.worktree && typeof wtResult.worktree === "object" && typeof wtResult.worktree.path === "string" ? wtResult.worktree.path : null,
-          auto: autoTestGate,
-        }),
+        testGateEntry,
         // v1.4.0-B：第二层密度由 profile 决定；第三层条件由**真实派发事实**决定（不传则渲染器自行判定，
         // 这里显式传入以便把 goal.type 与 isWorktree 一并纳入判定，避免只在 brief 文本里猜）。
         executionProfile: effProfileRes.profile,
@@ -10712,12 +10729,13 @@ export function apply(ctx, config) {
             briefSource: resolvedBrief.source,
             baselineCommit: engineBaselineCommit ?? null,
             baselineInfo: isolationReport,
+            testGate: testGateReply,
           }),
         };
       }
-      return { attempt, wtResult, isolationReport, prompt };
+      return { attempt, wtResult, isolationReport, prompt, testGateReply };
     }, { lockTimeoutMs: 5000 });
-    const { attempt, wtResult, isolationReport, prompt } = reservation;
+    const { attempt, wtResult, isolationReport, prompt, testGateReply } = reservation;
     // g-613：复用分支在此提前返回一个 Promise，不进入下方「建树 → 启动子代理」的同步临界区。
     //（结构性约束：该临界区内不得出现异步等待关键字，见 g-406 守卫 A。）
     if (reservation.reuse) return finishReuseDispatch(reservation.reuse, { signal, force });
@@ -10747,6 +10765,7 @@ export function apply(ctx, config) {
         brief: resolvedBrief.brief,
         brief_source: resolvedBrief.source,
         prompt,
+        test_gate: testGateReply,
       };
     }
 
@@ -10831,6 +10850,7 @@ export function apply(ctx, config) {
           brief: resolvedBrief.brief,
           brief_source: resolvedBrief.source,
           prompt,
+          test_gate: testGateReply,
         };
       } catch (e) {
         // g-610 rev-02：
@@ -10890,6 +10910,7 @@ export function apply(ctx, config) {
           brief: resolvedBrief.brief,
           brief_source: resolvedBrief.source,
           prompt,
+          test_gate: testGateReply,
         };
       }
     } else {
@@ -10916,6 +10937,7 @@ export function apply(ctx, config) {
         brief: resolvedBrief.brief,
         brief_source: resolvedBrief.source,
         prompt,
+        test_gate: testGateReply,
       };
     }
   };
@@ -11222,6 +11244,8 @@ export function apply(ctx, config) {
     }
     const gateCred = gateReuse.credential ?? null;
     const gateCounts = (() => { try { return testGateCounts(root, goal); } catch { return null; } })();
+    // g-760 att-005：reviewer 与 supervisor 同源看到本目标全部树的已测层级记录（候选/合并后/最终）。
+    const testedTrees = (() => { try { return collectTestGateTestedTrees(root, goal); } catch { return []; } })();
     const gatePromptSection = {
       reusable: gateReuse.decision.reusable,
       credential_id: gateReuse.credential_id,
@@ -11233,6 +11257,8 @@ export function apply(ctx, config) {
       summary: gateReuse.decision.summary,
       reasons: gateReuse.decision.reasons,
       counts: gateCounts ? { executions_total: gateCounts.executions_total, reuses_total: gateCounts.reuses_total, rejections_total: gateCounts.rejections_total, by_role: gateCounts.by_role } : null,
+      required_level: gateReuse.required_level,
+      tested_trees: testedTrees,
     };
     const prompt = formatReviewPrompt({
       goalId: goal,
@@ -11310,6 +11336,7 @@ export function apply(ctx, config) {
         source: gateReuse.credential_id ? `<goalDir>/${CREDENTIALS_DIR}/${gateReuse.credential_id}.json` : null,
         log_ref: gateCred?.result.log_ref ?? null,
         counts: gateCounts ? { executions_total: gateCounts.executions_total, reuses_total: gateCounts.reuses_total, rejections_total: gateCounts.rejections_total, by_role: gateCounts.by_role } : null,
+        tested_trees: testedTrees,
       },
       prompt,
     };
@@ -12753,13 +12780,15 @@ export function apply(ctx, config) {
         // 保证工具响应对来源的表述与 attempt meta/事件/goalDetail 三处完全一致。
         if (execRes.brief_source) result.brief_source = execRes.brief_source;
         if (execRes.model_route) result.model_route = execRes.model_route;
+        // g-760 att-005：派发门禁计划（所需层级/配置层/层级冲突提示）回传主管，白名单登记才可见。
+        if (execRes.test_gate) result.test_gate = execRes.test_gate;
         return result;
       },
     },
     {
       def: {
         name: "graph_start_review",
-        description: "为**既有执行 attempt** 派发独立评审子代理（reviewer，只读审查）。评审是附属记录：不新建 attempt、不迁移状态、不覆盖作者 child_id 与结果文件；复用作者工作树；结论落盘 <goalDir>/reviews/<review_id>.md。同一 attempt + 同一候选幂等。reviewer 不得自行 accept/force/fast_track/delivered。**guidance 必须服从单一门禁决策**：返回体/事件 `gate.credential.reused` 显示可复用时，guidance 写「核对凭证与已采集证据（候选/输入/环境/命令/计数/日志）」，不得要求对同一候选同一层级再实跑同一全量门禁（如 `node --test`）；无凭证或 `gate.credential.rejected` 时才写明受影响范围与具体重跑命令；有具体风险/失效可要求针对性补测并说明原因。`reused` 不等于已实际省下测试，合并后新树的必要门禁保留。",
+        description: "为**既有执行 attempt** 派发独立评审子代理（reviewer，只读审查）。评审是附属记录：不新建 attempt、不迁移状态、不覆盖作者 child_id 与结果文件；复用作者工作树；结论落盘 <goalDir>/reviews/<review_id>.md。同一 attempt + 同一候选幂等。reviewer 不得自行 accept/force/fast_track/delivered。**guidance 必须服从单一门禁决策**：返回体/事件 `gate.credential.reused` 显示可复用时，guidance 写「核对凭证与已采集证据（候选/输入/环境/命令/计数/日志）」，不得要求对同一候选同一层级再实跑同一全量门禁（如 `node --test`）；无凭证或 `gate.credential.rejected` 时才写明受影响范围与具体重跑命令；有具体风险/失效可要求针对性补测并说明原因。`reused` 不等于已实际省下测试，合并后新树的必要门禁保留。返回体与 reviewer 提示词含同一份 `test_gate_credential.tested_trees`（树 commit/tree × 已测层级 × 凭证有效性）与 `required_level`；guidance 与已测记录冲突时以已测记录/单一决策为准。",
         parameters: params({
           goal: str,
           attempt: str,
@@ -12803,7 +12832,7 @@ export function apply(ctx, config) {
         // 注意（g-437 P3-b 措辞纠正）：注册处在 `...t.def` **之后**用 sT 取 i18n 字典值覆盖 `description`
         // ⇒ **生效面是 lib/server-i18n.js 的 tool.graph_resolve_accept（zh/en）**，本字面量只是**同步副本**
         // （可读性/兜底）。改文案必须两处同改；prompt-i18n-parity 要求「每个注册工具恰有一把 tool.* 键」⇒ 键不可删。
-        description: "主管裁决目标的接受请求（review.requested 出现后调用）：verdict=accept 通过 / object 提出异议。不含 force 参数：force 仅限人工授权通道（human:*，如负责人经 GUI/HTTP 强制接受）——会话/子代理（agent:*）传 force 一律被拒绝且零副作用；force 不能等同于跳过人工 verdict 直接 delivered。fast_track=true 走机器快速放行：须策略判定为 auto（patch/chore 派生；契约变更/跨 3 个顶层区域/≥150 行产品代码/显式 strict_required 一律升级 strict），且 ①tests（exit_code=0 且 fail=0）②typecheck（exit_code=0）为**调用方证据**（引擎不复跑，须留痕 command/collected_at/source）、③变更规模由**引擎 Git 自算**（machine_report.attempt 必填）、④全部判据以 ✅已验 结尾，四项全绿方可。详见 i18n tool.graph_resolve_accept。",
+        description: "主管裁决目标的接受请求（review.requested 出现后调用）：verdict=accept 通过 / object 提出异议。不含 force 参数：force 仅限人工授权通道（human:*，如负责人经 GUI/HTTP 强制接受）——会话/子代理（agent:*）传 force 一律被拒绝且零副作用；force 不能等同于跳过人工 verdict 直接 delivered。fast_track=true 走机器快速放行：须策略判定为 auto（patch/chore 派生；契约变更/跨 3 个顶层区域/≥150 行产品代码/显式 strict_required 一律升级 strict），且 ①tests（exit_code=0 且 fail=0）②typecheck（exit_code=0）为**调用方证据**（引擎不复跑，须留痕 command/collected_at/source）、③变更规模由**引擎 Git 自算**（machine_report.attempt 必填）、④全部判据以 ✅已验 结尾，四项全绿方可。返回体 `test_gate_credential` 含 `required_level`、`tested_trees`（候选/合并后/最终树 × 已测层级 × 凭证有效性）与复用结论。详见 i18n tool.graph_resolve_accept。",
         parameters: params({
           goal: str,
           verdict: { type: "string", enum: ["accept", "object"] },

@@ -36,6 +36,7 @@ import {
   saveGoal,
   resolveAccept,
   formatReviewPrompt,
+  freezeAttemptCandidate,
 } from "../ops.ts";
 import { readEvents } from "../events.ts";
 import {
@@ -51,6 +52,9 @@ import {
   resolveRequiredLevel,
   testGateCounts,
   writeTestGateCredential,
+  collectTestGateTestedTrees,
+  autoConfigureProjectTestGate,
+  writeProjectTestGateConfig,
   GATE_EVENT_CREATED,
   GATE_EVENT_REJECTED,
   GATE_EVENT_REUSED,
@@ -63,6 +67,7 @@ import {
   TEST_GATE_CREDENTIAL_VERSION,
   type TestGateCredential,
 } from "../domain/test-gate.ts";
+import { goalDelta } from "../delta.ts";
 import { apply } from "../../dist/index.js";
 import { SERVER_I18N } from "../../dist/lib/server-i18n.js";
 import { ownerConnectionStub, createRegisterStub } from "./_http-auth-harness.ts";
@@ -344,6 +349,11 @@ test("g-744 判据1/3/4：小型独立模拟项目真实三角色流程 —— �
     assert.ok(res.test_gate_credential.source.includes(`credentials/${execR.json.credential_id}.json`), "展示来源");
     const reviewerPrompt = String(h.capturedRequests[0]?.prompt?.[0]?.text ?? "");
     assert.match(reviewerPrompt, /### 测试门禁凭证/, "评审输入含测试门禁凭证段");
+    assert.match(reviewerPrompt, /### 树 × 层级已测记录/, "评审输入含树 × 层级已测记录段");
+    assert.ok(reviewerPrompt.includes(head), "评审输入列出候选树 commit");
+    assert.match(reviewerPrompt, /层级=integration 结果=有效通过/);
+    assert.ok(Array.isArray(res.test_gate_credential?.tested_trees) && res.test_gate_credential.tested_trees.length >= 1, "reviewer 返回体含已测树记录");
+    assert.equal(res.test_gate_credential.tested_trees[0]?.kind, "candidate", "按 attempt 记录识别候选树");
     assert.match(reviewerPrompt, /复用判定：可复用/, "评审输入展示复用判定与原因");
     assert.match(reviewerPrompt, /不重复跑同一全量门禁/, "评审纪律：默认复用不重复跑同一全量门禁");
     assert.equal(countLines(fullCounter), 1, "Reviewer 默认复用后全量门禁实际执行次数仍为 1");
@@ -364,6 +374,8 @@ test("g-744 判据1/3/4：小型独立模拟项目真实三角色流程 —— �
     assert.equal(supRes.test_gate_credential?.reusable, true, "Supervisor 复用有效凭证");
     assert.equal(supRes.test_gate_credential?.credential_id, execR.json.credential_id, "复用执行者的全量门禁凭证（不被针对性补测顶掉）");
     assert.match(supRes.test_gate_credential?.summary ?? "", /复用有效凭证/);
+    assert.ok(Array.isArray(supRes.test_gate_credential?.tested_trees), "supervisor 返回体含同一份已测树记录");
+    assert.ok(supRes.test_gate_credential.tested_trees.some((t: any) => t.kind === "candidate" && t.records.some((r: any) => r.level === "integration" && r.clean_pass)), "supervisor 直接看到候选树 integration 已测通过");
     assert.equal(countLines(fullCounter), 1, "三角色流程结束：全量门禁实际执行次数=1");
 
     // ⑤ 三角色各自的执行/复用计数可核对（事件流回放 + 返回体计数）。
@@ -1470,7 +1482,7 @@ test("g-760 att-003 含空格/Windows 路径命令：--root 为 .dsh-graph、--p
 });
 
 /** g-760 att-003 真实派发夹具：普通 Node 项目 + 真实插件 graph_start_attempt（只有 `--worktree false` 走共享目录）。 */
-async function dispatchReal(hook: (ws: string, root: string, attemptId: string) => void, opts: { withPackageJson?: boolean; withTestFiles?: boolean; worktree?: boolean } = {}) {
+async function dispatchReal(hook: (ws: string, root: string, attemptId: string) => void, opts: { withPackageJson?: boolean; withTestFiles?: boolean; worktree?: boolean; acceptanceTier?: string } = {}) {
   const objs = await Promise.all([import("node:child_process"), import("node:fs"), import("node:os"), import("../ops.ts"), import("../../dist/index.js"), import("./_http-auth-harness.ts")]);
   const [cp, fs, os, ops, host, auth] = objs;
   const ws = fs.mkdtempSync(join(os.tmpdir(), "dsh-graph-g760-dispatch-"));
@@ -1521,17 +1533,17 @@ async function dispatchReal(hook: (ws: string, root: string, attemptId: string) 
   const goal = ops.createGoal(root, { title: "g760 首次派发", version: "v1.0", actor: "human:gui", type: "feature" });
   ops.setCriteria(root, goal, ["判据 A"], "human:gui");
   const res = await startAttemptTool.execute(
-    { goal, attempt_brief: "实现一个小功能", task_type: "fix", worktree: opts.worktree === true },
+    { goal, attempt_brief: "实现一个小功能", task_type: "fix", worktree: opts.worktree === true, ...(opts.acceptanceTier ? { acceptance_tier: opts.acceptanceTier } : {}) },
     { agent: { id: "a1", session: { header: { cwd: ws }, id: "sess-super" } }, signal: new AbortController().signal },
   );
   const attemptId = String(res?.attempt ?? "att-001");
   const prompt = String(captured[0]?.prompt?.[0]?.text ?? "");
   const candidate = res?.worktree && typeof res.worktree === "object" && typeof res.worktree.path === "string" ? res.worktree.path : ws;
-  // 配置可写在候选树（隔离 worktree）的 .dsh-graph；无树时为共享看板根。
-  const cfgRoot = existsSync(join(candidate, ".dsh-graph")) ? join(candidate, ".dsh-graph") : root;
+  // att-005：配置落共享看板根 `.dsh-graph/config.json`（隔离候选另镜像一份）。
+  const cfgRoot = root;
   const cfg = readProjectTestGateConfig(cfgRoot);
   const events = readEvents(cfgRoot).filter((e: any) => e.event === "project.config_set");
-  const out = { ws, root, goal, attempt: attemptId, prompt, cfg, events, candidate, cfgRoot };
+  const out = { ws, root, goal, attempt: attemptId, prompt, cfg, events, candidate, cfgRoot, testGate: res?.test_gate ?? null };
   if (hook) void hook;
   return out;
 }
@@ -1578,15 +1590,17 @@ test("g-760 att-003 真实首次派发：非 Node 项目不写 test_gate、不�
   }
 });
 
-test("g-760 att-003 真实首次派发（隔离 worktree）：配置写入候选 worktree 的 .dsh-graph/config.json；--root 共享看板根、--project 为候选 worktree", async () => {
+test("g-760 att-003/att-005 真实首次派发（隔离 worktree）：配置写入共享看板 .dsh-graph/config.json 并镜像候选；--root 共享看板根、--project 为候选 worktree", async () => {
   const r = await dispatchReal(null, { worktree: true });
   try {
     const wt = r.candidate;
     assert.ok(/[\/]\.worktrees[\/]g-\d+-att-0?1$/.test(wt), `真实隔离树路径：${wt}`);
     assert.ok(existsSync(join(wt, ".dsh-graph", "config.json")), "隔离树内候选配置已写入");
     assert.deepEqual(r.cfg?.level, "test");
-    assert.deepEqual(r.events.map((e: any) => e.details.fields), [["test_gate"]], "候选树记录一次 project.config_set");
-    assert.equal(readProjectTestGateConfig(r.root), null, "共享看板根不写隔离候选的配置");
+    assert.deepEqual(r.events.map((e: any) => e.details.fields), [["test_gate"]], "共享看板事件流记录一次 project.config_set");
+    assert.equal(readProjectTestGateConfig(r.root)?.level, "test", "共享看板根写入 test_gate（落点对齐）");
+    assert.equal(readProjectTestGateConfig(r.root)?.test_commands?.test, "node --test", "共享配置命令为 node --test");
+    assert.ok(existsSync(join(wt, ".dsh-graph", "config.json")), "隔离候选镜像一份 test_gate（纳入候选输入身份）");
     assert.match(r.prompt, /--project \S*\.worktrees\S*g-\d+-att-01/, "prompt 的 --project 指向候选 worktree");
     assert.match(r.prompt, new RegExp(`--root \S*${r.root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), "--root 为共享看板根 .dsh-graph");
     assert.equal(resolveRequiredLevel(r.root, r.goal, r.attempt, null, wt), "test", "所需层级读候选树 test_gate（test 层）");
@@ -1639,15 +1653,15 @@ test("g-760 att-004：reviewer 提示词单一门禁决策先于复核指导与�
     assert.ok(p.includes("不得要求或自行对同一候选同一层级再实跑同一全量门禁"), `${lang}：可复用决策不得要求再实跑同一门禁`);
     assert.ok(p.includes("复核指导若提出该要求，与本决策冲突，按本决策改为核对"), `${lang}：明确冲突时以门禁决策为准`);
     assert.ok(p.includes("不把「可复用」或 reused 事件当作已省下测试") || p.includes('do not treat "reusable" or a reused event as proof'), `${lang}：不把 reused 当作实际省下测试`);
-    assert.ok(p.includes("不重复跑同一候选同一层级的全量门禁") || p.includes("do not re-run the full gate for the same candidate and same level"), `${lang}：通用纪律含可复用不重复同一门禁的同义指引`);
+    assert.ok(p.includes("同树同层已测且凭证有效 ⇒ 核对凭证与已测记录，不重复实跑") || p.includes("when the same tree and same level were tested with a valid credential ⇒ verify the credential and tested record, do not run it again"), `${lang}：通用纪律含同树同层不重复实跑的同义指引`);
     assert.equal(p.includes("门禁决策（优先于其后复核指导与通用纪律）：按下方原因重跑受影响范围"), false, `${lang}：可复用时不得出现拒绝复用的重跑决策`);
     if (lang === "zh") {
       assert.ok(p.includes("**复核指导（从属：以上方「测试门禁凭证」决策为准）**"), "zh：复核指导显式从属");
-      assert.ok(p.includes("且「测试门禁凭证」不可复用或未覆盖该结论"), "zh：报告骨架在可复用凭证下不强制自跑");
+      assert.ok(p.includes("且「树 × 层级已测记录 / 测试门禁凭证」没有覆盖该结论的有效记录"), "zh：报告骨架在可复用凭证下不强制自跑");
       assert.ok(!p.includes("见执行派发上下文「测试门禁凭证」段"), "zh：不再错误引用执行派发上下文");
     } else {
       assert.ok(p.includes("**Review guidance (subordinate to the test gate decision above)**"), "en：review guidance subordinate");
-      assert.ok(p.includes("and the test gate credential is not reusable or does not cover the conclusion"), "en：report skeleton qualified");
+      assert.ok(p.includes('the "tested trees x levels" record / test gate credential has no valid record covering the conclusion'), "en：report skeleton qualified");
       assert.ok(!p.includes('see the "Test gate credential" section of the execution dispatch context'), "en：no wrong context reference");
     }
   }
@@ -1691,8 +1705,8 @@ test("g-760 att-004：supervisor-guide / 工具描述 / review-task 双侧的 gu
       assert.ok(guide.includes("合并到集成/最终树是不同树/输入，须在该树执行必要门禁"), "zh guide：合并后新树门禁保留");
       assert.ok(guide.includes("项目 `test_gate.level`"), "zh guide：普通项目层级解析");
       assert.ok(!guide.includes("固定缺省为 `full`"), "zh guide：移除旧的固定 full 缺省表述");
-      assert.ok(guide.includes("同候选已有可复用凭证时先核对凭证与证据、只做必要的独立定向/实机验证，不重复同一全量门禁"), "zh guide：主管自身复核也不重复同一全量门禁");
-      assert.ok(review.includes("不重复跑同一候选同一层级的全量门禁"), "zh review-task：单一决策的复用指引");
+      assert.ok(guide.includes("同候选已有可复用凭证（或同一份树 × 层级已测记录显示同树同层 clean-pass）时先核对凭证与证据"), "zh guide：主管自身复核也不重复同一全量门禁");
+      assert.ok(review.includes("同树同层已测且凭证有效 ⇒ 核对凭证与已测记录，不重复实跑"), "zh review-task：同树同层的复用指引");
       assert.ok(review.includes("不把「可复用」或 reused 事件当作已省下测试"), "zh review-task：reused 不等于省下测试");
       assert.ok(review.includes("普通项目在首次派发前自动配置 `test_gate`"), "zh review-task：普通项目自动配置");
       assert.ok(!review.includes("见执行派发上下文「测试门禁凭证」段"), "zh review-task：移除错误上下文引用");
@@ -1704,8 +1718,8 @@ test("g-760 att-004：supervisor-guide / 工具描述 / review-task 双侧的 gu
       assert.ok(guide.includes("merging into the integration/final tree produces a different tree/input, so the necessary gate must run on that tree"), "en guide：合并后新树门禁保留");
       assert.ok(guide.includes("project's `test_gate.level`"), "en guide：普通项目层级解析");
       assert.ok(!guide.includes("fixed to the default `full`"), "en guide：移除旧的固定 full 缺省表述");
-      assert.ok(guide.includes("when the same candidate already has a reusable credential, first verify the credential and evidence and run only necessary independent targeted/real-machine checks, never repeating the same full gate"), "en guide：主管自身复核也不重复同一全量门禁");
-      assert.ok(review.includes("do not re-run the full gate for the same candidate and same level"), "en review-task：单一决策的复用指引");
+      assert.ok(guide.includes("when the same candidate already has a reusable credential (or the same tested trees x levels record shows the same tree and level clean-pass), first verify the credential and evidence"), "en guide：主管自身复核也不重复同一全量门禁");
+      assert.ok(review.includes("when the same tree and same level were tested with a valid credential ⇒ verify the credential and tested record, do not run it again"), "en review-task：同树同层的复用指引");
       assert.ok(review.includes('do not treat "reusable" or a reused event as proof'), "en review-task：reused 不等于省下测试");
       assert.ok(review.includes("configure `test_gate` automatically before the first dispatch"), "en review-task：普通项目自动配置");
       assert.ok(!review.includes('see the "Test gate credential" section of the execution dispatch context'), "en review-task：移除错误上下文引用");
@@ -1716,4 +1730,149 @@ test("g-760 att-004：supervisor-guide / 工具描述 / review-task 双侧的 gu
   assert.ok(SERVER_I18N.zh["tool.graph_start_review"].includes("不得要求对同一候选同一层级再实跑同一全量门禁"));
   assert.ok(SERVER_I18N.en["tool.graph_start_review"].includes("The guidance must follow the single gate decision"));
   assert.ok(SERVER_I18N.en["tool.graph_start_review"].includes("never demand re-running the same full gate"));
+});
+
+
+/* ============================================================================
+ * g-760 att-005：树身份 × 已测层级 × 凭证有效性（配置落点、多树可辨、双侧同源）
+ * ========================================================================== */
+
+test("g-760 att-005 配置落点：旧版只写候选的 test_gate 迁移到共享看板并记一次事件；共享配置镜像候选", () => {
+  const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g760-landing-"));
+  try {
+    const root = join(ws, ".dsh-graph");
+    init(root);
+    const candidate = join(ws, ".worktrees", "g-760-att-01");
+    mkdirSync(join(candidate, ".dsh-graph"), { recursive: true });
+    const candFile = join(candidate, ".dsh-graph", "config.json");
+    const legacy = JSON.stringify({ test_gate: { level: "test", test_commands: { test: "node --test" } } }, null, 2) + "\n";
+    writeFileSync(candFile, legacy, "utf8");
+    // 共享看板无配置、候选已有旧版自动配置 ⇒ 保留候选并把 test_gate 迁到共享根，只记一次共享事件。
+    const first = autoConfigureProjectTestGate(root, { actor: "system:test", projectDir: candidate });
+    assert.equal(first.level, "test");
+    assert.equal(readProjectTestGateConfig(root)?.test_commands?.test, "node --test", "共享看板落点已生成");
+    assert.equal(readFileSync(candFile, "utf8"), legacy, "候选旧配置原样保留（不覆写）");
+    const events = readEvents(root).filter((e: any) => e.event === "project.config_set");
+    assert.equal(events.length, 1, "共享事件流记录一次 project.config_set");
+    assert.deepEqual(events[0].details.fields, ["test_gate"]);
+    assert.equal(events[0].details.source, "auto-test-gate");
+    assert.equal(first.written, true, "本次写入了共享配置");
+    // 再次调用幂等：不再写盘/记事件。
+    const second = autoConfigureProjectTestGate(root, { actor: "system:test", projectDir: candidate });
+    assert.equal(second.written, false);
+    assert.equal(readEvents(root).filter((e: any) => e.event === "project.config_set").length, 1, "幂等不重复记事件");
+    // 另一棵没有自身配置的候选树：共享配置有效 ⇒ 镜像一份到候选（无重复事件）。
+    const candidate2 = join(ws, ".worktrees", "g-760-att-02");
+    mkdirSync(candidate2, { recursive: true });
+    const third = autoConfigureProjectTestGate(root, { actor: "system:test", projectDir: candidate2 });
+    assert.equal(third.level, "test");
+    assert.equal(existsSync(join(candidate2, ".dsh-graph", "config.json")), true, "共享 test_gate 镜像到新候选树");
+    assert.equal(readProjectTestGateConfig(candidate2 + "/.dsh-graph")?.test_commands?.test, "node --test");
+    assert.equal(readEvents(root).filter((e: any) => e.event === "project.config_set").length, 1, "镜像不重复记共享事件");
+    // 已有正确共享配置不得被覆写。
+    writeProjectTestGateConfig(root, { level: "test", test_commands: { test: "node --test", custom: "node --test" } }, { actor: "human:test" });
+    const sharedBefore = readFileSync(join(root, "config.json"), "utf8");
+    const fourth = autoConfigureProjectTestGate(root, { actor: "system:test", projectDir: candidate });
+    assert.equal(fourth.written, false, "已有正确共享配置原样保留");
+    assert.equal(readFileSync(join(root, "config.json"), "utf8"), sharedBefore);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("g-760 att-005 误传 acceptance_tier=full：不静默降低，返回体给出层级冲突提示", async () => {
+  const r = await dispatchReal(null, { acceptanceTier: "full" });
+  try {
+    assert.ok(r.testGate, "graph_start_attempt 返回体含 test_gate 现场");
+    assert.equal(r.testGate.required_level, "full", "显式 acceptance_tier 保持所需层级 full");
+    assert.equal(r.testGate.configured_level, "test", "项目配置层仍为 test");
+    assert.match(String(r.testGate.level_warning ?? ""), /不静默降低/);
+    assert.match(String(r.testGate.level_warning ?? ""), /不会.*覆盖.*full/);
+    assert.match(r.prompt, /层级冲突提示（给主管，不是给执行者的任务）/, "派发提示词同步给出冲突提示");
+  } finally {
+    rmSync(r.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-760 att-005 多树：候选与合并后树凭证可辨；输入变化拒绝复用；graph_delta / resolveAccept 直接看到同一份已测记录", () => {
+  const sim = makeSimProject();
+  try {
+    const { ws, head } = sim;
+    const root = join(ws, ".dsh-graph");
+    init(root);
+    writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+    const goal = createGoal(root, { title: "g-760 att-005 多树", version: "v-sim", type: "feature", actor: "human:gui" });
+    setCriteria(root, goal, ["判据1：add 正确 ✅已验"], "human:gui");
+    const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui" });
+    ensureExecutionInProgress(root, goal, { actor: "agent:exec", reason: "attempt 派发" });
+    const goalDir = dirname(findGoalFile(root, goal));
+    freezeAttemptCandidate(root, goal, attempt, { actor: "test" });
+    const record = { exit_code: 0, pass: 3, fail: 0, skip: 0, cancel: 0, todo: 0, at: "2026-12-26T00:00:00.000Z", log_ref: "logs/test.log" };
+    const candidateCred = buildTestGateCredential({
+      id: "cred-candidate", goal, attempt, role: "executor", repoDir: ws, level: "full",
+      command: "node --test core/tests/calc.test.mjs core/tests/extra.test.mjs", targets: 2,
+      result: record, created_at: "2026-12-26T00:00:00.000Z",
+    });
+    writeTestGateCredential(root, goalDir, candidateCred);
+    let trees = collectTestGateTestedTrees(root, goal);
+    assert.equal(trees.length, 1);
+    assert.equal(trees[0].kind, "candidate");
+    assert.deepEqual(trees[0].attempts, [attempt]);
+    assert.equal(trees[0].records[0].level, "full");
+    assert.equal(trees[0].records[0].clean_pass, true);
+    assert.equal(trees[0].commit, head);
+
+    // 同一棵树的未提交输入变化 ⇒ 凭证失效（reviewer 侧拒绝复用，原因点名 input_digest）。
+    const untracked = join(ws, "tmp-extra-input.txt");
+    writeFileSync(untracked, "changed input\n", "utf8");
+    const afterInput = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(afterInput.decision.reusable, false);
+    assert.ok(afterInput.decision.reasons.some((r) => r.code === "input_digest"), "输入变化 ⇒ input_digest 拒绝");
+    rmSync(untracked, { force: true });
+
+    // 合并后/最终树：新 commit + 新凭证（另一 attempt）。收集器按 commit/tree 分成两组，可辨候选树与工作区 HEAD 树。
+    writeFileSync(join(ws, "src", "calc.mjs"), "export function add(a, b) { return a + b; } // merged\n", "utf8");
+    git(ws, ["add", "-A"]);
+    git(ws, ["-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "merge candidate"]);
+    const merged = git(ws, ["rev-parse", "HEAD"]).trim();
+    assert.notEqual(merged, head);
+    const mergedCred = buildTestGateCredential({
+      id: "cred-merged", goal, attempt: "att-merge", role: "executor", repoDir: ws, level: "full",
+      command: "node --test core/tests/calc.test.mjs core/tests/extra.test.mjs", targets: 2,
+      result: record, created_at: "2026-12-26T00:10:00.000Z",
+    });
+    writeTestGateCredential(root, goalDir, mergedCred);
+    trees = collectTestGateTestedTrees(root, goal);
+    assert.equal(trees.length, 2, "候选树与合并后树分为两条已测记录");
+    const candTree = trees.find((t) => t.commit === head)!;
+    const mergedTree = trees.find((t) => t.commit === merged)!;
+    assert.ok(candTree && mergedTree, "两条树身份都在记录中");
+    assert.equal(candTree.kind, "candidate");
+    assert.equal(mergedTree.kind, "workspace-head");
+    assert.equal(mergedTree.records[0].clean_pass, true);
+    assert.equal(candTree.tree === mergedTree.tree, false, "commit/tree 指纹不同 ⇒ 不同树");
+
+    // 新树（合并后工作区 HEAD）没有该 attempt 的凭证 ⇒ 旧候选凭证不得复用（须在新树跑必要门禁）。
+    const afterMerge = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(afterMerge.decision.reusable, false, "合并后树不得复用候选树旧凭证");
+    assert.ok(afterMerge.decision.reasons.some((r) => r.code === "candidate_commit"), "拒绝原因点名树/候选变化");
+
+    // 主管的 resolveAccept：返回体同源 tested_trees（不靠 reviewer 转述）。
+    const sup = resolveAccept(root, goal, { actor: "agent:sup", verdict: "accept", statePrep: true });
+    assert.equal(sup.ok, true);
+    assert.equal(sup.test_gate_credential?.tested_trees?.length, 2);
+    assert.ok(sup.test_gate_credential.tested_trees.some((t: any) => t.kind === "workspace-head"));
+
+    // 主管的 graph_delta：完成项直接带 test_gate（与 reviewer 同源，列出两棵树）。
+    const delta = goalDelta(root);
+    assert.equal(delta.ok, true);
+    const item = delta.completed.find((i: any) => i.goal === goal);
+    assert.ok(item, "目标出现在完成项");
+    assert.equal(item.test_gate?.required_level, "full");
+    assert.equal(item.test_gate?.tested_trees?.length, 2, "delta 列出候选树与合并后树");
+    assert.ok(item.test_gate.tested_trees.some((t: any) => t.kind === "candidate" && t.records.some((r: any) => r.clean_pass)));
+    assert.ok(item.test_gate.tested_trees.some((t: any) => t.kind === "workspace-head" && t.records.some((r: any) => r.clean_pass)));
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
 });

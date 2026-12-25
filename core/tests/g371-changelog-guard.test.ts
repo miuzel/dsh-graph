@@ -36,7 +36,8 @@ const CHANGELOG_PATH = join(repoRoot, "CHANGELOG.md");
  * 这是「删整节 / 删某节一条」必红的唯一可靠手段（M3 复盘：弱规则接不住多条节内的删除）。
  */
 const EXPECTED_SECTIONS: Array<{ version: string; bullets: number }> = [
-  // g-760：v1.8.0-alpha.5 是预发布版本节（alpha 发布，v1.8.0 正式节尚未收口）。
+  // g-760：v1.8.0-alpha.6 / alpha.5 是预发布版本节（alpha 发布，v1.8.0 正式节尚未收口）。
+  { version: "v1.8.0-alpha.6", bullets: 4 },
   { version: "v1.8.0-alpha.5", bullets: 3 },
   // g-760：v1.8.0-alpha.4 是预发布版本节（alpha 发布，v1.8.0 正式节尚未收口）。
   { version: "v1.8.0-alpha.4", bullets: 4 },
