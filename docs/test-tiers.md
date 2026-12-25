@@ -123,7 +123,7 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
   旧 `connection` 句柄的 owner mint 面；g-756 起改用**真实宿主登录夹具** `core/tests/_host-auth.ts`
   （经 `webserver/entry-url` 公开入口拿带 launch token 的登录 URL → 真实 HTTP GET → 宿主 303 + 签发的
   owner Cookie），不再依赖 `ownerAuthSurface()`。g-755 按用例粒度拆出的 8 个 `*-owner-mint.test.ts`
-  （24 例，断言原样）迁回 `integration`（`full` 通过 include 覆盖），并登记进 `focused/auth-surface`；
+  （24 例，断言等价或更严：g507 B4 由内部 reason 字面量改为「503 + no-store + 拒绝语义」）迁回 `integration`（`full` 通过 include 覆盖），并登记进 `focused/auth-surface`；
   `focused/owner-mint` 专题已撤。夹具自证 `g756-host-auth-fixture.test.ts`（6 例）归 `full`。
   两个 profile 均可运行（真实验证记录见环境文档 §9.0b）。
 - **全部产物在仓库 `tmp/` 内**：矩阵与跨树复验入口都在运行前自检 `TMPDIR`（及 `DSH_HOME`）必须解析到

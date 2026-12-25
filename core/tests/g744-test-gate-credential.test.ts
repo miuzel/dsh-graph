@@ -170,7 +170,10 @@ function git(cwd: string, args: string[]): string {
 /** 小型独立模拟项目：真实 git 仓库 + 真实 node --test 测试（计数文件写入被忽略目录以免改变输入身份）。 */
 function makeSimProject() {
   const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g744-sim-"));
-  git(ws, ["init", "-q", "-b", "main"]);
+  // g-756 att-002：不依赖机器全局 git 配置（init.defaultBranch 可为 master、identity 可能缺省）——
+  // 显式建 main 分支并带 -c 身份提交，使该用例在干净环境与全量并发下确定可复现。
+  git(ws, ["init", "-q"]);
+  git(ws, ["symbolic-ref", "HEAD", "refs/heads/main"]);
   git(ws, ["config", "user.email", "t@e"]);
   git(ws, ["config", "user.name", "t"]);
   mkdirSync(join(ws, "src"), { recursive: true });
@@ -215,7 +218,7 @@ function makeSimProject() {
     "utf8",
   );
   git(ws, ["add", "."]);
-  git(ws, ["commit", "-qm", "init sim project"]);
+  git(ws, ["-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "init sim project"]);
   const head = git(ws, ["rev-parse", "HEAD"]).trim();
   return { ws, head };
 }

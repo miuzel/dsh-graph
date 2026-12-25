@@ -24,7 +24,28 @@ async function waitFor(fn: () => boolean, label: string, timeoutMs = 5000) {
 }
 
 test("g-610 rev-02 真实 HTTP owner 路径：401/403 先于业务；在途 abandon 409；第二 start 409 且零新 attempt", async () => {
-  const h = await makeRealHost({ holdPrepare: true, http: true });
+  const h = await makeRealHost({ http: true });
+  // g-756 att-002：`holdPrepare` 只挂在 `prepareContinuable`（0.3 无调用方，0.4 的
+  // `continuable: true` 也不走它），且 `startLocal` 完成很快、`dispatch_in_flight` 会被宿主
+  // 提前结算（间歇 abandon 200）。改为在宿主 runtime 的 manager（0.3/0.4 同形）的
+  // `startLocal` 上装确定性屏障：`continuable: true` provider 的真实唯一启动路径就是
+  // `manager.startLocal`，屏障在真实调用之前 await ⇒ spawn 未返回、`dispatch_in_flight`
+  // 必然敞开（不靠扩大 waitFor 条件）；断言原样不动。
+  const runtime = h.subagents as any;
+  const manager = runtime?.manager;
+  assert.ok(manager && typeof manager.startLocal === "function", "subagent runtime 必须已绑定 manager.startLocal（真实启动路径）");
+  const origStartLocal = manager.startLocal;
+  const startHold = Promise.withResolvers<void>();
+  let startLocalCalls = 0;
+  manager.startLocal = async function (...args: any[]) {
+    startLocalCalls += 1;
+    await startHold.promise;
+    return origStartLocal.apply(this, args);
+  };
+  const restoreHold = () => {
+    startHold.resolve();
+    manager.startLocal = origStartLocal;
+  };
   try {
     const goal = await makeGoal(h, "rev2 http inflight race");
     const path = "/api/dsh-graph/start-execution";
@@ -41,6 +62,7 @@ test("g-610 rev-02 真实 HTTP owner 路径：401/403 先于业务；在途 aban
       const f = join(dirname(findGoalFile(h.root, goal)), "attempts", a.id, "attempt.md");
       return existsSync(f) && loadGoal(f).meta.dispatch_in_flight === true && !loadGoal(f).meta.child_id;
     }, "HTTP attempt in_flight");
+    await waitFor(() => startLocalCalls > 0, "宿主真实启动路径 manager.startLocal 到达（在途 hold 点生效）");
     const att = h.attempts(goal)[0];
 
     const ab = await h.http.request("POST", "/api/dsh-graph/abandon-attempt", { cookie }, { goal, attempt: att.id, reason: "http normal race", workspace: h.ws });
@@ -55,6 +77,7 @@ test("g-610 rev-02 真实 HTTP owner 路径：401/403 先于业务；在途 aban
     // g-756：`fake.hold()` 在 `releasePrepare()` 之前建好（gate 从首轮 stream 就卡住）。
     h.fake.hold();
     h.releasePrepare();
+    startHold.resolve();
     const first: any = await firstP;
     assert.equal(first.status, 200, JSON.stringify(first.body));
     assert.ok(first.body?.child_id, "原 HTTP spawn 正常 bind");
@@ -69,6 +92,7 @@ test("g-610 rev-02 真实 HTTP owner 路径：401/403 先于业务；在途 aban
     assert.equal(h.attempts(goal).length, 1);
     assert.equal(readEvents(h.root).filter((e) => e.event === "attempt.bound" && e.details?.attempt === att.id).length, 1);
   } finally {
+    restoreHold();
     h.fake.release();
     h.releasePrepare();
     await h.shutdown();

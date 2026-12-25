@@ -370,9 +370,13 @@ g-645 是否可交付由主管在 review 关口裁决，本文不做结论。
 | `tamperSignature / expirePayload / renameCookie` | 仅用于负向样本（在**已签发** Cookie 上做篡改，证明宿主拒绝） |
 | `hostRequest(origin, method, path, headers)` | 真实 socket 请求（真实 Host 头） |
 
-两个 profile 的适配差异：**无差异**——`0.3.0-rc.4` 与 `0.4.0-alpha.1` 都提供同形的
+两个 profile 的适配差异：公开登录面**同形**——`0.3.0-rc.4` 与 `0.4.0-alpha.1` 都提供
 `dsh-host-authentication-token`（`apply/inject/Config`）与 `webserver/entry-url` 监听；夹具只依赖这两处
-公开面，不含版本分支、不读 `BrowserAuth`、不自造签名器、不读生产凭据。
+公开面，不含版本分支、不读 `BrowserAuth`、不自造签名器、不读生产凭据。宿主子代理运行时的可续轮
+能力字段有版本差异（0.3 线读 `prepareContinuable()` 方法，0.4 线读 `continuable: true` 布尔位），
+但两线的 `continuable: true` provider 都只走 `manager.startLocal`；因此 `g610-owner-mint-real-host.test.ts`
+rev-02 的确定性屏障（在 `manager.startLocal` 上 hold，释放前 spawn 不返回）对两个 profile 同形适用，
+不再依赖 `prepareContinuable` 或时序等待。
 
 夹具自证套件 `core/tests/g756-host-auth-fixture.test.ts`（6 例，登记 `full`）：① 公开入口 → 真实 303 +
 Cookie → 业务 200；② 匿名 401、篡改/过期/陌生名/无效 Cookie 401；③ 跨 authority（Host 替换 / 跨源
@@ -386,19 +390,22 @@ skip）；⑥ 单一受保护入口不回归。
 | --- | --- | --- |
 | 夹具自证 `g756-host-auth-fixture.test.ts` | 6/6 pass | 6/6 pass |
 | 8 个 `*-owner-mint.test.ts`（24 例） | 24/24 pass | 24/24 pass（见下注） |
+| `g610-owner-mint-real-host.test.ts` rev-02 连续重跑（att-002 修复后） | 确定通过 | 确定通过 |
 | `g507-http-auth-real-host.test.ts`（3 例非 mint） | 3/3 pass | — |
 | `g610-single-active-real-host.test.ts`（15 例非 mint） | 15/15 pass | — |
 
-注：0.4 上 `g610-owner-mint-real-host.test.ts` 的 rev-02 存在**既有**间歇性失败（在途 abandon 断言与
-子代理「立即结束」的时序竞态，非登录/鉴权夹具问题）；针对性重跑通过。其余 7 文件在两个 profile 上稳定全绿。
+注：g-756 att-002 修复前，`g610-owner-mint-real-host.test.ts` 的 rev-02 在 **0.3.0-rc.4 与
+0.4.0-alpha.1 都会间歇失败**（在途 abandon 断言与 `dispatch_in_flight` 窗口被提前结算的时序竞态，
+原因为 `holdPrepare` 只挂在 `prepareContinuable` 上——0.3 无调用方、0.4 的 `continuable: true`
+provider 也不走它）。修复后该例在两个 profile 上由 `manager.startLocal` 确定性屏障卡住在途窗口，
+连续重跑通过；其余 7 个文件两 profile 稳定全绿。
 
 已迁移：g-755 拆出的 8 个 `*-owner-mint.test.ts`（24 例）改用上述夹具（g507 5 + g610 2 + g612 1+1+1 +
 g667 4+7 + requests-g661 3），移除 `ownerAuthSurface()` 的 `HostProfileError` fail-closed 依赖；分层从
 `focused/owner-mint`（专题已撤）**迁回 `integration`**（`full` 通过 include 覆盖），并登记进
 `focused/auth-surface`。`g756-host-auth-fixture.test.ts` 归 `full`。原 44 个非 mint 日常用例未动。
 
-已知未验证项：0.4.0-alpha.1 上 `g610-owner-mint-real-host.test.ts` 的 rev-02 间歇性时序（既有）；
-Windows 原生宿主未验证；0.2.x 线（非声明区间）不再验证。
+已知未验证项：Windows 原生宿主未验证；0.2.x 线（非声明区间）不再验证。
 
 ### 9.0 隔离实例子代理 TMPDIR 的已知宿主限制（g-743）
 
