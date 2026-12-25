@@ -44,6 +44,7 @@ import {
   requireCleanTmpdir,
   repoRoot,
   repoTmpRoot,
+  HOST_PREP_ROOT_ENV,
 } from "./_clean-sandbox.ts";
 
 const GRAPH_DIR = ".dsh-graph";
@@ -90,8 +91,17 @@ test("g-681 判据1：干净沙箱落在仓库外 os.tmpdir() 固定根下，祖
     const expectedRoot = realpathSync(cleanSandboxRoot());
     const real = realpathSync(sandbox.dir);
 
-    // 1) 在 os.tmpdir() 下的固定干净根之内（判据与清理都锚定在这里）
-    assert.equal(expectedRoot, join(realpathSync(tmpdir()), CLEAN_SANDBOX_DIRNAME));
+    // 1) 干净根按会话来源解析（g-757）：
+    //    - 通用 shell：g-681 方案 B2 的权威根 `<realpath(os.tmpdir())>/dsh-graph-clean-sandbox`；
+    //    - 宿主 prep 会话（`DSH_GRAPH_HOST_PREP_ROOT` 已导出）：`<prepRoot>/clean-sandbox`，prepRoot 在宿主
+    //      os.tmpdir() 下（祖先链无 .dsh-graph、非 Git 工作树），不是仓库内路径。
+    const prepRoot = process.env[HOST_PREP_ROOT_ENV];
+    if (prepRoot) {
+      assert.equal(expectedRoot, join(realpathSync(prepRoot), "clean-sandbox"), "prep 会话下干净根必须在 prep 导出的根之下");
+      assert.ok(!realpathSync(prepRoot).startsWith(realpathSync(repoRoot) + sep), `prep 干净根必须在仓库外：${prepRoot}`);
+    } else {
+      assert.equal(expectedRoot, join(realpathSync(tmpdir()), CLEAN_SANDBOX_DIRNAME), "通用 shell 下干净根必须等于 os.tmpdir() 权威根");
+    }
     assert.ok(real.startsWith(expectedRoot + sep), `沙箱应在 ${expectedRoot} 之下，实际 ${real}`);
 
     // 2) 在仓库外、也不在仓库 tmp/ 内 —— 这是 B2 的核心，也是「祖先链必含主树看板」的结构性解法
@@ -204,8 +214,15 @@ test("g-681 判据3b：requireCleanTmpdir 对仓库 tmp/ 与脏祖先 fail-close
     }
 
     // 自建脏祖先：报错必须点名它（证明判定来自真实 fs，不是写死主树路径）
-    // 同上：负向对照临时目录（脏祖先），不在干净根内，finally 立即删。
-    const dirtyRoot = normalizePathMaybeMissing(mkdtempSync(join(realpathSync(tmpdir()), "g681-pre-dirty-")));
+    // 负向对照临时目录（脏祖先），不在干净根内，finally 立即删。
+    // g-757：放在**宿主**临时根或 prep 干净根的父目录下——不能放 worktree 私有 TMPDIR（prep 会话里它在仓库内，
+    // 会在「仓库 tmp/ 内」分支先被判红，走不到祖先链判定），也不是 g-681 典型用户场景（仓库外 os.tmpdir()）。
+    const dirtyBase = (() => {
+      const prepRoot = process.env[HOST_PREP_ROOT_ENV];
+      if (prepRoot) return dirname(realpathSync(prepRoot));
+      return realpathSync(tmpdir());
+    })();
+    const dirtyRoot = normalizePathMaybeMissing(mkdtempSync(join(dirtyBase, "g681-pre-dirty-")));
     try {
       mkdirSync(join(dirtyRoot, GRAPH_DIR), { recursive: true });
       const dirtyVerdict = requireCleanTmpdir(dirtyRoot);

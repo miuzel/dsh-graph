@@ -59,6 +59,7 @@ import { parseArchiveBlock } from "../domain/archive.ts";
 import { parseLifecycleBlock } from "../domain/lifecycle.ts";
 import { webGraphRoute } from "../service/web-routes.ts";
 import { markDeliveredAsStatePrep } from "./_state-prep.ts";
+import { cleanSandboxContainer } from "./_clean-sandbox.ts";
 import { WRITE_MODE_COMMANDS } from "../service/write-commands.ts";
 
 /* ============================================================================
@@ -91,8 +92,8 @@ function realRepo(ws: string) {
  * 关键：`worktree.head` 写 `repo.base`（= 派发锚点，真实派发时就是基线），
  * **不写** `repo.cand` —— 候选必须由收尾采集产生，否则测的就不是生产路径。
  */
-function setup(prefix = "g693-gate") {
-  const ws = mkdtempSync(join(tmpdir(), `dsh-graph-${prefix}-`));
+function setup(prefix = "g693-gate", baseDir?: string) {
+  const ws = mkdtempSync(join(baseDir ?? tmpdir(), `dsh-graph-${prefix}-`));
   const root = join(ws, ".dsh-graph");
   init(root);
   const goal = createGoal(root, { title: "g693 review 门禁", actor: "human:gui" });
@@ -627,7 +628,11 @@ test("g-693 att-011 P0① 无 keyed open 的旧数据：keyed started 也按事�
 });
 
 test("g-693 P0① worktree=false 路径：候选仍取自真实执行树，不回退锚点", () => {
-  const s = setup("nonisolated");
+  // g-757：本用例的前提是「工作区仓库不是 git 仓库」——而 prep 入口把 TMPDIR 设为 worktree 私有运行态，
+  // 其祖先链（worktree）带 `.git`，node 侧 HEAD 读取会沿祖先命中它。故把工作区放在**祖先链无 .git** 的
+  // 仓库外干净根（prep 会话的干净根 / 通用 shell 的 os.tmpdir()）里，前提才真正成立；断言原样不变。
+  const cleanBase = cleanSandboxContainer("g693-nonisolated");
+  const s = setup("nonisolated", cleanBase);
   try {
     // `worktree:false` ⇒ 读工作区仓库（= 看板根的父目录）。
     const doc = loadGoal(s.attFile);
@@ -640,6 +645,8 @@ test("g-693 P0① worktree=false 路径：候选仍取自真实执行树，不�
     assert.equal(frozen.commit, null, "工作区仓库不是 git 仓库时如实取不到（不猜）");
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
+    // 收掉本用例独占的干净容器（g-757：只删自己 mkdtemp 的容器与其空根，不碰他人目录）。
+    try { rmSync(cleanBase, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
 

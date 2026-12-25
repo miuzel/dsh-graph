@@ -26,9 +26,10 @@
  * 本脚本只负责 CLI 与安装动作；它从不改产品代码、不碰共享 `node_modules`、不跑 pnpm。
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -163,6 +164,70 @@ function privateEnvVars(profile) {
   return { root, base, dirs };
 }
 
+/**
+ * g-757：宿主 prep 的**干净沙箱根**（供 `core/tests/_clean-sandbox.ts` 的 g-681 用例组使用）。
+ *
+ * g-740 prep 把进程 `TMPDIR` 设为 worktree 私有运行态 `<worktree>/tmp/env/<profile>/tmp`，其祖先链必经
+ * worktree 与主树 `.dsh-graph` —— 而 g-681 要求干净沙箱「仓库外、祖先链无 `.dsh-graph`、非 Git 工作树」。
+ * 因此 prep 在**宿主 `os.tmpdir()`** 下为本次调用独占建一个干净根（`mkdtemp` 随机名，祖先链现场自证：
+ * 无 `.dsh-graph`、无 `.git`），通过 `DSH_GRAPH_HOST_PREP_ROOT` 导出；`_clean-sandbox` 在此会话内把
+ * 沙箱根解析到 `<prepRoot>/clean-sandbox/`，prep 结束时（成功/失败，先于日志清理/保留）整体删除。
+ * 不改 g-740 的私有运行态 TMPDIR/DSH_HOME，也不改全局 TMPDIR；其他 worktree 读不到不属于自己的根。
+ *
+ * 在宿主的临时根本身不干净（祖先链有 `.dsh-graph` 或位于 Git 工作树内，如有人把 TMPDIR 指进仓库）时
+ * 拒绝分配（返回 null）并提示，不悄悄回落。
+ */
+function allocateHostPrepTmp() {
+  // g-757：嵌套 prep（测试里的 prep 在另一个 prep 会话内运行）继承的 TMPDIR 已是 worktree 私有运行态，
+  // 不能当宿主临时根；此时在外层 prep 的干净根（宿主 os.tmpdir() 下、已自证干净）里再分一个本次独占的子根。
+  // 单层 prep（常规情形）走宿主 os.tmpdir()。
+  const parent = (process.env.DSH_GRAPH_HOST_PREP_ROOT ?? "").trim();
+  let base;
+  if (parent) {
+    try { base = realpathSync(parent); } catch { return { root: null, problem: `外层 prep 干净根不可用：${parent}` }; }
+  } else {
+    try { base = realpathSync(tmpdir()); } catch { return { root: null, problem: `宿主临时目录不可用：${tmpdir()}` }; }
+  }
+  const hit = ancestorHit(base);
+  if (hit) return { root: null, problem: `宿主临时目录 ${base} 不安全（${hit}），无法分配干净沙箱根；请检查 TMPDIR/系统临时目录` };
+  let root;
+  try {
+    const dir = realpathSync(mkdtempSync(join(base, "dsh-graph-host-prep-")));
+    root = dir;
+    // 独占（0700）：本次调用专属，其他用户不可读写；该根内只承载本次测试的干净沙箱。
+    chmodSync(dir, 0o700);
+  } catch (error) {
+    return { root: null, problem: `无法在 ${base} 下创建 prep 干净沙箱根：${error?.message ?? error}` };
+  }
+  const real = realpathSync(root);
+  const after = ancestorHit(real);
+  if (after) {
+    try { rmSync(real, { recursive: true, force: true }); } catch { /* ignore */ }
+    return { root: null, problem: `新建的 prep 干净根 ${real} 祖先链不安全（${after}）` };
+  }
+  return { root: real, problem: null };
+}
+
+/** child 是否等于 parent 或位于其下（realpath 后比较）。 */
+function isSameOrUnder(child, parent) {
+  const c = (() => { try { return realpathSync(child); } catch { return child; } })();
+  const p = (() => { try { return realpathSync(parent); } catch { return parent; } })();
+  return c === p || c.startsWith(p + sep);
+}
+
+/** 祖先链上是否含 `.dsh-graph` 或 `.git`（自根向上，含自身；命中返回 `dir/name`）。 */
+function ancestorHit(dir) {
+  let cur = dir;
+  for (;;) {
+    for (const name of [".dsh-graph", ".git"]) {
+      if (existsSync(join(cur, name))) return join(cur, name);
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
 function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
@@ -287,6 +352,34 @@ async function prep(argv) {
       return 1;
     }
   }
+  // g-757：本次调用的干净沙箱根（宿主临时根下，祖先链自证干净）；与 g-740 私有运行态并列导出，互不替代。
+  const cleanPrep = allocateHostPrepTmp();
+  if (cleanPrep.root === null) {
+    process.stderr.write(`[host-prep] CLEAN-ROOT-FAIL ${cleanPrep.problem}\n`);
+    return 1;
+  }
+  const prepBase = realpathSync((process.env.DSH_GRAPH_HOST_PREP_ROOT ?? "").trim() || tmpdir());
+  // g-757：清理只删**本次调用独占创建**的 prep 根（其祖先链上不得有别的 prep 根）。
+  // 嵌套 prep 继承的 TMPDIR 是 worktree 私有运行态，而 run-tests 的干净事件通道目录等也在该 TMPDIR 下，
+  // 不能把外层 prep 的根当成自己的删除对象。
+  const disposePrepTmp = () => {
+    try {
+      const real = realpathSync(cleanPrep.root);
+      if (!isSameOrUnder(real, prepBase) || real === prepBase) return;
+      let cur = real;
+      let owned = false;
+      while (cur !== prepBase) {
+        if (cur && cur !== real && basename(cur).startsWith("dsh-graph-host-prep-")) return; // 位于另一个 prep 根之下：不删
+        const parentDir = dirname(cur);
+        if (parentDir === cur) break;
+        cur = parentDir;
+        if (cur === prepBase) { owned = true; break; }
+      }
+      if (owned && basename(real).startsWith("dsh-graph-host-prep-")) {
+        rmSync(real, { recursive: true, force: true });
+      }
+    } catch { /* ignore */ }
+  };
   const envVars = {
     DSH_GRAPH_HOST_PROFILE: profile,
     DSH_GRAPH_HOST_STACK_DIR: binding.dir,
@@ -301,6 +394,9 @@ async function prep(argv) {
     // 与 privateEnvVars 的 DSH_GRAPH_BUILD_DEPS 口径一致：prep 壳内构建（bash scripts/build.sh / build-standalone.mjs）
     // 需要该变量指向 build-deps 根（否则 standalone 步骤找不到 esbuild）；这里只导出，不自动安装。
     DSH_GRAPH_BUILD_DEPS: dirs.DSH_GRAPH_BUILD_DEPS,
+    // g-757：本 worktree 根 + 本次调用的干净沙箱根（宿主临时根下、祖先链自证无 .dsh-graph/.git）。
+    DSH_GRAPH_TEST_REPO_ROOT: realpathSync(repoRoot),
+    DSH_GRAPH_HOST_PREP_ROOT: cleanPrep.root,
   };
   const envSh = writePrivateEnv(base, envVars);
   const env = { ...process.env, ...envVars, DSH_GATE_DISCOVERY: "explicit", DSH_GATE_DSH_ROOT: binding.dir };
@@ -317,7 +413,12 @@ async function prep(argv) {
   process.stderr.write(`[host-prep] profile=${profile} source=${binding.source} stack=${binding.dir} DSH_HOME=${dirs.DSH_HOME} TMPDIR=${dirs.TMPDIR} XDG_RUNTIME_DIR=${dirs.XDG_RUNTIME_DIR} env=${envSh} run=${runDir} START\n`);
   // 日志经 tee 式落盘：输出仍直通终端，同时保留完整日志供失败诊断。
   const commandLine = `${shellQuote(command[0])} ${command.slice(1).map(shellQuote).join(" ")}`;
-  const result = spawnSync("bash", ["-o", "pipefail", "-c", `${commandLine} 2>&1 | tee ${shellQuote(logPath)}`, ], { cwd: repoRoot, env, stdio: ["ignore", "inherit", "inherit"] });
+  let result;
+  try {
+    result = spawnSync("bash", ["-o", "pipefail", "-c", `${commandLine} 2>&1 | tee ${shellQuote(logPath)}`, ], { cwd: repoRoot, env, stdio: ["ignore", "inherit", "inherit"] });
+  } finally {
+    disposePrepTmp();
+  }
   const exit = result.signal ? 128 + (OS_SIGNALS[result.signal] ?? 0) : (result.status ?? 1);
   const ms = Date.now() - started;
   // 汇总（判据 5）：收敛信号；完整输出在日志文件（失败保留、成功清理）。
