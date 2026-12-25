@@ -1690,6 +1690,7 @@ test("g-760 att-004：supervisor-guide / 工具描述 / review-task 双侧的 gu
       assert.ok(guide.includes("合并到集成/最终树是不同树/输入，须在该树执行必要门禁"), "zh guide：合并后新树门禁保留");
       assert.ok(guide.includes("项目 `test_gate.level`"), "zh guide：普通项目层级解析");
       assert.ok(!guide.includes("固定缺省为 `full`"), "zh guide：移除旧的固定 full 缺省表述");
+      assert.ok(guide.includes("同候选已有可复用凭证时先核对凭证与证据、只做必要的独立定向/实机验证，不重复同一全量门禁"), "zh guide：主管自身复核也不重复同一全量门禁");
       assert.ok(review.includes("不重复跑同一候选同一层级的全量门禁"), "zh review-task：单一决策的复用指引");
       assert.ok(review.includes("不把「可复用」或 reused 事件当作已省下测试"), "zh review-task：reused 不等于省下测试");
       assert.ok(review.includes("普通项目在首次派发前自动配置 `test_gate`"), "zh review-task：普通项目自动配置");
@@ -1701,6 +1702,7 @@ test("g-760 att-004：supervisor-guide / 工具描述 / review-task 双侧的 gu
       assert.ok(guide.includes("merging into the integration/final tree produces a different tree/input, so the necessary gate must run on that tree"), "en guide：合并后新树门禁保留");
       assert.ok(guide.includes("project's `test_gate.level`"), "en guide：普通项目层级解析");
       assert.ok(!guide.includes("fixed to the default `full`"), "en guide：移除旧的固定 full 缺省表述");
+      assert.ok(guide.includes("when the same candidate already has a reusable credential, first verify the credential and evidence and run only necessary independent targeted/real-machine checks, never repeating the same full gate"), "en guide：主管自身复核也不重复同一全量门禁");
       assert.ok(review.includes("do not re-run the full gate for the same candidate and same level"), "en review-task：单一决策的复用指引");
       assert.ok(review.includes('do not treat "reusable" or a reused event as proof'), "en review-task：reused 不等于省下测试");
       assert.ok(review.includes("configure `test_gate` automatically before the first dispatch"), "en review-task：普通项目自动配置");
