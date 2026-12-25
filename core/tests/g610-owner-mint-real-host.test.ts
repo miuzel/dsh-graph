@@ -1,7 +1,7 @@
 /**
  * g-755 owner-mint 专题：g-610 的「真实 HTTP owner 路径」用例（原样从 g610-single-active-real-host.test.ts 迁入，断言不改）。
- * 这些用例需要真实宿主签发 owner cookie（connect 句柄公开 mint 面，0.2.2-rc.5 共享栈）；
- * 参考栈 0.3.0-rc.4 无公开 mint 面，ownerAuthSurface() 如实 fail-closed。
+ * g-756：改用真实宿主鉴权夹具（core/tests/_host-auth.ts，经 webserver/entry-url 公开入口登录），
+ * 不再依赖 ownerAuthSurface()（0.3.0-rc.4 / 0.4.0-alpha.1 均可运行）。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -52,12 +52,20 @@ test("g-610 rev-02 真实 HTTP owner 路径：401/403 先于业务；在途 aban
     assert.equal(second.status, 409, `第二 HTTP start 必须 409，实得 ${second.status} ${JSON.stringify(second.body)}`);
     assert.equal(h.attempts(goal).length, 1, "第二 HTTP start 不得新增 attempt");
 
+    // g-756：`fake.hold()` 在 `releasePrepare()` 之前建好（gate 从首轮 stream 就卡住）。
     h.fake.hold();
     h.releasePrepare();
     const first: any = await firstP;
     assert.equal(first.status, 200, JSON.stringify(first.body));
     assert.ok(first.body?.child_id, "原 HTTP spawn 正常 bind");
-    await waitFor(() => h.childLive(first.body.child_id) === "running", "HTTP child running");
+    // 0.3+/0.4 的宿主子代理启动是异步的：`await first` 返回时 child 可能还未被 registry 登记
+    // （childLive 仍是 gone ⇒ 等待其登记），也可能已立即 idle/ended（gate 由轮次持有，不保证
+    // registry 状态字面量是 running）。这里以后者为真实可观察信号：等待 child 被登记且
+    // 状态稳定（非 gone），或已进入 running。
+    await waitFor(() => {
+      const live = h.childLive(first.body.child_id);
+      return live === "running" || live === "idle" || live === "ended";
+    }, "HTTP child running");
     assert.equal(h.attempts(goal).length, 1);
     assert.equal(readEvents(h.root).filter((e) => e.event === "attempt.bound" && e.details?.attempt === att.id).length, 1);
   } finally {

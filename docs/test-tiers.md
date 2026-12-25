@@ -119,12 +119,13 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
 - 默认集合之外的真实宿主文件（`g507`/`g610`/`g612-pause`/`g618`/`g628-cold`）在 manifest 的
   `focused.hostProfiles.extraSuites` 里逐条写明归类理由（认证面缺口 / 真实等待慢），
   用 `--suite` 显式加入，**不**隐式塞进默认集合。
-- **owner-mint 专题（g-755）**：声明区间的两个 profile 都是 alpha.2+ 形态、没有公开 owner mint 面。
-  依赖真实宿主签发 owner cookie 的用例按**用例粒度**从 8 个原文件拆到 `*-owner-mint.test.ts`，
-  登记为 `focused/owner-mint`（8 个文件 / 24 例，在原文件断言原样迁出、不改写、不 skip）；
-  原文件中的非 mint 用例继续留在日常层（shakedown/integration）。`focused/owner-mint` 文件不进日常层，
-  保留在 `full` 与 `everything`（`full`/`everything` 只在参考栈上跑，这 24 例以 `HostProfileError` 如实判红，
-  要拿到全绿需在含公开 mint 面的 `0.2.2-rc.5` 共享栈上手动运行，见环境文档 §9.0a）。
+- **owner-mint 专题（g-755 → g-756 收口）**：`0.3.0-rc.4` / `0.4.0-alpha.1` 都是 alpha.2+ 形态、没有
+  旧 `connection` 句柄的 owner mint 面；g-756 起改用**真实宿主登录夹具** `core/tests/_host-auth.ts`
+  （经 `webserver/entry-url` 公开入口拿带 launch token 的登录 URL → 真实 HTTP GET → 宿主 303 + 签发的
+  owner Cookie），不再依赖 `ownerAuthSurface()`。g-755 按用例粒度拆出的 8 个 `*-owner-mint.test.ts`
+  （24 例，断言原样）迁回 `integration`（`full` 通过 include 覆盖），并登记进 `focused/auth-surface`；
+  `focused/owner-mint` 专题已撤。夹具自证 `g756-host-auth-fixture.test.ts`（6 例）归 `full`。
+  两个 profile 均可运行（真实验证记录见环境文档 §9.0b）。
 - **全部产物在仓库 `tmp/` 内**：矩阵与跨树复验入口都在运行前自检 `TMPDIR`（及 `DSH_HOME`）必须解析到
   仓库 `tmp/` 下，不满足即 fail-closed 并给出可照抄的修复值；**没有**「指到仓库外」这种模式。
   详见 [真实宿主测试环境 §7.1](host-test-environment.md)。

@@ -21,14 +21,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { init } from "../ops.ts";
 import { apply } from "../../dist/index.js";
 import { assertSingleProtectedEntry, loadServicePlugin } from "./_http-auth-harness.ts";
+import { applyHostAuthToken, loginOwner, tamperSignature, expirePayload } from "./_host-auth.ts";
 import { loadHostStack, HOST_STACK_PINS, resolveHostStack, hostStackVersions } from "./_host-stack.ts";
-import { HOST_PROFILES, referenceHostProfile, HOST_STACK_TRIO, ownerAuthSurface } from "./_host-profiles.ts";
+import { HOST_PROFILES, referenceHostProfile, HOST_STACK_TRIO } from "./_host-profiles.ts";
 import {
   PLUGIN_CONFIG,
   assertPrivateTestRoot,
@@ -74,35 +74,6 @@ function memoryCredentials() {
   };
 }
 
-/** 取 cookie 头里的某个 cookie 值（只为「篡改」构造服务，不参与验签）。 */
-function cookiePair(headerValue: string) {
-  const first = headerValue.split(";")[0];
-  const at = first.indexOf("=");
-  return { name: first.slice(0, at).trim(), value: first.slice(at + 1).trim() };
-}
-
-/** 负向夹具：把合法 cookie 的签名改成另一段等长随机串（宿主必须拒绝）。 */
-function tamperSignature(cookieHeader: string) {
-  const { name, value } = cookiePair(cookieHeader);
-  const parts = value.split(".");
-  parts[parts.length - 1] = randomBytes(32).toString("base64url");
-  return `${name}=${parts.join(".")}`;
-}
-
-/** 负向夹具：把 payload 的过期时间改成过去（签名随即失效，宿主必须拒绝）。 */
-function expirePayload(cookieHeader: string) {
-  const { name, value } = cookiePair(cookieHeader);
-  const [version, body, sig] = value.split(".");
-  let payload: any;
-  try {
-    payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
-  } catch {
-    return cookieHeader;
-  }
-  payload.expiresAt = Date.now() - 60_000;
-  const forged = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  return `${name}=${version}.${forged}.${sig}`; // 签名未改 ⇒ 必须被真实宿主判为无效
-}
 
 // ───────────────────────────── 真实宿主栈（公开 apply 引导） ─────────────────────────────
 
@@ -226,19 +197,10 @@ async function startHost(opts: { connectionFirst?: boolean } = {}) {
    * alpha.2 起认证拆到 `dsh-host-authentication-token` 插件，必须在同一 root ctx（已 provide credentials）
    * 上真实 `apply` 它，再从注册表取回 BrowserAuth。两条分支下 cookie 都由宿主 mint 与验证。
    */
-  /**
-   * g-647：按**宿主能力**取 owner mint 面。
-   * rc.5 的连接句柄自带 `authenticatedUrl/authorizeIndex`，直接用它做宿主自己的 token 交换；
-   * alpha.2+ 把认证拆到独立插件且不导出实例 ⇒ `ownerAuthSurface` 显式 fail-closed，
-   * 由用例如实报告「该 profile 无此能力」（不是 skip、不用自造签名器）。
-   */
-  const authSurface = async () => {
-    const connection = getConnection();
-    assert.ok(connection, "真实 connection 必须已由公开 apply 引导");
-    // g-647：能力缺口必须**判红并点名**，而不是让用例以泛化的 assert 失败收场。
-    return ownerAuthSurface(connection, stack.profile);
+  /** 若 (再)引导 connection，认证插件须在之后重新 apply（它 inject connection）。 */
+  const ensureAuthToken = async () => {
+    await applyHostAuthToken(root, stack.dir);
   };
-  const mintOwnerCookie = async () => (await authSurface()).mint(origin());
 
   const start = async () => {
     if (opts.connectionFirst) {
@@ -248,7 +210,15 @@ async function startHost(opts: { connectionFirst?: boolean } = {}) {
       await bootWeb();
       await bootConnection();
     }
+    await ensureAuthToken();
   };
+
+  /**
+   * g-756：真实登录 —— 走宿主公开入口 `webserver/entry-url` 取得带 launch token 的登录 URL，
+   * 再发真实 HTTP GET 完成 token 交换，拿到宿主签发的 owner Cookie。
+   * 不用任何私有字段 / 自造签名器；无公开入口时夹具抛可读错误（不是 skip）。
+   */
+  const mintOwnerCookie = async () => (await loginOwner(root, state.webServer)).cookie;
 
   const shutdown = async () => {
     await disposeConnection();

@@ -347,6 +347,59 @@ g-645 是否可交付由主管在 review 关口裁决，本文不做结论。
 `g667-plugin-revoke-http`（7）、`requests-g661-real-host` BLOCKER#1 HTTP GET（3）。在参考栈上这 24 例以
 `HostProfileError` 如实判红；在含 mint 面的 0.2.2-rc.5 共享栈上应全绿（本机该栈是否仍可用需现场复核）。
 
+### 9.0b g-756：真实宿主鉴权公共夹具（webserver/entry-url 公开入口）
+
+`0.3.0-rc.4` / `0.4.0-alpha.1` 的 `connection` 句柄只有 transport 面（无 `authenticatedUrl` /
+`authorizeIndex`），`dsh-host-authentication-token` 的 `BrowserAuth` 不导出。g-756 确认**不读任何私有字段
+即可拿到宿主签发的 owner Cookie**，走的是宿主自己公开的登录入口：
+
+1. 在同一个 root ctx 上真实 `apply` 认证插件（公开 `apply/inject/Config`；它 inject `connection`）；
+2. `webserver/entry-url` 事件（Cordis 以 `webServer` 为事件主体：`ctx.emit(webServer, 'webserver/entry-url',
+   baseUrl, entries)`）→ 认证插件同步 push `{ label: 'dsh web', url: 带进程 launch token 的登录 URL, open: true }`
+   （见 `@deepseek-ai/dsh-host-authentication-token` README 与 `dsh-web-app` 的 `announceReady`）；
+3. 对该 URL 发**真实 HTTP GET** ⇒ 宿主回 `303` + `Set-Cookie: dsh-auth-*`（宿主自己的 token 交换与签名）；
+4. 用该 Cookie 访问 `/api/dsh-graph` ⇒ 真实 admit（200）；匿名/篡改/过期/跨 authority ⇒ 401/403。
+
+夹具复用入口（**唯一**，`core/tests/_host-auth.ts`）：
+
+| 导出 | 用途 |
+| --- | --- |
+| `applyHostAuthToken(root, stackDir)` | 按公开 `apply` 装载认证插件（栈目录来自 `loadHostStack().dir`） |
+| `collectEntryUrl(root, webServer)` | 同步 emit `webserver/entry-url` 并取回带 token 的登录 URL；无条目抛 `HostAuthEntryUnavailableError`（可读、非 skip） |
+| `loginOwner(root, webServer)` | 真实 HTTP GET 完成 token 交换，返回 `{ cookie, loginUrl, authority, origin }` |
+| `tamperSignature / expirePayload / renameCookie` | 仅用于负向样本（在**已签发** Cookie 上做篡改，证明宿主拒绝） |
+| `hostRequest(origin, method, path, headers)` | 真实 socket 请求（真实 Host 头） |
+
+两个 profile 的适配差异：**无差异**——`0.3.0-rc.4` 与 `0.4.0-alpha.1` 都提供同形的
+`dsh-host-authentication-token`（`apply/inject/Config`）与 `webserver/entry-url` 监听；夹具只依赖这两处
+公开面，不含版本分支、不读 `BrowserAuth`、不自造签名器、不读生产凭据。
+
+夹具自证套件 `core/tests/g756-host-auth-fixture.test.ts`（6 例，登记 `full`）：① 公开入口 → 真实 303 +
+Cookie → 业务 200；② 匿名 401、篡改/过期/陌生名/无效 Cookie 401；③ 跨 authority（Host 替换 / 跨源
+Origin / `sec-fetch-site: cross-site`）401/403 + 同 authority 对照 200；④ 清理生命周期（关闭后原端口不再
+接受连接、私有根不存在、server 不 listening）；⑤ 无公开入口时抛 `HostAuthEntryUnavailableError`（不是
+skip）；⑥ 单一受保护入口不回归。
+
+真实验证记录（本机共享只读栈，`node scripts/host-profile.mjs prep --profile <p> -- node scripts/run-tests.mjs …`）：
+
+| 范围 | 0.3.0-rc.4（参考栈） | 0.4.0-alpha.1 |
+| --- | --- | --- |
+| 夹具自证 `g756-host-auth-fixture.test.ts` | 6/6 pass | 6/6 pass |
+| 8 个 `*-owner-mint.test.ts`（24 例） | 24/24 pass | 24/24 pass（见下注） |
+| `g507-http-auth-real-host.test.ts`（3 例非 mint） | 3/3 pass | — |
+| `g610-single-active-real-host.test.ts`（15 例非 mint） | 15/15 pass | — |
+
+注：0.4 上 `g610-owner-mint-real-host.test.ts` 的 rev-02 存在**既有**间歇性失败（在途 abandon 断言与
+子代理「立即结束」的时序竞态，非登录/鉴权夹具问题）；针对性重跑通过。其余 7 文件在两个 profile 上稳定全绿。
+
+已迁移：g-755 拆出的 8 个 `*-owner-mint.test.ts`（24 例）改用上述夹具（g507 5 + g610 2 + g612 1+1+1 +
+g667 4+7 + requests-g661 3），移除 `ownerAuthSurface()` 的 `HostProfileError` fail-closed 依赖；分层从
+`focused/owner-mint`（专题已撤）**迁回 `integration`**（`full` 通过 include 覆盖），并登记进
+`focused/auth-surface`。`g756-host-auth-fixture.test.ts` 归 `full`。原 44 个非 mint 日常用例未动。
+
+已知未验证项：0.4.0-alpha.1 上 `g610-owner-mint-real-host.test.ts` 的 rev-02 间歇性时序（既有）；
+Windows 原生宿主未验证；0.2.x 线（非声明区间）不再验证。
+
 ### 9.0 隔离实例子代理 TMPDIR 的已知宿主限制（g-743）
 
 宿主 0.2.3-alpha.3 的 bwrap `workspace-write` profile 以 `--tmpfs /tmp` 覆盖 `/tmp`（单次调用内的
