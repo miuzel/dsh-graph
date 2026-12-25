@@ -11,3 +11,7 @@ goal-graph info
 ```
 
 完整安装、验证与排障见 **INSTALL.md**。
+
+## License
+
+MIT —— 见包内 [LICENSE](LICENSE)（与仓库根 [LICENSE](https://github.com/miuzel/dsh-graph/blob/main/LICENSE) 内容一致）。

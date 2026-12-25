@@ -11,3 +11,7 @@ goal-graph-skills                 # 装到 ${DSH_HOME:-~/.dsh}/skills
 ```
 
 安装脚本**不覆盖**已存在的同名技能（除非 `--force`）。完整说明见 **INSTALL.md**。
+
+## License
+
+MIT —— 见包内 [LICENSE](LICENSE)（与仓库根 [LICENSE](https://github.com/miuzel/dsh-graph/blob/main/LICENSE) 内容一致）。

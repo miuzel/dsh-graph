@@ -1,6 +1,7 @@
 {
   "name": "dsh-graph",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "A DeepSeek Harness plugin for graph-based goal management and kanban visualization.",
   "scripts": {

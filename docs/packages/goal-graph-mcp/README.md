@@ -11,3 +11,7 @@ npx goal-graph-mcp all --check            # 自检：只引用环境变量，无
 只写环境变量名（`${VAR}` / `bearer_token_env_var` / `{env:VAR}` 三种宿主原生语法）。
 
 完整说明见 **INSTALL.md**。
+
+## License
+
+MIT —— 见包内 [LICENSE](LICENSE)（与仓库根 [LICENSE](https://github.com/miuzel/dsh-graph/blob/main/LICENSE) 内容一致）。
