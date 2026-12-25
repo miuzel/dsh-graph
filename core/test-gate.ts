@@ -144,30 +144,37 @@ function nodeStripTypesEnabled(): boolean {
   return true;
 }
 
+/** `discoverNodeDefaultTestFiles` 的结构化失败原因（调用方据此区分「空集」与「无法枚举」，不解析文案）。 */
+export type NodeTestDiscoveryFailure = "empty" | "unreadable" | "symlink-dir" | "symlink-file";
+
 /**
  * 枚举项目内与 Node 默认发现**完全等价**的测试文件集合（相对项目根、`/` 分隔、排序）；
- * 无法证明完整时返回 `{ ok:false, reason }`。
+ * 无法证明完整时返回 `{ ok:false, code, reason }`。
  *
- * 等价性依据（Node 内置 test_runner 源码）：kPatterns = test / test 通配子项 / test-前缀 / 后缀 .test _test -test，
- * `kFileExtensions = ['js','mjs','cjs']`（默认启用 --strip-types 时 + `ts,mts,cts`），
- * 扩展名集合见 NODE_TEST_DEFAULT_EXTENSIONS；Node 用 Glob 在 cwd 下匹配，排除 node_modules。
- * 故命中条件：
- *   - 路径末尾是允许扩展名，且
- *   - basename（去扩展名）= `test` / 以 `test-` 开头 / 以 `.test` `_test` `-test` 结尾；或
- *   - 路径中存在目录段 test 或 test-前缀（任意深度的 test 目录或 test-前缀目录的任何子项）。
- * Node Glob **不**排除 `.git` / `.dsh-graph` / 隐藏目录，这里同样不排除（排除会漏）。
- * 不展开符号链接目录；命中原发现规则的符号链接文件无法确定 Node 是否计入 ⇒ 拒绝。
+ * 等价性依据（Node 内置 test_runner 源码 + Node 26.13.1 实测）：
+ *   - `kPatterns = ['test','test 目录下递归通配','test-*','*[._-]test']`，`kFileExtensions = ['js','mjs','cjs']`
+ *     （启用 --strip-types 时 + `ts,mts,cts`）；
+ *   - Glob 在任意深度跳过 `.` 开头条目（目录与文件都跳过）与 `node_modules`（实测）。
+ * 故命中条件：文件扩展名允许，且
+ *   - 路径中存在目录段 `test`（任意深度，目录下任意扩展名文件）；或
+ *   - basename（去扩展名）= `test` / 以 `test-` 开头；或
+ *   - basename 以 `.test` / `_test` / `-test` 结尾：`*[._-]test` 中 `*` 允许为空 ⇒ `_test`/`-test`
+ *     空前缀命中（实测 Node 加载 `_test.js`、`a/_test.js`、`x/-test.js`）；`.test` 为空前差点前缀文件名，
+ *     已被隐藏条目规则排除（实测 Node 不加载 `.test.js`）。
+ * `test-*` 是文件/目录名模式：`test-utils/e.js` 不命中（实测 Node 不加载）。
+ * 符号链接：目录（Node 是否进入取决于匹配模式）与命中规则的文件链接无法静态证明等价 ⇒ 明确拒绝复用；
+ * 断链忽略（Node 不加载）。
  */
-export function discoverNodeDefaultTestFiles(projectDir: string): { ok: true; files: string[] } | { ok: false; reason: string } {
+export function discoverNodeDefaultTestFiles(projectDir: string): { ok: true; files: string[] } | { ok: false; code: NodeTestDiscoveryFailure; reason: string } {
   const stripTypes = process.features?.typescript !== undefined ? Boolean(process.features.typescript) : nodeStripTypesEnabled();
   const files: string[] = [];
   const problems: string[] = [];
+  let failCode: NodeTestDiscoveryFailure | null = null;
+  const noteProblem = (code: NodeTestDiscoveryFailure, msg: string): void => {
+    failCode ??= code;
+    problems.push(msg);
+  };
   const exts: readonly string[] = stripTypes ? NODE_TEST_DEFAULT_EXTENSIONS : NODE_TEST_DEFAULT_EXTENSIONS.slice(0, 3);
-  // 与 Node Glob `**/` 语义一致：不进入以 `.` 开头的隐藏目录（实测 Node 26 globSync 跳过它们）。
-  // 命中条件（Node kPatterns = ['test','test/**/*','test-*','*[._-]test'] + 允许扩展名）：
-  //   - 任意目录下 basename（去扩展名）= test / test-* / *.test.* / *_test.* / *-test.*；或
-  //   - 路径中存在目录段 test（任意深度；`test/**/*` 对应 `**/test/**`，目录下任意扩展名文件）。
-  //     `test-*` 是文件模式，不是目录模式：`test-dir/x.js` 不命中（实测 Node 不加载）。
   const hit = (relPath: string): boolean => {
     const normalized = relPath.replace(/\\/g, "/");
     const segs = normalized.split("/");
@@ -180,17 +187,16 @@ export function discoverNodeDefaultTestFiles(projectDir: string): { ok: true; fi
     const dirs = segs.slice(0, -1);
     if (dirs.some((d) => d === "test")) return true;
     if (base === "test" || base.startsWith("test-")) return true;
-    // Node kPatterns `*[._-]test`：前缀须至少一个字符（`.test.js`、`a/.test.js`、顶层 `.test.js` 不加载）。
-    return (base.length > 5 && base.endsWith(".test")) || (base.length > 5 && base.endsWith("_test")) || (base.length > 5 && base.endsWith("-test"));
+    // Node kPatterns `*[._-]test`：`*` 可为空 ⇒ `_test`/`-test` 空前缀命中；`.test` 为空前差点前缀（被隐藏规则排除）。
+    return base.endsWith(".test") || base.endsWith("_test") || base.endsWith("-test");
   };
-  // Node Glob 在任意深度都按 dot 选项跳过 `.` 开头的**条目**（目录与文件都跳过；实测 Node 26）。
   const isHidden = (name: string): boolean => name.startsWith(".");
   const visit = (abs: string, rel: string): void => {
     let entries;
     try {
       entries = readdirSync(abs, { withFileTypes: true });
     } catch (e: any) {
-      problems.push(`${rel || "."}: ${e?.code ?? e?.message ?? "无法读取"}`);
+      noteProblem("unreadable", `${rel || "."}: ${e?.code ?? e?.message ?? "无法读取"}`);
       return;
     }
     for (const e of entries) {
@@ -200,9 +206,6 @@ export function discoverNodeDefaultTestFiles(projectDir: string): { ok: true; fi
         if (e.name === "node_modules") continue;
         visit(join(abs, e.name), relPath);
       } else if (e.isSymbolicLink()) {
-        // Node 26：Glob 不进入符号链接目录（`linkdir -> realdir` 下的测试不加载）；
-        // 命中规则的符号链接文件按 link 路径加载（link_named.test.js -> src/foo.js 会计为测试）。
-        // 无法静态证明完全等价（目录链接后是否应计/文件链接在某些平台语义不同）⇒ 明确拒绝复用。
         let st;
         try {
           st = statSync(join(abs, e.name));
@@ -211,12 +214,11 @@ export function discoverNodeDefaultTestFiles(projectDir: string): { ok: true; fi
         }
         if (st.isDirectory()) {
           if (e.name === "node_modules") continue;
-          // 符号链接目录在 Node 默认发现下不进入；为免「部分等价/漏报」争议，明确拒绝复用。
-          problems.push(`存在符号链接目录，无法证明与 Node 默认发现严格等价：${relPath}`);
+          noteProblem("symlink-dir", `存在符号链接目录，无法证明与 Node 默认发现严格等价：${relPath}`);
           continue;
         }
         if (st.isFile() && hit(relPath)) {
-          problems.push(`符号链接文件命中测试规则，无法证明 Node 是否计入：${relPath}`);
+          noteProblem("symlink-file", `符号链接文件命中测试规则，无法证明 Node 是否计入：${relPath}`);
         }
       } else if (e.isFile()) {
         if (hit(relPath)) files.push(relPath);
@@ -224,9 +226,9 @@ export function discoverNodeDefaultTestFiles(projectDir: string): { ok: true; fi
     }
   };
   visit(projectDir, "");
-  if (problems.length > 0) return { ok: false, reason: problems.join("；") };
+  if (problems.length > 0) return { ok: false, code: failCode ?? "unreadable", reason: problems.join("；") };
   files.sort();
-  if (files.length === 0) return { ok: false, reason: "未发现 Node 默认测试文件（空集）" };
+  if (files.length === 0) return { ok: false, code: "empty", reason: "未发现 Node 默认测试文件（空集）" };
   return { ok: true, files };
 }
 
@@ -887,7 +889,7 @@ function readProjectTestScript(projectDir: string): { present: boolean; test: st
  * 普通项目「自动发现并一次配置门禁」规划（纯判定，IO 由调用方/本文件包装）：
  * 返回写入计划（不写盘），供公开配置工作流与首次派发前共用同一口径。
  */
-export function planProjectAutoTestGate(root: string, projectDir: string): AutoTestGatePlan & { project_dir: string; discovery: { ok: boolean; files?: string[]; reason?: string } | null } {
+export function planProjectAutoTestGate(root: string, projectDir: string): AutoTestGatePlan & { project_dir: string; discovery: { ok: boolean; files?: string[]; reason?: string; code?: NodeTestDiscoveryFailure } | null } {
   const existing = readProjectTestGateConfig(root);
   const hasTierManifest = existsSync(join(projectDir, "core", "tests", "tier-manifest.json"));
   const hasTierManifestRoot = existsSync(join(resolve(dirname(root)), "core", "tests", "tier-manifest.json"));
@@ -896,11 +898,11 @@ export function planProjectAutoTestGate(root: string, projectDir: string): AutoT
   }
   const pkg = readProjectTestScript(projectDir);
   // 只对 Node 项目枚举 Node 默认发现集（非 Node 不写死 Node）。
-  let discovery: { ok: boolean; files?: string[]; reason?: string } | null = null;
+  let discovery: { ok: boolean; files?: string[]; reason?: string; code?: NodeTestDiscoveryFailure } | null = null;
   if (pkg.present) discovery = discoverNodeDefaultTestFiles(projectDir);
   // 空集（ok=false 且 reason 为「未发现 Node 默认测试文件（空集）」）不是「无法枚举」：
   // 明确按空集提示（不写 test_gate），避免消息误导。
-  const isEmptyDiscovery = discovery !== null && discovery.ok === false && /空集/.test(discovery.reason ?? "");
+  const isEmptyDiscovery = discovery !== null && discovery.ok === false && discovery.code === "empty";
   const plan = isEmptyDiscovery
     ? {
         kind: "no-auto" as const,

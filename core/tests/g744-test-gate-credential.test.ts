@@ -1120,7 +1120,7 @@ import {
   ensureTestGateAutoConfigured,
   writeProjectConfig,
 } from "../ops.ts";
-import { discoverNodeDefaultTestFiles, readProjectTestGateConfig } from "../test-gate.ts";
+import { discoverNodeDefaultTestFiles, planProjectAutoTestGate, readProjectTestGateConfig } from "../test-gate.ts";
 import { buildGateRunCommand } from "../test-gate.ts";
 
 test("g-760 att-003 返工：已有 test_gate 命令非 node --test（npx jest）且自动配置未成功 ⇒ 中英文 prompt 明确提示命令被拒绝/未能自动配置，不含运行该命令的指引", () => {
@@ -1184,6 +1184,9 @@ test("g-760 att-003 返工：空集发现明确提示「未发现 Node 默认测
     assert.equal(r.configured, false, "空集不得自动配置");
     assert.ok(!existsSync(join(root, "config.json")), "空集不写 test_gate");
     assert.match(r.reason, /未发现.*测试文件|空/, `消息应为未发现测试文件而非无法枚举（实际：${r.reason}）`);
+    const disc = discoverNodeDefaultTestFiles(ws);
+    assert.equal(disc.ok, false);
+    assert.equal((disc as any).code, "empty", "空集必须由结构化 code=empty 标明，不靠文案正则");
     assert.ok(r.hint, "给出具体配置提示");
   } finally {
     rmSync(ws, { recursive: true, force: true });
@@ -1221,6 +1224,10 @@ test("g-760 att-003 发现：普通项目 discoverNodeDefaultTestFiles 与真实
       ["a/.test.js", "import { test } from 'node:test'; test('F:a/.test.js', () => {});"],
       [".test.js", "import { test } from 'node:test'; test('F:.test.js', () => {});"],
       ["a/test-.js", "import { test } from 'node:test'; test('F:a/test-.js', () => {});"],
+      // g-760 att-003 返工 rev-att-003-02：Node `*[._-]test` 允许空前缀 `_test`/`-test`（实测加载）
+      ["_test.js", "import { test } from 'node:test'; test('F:_test.js', () => {});"],
+      ["a/_test.js", "import { test } from 'node:test'; test('F:a/_test.js', () => {});"],
+      ["x/-test.js", "import { test } from 'node:test'; test('F:x/-test.js', () => {});"],
     ];
     for (const [rel, content] of files) {
       const abs = join(ws, rel);
@@ -1246,6 +1253,13 @@ test("g-760 att-003 发现：普通项目 discoverNodeDefaultTestFiles 与真实
     assert.ok(!ours.includes("spec.spec.js") && !ours.includes("x.test.d.ts"), "spec 后缀与 .d.ts 不命中");
     assert.ok(!ours.some((f) => f.split("/").some((seg) => seg.startsWith("."))), "发现集合不得含任何点前缀条目（隐藏文件/目录）");
     assert.ok(!ours.includes("test/.test.js") && !ours.includes("a/.test.js") && !ours.includes(".test.js"), ".test.js 空前缀不得命中");
+    assert.ok(ours.includes("_test.js") && ours.includes("a/_test.js") && ours.includes("x/-test.js"), "_test.js/a/_test.js/x/-test.js 必须命中（Node 实测加载）");
+    // 门禁命令（配置层）含这些文件：实际 test_gate 命令展开 / credential 的 files 列表包含它们
+    const autoPlan = planProjectAutoTestGate(join(ws, ".dsh-graph"), ws);
+    if (autoPlan.discovery && autoPlan.discovery.ok) {
+      const df = autoPlan.discovery.files ?? [];
+      for (const f of ["_test.js", "a/_test.js", "x/-test.js"]) assert.ok(df.includes(f), `发现集/门禁命令展开必须含 ${f}`);
+    }
     // 门禁命令（配置层）不得含隐藏/点前缀文件：发现集/resolve 的测试列表同样不含
     for (const f of ours) assert.ok(!f.split("/").some((seg) => seg.startsWith(".")), `门禁命令不得纳入隐藏/点前缀文件：${f}`);
   } finally {
