@@ -67,7 +67,7 @@ function runPrep(args: string[], env: Record<string, string | undefined> = {}) {
 /**
  * g-757：`tmp/env/<profile>` 是否正是**当前进程**（外层 prep / run-tests）正在使用的私有运行态。
  * 该目录下 `tmp/` 是进程 TMPDIR，run-tests 的干净事件通道也落在那里；删除它会连带删掉外层证据通道 ⇒ 外层自证判红。
- * 嵌套运行（本套件经 prep 入口执行）时不得删除它；直接 `node --test` 运行时它不是运行态，可以照旧清理。
+ * 嵌套运行（本套件经 prep 入口执行）时不得删除它；直接以单文件方式运行本套件时它不是运行态，可以照旧清理。
  */
 function isActiveProfileRuntime(profile: string): boolean {
   const dir = join(TMP_ROOT, "env", profile);
