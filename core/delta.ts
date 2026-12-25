@@ -606,6 +606,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
       //     窗口内要么迁入 review，要么存在可能翻转可审事实的事件（跨游标：c0 时不可审、
       //     窗口中 receipt 使其可审，状态不变也必须在 completed 出现，与同终点重放 c0 一致）。
       if (baseline || transitionedInWindow(id, "review") || reviewFactsChangedInWindow(id)) {
+        const testGate = testGateFor(id, facts.attempt);
         completed.push({
           goal: id,
           title: g.title,
@@ -624,7 +625,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
             archive_state: facts.archive_state,
           },
           evidence: baseline ? baselineEvidence() : ownWindowRefs,
-          test_gate: testGateFor(id, facts.attempt),
+          ...(testGate ? { test_gate: testGate } : {}),
         });
         listed.add(id);
       }
@@ -633,6 +634,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
 
     // 2) 新完成：delivered（证据齐全）。
     if (g.status === "delivered" && (baseline || transitionedInWindow(id, "delivered"))) {
+      const testGate = testGateFor(id, g.observation?.attempt ?? null);
       completed.push({
         goal: id,
         title: g.title,
@@ -644,7 +646,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
         observation: observationFor(g),
         basis: { status: g.status },
         evidence: baseline ? baselineEvidence() : ownWindowRefs,
-        test_gate: testGateFor(id, g.observation?.attempt ?? null),
+        ...(testGate ? { test_gate: testGate } : {}),
       });
       listed.add(id);
       continue;

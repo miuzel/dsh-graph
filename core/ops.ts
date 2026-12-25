@@ -738,8 +738,8 @@ export function resolveTestGateEntryContext(
   } catch {
     required = "full";
   }
-  // 隔离候选 worktree 的配置写在候选自己的 `.dsh-graph/config.json`（共享看板不混入候选配置）：
-  // 共享 `root` 未配置时以候选配置为准（level/command/所需层级同源）。
+  // g-760 att-005：共享 `root` 的 test_gate 为主（自动配置写共享看板）；隔离候选镜像一份，
+  // 候选目录只在共享未配置时兜底（level/command/所需层级同源）。
   if (!cfg && candidateDir) {
     try {
       const cand = readTestGateConfigInDir(candidateDir);

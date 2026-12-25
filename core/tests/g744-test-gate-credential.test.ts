@@ -1876,3 +1876,17 @@ test("g-760 att-005 多树：候选与合并后树凭证可辨；输入变化拒
     rmSync(sim.ws, { recursive: true, force: true });
   }
 });
+
+
+test("g-760 att-005 工具描述落点：graph_refresh_results 不含 test_gate（i18n 与内联），graph_start_attempt 保留 test_gate 且注册用 i18n 同源", () => {
+  for (const lang of ["zh", "en"] as const) {
+    assert.equal(SERVER_I18N[lang]["tool.graph_refresh_results"].includes("test_gate"), false, `${lang} refresh_results i18n 不含 test_gate`);
+    assert.equal(SERVER_I18N[lang]["tool.graph_start_attempt"].includes("test_gate"), true, `${lang} start_attempt 保留 test_gate`);
+  }
+  const hostSrc = readFileSync(join(REPO_ROOT, "dsh-graph-host", "index.js"), "utf8");
+  const refreshInline = hostSrc.match(/name: "graph_refresh_results",\s*\n\s*description: "([\s\S]*?)",\s*\n\s*parameters:/);
+  assert.ok(refreshInline, "找到 graph_refresh_results 内联描述");
+  assert.equal(refreshInline![1].includes("test_gate"), false, "内联 refresh_results 描述不含 test_gate");
+  const startAttempt = hostSrc.match(/name: "graph_start_attempt",\s*\n\s*description: ([^\n]+),/);
+  assert.ok(startAttempt && startAttempt[1].includes('sT("tool.graph_start_attempt")'), "start_attempt 注册使用 i18n 描述（唯一文案源）");
+});

@@ -878,7 +878,8 @@ export function resolveRequiredLevel(root: string, goal: string, attempt?: strin
   } catch {
     /* 读不到 ⇒ 回落缺省 */
   }
-  // g-760 att-003：候选目录（隔离 worktree）自身的 test_gate.level（自动配置写入候选包目录；不认则回落 full）。
+  // g-760 att-003/att-005：候选目录（隔离 worktree）的 test_gate.level（自动配置写共享根并镜像到候选；
+  // 共享未配置时以候选配置兜底；不认则回落 full）。
   if (candidateDir && typeof candidateDir === "string" && candidateDir.trim()) {
     try {
       const cand = readTestGateConfigInDir(candidateDir);
@@ -942,8 +943,8 @@ export function evaluateGateReuseForAttempt(
   } catch {
     goalDir = null;
   }
-  // 候选目录优先：隔离 worktree 的 test_gate 配置写在候选自身 `.dsh-graph/config.json`
-  // （共享看板未配置时不再回落 full）；未给 repoDir 时按 attempt 记录解析。
+  // 共享配置为主；隔离 worktree 的镜像/旧版候选配置同样参与层级解析（共享未配置时兜底）；
+  // 未给 repoDir 时按 attempt 记录解析。
   let repoDir: string;
   try {
     repoDir = opts.repoDir ?? repoDirForAttempt(root, goal, attempt);
