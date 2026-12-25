@@ -17319,6 +17319,31 @@ export function goalProof(root: string, goalId: string, goalFile?: string): Goal
   }
 }
 
+/**
+ * g-736：目标描述小节里引用的附件只读投影（最小版）。
+ *
+ * 复用既有附件解析（{@link parseAttachmentRefs}：越界/恶意引用被丢弃，URL 语境不计）与
+ * 安全元数据（{@link attachmentInfoSafe}：contentType/inline/previewable 由 core 白名单
+ * 派生）。客户端**只认** `previewable === true` 决定是否把 `@att/<name>` 渲染成 `<img>`，
+ * 不按扩展名猜（预览白名单单一真源仍在 core）。
+ *
+ * 设计约束（最小管理）：
+ *  - 纯只读，不抛错（缺失/越界一律降级，绝不阻塞详情）；
+ *  - 只返回引用名与安全元数据，绝不返回 attachments 根/绝对路径；
+ *  - 不新增/改动 goal 文件语义（只从既有 `description` 提取）。
+ */
+export function descriptionAttachments(root: string, description: string): Array<{
+  name: string; exists: boolean; size: number | null;
+  contentType: string; inline: boolean; previewable: boolean;
+}> {
+  try {
+    const names = parseAttachmentRefs(typeof description === "string" ? description : "");
+    return names.map((n) => attachmentInfoSafe(root, n));
+  } catch {
+    return [];
+  }
+}
+
 // ---- g-374 F2/F3：`results.md` 规范化摘要（零 LLM 拼装 + 旧版归档 + 单/批量） ----
 
 /** g-374 F2：`results.md` 本体的默认字节上限（UTF-8）；超限截断并在机器头与文件内双标注。 */
@@ -20236,6 +20261,9 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
     meta: doc.meta,
     body: doc.body,
     description: extractGoalDescription(doc.body),
+    // g-736：描述小节里 @att 引用的附件安全元数据（只读投影；客户端据此决定是否内联显示图片）。
+    // 与 results/proof 同理：只在此处新增字段，不碰看板缓存签名；永不抛错（缺失/越界降级）。
+    description_attachments: descriptionAttachments(root, extractGoalDescription(doc.body)),
     // g-170：判据编辑弹窗数据源（与看板 criteria_items 同构，供 base_items 乐观并发 token）
     criteria_items: criteriaItems(doc.body),
     criteria_count: countCriteria(doc.body),

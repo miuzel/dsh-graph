@@ -522,7 +522,7 @@
 
     // g-260：目标描述组件（只读态↔编辑态切换，就地 markdown 编辑）
     function DescriptionBox(props) {
-      const { goalId, description, onRefresh, extra, peers, onRelationsChanged, relations, onOpenGoal } = props;
+      const { goalId, description, onRefresh, extra, peers, onRelationsChanged, relations, onOpenGoal, descriptionAttachments: attachmentMeta, modules } = props;
       const [editing, setEditing] = React.useState(false);
       const [text, setText] = React.useState(description ?? "");
       const [note, setNote] = React.useState(null);
@@ -531,21 +531,50 @@
       const [markOpen, setMarkOpen] = React.useState(false);
       // g-270：只读态展示模式——markdown 渲染 / 原文
       const [viewMode, setViewMode] = React.useState("markdown");
+      // g-736：图片附件上传中（防止重复提交）、隐藏的文件选择框
+      const [uploading, setUploading] = React.useState(false);
+      const fileInputRef = React.useRef(null);
 
       React.useEffect(() => { setText(description ?? ""); }, [description]);
 
-      const doSave = async () => {
+      // g-736：描述正文引用的附件清单（只读态最小管理：预览 / 移除引用；数据来自 goalDetail 投影）
+      const refAttachments = attachmentMeta || [];
+      const attachmentsOn = moduleEnabled(modules, "attachments");
+
+      /** g-736：上传一张图片附件（全部走 core 既有 storeAttachment 语义），成功后把 @att 引用插入文本并自动保存。 */
+      const uploadOne = async (file, currentText, setTextAfter) => {
+        if (!file || !isGoalAttachmentImage(file)) {
+          setNote(dgT("attachment.notImage", { name: String(file?.name ?? "") }));
+          return;
+        }
+        setUploading(true);
+        try {
+          const r = await uploadGoalImageAttachment(goalId, file);
+          if (!r || r.ok !== true) {
+            setNote(dgT("attachment.uploadFail") + String(r?.error ?? dgT("drag.unknownError")));
+            return;
+          }
+          const next = insertAttachmentRef(currentText, r.ref);
+          setTextAfter(next);
+          // 插入即落盘：保存描述（正文引用与磁盘一致）；保存失败时文本已更新，用户可重试保存
+          await saveDescription(next, dgT("attachment.uploaded", { name: r.name }));
+        } finally {
+          setUploading(false);
+        }
+      };
+
+      /** 统一保存入口（doSave 与附件自动保存共用同一 POST）。 */
+      const saveDescription = async (value, okNote) => {
         setLoading(true);
-        setNote(null);
         try {
           const r = await fetch(graphUrl("/api/dsh-graph/set-description"), {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ goal: goalId, description: text }),
+            body: JSON.stringify({ goal: goalId, description: value }),
           });
           const data = await r.json();
           if (data.ok) {
-            setNote(dgT("description.saved"));
+            setNote(okNote ?? dgT("description.saved"));
             setEditing(false);
             onRefresh?.();
           } else {
@@ -555,6 +584,39 @@
           setNote(dgT("description.requestFail") + String(e?.message ?? e));
         }
         setLoading(false);
+      };
+
+      const doSave = async () => {
+        setLoading(true);
+        setNote(null);
+        await saveDescription(text, dgT("description.saved"));
+      };
+
+      /** g-736：处理文件来源（拖入 / 粘贴 / 选择的 File 列表）。 */
+      const uploadFiles = async (files) => {
+        const list = Array.from(files || []).filter((f) => isGoalAttachmentImage(f));
+        if (list.length === 0) {
+          if (files && files.length > 0) setNote(dgT("attachment.notImage", { name: String(files[0]?.name ?? "") }));
+          return;
+        }
+        // 每张图都走一次 store-attachment；多次插入以最新 text 为基准（逐张顺序串行）
+        let cur = text;
+        for (const f of list) {
+          setText(cur);
+          await uploadOne(f, cur, (next) => { cur = next; setText(next); });
+        }
+      };
+
+      const openImagePicker = () => {
+        try { fileInputRef.current?.click?.(); } catch { /* 忽略 */ }
+      };
+
+      /** 从文本里移除某个附件引用（仅删文本引用；不删磁盘附件）；只读态也直接保存。 */
+      const removeAttachmentRef = (name) => {
+        const ref = "@att/" + name;
+        const next = (editing ? text : (description ?? "")).split(ref).join("").replace(/\n{3,}/g, "\n\n");
+        setText(next);
+        saveDescription(next, dgT("attachment.refInserted"));
       };
 
       const doCancel = () => {
@@ -594,14 +656,58 @@
           : null,
         editing
           ? h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
+              // g-736：隐藏文件选择器（「添加图片」按钮触发）——只选图片；仅编辑态渲染（只读态 DOM 形态不变）
+              h("input", {
+                ref: fileInputRef,
+                type: "file",
+                accept: "image/*",
+                multiple: true,
+                className: "dg-desc-att-input",
+                style: { display: "none" },
+                onChange: (e) => {
+                  const files = e.target.files;
+                  uploadFiles(files);
+                  try { e.target.value = ""; } catch { /* 忽略 */ }
+                },
+              }),
+              h("div", {
+                className: "dg-desc-att-dropzone",
+                onDragOver: (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"; },
+                onDrop: (e) => { e.preventDefault(); uploadFiles(e.dataTransfer?.files); },
+              },
               h("textarea", {
                 style: { ...S.promptInput, flex: "0 0 auto", minHeight: 80, maxHeight: 320, resize: "vertical", fontFamily: "inherit", fontSize: 12, width: "100%", boxSizing: "border-box" },
                 value: text,
                 onChange: (e) => setText(e.target.value),
+                onPaste: (e) => {
+                  const files = e.clipboardData?.files;
+                  if (files && files.length > 0) {
+                    const imgs = Array.from(files).filter((f) => isGoalAttachmentImage(f));
+                    if (imgs.length > 0) { e.preventDefault(); uploadFiles(imgs); return; }
+                  }
+                  const items = e.clipboardData?.items;
+                  if (items) {
+                    const pasted = [];
+                    for (const it of items) {
+                      if (it && it.kind === "file" && it.getAsFile) {
+                        const f = it.getAsFile();
+                        if (f && isGoalAttachmentImage(f)) pasted.push(f);
+                      }
+                    }
+                    if (pasted.length > 0) { e.preventDefault(); uploadFiles(pasted); }
+                  }
+                },
                 placeholder: dgT("description.placeholder"),
                 autoFocus: true,
               }),
-              h("div", { style: { display: "flex", gap: 6 } },
+              h("div", { style: { ...S.meta, fontSize: 11, opacity: 0.7 } }, dgT("attachment.selectHint")),
+              h("div", { style: { display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" } },
+                h("button", {
+                  style: { ...S.btn, fontSize: 12 }, className: "dg-btn dg-desc-att-add",
+                  disabled: loading || uploading || !attachmentsOn,
+                  title: dgT("attachment.addImageTip"),
+                  onClick: openImagePicker,
+                }, uploading ? dgT("attachment.uploading") : dgT("attachment.addImage")),
                 h("button", {
                   style: { ...S.btn, fontSize: 12 }, className: "dg-btn",
                   disabled: loading, onClick: doSave,
@@ -609,11 +715,36 @@
                 h("button", {
                   style: { ...S.btn, fontSize: 12 }, className: "dg-btn",
                   disabled: loading, onClick: doCancel,
-                }, dgT("common.cancel"))))
+                }, dgT("common.cancel")))))
           : h("div", { style: { display: "flex", flexDirection: "column", gap: 4 } },
               hasContent
-                ? h(GoalMarkdown, { text: description, viewMode })
-                : h("div", { style: { ...S.meta, fontSize: 12, opacity: 0.6 } }, dgT("description.empty"))),
+                ? h(GoalMarkdown, { text: description, viewMode, attachments: refAttachments })
+                : h("div", { style: { ...S.meta, fontSize: 12, opacity: 0.6 } }, dgT("description.empty")),
+              // g-736：只读态最小管理——列出描述引用的附件（预览链接 / 缺失标注 / 移除引用）
+              attachmentsOn && refAttachments.length > 0
+                ? h("div", { className: "dg-desc-att-list", style: { display: "flex", flexDirection: "column", gap: 4, marginTop: 2 } },
+                    h("div", { style: { ...S.meta, fontSize: 11, opacity: 0.75 } }, dgT("attachment.referenced", { n: refAttachments.length })),
+                    refAttachments.map((a) => h("div", {
+                      key: "desc-att-" + a.name,
+                      style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" },
+                    },
+                      h("a", {
+                        href: graphUrl("/api/dsh-graph/attachment?name=" + encodeURIComponent(a.name)),
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        title: dgT("attachment.previewTip"),
+                        style: { color: "var(--dsw-alias-label-link, #4c8dff)", textDecoration: "underline", fontSize: 11 },
+                      }, "@att/" + a.name),
+                      a.exists !== true
+                        ? h("span", { className: "dg-desc-att-missing", style: { ...S.meta, fontSize: 11, opacity: 0.8 } }, dgT("attachment.missing"))
+                        : null,
+                      h("button", {
+                        className: "dg-btn dg-desc-att-remove",
+                        style: { ...S.btn, fontSize: 11, padding: "1px 6px" },
+                        title: dgT("attachment.removeRef"),
+                        onClick: () => removeAttachmentRef(a.name),
+                      }, dgT("attachment.removeRef")))))
+                : null),
         // rel-display-018：只读关系清单**直接可见**（此前必须先点开「🔗 标记关系」面板才能看到）。
         // 位置：「目标描述」小节内、描述正文正下方；编辑入口（RelationMarker 面板）行为不变。
         // 全部复用既有实现，不写第二套关系/匹配逻辑：
@@ -1588,7 +1719,10 @@
         const isBacklog = d.goalFile && d.goalFile.includes("/backlog/") && !d.goalFile.endsWith("/goal.md");
         const detailTab = [
           desc != null ? h(DescriptionBox, { key: "description", goalId: props.id, description: desc, onRefresh: load,
-            peers: props.goalOptions, onRelationsChanged: props.onRelationsChanged,
+            // g-736：描述引用的附件安全元数据（core 只读投影）+ 模块开关（attachments 关闭时不显示附件管理 UI）
+            descriptionAttachments: d.description_attachments || undefined,
+            // g-736：描述内图片附件上传走后端 /api/dsh-graph/store-attachment
+            peers: props.goalOptions, onRelationsChanged: props.onRelationsChanged, modules: props.modules,
             // rel-display-018：只读关系清单的数据源与跳转入口（均由看板侧传入，见 kanban.js GoalModal props）
             relations: props.relations, onOpenGoal: props.onOpenGoal,
             extra: h(AcceptFeedback, { goalId: props.id, goalPath: String(d.goalFile ?? "").replace(/^.*?(?=\.dsh-graph[\\/])/, ""), title: d.title ?? props.title, description: desc, criteria: crit, status, events: d.events, attempts: d.attempts, supervisorSession: props.supervisorSession, onRefresh: load, onPmStarted: props.onPmStarted, onPmFinished: props.onPmFinished, onClose: props.onClose, goalType: d.meta.type, reviewState: d.review_state }) }) : null,

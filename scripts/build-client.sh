@@ -53,6 +53,9 @@ PARTS=(
   # （v1.2.0 发布门禁实测：引用在 dist 行 10406、声明在行 13784）。函数声明可提升、const 不可，
   # 故这里按「最早取用者之前」放置，不依赖提升。
   "proof-view"
+  # g-736：目标描述编辑窗口的图片附件上传纯函数模块（选择/粘贴/拖入 → POST store-attachment
+  # → 插入 @att 引用）。必须排在 goal-modal 之前（goal-modal 的 DescriptionBox 直接取用）。
+  "attachment-upload"
   "goal-modal"
   "criteria-modal"
   # g-735：标题栏与使用说明页签共用的 version 触发器 + About 浮层（VersionAbout / AboutPopover）。
