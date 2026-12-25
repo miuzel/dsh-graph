@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "prepare": "bash scripts/build.sh",
     "check:dist": "node --test core/tests/dist-freshness-g312.test.ts",
+    "verify:version-release": "node scripts/verify-version-release.mjs",
     "pack:packages": "node scripts/pack-packages.mjs",
     "pack:tarballs": "node scripts/pack-packages.mjs --tarballs"
   },
