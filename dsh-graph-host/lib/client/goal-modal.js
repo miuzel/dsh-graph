@@ -557,14 +557,16 @@
           const next = insertAttachmentRef(currentText, r.ref);
           setTextAfter(next);
           // 插入即落盘：保存描述（正文引用与磁盘一致）；保存失败时文本已更新，用户可重试保存
-          await saveDescription(next, dgT("attachment.uploaded", { name: r.name }));
+          // keepEditing=true：自动保存不得关闭编辑态（插入后 textarea 仍在，可继续编辑/连续插图）
+          await saveDescription(next, dgT("attachment.uploaded", { name: r.name }), { keepEditing: true });
         } finally {
           setUploading(false);
         }
       };
 
-      /** 统一保存入口（doSave 与附件自动保存共用同一 POST）。 */
-      const saveDescription = async (value, okNote) => {
+      /** 统一保存入口（doSave 与附件自动保存共用同一 POST）。opts.keepEditing=true 时保存成功不退出编辑态。 */
+      const saveDescription = async (value, okNote, opts) => {
+        const keepEditing = opts?.keepEditing === true;
         setLoading(true);
         try {
           const r = await fetch(graphUrl("/api/dsh-graph/set-description"), {
@@ -575,7 +577,7 @@
           const data = await r.json();
           if (data.ok) {
             setNote(okNote ?? dgT("description.saved"));
-            setEditing(false);
+            if (!keepEditing) setEditing(false);
             onRefresh?.();
           } else {
             setNote(dgT("description.saveFail") + (data.error || dgT("drag.unknownError")));
@@ -616,7 +618,7 @@
         const ref = "@att/" + name;
         const next = (editing ? text : (description ?? "")).split(ref).join("").replace(/\n{3,}/g, "\n\n");
         setText(next);
-        saveDescription(next, dgT("attachment.refInserted"));
+        saveDescription(next, dgT("attachment.refRemoved"));
       };
 
       const doCancel = () => {
@@ -684,17 +686,23 @@
                   if (files && files.length > 0) {
                     const imgs = Array.from(files).filter((f) => isGoalAttachmentImage(f));
                     if (imgs.length > 0) { e.preventDefault(); uploadFiles(imgs); return; }
+                    // g-736：粘贴了非图片文件（视频/office/pdf 等不在本版范围）——不静默丢弃，给可理解提示
+                    setNote(dgT("attachment.notImage", { name: String(files[0]?.name ?? "") }));
+                    return;
                   }
                   const items = e.clipboardData?.items;
                   if (items) {
                     const pasted = [];
+                    let nonImage = null;
                     for (const it of items) {
                       if (it && it.kind === "file" && it.getAsFile) {
                         const f = it.getAsFile();
                         if (f && isGoalAttachmentImage(f)) pasted.push(f);
+                        else if (f && !nonImage) nonImage = f;
                       }
                     }
-                    if (pasted.length > 0) { e.preventDefault(); uploadFiles(pasted); }
+                    if (pasted.length > 0) { e.preventDefault(); uploadFiles(pasted); return; }
+                    if (nonImage) setNote(dgT("attachment.notImage", { name: String(nonImage?.name ?? "") }));
                   }
                 },
                 placeholder: dgT("description.placeholder"),

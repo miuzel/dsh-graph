@@ -561,3 +561,135 @@ test("g-736 D3：goal-modal DescriptionBox 含拖入 / 粘贴 / 隐藏 input 的
   assert.ok(slice.includes("uploadGoalImageAttachment(goalId, file)"), "走既有上传函数");
   assert.ok(slice.includes("/api/dsh-graph/set-description"), "复用既有保存端点");
 });
+
+// ---------------------------------------------------------------------------
+// E. att-002 返工回归：上传自动保存保持编辑态 / 非图片提示 / 移除引用专用文案
+// ---------------------------------------------------------------------------
+
+const baseDetail = (description: string, extra: any = {}) => ({
+  description,
+  description_attachments: [],
+  body: "## 目标描述\n\n" + description + "\n",
+  meta: { id: "g-1", title: "图", status: "planning", type: "improvement", version: "v-t", depends_on: [], relations: [] },
+  cards: [], attempts: [], worktrees: { status: "ok", items: {} }, events: [], comments: [], directive: null,
+  ...extra,
+});
+
+async function enterEditingWithImage(h: any) {
+  let r = await openModal(h);
+  treeOf(r.root()).find((e: any) => e.type === "button" && e.props.title === "就地编辑目标描述").props.onClick();
+  for (let i = 0; i < 6; i++) r = await h.settle();
+  return r;
+}
+
+test("g-736 E1（渲染级回归）：选图上传自动保存后编辑态仍在（textarea 仍在、body 含新引用），手动保存仍退出编辑态", async () => {
+  const h = createHarness(() => baseDetail("原描述"));
+  let r = await enterEditingWithImage(h);
+  let els = treeOf(r.root());
+  assert.ok(els.find((e: any) => e.type === "textarea"), "编辑态有 textarea");
+  const input = els.find((e: any) => e.type === "input" && e.props.type === "file");
+  assert.ok(input, "编辑态渲染隐藏文件选择器");
+  const file = { name: "shot.png", type: "image/png", arrayBuffer: async () => PNG_1PX.buffer.slice(PNG_1PX.byteOffset, PNG_1PX.byteOffset + PNG_1PX.length) };
+  input.props.onChange({ target: { files: [file], value: "" } });
+  for (let i = 0; i < 12; i++) r = await h.settle();
+  const saveCall = h.fetchLog.find((c: any) => c.url.includes("/api/dsh-graph/set-description"));
+  assert.ok(saveCall, "上传成功后自动保存描述");
+  const body = JSON.parse(saveCall.init.body);
+  assert.match(body.description, /@att\/proof\/g-1\/shot-9\.png/, "保存 body 含新 @att 引用");
+  // 回归核心：自动保存不关闭编辑态
+  assert.ok(treeOf(r.root()).find((e: any) => e.type === "textarea"), "自动保存后 textarea 仍在（编辑态未关闭）");
+  assert.ok(!treeOf(r.root()).find((e: any) => e.type === "button" && e.props.title === "就地编辑目标描述"), "仍处于编辑态（无「就地编辑」只读入口）");
+  // 手动保存仍退出编辑态（按按钮文案定位：中文降级字典「保存」或 key「description.save」）
+  els = treeOf(r.root());
+  const manualSave = els.find((e: any) => e.type === "button"
+    && (e.children || []).some((c: any) => c === "description.save" || c === "保存" || String(c).includes("保存")));
+  assert.ok(manualSave, "编辑态有手动保存按钮");
+  manualSave.props.onClick();
+  for (let i = 0; i < 12; i++) r = await h.settle();
+  assert.ok(!treeOf(r.root()).find((e: any) => e.type === "textarea"), "手动保存后退出编辑态（textarea 消失）");
+  assert.ok(treeOf(r.root()).find((e: any) => e.type === "button" && e.props.title === "就地编辑目标描述"), "手动保存后回到只读态");
+});
+
+test("g-736 E2（渲染级回归）：粘贴图片自动保存后 textarea 仍在；粘贴非图片给可理解提示（不静默丢弃）", async () => {
+  const h = createHarness(() => baseDetail("原描述"));
+  let r = await enterEditingWithImage(h);
+  let ta = treeOf(r.root()).find((e: any) => e.type === "textarea");
+  assert.ok(ta && typeof ta.props.onPaste === "function", "编辑态 textarea 有 onPaste");
+  const file = { name: "paste.png", type: "image/png", arrayBuffer: async () => PNG_1PX.buffer.slice(PNG_1PX.byteOffset, PNG_1PX.byteOffset + PNG_1PX.length) };
+  let prevented = false;
+  ta.props.onPaste({ preventDefault: () => { prevented = true; }, clipboardData: { files: [file], items: [] } });
+  for (let i = 0; i < 12; i++) r = await h.settle();
+  assert.equal(prevented, true, "粘贴图片阻止默认文本粘贴");
+  const saveCall = h.fetchLog.find((c: any) => c.url.includes("/api/dsh-graph/set-description"));
+  assert.ok(saveCall, "粘贴图片后自动保存描述");
+  assert.match(JSON.parse(saveCall.init.body).description, /@att\/proof\/g-1\/shot-9\.png/, "保存 body 含新引用");
+  assert.ok(treeOf(r.root()).find((e: any) => e.type === "textarea"), "粘贴自动保存后 textarea 仍在（编辑态未关闭）");
+  // 非图片粘贴：不静默丢弃 → 给出可理解提示（i18n attachment.notImage）
+  const nonImg = { name: "doc.pdf", type: "application/pdf", arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+  ta = treeOf(r.root()).find((e: any) => e.type === "textarea");
+  let prevented2 = false;
+  ta.props.onPaste({ preventDefault: () => { prevented2 = true; }, clipboardData: { files: [nonImg], items: [] } });
+  for (let i = 0; i < 12; i++) r = await h.settle();
+  assert.ok(!h.fetchLog.some((c: any) => c.url.includes("/api/dsh-graph/store-attachment") && c.url.includes("doc")), "非图片不上传");
+  const notes = treeOf(r.root()).filter((e: any) => e.type === "div" && String(e.children?.[0] ?? "").includes("只接受图片文件"));
+  assert.ok(notes.length >= 1, "非图片粘贴给出可理解提示（attachment.notImage 文案）");
+});
+
+test("g-736 E3（渲染级回归）：拖入图片自动保存后 textarea 仍在、body 含引用；拖入非图片给出可理解提示", async () => {
+  const h = createHarness(() => baseDetail("原描述"));
+  let r = await enterEditingWithImage(h);
+  const zone = treeOf(r.root()).find((e: any) => String(e.props?.className || "").includes("dg-desc-att-dropzone"));
+  assert.ok(zone && typeof zone.props.onDrop === "function", "编辑态有拖放区 onDrop");
+  const file = { name: "drop.png", type: "image/png", arrayBuffer: async () => PNG_1PX.buffer.slice(PNG_1PX.byteOffset, PNG_1PX.byteOffset + PNG_1PX.length) };
+  let prevented = false;
+  zone.props.onDrop({ preventDefault: () => { prevented = true; }, dataTransfer: { files: [file] } });
+  for (let i = 0; i < 12; i++) r = await h.settle();
+  assert.equal(prevented, true, "drop 阻止默认行为");
+  const saveCall = h.fetchLog.find((c: any) => c.url.includes("/api/dsh-graph/set-description"));
+  assert.ok(saveCall, "拖入图片后自动保存描述");
+  assert.match(JSON.parse(saveCall.init.body).description, /@att\/proof\/g-1\/shot-9\.png/, "保存 body 含新引用");
+  assert.ok(treeOf(r.root()).find((e: any) => e.type === "textarea"), "拖入自动保存后 textarea 仍在（编辑态未关闭）");
+  // 拖入非图片：保留可理解提示
+  const nonImg = { name: "slides.pptx", type: "application/vnd.openxmlformats-officedocument.presentationml.presentation", arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+  const ta = treeOf(r.root()).find((e: any) => e.type === "textarea");
+  assert.ok(ta, "仍处于编辑态");
+  const zone2 = treeOf(r.root()).find((e: any) => String(e.props?.className || "").includes("dg-desc-att-dropzone"));
+  let prevented2 = false;
+  zone2.props.onDrop({ preventDefault: () => { prevented2 = true; }, dataTransfer: { files: [nonImg] } });
+  for (let i = 0; i < 12; i++) r = await h.settle();
+  assert.equal(prevented2, true, "drop 仍阻止浏览器默认打开文件");
+  const notes = treeOf(r.root()).filter((e: any) => e.type === "div" && String(e.children?.[0] ?? "").includes("只接受图片文件"));
+  assert.ok(notes.length >= 1, "非图片拖入给出可理解提示（attachment.notImage 文案）");
+});
+
+test("g-736 E4（渲染级回归）：只读态移除引用成功 note 用专用 refRemoved 文案（不是 refInserted）", async () => {
+  const detail = baseDetail("说明正文\n\n@att/proof/g-1/shot-1.png", {
+    description_attachments: [{ name: "proof/g-1/shot-1.png", exists: true, size: 70, contentType: "image/png", inline: true, previewable: true }],
+  });
+  const h = createHarness(() => detail);
+  let r = await openModal(h);
+  const removeBtn = treeOf(r.root()).find((e: any) => e.type === "button" && String(e.props.className || "").includes("dg-desc-att-remove"));
+  assert.ok(removeBtn, "只读态附件清单有「移除引用」按钮");
+  removeBtn.props.onClick();
+  for (let i = 0; i < 10; i++) r = await h.settle();
+  const divs = treeOf(r.root()).filter((e: any) => e.type === "div");
+  const noteDivs = divs.filter((e: any) => (String(e.children?.[0] ?? "").includes("@att 引用") || String(e.children?.[0] ?? "").includes("attachment.ref")));
+  assert.ok(noteDivs.length >= 1, "移除引用后有成功 note");
+  const text = String(noteDivs[0].children?.[0] ?? "");
+  assert.ok(text.includes("attachment.refRemoved") || text.includes("@att 引用已从描述移除"), `note 用专用移除文案：${text}`);
+  assert.ok(!text.includes("attachment.refInserted"), "绝不复用「引用已插入」文案");
+});
+
+test("g-736 E5：i18n——refRemoved 文案 zh/en 成对且 en 无 CJK；goal-modal 移除路径引用 refRemoved", () => {
+  const { zh, en } = loadI18n();
+  assert.ok(zh["attachment.refRemoved"] && zh["attachment.refRemoved"].includes("移除"), "zh refRemoved 语义为移除");
+  assert.ok(en["attachment.refRemoved"] && /removed/i.test(en["attachment.refRemoved"]), "en refRemoved 语义为 removed");
+  assert.doesNotMatch(en["attachment.refRemoved"], /[\u3400-\u9fff]/, "en refRemoved 无 CJK");
+  const src = readClient("goal-modal");
+  const start = src.indexOf("function DescriptionBox(");
+  const end = src.indexOf("// g-150：评论组件", start);
+  const slice = src.slice(start, end);
+  assert.ok(slice.includes('dgT("attachment.refRemoved")'), "移除引用成功 note 用专用文案");
+  assert.ok(!slice.includes('saveDescription(next, dgT("attachment.refInserted"))'), "不再误用 refInserted");
+  assert.ok(slice.includes("keepEditing: true"), "上传自动保存传 keepEditing");
+});
