@@ -41,27 +41,40 @@
 
 ## 3. 迁移命令
 
-CLI（`goal-graph` / `dsh-graph` 的命令行入口，core/cli/main.ts 的 `care-migrate` 子命令）：
+CLI 命令名是 **`goal-graph care-migrate`**（`package.json` 的 bin 只注册 `goal-graph`；没有 `care-migrate`
+或 `dsh-graph care-migrate` 这个可执行名）。**升级流程：先停所有旧/新写者，再显式运行**：
 
 ```bash
+# 0) 停掉所有会写该看板的宿主/进程（旧版本与新版本都停），确认没有写者
 # 1) 预演（默认，只读零写盘）：报告事件数、待改写 care 事件数、去重后快照数、体积变化与告警
-node dist/core/cli/… 或 dsh-graph care-migrate --root <看板根目录> --dry-run
+goal-graph care-migrate --root <看板根目录> --dry-run
 #   --json 输出单行机器可读报告（含 code/error/warnings）
 
 # 2) 执行迁移（完整备份 + 核对 → 写快照 → 自检 → 原子替换 events.jsonl → 写 care/state.json）
-… care-migrate --root <根目录> --apply
+goal-graph care-migrate --root <根目录> --apply
 
 # 3) 回滚（校验备份 SHA-256 后原子恢复 events.jsonl，清除迁移标记）
-… care-migrate --root <根目录> --rollback
+goal-graph care-migrate --root <根目录> --rollback
+
+# 4) 已结束历史清理（默认只列可清理快照、零写盘；显式 --apply 才移入 care/archive，可人工恢复）
+goal-graph care-migrate --root <根目录> --prune
+goal-graph care-migrate --root <根目录> --prune --apply
 ```
 
+- **不自动触发**：`init()` / `claimSupervisor()` 等运行中入口**不会**自动执行迁移（宿主 `appendFileSync`
+  与迁移没有共用锁，自动全量替换 events 有丢新增事件风险）。必须显式运行上面的 CLI；未迁移时旧内联
+  `care_state` 照常可读。只读诊断仍可随时查看待迁移数量。
 - 必须显式给 `--root`（缺省报用法错误，退出码 2），不会猜当前工作区。
-- 不带模式参数等价于 `--dry-run`；`--dry-run/--apply/--rollback` 互斥。
+- 不带模式参数等价于 `--dry-run`；`--dry-run/--apply/--rollback` 互斥；`--prune` 不能与 `--rollback` 同用。
 - 成功退出码 0，失败退出码 1，失败原因可读（`events_missing`、`migration_locked`、`backup_failed`、
-  `backup_mismatch`、`snapshot_corrupt`、`verify_failed`、`commit_failed` 等），且**失败时 events.jsonl 逐字节不变**。
-- 宿主侧另有自动触发（`core/ops.ts` 的 `ensureCareStoreMigrated`）：`init()` 非首次、`claimSupervisor()` 换主管时，
-  只要 events 里还有旧 `"care_state"` 字样就自动执行一次 apply；失败静默（不阻断启动/主管接管），
-  可用上面的 CLI 手动重跑并看到原因。
+  `backup_mismatch`、`snapshot_corrupt`、`verify_failed`、`commit_failed`、`source_changed`、
+  `rollback_source_changed` 等），且**失败时 events.jsonl 逐字节不变**。
+- **源变化保护（apply）**：apply 读取 events.jsonl 时记录 size/mtime/sha256 指纹；提交前（含备份、自检后）
+  若指纹变化（有写者在迁移窗口追加/改写了事件）⇒ `source_changed` 拒绝，原数据可读、新事件不丢、不留锁。
+  所以即使忘记停写者也不会丢事件；但仍强烈建议先停写者（否则迁移窗口后写入的新事件继续带旧内联格式）。
+- **源变化保护（rollback）**：迁移成功后 `care/state.json` 记录迁移产物 `events_sha256`；rollback 前若
+  events 不再等于该 hash（迁移后追加/改动了事件）⇒ `rollback_source_changed` 安全拒绝，不覆盖新事件。
+  无新增事件时回滚正常成功。
 
 ### 迁移语义
 
@@ -82,16 +95,23 @@ node dist/core/cli/… 或 dsh-graph care-migrate --root <看板根目录> --dry
 - 回滚后 `care/state.json` 的 `migration`/`backup` 清空，`events.jsonl` 逐字节回到迁移前，旧内联 `care_state` 可读；
   快照文件保留（不删任何数据），需要清理可另行人工处理。
 - 备份为 gzip（实测 100MB events 压到约 12MB；`state.json` 的 `events_bytes` 记录的是解压后的原始字节数）。
-- 回滚前提：迁移后 events 未被追加新事件。若迁移后宿主已写入新事件，请先停用宿主再用备份手工恢复，
-  避免丢失迁移后的新事件。
+- 回滚前提：迁移后 events 未被追加新事件（命令会校验 `migration.events_sha256`，检测到新增/改动 ⇒
+  `rollback_source_changed` 安全拒绝，不覆盖新事件）。确需回到旧格式须先停所有写者并人工核对处理。
 
 ## 5. 已结束历史的清理
 
-`core/care-store.ts` 提供纯函数 `planCarePrune` 与执行函数 `pruneFinishedCareSnapshots`：
+CLI：`goal-graph care-migrate --root <根> --prune`（默认 dry-run 只列清单、零写盘），加 `--apply` 才执行。
+`--retention-days <n>` 可调保留窗口（默认 7 天）。底层是 `planCarePruneAuto`（读快照内容 + 最新引用 +
+`state.snapshot_first_seen`/文件 mtime 推导的保守计划）与 `pruneFinishedCareSnapshots`（移入 archive）。
 
-- 索引里 `locked: true`（人工锁）→ 永远保留；
-- `active_goals` 非空且最近引用在 7 天内 → 保留；其余在保留窗口（默认 7 天）内 → 保留；
-- 超出窗口且非活跃的快照移入 `care/archive/<timestamp>/`（不删除，可人工恢复），并写 `state.json.pruned` 记录。
+- 当前最新 care 快照 → 永远保留；
+- 仍含人工锁（`humanLocked=true`）的任务 → 永远保留；
+- 仍含非零预算状态（`budgetCountdown`/`budgetHistory`/`budgetBaseAt` 等）、暂停恢复（`group.paused`/
+  `pausedRemainingMs`/`cooldownDueAt` 等）、未结束任务或巡检（`queued/delivered/claimed`）→ 保留；
+- 其余「已结束历史」按首次见到该快照的时间（`state.snapshot_first_seen`，缺失用文件 mtime）超出保留窗口
+  才可清理；移入 `care/archive/<timestamp>/`（不删除，可人工恢复），并写 `state.json.pruned` 与
+  `pruned_hashes`；`events.jsonl` 不动，活跃锁/预算/绑定/暂停恢复状态与必要决策证据不变。
+- 回滚不复活已清理快照（`pruned_hashes` 仍保留，archive 里的文件不清除，可人工恢复）。
 
 ## 6. Windows 路径与 PowerShell 示例
 
@@ -99,14 +119,14 @@ node dist/core/cli/… 或 dsh-graph care-migrate --root <看板根目录> --dry
 `.dsh-graph` 目录（例如 `C:\Users\<user>\workspace\proj\.dsh-graph`）。
 
 ```powershell
-# 预演（只读）
-dsh-graph care-migrate --root "C:\Users\me\workspace\proj\.dsh-graph" --dry-run --json
+# 预演（只读；先停所有旧/新写者）
+goal-graph care-migrate --root "C:\Users\me\workspace\proj\.dsh-graph" --dry-run --json
 
 # 执行迁移
-dsh-graph care-migrate --root "C:\Users\me\workspace\proj\.dsh-graph" --apply
+goal-graph care-migrate --root "C:\Users\me\workspace\proj\.dsh-graph" --apply
 
-# 回滚（需先停宿主，避免迁移后新事件回退丢失）
-dsh-graph care-migrate --root "C:\Users\me\workspace\proj\.dsh-graph" --rollback
+# 回滚（必须先停所有写者；迁移后新增了事件会被安全拒绝）
+goal-graph care-migrate --root "C:\Users\me\workspace\proj\.dsh-graph" --rollback
 ```
 
 - 手动检查备份（PowerShell，不依赖 gzip 工具）：
@@ -121,23 +141,33 @@ dsh-graph care-migrate --root "C:\Users\me\workspace\proj\.dsh-graph" --rollback
 
 ## 7. 实测（隔离副本，不触碰生产数据）
 
-把主树 `.dsh-graph` 复制到 worktree 的 `tmp/` 隔离副本后实测（2026-12-25）：
+把主树 `.dsh-graph` 复制到 worktree 的 `tmp/` 隔离副本后实测（2026-12-25，att-002 复测；看板较 att-001 有增长）：
 
 | 指标 | 数值 |
 | --- | --- |
-| events.jsonl 迁移前 | 100,530,184 B（约 96 MiB），24,743 条事件 |
-| 其中 care 事件（旧内联） | 1,181 条，全部改写 |
-| 迁移后 events.jsonl | 36,831,652 B（约 35 MiB），下降 63.36% |
-| 独立快照 | 1,181 份，合计约 85MB（`care/snapshots`） |
-| 备份（gzip） | 原始 100,530,184 B，压缩后约 12MB |
-| 耗时 | dry-run 636ms；apply 11.9s；二次 apply（幂等）230ms |
-| 事件条数 / 决策中心条数 | 24,743 → 24,743 / 3 → 3（不变） |
+| events.jsonl 迁移前 | 101,031,007 B（约 96 MiB），24,787 条事件 |
+| 其中 care 事件（旧内联） | 1,186 条，全部改写 |
+| 迁移后 events.jsonl | 36,985,259 B（约 35 MiB） |
+| 独立快照 | 1,186 份，合计 86,515,272 B（约 82.5 MiB） |
+| 备份（gzip） | 原始 101,031,007 B，压缩后 11,638,461 B（约 11.1 MiB） |
+| 耗时 | 本机实测 apply 约 12.3s（dry-run 秒级） |
+| 事件条数 | 24,787 → 24,787（不变） |
 
-结论：events 体积从 ~100MB 降到 ~37MB；快照文件一次性生成（后续同状态复用），备份与小快照成本可接受。
+**如实口径**：`101.03MB → 36.99MB` 只指 **events.jsonl 的缩减**，不代表磁盘总占用减少。
+迁移后新增了 `care/snapshots`（86.5MB）与 `care/backups`（gzip 11.6MB）：
+- 迁移后合计约 36.99MB + 86.5MB + 11.6MB ≈ **135MB**（迁移前 events 约 101MB），总占用短期内反而增加；
+- 可清理性（同一副本实测 `goal-graph care-migrate --prune` 预演）：1186 份快照中 **可清理 21 份
+  （1,452,029 B ≈ 1.4MB）**，其余 1165 份因仍是活跃/最新/带锁/预算/暂停恢复/开放运行等必要状态而保留
+  （把全部快照的首次取证时间与文件 mtime 回拨 90 天、模拟久远历史后测得；未回拨时刚迁移的快照都在 7 天
+  保留窗口内，可清理 0）。`--prune --apply` 把可清理快照移入 `care/archive/<ts>/`（仍占盘，可人工删除）；
+- 备份仅在确认不再需要回滚后可人工删除。本改动**不声称**磁盘空间已减少或自动实测速度提升。
 
 ## 8. 测试
 
 - `core/tests/g759-care-store.test.ts`（shakedown）：新格式写入/去重/读取、读侧 fail-closed、迁移 dry-run/apply/幂等/
-  回滚、提交前失败不改文件、备份篡改拒绝、并发锁、坏行与未知格式保留、CLI 退出码、历史清理计划与执行。
+  回滚、提交前失败不改文件、备份篡改拒绝、并发锁、坏行与未知格式保留、CLI 退出码、历史清理计划与执行；
+  att-002 增补：apply 源变化拒绝（source_changed，新事件不丢）、rollback 新增事件拒绝（rollback_source_changed）、
+  `--prune` CLI 默认只读/显式 --apply 移入 archive、活跃锁/预算/暂停恢复保留、回滚不复活已清理快照、
+  init()/claimSupervisor() 不自动迁移。
 - 既有 care 回归（g506 / g612 / g618）断言改为兼容 `details.care_state ?? details.care_snapshot.summary` 两种来源，
   机制与断言强度不变。

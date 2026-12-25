@@ -463,7 +463,6 @@ import {
   type MemoryKind,
   type MemoryScope,
 } from "./events.ts";
-import { migrateCareStore } from "./care-store.ts";
 import {
   GraphError,
   GraphConflictError,
@@ -998,29 +997,6 @@ function resolveKnownGoalFile(root: string, goalId: string, goalFile?: string): 
  *  g-652：同时确保仓库根 `.gitignore` 覆盖 `.worktrees/` 与 `tmp/`（引擎自己会在这两处生成
  *  完整工作树与临时区；不忽略会让 `git status` 递归扫描每个工作树，实测从 21~26s 掉到 0.1s）。
  *  非 git 工作树、或 .gitignore 不可写时静默降级，**不影响**初始化本身。 */
-/**
- * g-759：本轮升级后的一次性安全触发（升级到含独立 care 存储版本的首次写入路径）。
- * 只在 workspace 已有旧内联 care_state 时执行 migration；失败不抛错（旧事件仍可读）。
- * 触发点：成功 claim（换主管）/首次进入执行 / init（已有 events）。重复调用幂等（migrate 自身幂等）。
- */
-export function ensureCareStoreMigrated(root: string): { ran: boolean; ok?: boolean; code?: string } {
-  try {
-    // 只做轻量预检：有旧内联 care_state 才执行迁移（events 很大时避免每次 claim/init 都全量 parse）。
-    const eventsFile = join(root, "events.jsonl");
-    if (!existsSync(eventsFile)) return { ran: false, ok: true };
-    let hasLegacy = false;
-    for (const line of readFileSync(eventsFile, "utf8").split("\n")) {
-      if (line.includes("\"care_state\"")) { hasLegacy = true; break; }
-    }
-    if (!hasLegacy) return { ran: false, ok: true };
-    const r = migrateCareStore(root, { mode: "apply" });
-    if (r.ok) return { ran: r.rewritten > 0 || r.snapshots_added > 0, ok: true };
-    return { ran: false, ok: false, code: r.code };
-  } catch (e: any) {
-    return { ran: false, ok: false, code: String(e?.message ?? e) };
-  }
-}
-
 export function init(root: string): void {
   const events = join(root, "events.jsonl");
   const fresh = !existsSync(events); // 以事件流是否存在判定「是否首次初始化」
@@ -1041,7 +1017,6 @@ export function init(root: string): void {
   if (fresh) appendEvent(root, { actor: "core", event: "project.initialized", details: { root } });
   // g-652：看板骨架建好之后补齐 `.gitignore`（放在事件之后：忽略规则属于仓库卫生，
   // 任何失败都不得回滚/阻断初始化——ensureGitIgnores 自身也保证不抛错）。
-  if (!fresh) ensureCareStoreMigrated(root);
   ensureGitIgnores(root);
 }
 
@@ -1332,7 +1307,6 @@ export function claimSupervisor(
     };
   }
   writeSupervisorSession(root, sessionId, actor);
-  ensureCareStoreMigrated(root);
   return {
     supervisor_session: sessionId,
     changed: true,

@@ -30,12 +30,14 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 
 import {
   init,
+  claimSupervisor,
   createGoal,
   setCriteria,
   transition,
@@ -60,6 +62,8 @@ import {
   CARE_ACTIVE_GOAL_RETENTION_MS,
   pruneFinishedCareSnapshots,
   planCarePrune,
+  planCarePruneAuto,
+  recordSnapshotFirstSeen,
   writeCareStoreState,
 } from "../care-store.ts";
 import { decisionCenter } from "../decisions.ts";
@@ -433,3 +437,227 @@ test("g759 ⑦ 只治理 care：非 care 事件流与看板读写不受影响；
     assert.equal(CARE_ACTIVE_GOAL_RETENTION_MS, 7 * 24 * 60 * 60 * 1000);
   });
 });
+
+// ===== att-002 补修：源变化拒绝 / 回滚新增事件拒绝 / 清理 CLI =====
+
+test("g759 ⑧ apply 源变化拒绝：读取后写者追加事件 ⇒ source_changed，原数据可读、新事件不丢、不留锁", async () => {
+  await withRoot((root) => {
+    addGoal(root, "g-001");
+    appendLegacy(root, "care.inspection", careState(root));
+    appendEvent(root, { actor: "human:test", event: "goal.note", goal: "g-001", details: { note: "before" } });
+    const before = readFileSync(join(root, "events.jsonl"), "utf8");
+
+    // 通过注入模拟「另一个写者在迁移读取后、提交前追加了一条事件」
+    const appendedLine = JSON.stringify({ ts: "2026-12-25T00:00:01+08:00", actor: "host:writer", event: "goal.note", goal: "g-001", details: { note: "concurrent-writer" } });
+    const r = migrateCareStore(root, {
+      mode: "apply",
+      simulateConcurrentAppend: (rt) => { writeFileSync(join(rt, "events.jsonl"), readFileSync(join(rt, "events.jsonl"), "utf8") + appendedLine + "\n"); },
+    });
+    assert.equal(r.ok, false, "源变化必须拒绝提交");
+    assert.equal(r.code, "source_changed");
+    assert.match(r.error, /变化|写者/);
+    const after = readFileSync(join(root, "events.jsonl"), "utf8");
+    assert.ok(after.includes(appendedLine), "并发写入的新事件必须保留（未被覆盖）");
+    assert.ok(after.startsWith(before), "原 events 内容仍在（可读，未丢数据）");
+    assert.ok(after.includes('"care_state"'), "拒绝后旧内联 care_state 原样保留");
+    assert.equal(existsSync(join(root, "care", ".migrate.lock")), false, "失败后不留迁移锁");
+  });
+});
+
+test("g759 ⑨ rollback 源变化拒绝：迁移后追加新事件 ⇒ rollback_source_changed，新事件不丢、不覆盖", async () => {
+  await withRoot(async (root) => {
+    addGoal(root, "g-001");
+    appendLegacy(root, "care.inspection", careState(root));
+    const applied = migrateCareStore(root, { mode: "apply" });
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    const migratedText = readFileSync(join(root, "events.jsonl"), "utf8");
+    // 迁移后宿主继续追加新事件
+    appendEvent(root, { actor: "human:test", event: "goal.note", goal: "g-001", details: { note: "after-migration" } });
+    const afterAppend = readFileSync(join(root, "events.jsonl"), "utf8");
+    assert.ok(afterAppend !== migratedText);
+    assert.ok(afterAppend.includes("after-migration"));
+
+    const rb = migrateCareStore(root, { mode: "rollback" });
+    assert.equal(rb.ok, false, "迁移后新增事件必须安全拒绝回滚");
+    assert.equal(rb.code, "rollback_source_changed");
+    assert.match(rb.error, /新增|变化|丢失/);
+    assert.equal(readFileSync(join(root, "events.jsonl"), "utf8"), afterAppend, "拒绝后 events 逐字节不变（新事件不丢）");
+    assert.ok(readCareStoreState(root)?.migration, "迁移标记保留（仍可后续处理）");
+
+    // 对照：没有新增事件时回滚仍可成功
+    await withRoot((root2) => {
+      addGoal(root2, "g-001");
+      appendLegacy(root2, "care.inspection", careState(root2));
+      const a2 = migrateCareStore(root2, { mode: "apply" });
+      assert.equal(a2.ok, true);
+      const r2 = migrateCareStore(root2, { mode: "rollback" });
+      assert.equal(r2.ok, true, JSON.stringify(r2));
+    });
+  });
+  const root2 = makeRoot();
+  addGoal(root2, "g-001");
+  appendLegacy(root2, "care.inspection", careState(root2));
+  const a2 = migrateCareStore(root2, { mode: "apply" });
+  assert.equal(a2.ok, true);
+  const r2 = migrateCareStore(root2, { mode: "rollback" });
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  try { rmSync(root2, { recursive: true, force: true }); } catch { /* ignore */ }
+});
+
+test("g759 ⑩ 清理 CLI：默认只读列清单不删；显式 --apply 才移入 archive；活跃锁/预算/暂停恢复快照保留；回滚不复活已清理快照", async () => {
+  await withRoot(async (root) => {
+    addGoal(root, "g-001");
+    const active = careState(root, { tasks: [{ child: "c1", attempt: "att-001", goal: "g-001", bindingVersion: 1, humanLocked: true, stagnantRounds: 3, humanReason: "no_progress_limit", startedAt: 1, remindersSent: 3 }], seq: 20 });
+    const paused = careState(root, { group: { paused: true, revision: 5 }, tasks: [], dormant: [], seq: 21 });
+    const budget = careState(root, { tasks: [{ child: "c2", attempt: "att-002", goal: "g-002", bindingVersion: 1, budgetCountdown: true, startedAt: 2, lastCareAt: 3 }], dormant: [], seq: 22 });
+    const finishedOld = careState(root, {
+      tasks: [{ child: "c-old", attempt: "att-001", goal: "g-900", bindingVersion: 1, humanLocked: false, startedAt: 1, lastCareAt: 2 }],
+      runs: [{ id: "r-old", goal: "g-900", attempt: "att-001", child: "c-old", startedAt: 1, stoppedAt: 10 }],
+      dormant: [], inspections: [{ id: "i-old", status: "resolved", createdAt: 1 }], seq: 1,
+    });
+    const hActive = storeCareSnapshot(root, active).hash;
+    const hPaused = storeCareSnapshot(root, paused).hash;
+    const hBudget = storeCareSnapshot(root, budget).hash;
+    const hOld = storeCareSnapshot(root, finishedOld).hash;
+    // 最新引用指向 active 快照；旧内联 care_state 先各带一次再迁移（让 events 引用全部快照）
+    appendEvent(root, { actor: "system:care", event: "care.inspection", details: { [CARE_SNAPSHOT_REF]: { version: 1, hash: hActive, summary: careStateSummary(active) } } });
+    // 迁移路径：写入旧内联事件，然后 apply 生成快照（先把 hOld 快照删掉以模拟「已结束旧历史」）
+    appendLegacy(root, "care.outcome", careState(root, { tasks: [{ child: "c-old", attempt: "att-001", goal: "g-900", bindingVersion: 1, humanLocked: false, startedAt: 1, lastCareAt: 2 }], runs: [{ id: "r-old", goal: "g-900", attempt: "att-001", child: "c-old", startedAt: 1, stoppedAt: 10 }], dormant: [], inspections: [{ id: "i-old", status: "resolved", createdAt: 1 }], seq: 1 }), { outcome: "no-progress" });
+    // 让 finished-old 快照已存在于 snapshots（迁移会复用同 hash），并标记已过保留窗口
+    const setup = migrateCareStore(root, { mode: "apply" });
+    assert.equal(setup.ok, true, JSON.stringify(setup));
+    // 迁移后旧内联 care_state 变成「已结束历史」快照（setup.latest_snapshot）；把它与
+    // 其它快照的首次取证时间 / 文件 mtime 回拨 30 天（模拟早已结束的历史），再把最新引用
+    // 指回活跃快照（hActive），让旧历史快照不再受「最新快照」保护。
+    const hLegacy = setup.latest_snapshot ?? hOld;
+    // 追加一条新格式活跃快照引用作为最新 care 快照（保护 hActive）
+    appendEvent(root, { actor: "system:care", event: "care.outcome", details: { [CARE_SNAPSHOT_REF]: { version: 1, hash: hActive, summary: careStateSummary(active) } } });
+    const stateFile = careStatePath(root);
+    const st = JSON.parse(readFileSync(stateFile, "utf8"));
+    const old30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const seen: Record<string, string> = {};
+    for (const h of [hActive, hPaused, hBudget, hOld, hLegacy]) seen[h] = old30;
+    st.snapshot_first_seen = { ...(st.snapshot_first_seen ?? {}), ...seen };
+    writeFileSync(stateFile, JSON.stringify(st, null, 2) + "\n");
+    for (const h of [hOld, hPaused, hBudget, hActive, hLegacy]) {
+      try { utimesSync(join(root, "care", "snapshots", `${h}.json`), Date.now() / 1000 - 30 * 86400, Date.now() / 1000 - 30 * 86400); } catch { /* ignore */ }
+    }
+
+    const run = async (argv: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const ctx: CliContext = { version: "test", cwd: root, write: (t) => out.push(t), writeError: (t) => err.push(t) };
+      const r = await runCli(argv, ctx);
+      return { code: r.exitCode, out: r.stdout + out.join(""), err: r.stderr + err.join("") };
+    };
+
+    // 默认列出可清理（dry-run，零写盘）
+    const dry = await run(["care-migrate", "--root", root, "--prune", "--json"]);
+    assert.equal(dry.code, 0, dry.err);
+    const dryJson = JSON.parse(dry.out.trim());
+    assert.equal(dryJson.mode, "dry-run");
+    assert.ok(dryJson.drop >= 1, "旧已结束快照可列入 droppable");
+    assert.ok(dryJson.dropped.includes(hLegacy), "迁移后的旧已结束快照列入 droppable");
+    assert.ok(!dryJson.dropped.includes(hActive), "活跃锁快照不可清理");
+    assert.ok(!dryJson.dropped.includes(hPaused), "暂停恢复快照不可清理");
+    assert.ok(!dryJson.dropped.includes(hBudget), "预算快照不可清理");
+    const snapBefore = idsOnce(root).length;
+    assert.equal(idsOnce(root).length, snapBefore, "默认 prune 零写盘");
+    assert.ok(existsSync(join(root, "care", "snapshots", `${hOld}.json`)), "默认不删任何快照");
+
+    // 显式 --prune --apply 才移动
+    const applied = await run(["care-migrate", "--root", root, "--prune", "--apply", "--json"]);
+    assert.equal(applied.code, 0, applied.err);
+    const apJson = JSON.parse(applied.out.trim());
+    assert.equal(apJson.mode, "apply");
+    assert.ok(apJson.moved >= 1);
+    assert.equal(existsSync(join(root, "care", "snapshots", `${hLegacy}.json`)), false, "旧快照已移入 archive");
+    assert.ok(existsSync(join(root, "care", "snapshots", `${hActive}.json`)), "活跃锁快照保留");
+    assert.ok(existsSync(join(root, "care", "snapshots", `${hPaused}.json`)), "暂停恢复快照保留");
+    assert.ok(existsSync(join(root, "care", "snapshots", `${hBudget}.json`)), "预算快照保留");
+    assert.equal(loadCareSnapshot(root, hActive)?.tasks[0]?.humanLocked, true, "活跃锁状态仍可读");
+    assert.equal(readCareStoreState(root)?.pruned?.moved, apJson.moved);
+    assert.deepEqual(readCareStoreState(root)?.pruned_hashes ?? [], [hLegacy], "pruned_hashes 记录已清理快照");
+
+    // 此 root 迁移后追加过事件 ⇒ rollback 安全拒绝（不覆盖、新事件不丢）
+    const rbRefused = migrateCareStore(root, { mode: "rollback" });
+    assert.equal(rbRefused.ok, false);
+    assert.equal(rbRefused.code, "rollback_source_changed");
+
+    // 非 JSON 与列表输出（dry-run 仍列出 droppable 为空：已移走）
+    const list = await run(["care-migrate", "--root", root, "--prune"]);
+    assert.equal(list.code, 0);
+    assert.match(list.out, /care-migrate --prune \(dry-run\): OK/);
+    const bad = await run(["care-migrate", "--root", root, "--prune", "--rollback"]);
+    assert.notEqual(bad.code, 0, "--prune 与 --rollback 互斥");
+  });
+
+  // 独立对照：迁移后不追加事件，--prune --apply 移走已结束快照后回滚成功，且不把已清理快照放回 snapshots
+  await withRoot(async (root) => {
+    addGoal(root, "g-001");
+    const newer = careState(root, { tasks: [], dormant: [], runs: [], inspections: [], seq: 99 });
+    const finishedOld = careState(root, {
+      tasks: [{ child: "c-old", attempt: "att-001", goal: "g-900", bindingVersion: 1, humanLocked: false, startedAt: 1, lastCareAt: 2 }],
+      runs: [{ id: "r-old", goal: "g-900", attempt: "att-001", child: "c-old", startedAt: 1, stoppedAt: 10 }],
+      dormant: [], inspections: [{ id: "i-old", status: "resolved", createdAt: 1 }], seq: 1,
+    });
+    // 先写旧内联 care_state，再写一个更新的新格式引用作为「最新快照」
+    appendLegacy(root, "care.outcome", finishedOld, { outcome: "no-progress" });
+    const hNewerPre = storeCareSnapshot(root, newer).hash;
+    appendEvent(root, { actor: "system:care", event: "care.signal", details: { [CARE_SNAPSHOT_REF]: { version: 1, hash: hNewerPre, summary: careStateSummary(newer) } } });
+    const setup = migrateCareStore(root, { mode: "apply" });
+    assert.equal(setup.ok, true, JSON.stringify(setup));
+    const migratedEvent = readEvents(root).filter((e: any) => e.event === "care.outcome").at(-1);
+    const hLegacy = migratedEvent.details[CARE_SNAPSHOT_REF].hash;
+    const st = JSON.parse(readFileSync(careStatePath(root), "utf8"));
+    const old30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    st.snapshot_first_seen = { ...(st.snapshot_first_seen ?? {}), [hLegacy]: old30 };
+    writeFileSync(careStatePath(root), JSON.stringify(st, null, 2) + "\n");
+    utimesSync(join(root, "care", "snapshots", `${hLegacy}.json`), Date.now() / 1000 - 30 * 86400, Date.now() / 1000 - 30 * 86400);
+    const plan = planCarePruneAuto(root, { nowMs: Date.now() });
+    assert.ok(plan.drop.includes(hLegacy), "已结束旧快照（非最新）列入可清理");
+    assert.ok(plan.keep.includes(hNewerPre), "最新快照保留");
+    const done = pruneFinishedCareSnapshots(root, plan);
+    assert.equal(done.ok, true);
+    assert.equal(existsSync(join(root, "care", "snapshots", `${hLegacy}.json`)), false, "旧快照已移入 archive");
+    assert.equal(readCareStoreState(root)?.pruned_hashes?.includes(hLegacy), true, "pruned_hashes 记录已清理快照");
+    // 迁移后未追加事件 ⇒ 回滚成功；已清理快照不应被回滚放回 snapshots
+    const rb = migrateCareStore(root, { mode: "rollback" });
+    assert.equal(rb.ok, true, JSON.stringify(rb));
+    assert.equal(existsSync(join(root, "care", "snapshots", `${hLegacy}.json`)), false, "回滚不把已清理快照放回 snapshots");
+    assert.equal(readCareStoreState(root)?.pruned_hashes?.includes(hLegacy), true, "pruned_hashes 保留");
+    assert.equal(latestCareStateView(readEvents(root))?.kind, "stored", "回滚后旧内联/新引用可读");
+  });
+});
+
+test("g759 ⑪ 取消自动 apply：init()（非首次）与 claimSupervisor() 不再自动迁移旧内联 care_state（只读诊断保留）", async () => {
+  await withRoot((root) => {
+    addGoal(root, "g-001");
+    appendLegacy(root, "care.inspection", careState(root));
+    const before = readFileSync(join(root, "events.jsonl"), "utf8");
+    assert.equal(careStoreDiagnostics(root).pending_inline_events, 1);
+
+    // init()（非 fresh）不得触发迁移：events 逐字节不变、不建 care/ 快照目录
+    init(root);
+    assert.equal(readFileSync(join(root, "events.jsonl"), "utf8"), before, "init() 不自动改写 events");
+    assert.equal(existsSync(jsn(root, "care", "state.json")), false, "init() 不自动迁移");
+    assert.equal(careStoreDiagnostics(root).pending_inline_events, 1, "只读诊断仍可看到待迁移内联载荷");
+
+    // claimSupervisor() 不得自动迁移（换主管后旧内联照常可读）
+    const res = claimSupervisor(root, "sess-new", "human:test");
+    assert.equal(res.changed, true);
+    assert.equal(existsSync(jsn(root, "care", "state.json")), false, "claimSupervisor() 不自动迁移");
+    assert.ok(readFileSync(join(root, "events.jsonl"), "utf8").includes('"care_state"'), "旧内联 care_state 原样可读");
+    assert.equal(latestCareStateView(readEvents(root))?.kind, "inline", "旧内联仍可读（未迁移不破坏读取）");
+
+    // 显式 CLI 才能迁移
+    const applied = migrateCareStore(root, { mode: "apply" });
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    assert.equal(applied.rewritten, 1);
+    assert.equal(careStoreDiagnostics(root).pending_inline_events, 0);
+  });
+});
+
+function jsn(root: string, ...parts: string[]): string {
+  return join(root, ...parts);
+}

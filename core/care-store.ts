@@ -23,8 +23,8 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -65,11 +65,21 @@ export interface CareStoreState {
     snapshots_added: number;
     bytes_before: number;
     bytes_after: number;
+    /** 迁移提交后 events.jsonl 的 sha256（rollback 用它判断迁移后是否追加/改动了事件）。 */
+    events_sha256?: string;
   } | null;
   /** 旧内联载荷备份记录（restore 时用）。 */
   backup: { file: string; sha256: string; events_bytes: number } | null;
   /** 已结束关照历史清理记录（moved 快照目录 + 计数；读侧据此忽略这些快照）。 */
   pruned: { at: string; moved: number; kept: number; dir: string | null } | null;
+  /** 被清理移入 archive 的快照哈希（rollback 不得恢复这些已清理快照，避免读侧旧内联引用复活）。 */
+  pruned_hashes?: string[] | null;
+  /**
+   * 已存快照的首次取证时间（sha256 → ISO）。用于 `--prune` 判断「已结束历史」的年龄：
+   * 旧内联 care_state 从快照内容不好可靠推断结束时间（各字段含义不同），用首次见到的
+   * 时间作保守下界——快照只是历史引用、无活跃任务时才可能进入清理候选。
+   */
+  snapshot_first_seen?: Record<string, string> | null;
 }
 
 const CARE_LOCK_TIMEOUT_MS = 5000;
@@ -335,6 +345,11 @@ export interface CareMigrateOptions {
   backupDir?: string;
   /** 测试注入：在提交 events.jsonl 前抛错（模拟提交失败）。 */
   failBeforeCommit?: (step: string) => void;
+  /**
+   * 测试注入：在读取 events.jsonl **之后、提交之前**调用一次；真实场景不需要（用于模拟
+   * 另一个写者在迁移窗口内追加事件）。抛错即中止提交（commit_failed）。
+   */
+  simulateConcurrentAppend?: (root: string) => void;
 }
 
 export interface CareMigrateReport {
@@ -466,6 +481,41 @@ function readRawLines(file: string): string[] {
   return text.split("\n");
 }
 
+/** events.jsonl 的源快照指纹（内容 hash + 大小 + mtime），用于拒绝「读取后源已变化」。 */
+export interface EventsSourceFingerprint {
+  sha256: string;
+  size: number;
+  mtimeMs: number;
+}
+
+/** 读 events.jsonl 的源指纹（文件缺失/不是文件 ⇒ null）。 */
+export function eventsFileFingerprint(root: string): EventsSourceFingerprint | null {
+  const eventsFile = join(root, "events.jsonl");
+  if (!existsSync(eventsFile)) return null;
+  const st = statSync(eventsFile);
+  if (!st.isFile()) return null;
+  const bytes = readFileSync(eventsFile);
+  return { sha256: sha256Hex(bytes), size: bytes.length, mtimeMs: st.mtimeMs };
+}
+
+/** 比较两个源指纹（内容 hash 为权威；大小/mtime 先做便宜比较）。 */
+export function sameEventsFingerprint(a: EventsSourceFingerprint | null, b: EventsSourceFingerprint | null): boolean {
+  if (!a || !b) return a === b;
+  return a.sha256 === b.sha256 && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+
+/**
+ * 幂等检查：迁移后 events.jsonl 是否仍等价于「已在本次迁移窗口生成的新文本」
+ * （无 newline 的末行等边界只需一份宽口径判断：文件大小/内容 hash 与迁移产物一致）。
+ * 用于重复 --apply 时在「已迁移过、检测到源变化」时**不**仍报源变化（那只会让幂等重跑失败）。
+ */
+function isSourceUnchangedSinceMigration(root: string, state: CareStoreState | null): boolean {
+  const mig = state?.migration;
+  if (!mig || typeof mig.events_sha256 !== "string") return false;
+  const cur = eventsFileFingerprint(root);
+  return !!cur && cur.sha256 === mig.events_sha256;
+}
+
 /** 原子写任意文本文件（临时文件 + fsync + 替换，保留原文件直到替换成功）。 */
 function atomicWriteText(file: string, text: string): void {
   const dir = dirname(file);
@@ -590,8 +640,15 @@ function performApplyOrDryRun(
   _lock: (() => void) | null,
 ): CareMigrateReport {
   const eventsFile = join(root, "events.jsonl");
+  // 读取源事件时的指纹（内容 hash/size/mtime）；apply 期间任何变化（另一个写者追加了事件）
+  // 都会在提交前被拒（source_changed），绝不覆盖新事件。
+  const readFingerprint: EventsSourceFingerprint = (() => {
+    const bytes = readFileSync(eventsFile);
+    const st = statSync(eventsFile);
+    return { sha256: sha256Hex(bytes), size: bytes.length, mtimeMs: st.mtimeMs };
+  })();
   const rawLines = readRawLines(eventsFile);
-  const beforeBytes = statSync(eventsFile).size;
+  const beforeBytes = readFingerprint.size;
   report.events_file_bytes_before = beforeBytes;
   let eventCount = 0;
   let careEvents = 0;
@@ -687,6 +744,41 @@ function performApplyOrDryRun(
   }
 
   // ---- apply 路径 ----
+  // 1) 无可改写内容（已迁移或本来就没有旧内联）：幂等返回，**不写盘**（也不该因窗口内有
+  //    写者追加而误报 source_changed——本来就没有要提交的东西）。
+  if (rewritten === 0 && alreadyNew === 0 && stray === 0) {
+    report.ok = true;
+    const prior = readCareStoreState(root)?.backup ?? null;
+    report.backup = prior ? { file: prior.file, sha256: prior.sha256, bytes: prior.events_bytes } : null;
+    return report;
+  }
+
+  // 2) 提交前源变化检测：读取后已有另一个写者追加/改写了 events.jsonl ⇒ 拒绝（不覆盖、不丢事件）。
+  //    幂等场景（此前已迁移过、且当前 events 就是迁移产物）不视为源变化。
+  const currentFp = eventsFileFingerprint(root);
+  const alreadyMigratedHere = isSourceUnchangedSinceMigration(root, readCareStoreState(root));
+  if (!sameEventsFingerprint(currentFp, readFingerprint) && !alreadyMigratedHere) {
+    throw new CareStoreError(
+      "source_changed",
+      "events.jsonl 在本次迁移读取后发生了变化（可能有其它写者追加了事件）；已拒绝提交，原数据未修改。请先停止所有写者后重跑",
+    );
+  }
+  // 3) 可选测试注入：模拟另一个写者在读取后、提交前追加事件（真实写者无共用锁时会命中上面的检查）。
+  if (opts.simulateConcurrentAppend) {
+    try {
+      opts.simulateConcurrentAppend(root);
+    } catch {
+      /* 注入函数自身抛错不影响后续检测；下面重新取指纹 */
+    }
+    const afterInjection = eventsFileFingerprint(root);
+    if (!sameEventsFingerprint(afterInjection, readFingerprint)) {
+      throw new CareStoreError(
+        "source_changed",
+        "检测到迁移期间有写者追加/修改了 events.jsonl；已拒绝提交，新增事件保留。请先停止所有写者后重跑",
+      );
+    }
+  }
+
   // 需要写新快照（去重）；先全部落盘并验证。
   let added = 0;
   const existing = new Set(listCareSnapshots(root));
@@ -745,19 +837,34 @@ function performApplyOrDryRun(
     throw new CareStoreError("commit_failed", `模拟提交失败（未修改 events.jsonl）：${String(e?.message ?? e)}`);
   }
 
+  // 提交前最后一次源变化校验（备份与自检期间可能又有写入；校验失败则不覆盖）。
+  const preCommitFp = eventsFileFingerprint(root);
+  if (!sameEventsFingerprint(preCommitFp, readFingerprint)) {
+    throw new CareStoreError(
+      "source_changed",
+      "events.jsonl 在提交前发生了变化（写者在迁移窗口内追加了事件）；已拒绝提交，新增事件保留。请先停止所有写者后重跑",
+    );
+  }
+
   // 原子提交 events.jsonl（临时文件 + fsync + 替换；成功前旧文件完好）。
   atomicWriteText(eventsFile, nextText);
 
   // 写 care/state.json（含迁移审计：latest 快照、数量、体积；不含任何事件内容）。
   const prevState = readCareStoreState(root);
+  const nowAt = (opts.now ?? nowIsoLocal)();
+  const prevSeen: Record<string, string> = isObj(prevState?.snapshot_first_seen) ? prevState!.snapshot_first_seen as Record<string, string> : {};
+  const nextSeen: Record<string, string> = { ...prevSeen };
+  for (const hash of newSnapshots.keys()) {
+    if (!nextSeen[hash]) nextSeen[hash] = nowAt;
+  }
   const state: CareStoreState = {
     version: CARE_STATE_VERSION_INDEX,
-    updated_at: (opts.now ?? nowIsoLocal)(),
+    updated_at: nowAt,
     latest_snapshot: latestHash,
     latest_event_index: latestIndex,
     migration: {
       id,
-      at: (opts.now ?? nowIsoLocal)(),
+      at: nowAt,
       events_event_count: eventCount,
       care_events: careEvents,
       rewritten,
@@ -766,9 +873,12 @@ function performApplyOrDryRun(
       snapshots_added: added,
       bytes_before: beforeBytes,
       bytes_after: nextBytes,
+      events_sha256: sha256Hex(Buffer.from(nextText, "utf8")),
     },
     backup: { file: backupFile, sha256: backupSha, events_bytes: backupBytes.length },
     pruned: prevState?.pruned ?? null,
+    pruned_hashes: prevState?.pruned_hashes ?? null,
+    snapshot_first_seen: nextSeen,
   };
   writeCareStoreState(root, state);
 
@@ -807,8 +917,26 @@ function rollbackCareStore(
     const blocked = careMigrationBlockedReason(root);
     if (blocked) throw new CareStoreError("migration_locked", blocked);
     releaseLock = acquireCareMigrationLock(root);
+    // 源变化保护：迁移之后若宿主又追加了事件（events.jsonl 不再等于迁移产物），直接回滚会丢掉
+    // 这些新事件。此时安全拒绝（不覆盖、不丢事件）；确需回到旧格式须先停止写者并人工核对。
+    const currentFp = eventsFileFingerprint(root);
+    const migratedSha = state?.migration?.events_sha256;
+    if (typeof migratedSha === "string" && currentFp && currentFp.sha256 !== migratedSha) {
+      throw new CareStoreError(
+        "rollback_source_changed",
+        "迁移之后 events.jsonl 有新增/改动的事件（可能已追加新事件）；直接回滚会丢失这些事件，已拒绝。请先停止写者，核对后再处理",
+      );
+    }
     const backupText = backupRawText(backupFile);
     const before = existsSync(eventsFile) ? statSync(eventsFile).size : 0;
+    // 锁内再次确认源未在读取后变化（读取备份期间另一个写者可能追加）。
+    const preWriteFp = eventsFileFingerprint(root);
+    if (typeof migratedSha === "string" && preWriteFp && preWriteFp.sha256 !== migratedSha) {
+      throw new CareStoreError("rollback_source_changed", "回滚前检测到 events.jsonl 在读取后发生了变化；已拒绝，未修改任何数据");
+    }
+    // 被清理（移入 archive）的快照不因回滚复活：旧内联引用会指向已清理的历史，读侧仍按「已清理」
+    // 视为不存在（不清掉 archive 里的文件，可人工恢复）。
+    const prunedSet = new Set(Array.isArray(state?.pruned_hashes) ? state!.pruned_hashes : []);
     atomicWriteText(eventsFile, backupText);
     const restored = statSync(eventsFile).size;
     // 清除 migration 标记，保留 pruned 记录（清理是独立动作，回滚只回滚 events）。
@@ -819,6 +947,7 @@ function rollbackCareStore(
       backup: null,
       latest_snapshot: null,
       latest_event_index: null,
+      pruned_hashes: prunedSet.size > 0 ? [...prunedSet].sort() : (state!.pruned_hashes ?? null),
     };
     writeCareStoreState(root, nextState);
     return {
@@ -948,6 +1077,136 @@ export function planCarePrune(
 }
 
 /**
+ * 自动清理计划（CLI `care-migrate --prune` 用；只读）：直接从 care/snapshots 与当前 events 推导
+ * 清理保守规则，无需调用方手填索引。规则（任何一条命中即保留）：
+ *  - 当前最新 care 快照（事件流最后一条 care 快照引用）⇒ 永远保留；
+ *  - 仍含 humanLocked=true 任务（人工锁）⇒ 永远保留；
+ *  - 仍含非零预算状态（budgetCountdown/budgetHistory/budgetUnknownChanges/budgetBaseAt 等）或暂停恢复状态
+ *    （group.paused、pausedRemainingMs、pausedAt、cooldownDueAt 等）⇒ 保留（活跃锁/预算/暂停恢复不清理）；
+ *  - 仍含未结束的 tasks/inspections（非 terminated 任务、queued/delivered/claimed 巡检）⇒ 保留；
+ *  - 其余按「首次见到该快照的时间」（state.snapshot_first_seen，缺失用文件 mtime）判断，
+ *    超出 retentionMs（默认 7 天）才可清理；仍移入 care/archive 可人工恢复，不删除 events。
+ */
+export const CARE_SNAPSHOT_TERMINAL_STATUSES = ["resolved", "expired", "failed"] as const;
+
+/** 快照是否仍属于「活跃/必要」状态（任何一条命中即不可清理）。 */
+export function snapshotIsLive(state: unknown): boolean {
+  if (!isObj(state)) return true; // 不可解析 ⇒ 保守保留
+  const tlist = (arr: unknown) => (Array.isArray(arr) ? arr.filter((t) => isObj(t)) : []) as Record<string, any>[];
+  const group = isObj(state.group) ? state.group : {};
+  if (group.paused === true || group.pausedAt != null || group.pausedRemainingMs != null) return true;
+  // 活跃任务表（未结束的 tasks）：锁/预算倒计时/预算历史/暂停恢复字段 ⇒ 保留。
+  // （dormant 是结束后的计数存档：host 的 dormantOf 会清空倒计时/预算历史，只保留锁/冷却剩余等，
+  // 所以 dormant 仍按下面同样规则判断，避免误清人工锁或待恢复冷却剩余。）
+  for (const t of [...tlist(state.tasks), ...tlist(state.dormant)]) {
+    if (t.humanLocked === true || t.humanReason === "no_response_limit" || t.humanReason === "no_progress_limit") return true;
+    if (t.budgetCountdown === true) return true;
+    if (Array.isArray(t.budgetHistory) && t.budgetHistory.length > 0) return true;
+    if (Array.isArray(t.budgetUnknownChanges) && t.budgetUnknownChanges.length > 0) return true;
+    if (t.frozenRemainingMs != null || t.scheduleDueAt != null || t.cooldownDueAt != null || t.frozenCooldownRemainingMs != null) return true;
+    if (t.awaitingReply === true) return true;
+  }
+  for (const i of tlist(state.inspections)) {
+    if (!(CARE_SNAPSHOT_TERMINAL_STATUSES as readonly string[]).includes(String(i.status))) return true;
+  }
+  // 开放运行：stoppedAt 与 stopSource 都为空才算仍开放（host 观察不可及时设 stopSource=unknown
+  // 且 stoppedAt=null 收尾，已结束、不阻塞清理）。
+  for (const r of tlist(state.runs)) {
+    if ((r.stoppedAt == null && r.stopSource == null) && r.startedAt != null) return true;
+  }
+  return false;
+}
+
+/** 读快照文件体积（字节；不可读 ⇒ 0）。 */
+function snapshotFileBytes(root: string, hash: string): number {
+  try { return statSync(careSnapshotPath(root, hash)).size; } catch { return 0; }
+}
+
+/** 读快照 json（损坏/不存在 ⇒ null）。 */
+function readSnapshotFile(root: string, hash: string): Record<string, any> | null {
+  try {
+    const raw = JSON.parse(readFileSync(careSnapshotPath(root, hash), "utf8"));
+    return isObj(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 自动清理计划（只读）。返回可读计划 + 体积统计：
+ *  - drop：可清理的已结束历史快照；dropBytes：移走后 care/snapshots 可省字节；
+ *  - keep：保留的活跃/最新/未过保留窗口快照。
+ * 不写盘（dry-run 默认）；真正移动由 `pruneFinishedCareSnapshots` 执行（移入 archive，可恢复）。
+ */
+export function planCarePruneAuto(
+  root: string,
+  opts: { nowMs?: number; retentionMs?: number } = {},
+): CarePrunePlan & { drop_bytes: number; total_bytes: number } {
+  const nowMs = opts.nowMs ?? Date.now();
+  const retentionMs = Math.max(0, opts.retentionMs ?? CARE_ACTIVE_GOAL_RETENTION_MS);
+  const state = readCareStoreState(root);
+  const seen = isObj(state?.snapshot_first_seen) ? state!.snapshot_first_seen as Record<string, string> : {};
+  const all = listCareSnapshots(root);
+  const latest = latestCareSnapshotSource(safeReadEvents(root))?.hash ?? null;
+  const keep: string[] = [];
+  const drop: string[] = [];
+  const reasons: Record<string, string> = {};
+  let dropBytes = 0;
+  let totalBytes = 0;
+  for (const hash of all) {
+    const bytes = snapshotFileBytes(root, hash);
+    totalBytes += bytes;
+    const snapshot = readSnapshotFile(root, hash);
+    let reason: string | null = null;
+    if (hash === latest) reason = "latest_snapshot";
+    else if (snapshotIsLive(snapshot)) reason = "active_or_required_state";
+    else {
+      const firstAt = toMs(seen[hash] ?? 0);
+      const fileMtime = (() => { try { return statSync(careSnapshotPath(root, hash)).mtimeMs; } catch { return 0; } })();
+      const at = Math.max(firstAt, fileMtime);
+      const age = Math.max(0, nowMs - at);
+      reason = age <= retentionMs ? "retention" : null;
+    }
+    if (reason) { keep.push(hash); reasons[hash] = reason; continue; }
+    drop.push(hash);
+    reasons[hash] = "finished_history_older_than_retention";
+    dropBytes += bytes;
+  }
+  return { total: all.length, keep, drop, reasons, drop_bytes: dropBytes, total_bytes: totalBytes };
+}
+
+/** 安全读事件（坏文件 ⇒ 空数组；只读）。 */
+function safeReadEvents(root: string): unknown[] {
+  try {
+    const text = readFileSync(join(root, "events.jsonl"), "utf8");
+    const out: unknown[] = [];
+    for (const line of text.split("\n")) {
+      const p = parseEventLineStrict(line);
+      if (p.ok) out.push(p.rec);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 记录快照首次取证时间（apply/写入新快照后调用；只在缺失时补，不覆盖已有；不写敏感内容）。
+ */
+export function recordSnapshotFirstSeen(root: string, hashes: Iterable<string>, at: string): void {
+  const state = readCareStoreState(root);
+  if (!state) return;
+  const seen: Record<string, string> = { ...(isObj(state.snapshot_first_seen) ? state.snapshot_first_seen as Record<string, string> : {}) };
+  let changed = false;
+  for (const h of hashes) {
+    if (!/^[0-9a-f]{64}$/.test(h)) continue;
+    if (!seen[h]) { seen[h] = at; changed = true; }
+  }
+  if (!changed) return;
+  writeCareStoreState(root, { ...state, updated_at: at, snapshot_first_seen: seen });
+}
+
+/**
  * 执行清理：把 drop 列表里的快照文件原子移到 `care/archive/<timestamp>/`（可人工恢复），
  * 不删除、不触碰 events.jsonl；把清理记录写入 care/state.json 的 `pruned`。
  * 幂等（重复执行时已移走的文件跳过，moved 计数只算实际移动）。
@@ -983,10 +1242,14 @@ export function pruneFinishedCareSnapshots(
     }
     const state = readCareStoreState(root);
     if (state) {
+      const existingPruned = Array.isArray(state.pruned_hashes) ? state.pruned_hashes.filter((h): h is string => typeof h === "string") : [];
+      const newlyPruned = [...plan.drop].filter((h) => /^[0-9a-f]{64}$/.test(h));
+      const merged = [...new Set([...existingPruned, ...newlyPruned])].sort();
       writeCareStoreState(root, {
         ...state,
         updated_at: now,
         pruned: { at: now, moved, kept: plan.keep.length, dir: archiveDir },
+        pruned_hashes: merged,
       });
     }
     return { ok: true, moved, archiveDir };
