@@ -314,6 +314,34 @@ gh release edit vX.Y.Z -R miuzel/dsh-graph --notes-file docs/release-notes-vX.Y.
 diff <(gh release view vX.Y.Z -R miuzel/dsh-graph --json body --jq .body) docs/release-notes-vX.Y.Z.md
 ```
 
+## 4.2 版本发布规范：与 `version.md` 同一真源（g-738）
+
+发布**流程规范**的唯一真源是 [`docs/version-md-template.md`](version-md-template.md)：
+每个版本的 `.dsh-graph/versions/<slug>/version.md` 按它包含必需小节，主管不再自行编写发布手册、
+也不必翻找历史版本发布记录。本手册只规定「怎么发布」（§4 操作步骤），模板规定「版本记录长什么样、发布前机检什么」；两者**互相引用、不互相复制**，发布红线仍以根 [`AGENTS.md`](../AGENTS.md) §5 为权威
+（**不放宽、不改写**）。
+
+`version.md` 的四个必需小节：
+
+| 小节 | 内容 |
+| --- | --- |
+| `## 范围` | 本版本包含哪些目标、为何纳入/排除 |
+| `## 版本共同目标（单一真源）` | 本版本全部目标的共同目标（子目标背景只引这一条） |
+| `## 发布流程规范` | 发布命令序列（build → pack → tarballs → check → 门禁）、版本共同目标清单与验收口径、发布前检查项 |
+| `## 发布前检查项` | 发布前逐项打勾的检查清单 |
+
+**发布前自动验证（只读、fail-closed）**：
+
+```bash
+node scripts/verify-version-release.mjs [--version <slug>]
+```
+
+它逐项核对当前版本实际状态/产物并输出可读结论（版本号一致、README 版本表述、共同目标清单、
+未交付目标清单、门禁证据、发布包 `pack-packages --check`），**失败时逐项列出未达成项并以非零退出**，
+不以空集/缺文件冒充通过；**只读**不改盘、不构建、不发布。它复用的判定真源：`AGENTS.md` §5 第 3 条
+（版本号一致）、`g-643`（`PLUGIN_VERSION`）、`scripts/pack-packages.mjs --check`、发布清单
+`docs/release-checklist-v<版本>.md` 的门禁证据节。
+
 ## 5. 本地验收（发布后）
 
 ```sh

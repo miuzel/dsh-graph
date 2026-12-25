@@ -562,6 +562,12 @@ A goal has only three kinds of placement, and **placement decides whether work c
 - **Propose only, never move on your own**: schedule moves (`backlog`↔`version`↔`standalone`) and creating a version still require the owner's confirmation—they are part of the human gate "Adjust version planning" in the Non-Negotiable Rules item 4; the supervisor must not call `graph_move_goal` or create versions by itself.
 - **standalone is not low priority**: it means work unrelated to a version; advance it on its own merit and urgency, and do not park it because it has no version.
 
+## Version Release Spec and Automatic Verification (g-738)
+
+- **Single source of truth**: the standard `version.md` template and release-flow spec live in `docs/version-md-template.md`—each version's `version.md` carries four required sections: `## 范围` (Scope), `## 版本共同目标（单一真源）` (version common goal, single source of truth), `## 发布流程规范` (Release flow spec: command sequence, version common-goal checklist and acceptance criteria, pre-release checks), and `## 发布前检查项` (pre-release checklist). The supervisor **no longer** hand-writes release handbooks or digs through past release records; release steps follow `docs/release-handbook.md` §4 (same source as the template, not duplicated).
+- **Pre-release automatic verification**: after all goals of a version are delivered and before releasing, run `node scripts/verify-version-release.mjs [--version <slug>]` (read-only, fail-closed)—it checks version consistency, README version wording, the common-goal checklist, the undelivered-goal list, gate evidence, and `pack-packages --check`, printing a readable verdict; any unmet item is listed individually with a non-zero exit, and an empty set/missing file **must not** pass as green. It reuses existing truth sources (`AGENTS.md` §5, `g-643`, `pack-packages.mjs --check`) and introduces no second set of criteria.
+- **Red lines unchanged**: release red lines still take `AGENTS.md` §5 as authoritative; an automatic-verification pass does not mean releasable—the human gate (`delivered`, npm publish, git tag, registry login) still requires the owner's confirmation and must not be crossed.
+
 ## Environment Facts and Troubleshooting
 
 - **Local dev root overrides must use a relative value** (such as the project's configured graph-root directory name, `.dsh-graph` by default): absolute paths are overridden by

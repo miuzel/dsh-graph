@@ -358,6 +358,7 @@
         "g699-review-facts.test.ts",
         "g702-tool-surface-real-host.test.ts",
         "g723-request-notes-claim-surface-real-host.test.ts",
+        "g738-version-release-spec.test.ts",
         "g739-child-maintenance-real-host.test.ts",
         "g740-host-prep.test.ts",
         "g744-test-gate-credential.test.ts",
