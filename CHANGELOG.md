@@ -10,7 +10,7 @@ dsh-graph 面向用户的变更史，版本倒序（最新在前）。每个版�
 ## v1.8.0-alpha.3 — 2026-12-25
 
 - **测试门禁凭证随包提供**：安装后的 `dsh-graph` / `goal-graph` 包自带门禁凭证生产入口（`node <包>/scripts/test-gate-credential.mjs` 或 `goal-graph test-gate-credential`），普通用户项目无需 dsh-graph 源码树也能真实运行自有测试并产出可复用凭证。
-- **普通项目自有测试命令**：在 `.dsh-graph/config.json` 的 `test_gate` 段声明测试命令与层级（如 `{"level": "test", "test_commands": {"test": "node --test"}}`），执行者按真实入口运行；凭证由评审者与主管同源复用，候选/输入/环境/层级变化即拒绝复用并重跑。
+- **普通项目自有测试命令**：主管在共享 workspace 的 `.dsh-graph/config.json` 的 `test_gate` 段一次配置测试命令与层级（如 `{"level": "test", "test_commands": {"test": "node --test"}}`），执行者按已安装插件的真实入口运行（`--project` 指向工作树候选）；凭证由评审者与主管同源复用，候选/输入/环境/层级变化即拒绝复用并重跑。未配置时所需层级仍为 `full`（dsh-graph 清单语义），自定义 `test` 层不被接受。仅 `node --test` 与既有 gate-script runner 有真实计数，其它测试命令明确拒绝。
 - **执行上下文透明**：派发提示词携带测试门禁凭证的真实入口与项目测试命令段；跳过/待办/取消/失败/空集/计数异常一律不算有效通过（非零退出，不伪绿）。
 
 ## v1.7.0 — 2026-12-23

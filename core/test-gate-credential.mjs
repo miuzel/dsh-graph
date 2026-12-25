@@ -9,7 +9,7 @@
  * 或口头宣称**不能**产生凭证 —— 只有本入口在真实运行后写出。
  *
  * 用法（普通项目用 `.dsh-graph/config.json` 的 `test_gate` 段配置自己的测试命令；
- * 已安装插件入口 `node <插件安装目录>/scripts/test-gate-credential.mjs` 或 `npx goal-graph test-gate-credential`）：
+ * 已安装插件入口 `node <插件安装目录>/scripts/test-gate-credential.mjs`；也可用已安装 CLI 的 `goal-graph test-gate-credential`，不隐式联网）：
  *   node scripts/test-gate-credential.mjs \
  *     --root <graph root> --goal <goalId> --attempt <att-NNN> \
  *     [--role executor|reviewer|supervisor] [--project <repo dir>] \
@@ -20,7 +20,8 @@
  *   ① 命令经既有门禁入口（`node scripts/run-tests.mjs` / `node scripts/test-tier.mjs`）运行 ⇒ 读取其
  *      `TEST_GATE_EVIDENCE_OUT` 摘要（数值来自 run-tests 的干净事件通道）；
  *   ② `node --test <targets>` ⇒ 本入口按干净事件通道 spawn（同一 reporter），从事件通道读取计数；
- *   ③ 其它命令仅在自行写出 `TEST_GATE_EVIDENCE_OUT` 摘要时有效，否则凭证计数缺失（不可复用）。
+ *   ③ 其它命令一律**拒绝**（错误信息点名只支持 node --test 与既有 gate-script runner）；
+ *      不会以「计数缺失/自述」形式放行，也不接受自行写出 `TEST_GATE_EVIDENCE_OUT` 摘要的任意命令。
  * 退出码 = 门禁命令的真实退出码（凭证照常落盘，失败计数会被复用判定拒绝）。
  *
  * g-760 修复（真实安装发布阻断）：
@@ -202,7 +203,8 @@ function resolveGateCommand() {
     if (tokens[0] === "node" && (tokens[1] === "scripts/test-tier.mjs" || tokens[1] === "scripts/run-tests.mjs")) {
       return { argv: tokens, kind: "gate-script", display: command };
     }
-    return { argv: ["bash", "-lc", command], kind: "shell", display: command };
+    // g-760 返工：只有 `node --test` 与既有 gate-script runner 有真实计数；其它命令**拒绝**（不得伪绿/不得编造计数）。
+    return { error: `不支持的测试命令（当前版本只支持 node --test 与既有 gate-script runner：node scripts/test-tier.mjs / node scripts/run-tests.mjs）：${command}` };
   }
   if (args["use-configured-command"] || projectConfig) {
     const configured = projectConfig ? gateConfig.resolveConfiguredCommand(projectConfig, level) : null;

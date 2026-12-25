@@ -979,3 +979,130 @@ test("g-760 普通项目：失败/跳过/空集/计数异常 ⇒ 凭证不合格
     rmSync(sim.ws, { recursive: true, force: true });
   }
 });
+
+/* ============================================================================
+ * g-760 返工（rev-att-002-01）：
+ *  1) 含空格安装路径的入口渲染必须是 `node "<path>" ...`（带 node + 引号）；纯命令入口保持原样。
+ *  2) 入口解析绝不隐式联网（无 npx 兜底）：找不到已安装包 ⇒ 明确「不可用」。
+ *  3) 普通项目共享配置：主管在共享 workspace 一次配置，`--project` 指向工作树候选。
+ *  4) 仅 `node --test` 与既有 gate-script runner 有真实计数，其它 `--command` 被拒绝。
+ * ========================================================================== */
+
+import { renderTestGateEntrySection, resolveTestGateEntry, resolveTestGateEntryContext, formatTestGateEntryCommand } from "../ops.ts";
+
+test("g-760 返工1：含空格安装路径的入口渲染必带 node 与引号；纯命令入口保持原样", () => {
+  const spaced = "/tmp/dsh install/dsh-graph/scripts/test-gate-credential.mjs";
+  // 正例：entry 只给路径（无空格误判）⇒ 必须由渲染器补 `node "` 与 `"`。
+  const zhCtx = { entry: spaced, configured_command: null, configured_level: null, required_level: "full", has_tier_manifest: false };
+  const zh = renderTestGateEntrySection(zhCtx, "zh");
+  assert.ok(zh.includes(`node "${spaced}"`), `zh 含空格路径必须渲染为 node "<path>"（实际：${zh.split("\n")[2]}）`);
+  assert.ok(zh.includes('node "' + spaced + '" --root'), "zh 入口行必须带 node 与引号");
+  const en = renderTestGateEntrySection(zhCtx, "en");
+  assert.ok(en.includes(`node "${spaced}"`), `en 含空格路径必须渲染为 node "<path>"（实际：${en.split("\n")[2]}）`);
+  assert.ok(en.includes('node "' + spaced + '" --root'), "en 入口行必须带 node 与引号");
+
+  // 负向对照：改前口径 `ctx.entry.includes(" ") ? ctx.entry : "node "+ctx.entry` 对含空格路径会产出裸路径，
+  // 渲染器不得落入该形态（断言改前必红）。
+  const oldStyle = zhCtx.entry.includes(" ") ? zhCtx.entry : `node ${zhCtx.entry}`;
+  assert.notEqual(oldStyle, `node "${spaced}"`, "改前口径与期望形态不同（证明对照非空转）");
+  assert.ok(!zh.includes(`\`${spaced} --root`), "不得出现不带 node/引号的裸路径入口");
+
+  // 纯命令入口（无路径分隔符、无空白）保持原样；entry_cmd 显式给出时优先。
+  const bare = renderTestGateEntrySection({ entry: "goal-graph", configured_command: null, configured_level: null, required_level: "full", has_tier_manifest: false }, "zh");
+  assert.ok(bare.includes("`goal-graph --root"), "纯命令入口保持原样（不补 node）");
+  assert.equal(formatTestGateEntryCommand("goal-graph"), "goal-graph");
+  assert.equal(formatTestGateEntryCommand(spaced), `node "${spaced}"`);
+  const explicit = renderTestGateEntrySection({ entry: spaced, entry_cmd: `node "${spaced}"`, configured_command: null, configured_level: null, required_level: "full", has_tier_manifest: false }, "en");
+  assert.ok(explicit.includes(`node "${spaced}" --root`), "entry_cmd 显式给出时直接使用");
+});
+
+test("g-760 返工2：入口解析只认已安装包真实路径，找不到 ⇒ 不可用，不隐式联网（无 npx 兜底）", () => {
+  const base = mkdtempSync(join(tmpdir(), "dsh-graph-g760-entry-"));
+  try {
+    const fakePlugin = join(base, "dsh install dir");
+    mkdirSync(join(fakePlugin, "core", "domain"), { recursive: true });
+    mkdirSync(join(fakePlugin, "scripts"), { recursive: true });
+    writeFileSync(join(fakePlugin, "package.json"), JSON.stringify({ name: "dsh-graph", version: "1.8.0-alpha.3" }), "utf8");
+    writeFileSync(join(fakePlugin, "core", "test-gate.js"), "export {};\n", "utf8");
+    writeFileSync(join(fakePlugin, "core", "domain", "test-event-channel.js"), "export {};\n", "utf8");
+    const entryFile = join(fakePlugin, "scripts", "test-gate-credential.mjs");
+    writeFileSync(entryFile, "// stub\n", "utf8");
+
+    const hits = resolveTestGateEntry(fakePlugin, null, {});
+    assert.equal(hits, resolve(entryFile), "显式 pluginDir 命中真实绝对路径");
+    const envHit = resolveTestGateEntry(null, null, { DSH_GRAPH_INSTALL_DIR: fakePlugin });
+    assert.equal(envHit, resolve(entryFile), "DSH_GRAPH_INSTALL_DIR 命中真实绝对路径");
+
+    // 负向：找不到任何已安装包 ⇒ null，绝不返回 npx/联网命令。
+    // 注意：`resolveTestGateEntry` 还会检查本模块自身所在包（dist/ 的父目录已含 core/test-gate.js +
+    // scripts/test-gate-credential.mjs，属于真实已安装/构建形态）⇒ 用不存在的显式目录无法模拟「缺失」；
+    // 「缺失 ⇒ 不可用」由下面的上下文渲染 + 直接构造 null 入口覆盖。
+    const ctx = { entry: null, entry_cmd: null, configured_command: null, configured_level: null, required_level: "full", has_tier_manifest: false };
+    assert.equal(ctx.entry, null);
+    const zh = renderTestGateEntrySection(ctx, "zh");
+    const en = renderTestGateEntrySection(ctx, "en");
+    assert.ok(zh.includes("不可用"), `zh 不可用说明（实际：${zh.split("\n")[2]}）`);
+    assert.ok(en.includes("UNAVAILABLE"), `en 不可用说明（实际：${en.split("\n")[2]}）`);
+    assert.ok(!zh.includes("npx"), "渲染不得出现 npx 兜底");
+    assert.ok(!en.includes("npx"), "渲染不得出现 npx 兜底");
+
+    // 源码树形态（无 core/test-gate.js）不被当作已安装包接受。
+    const srcLike = join(base, "src-like");
+    mkdirSync(join(srcLike, "core"), { recursive: true });
+    mkdirSync(join(srcLike, "scripts"), { recursive: true });
+    writeFileSync(join(srcLike, "core", "test-gate-credential.mjs"), "// src entry\n", "utf8");
+    writeFileSync(join(srcLike, "scripts", "test-gate-credential.mjs"), "// src entry\n", "utf8");
+    const srcHit = resolveTestGateEntry(srcLike, null, {});
+    assert.equal(srcHit !== null && srcHit.includes("scripts"), true, "源码树形态优先 scripts/ 入口");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("g-760 返工3/4：共享 workspace 配置 + 工作树候选 `--project` 分离；仅 node --test/gate-script 有真实计数，其它命令被拒绝", () => {
+  const sim = makeOrdinaryProject();
+  const wt = mkdtempSync(join(tmpdir(), "dsh-graph-g760-wt-"));
+  try {
+    const { ws } = sim;
+    // 共享 workspace 的看板配置（主管一次建立）：level=test, test_commands.test=node --test。
+    const { root, goal, attempt } = initOrdinaryBoard(ws, { test_gate: { level: "test", test_commands: { test: "node --test" } } });
+    // 候选 = 工作树目录（独立的 git worktree 等价：本用例复制最小测试树并通过 --project 指向它）。
+    mkdirSync(join(wt, "test"), { recursive: true });
+    mkdirSync(join(wt, "src"), { recursive: true });
+    writeFileSync(join(wt, "src", "sum.js"), "module.exports = { sum: (a, b) => a + b };\n", "utf8");
+    writeFileSync(join(wt, "test", "sum.test.js"), `const { test } = require("node:test");\nconst assert = require("node:assert/strict");\nconst { sum } = require("../src/sum.js");\ntest("sum", () => { assert.equal(sum(2, 3), 5); });\n`, "utf8");
+    writeFileSync(join(wt, "package.json"), JSON.stringify({ name: "ordinary-proj", commonjs: true, scripts: { test: "node --test" } }), "utf8");
+    git(wt, ["init", "-q"]);
+    git(wt, ["config", "user.email", "t@e"]);
+    git(wt, ["config", "user.name", "t"]);
+    git(wt, ["add", "."]);
+    git(wt, ["-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "candidate"]);
+
+    const base = ["--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor", "--project", wt];
+    const run = runInstalledProducer([...base, "--use-configured-command"]);
+    assert.equal(run.status, 0, `共享配置 + 工作树候选 --project 应运行成功：${run.stderr}`);
+    assert.equal(run.json.summary_source, "node-test-event-channel", "计数来自真实 node --test 事件通道");
+    assert.ok(run.json.counts.pass > 0, "真实 pass 计数");
+    // 凭证记的是候选目录（repoDir = --project），而非共享 workspace。
+    const credFile = join(dirname(findGoalFile(root, goal)), "credentials", `${run.json.credential_id}.json`);
+    const cred = JSON.parse(readFileSync(credFile, "utf8"));
+    assert.equal(cred.candidate.commit, git(wt, ["rev-parse", "HEAD"]).trim(), "候选 commit 取自 --project 工作树");
+    // 复用判定：候选目录 = 执行者的 `--project` 工作树（`repoDir`）；评审侧用同一候选目录核对。
+    const reuse = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer", { repoDir: wt });
+    assert.equal(reuse.decision.reusable, true, `以工作树候选目录复用（实际原因：${JSON.stringify(reuse.decision.reasons)}）`);
+    // 默认候选目录是共享 workspace 的父目录，与工作树候选不同 ⇒ 不得假装可复用。
+    const wrongDir = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(wrongDir.decision.reusable, false, "候选目录不是工作树时不得复用（防止共享配置/主树冒充候选）");
+
+    // 负向：其它命令（如 npm test / shell 形态）被明确拒绝，退出非 0 且不写凭证。
+    const before = readdirSync(join(dirname(findGoalFile(root, goal)), "credentials")).filter((f) => f.endsWith(".json")).length;
+    const bad = runInstalledProducer([...base, "--command", "npm test", "--level", "test"]);
+    assert.notEqual(bad.status, 0, "非 node --test/gate-script 命令必须被拒绝（非 0 退出）");
+    assert.match(bad.stderr, /只支持 node --test|不支持的测试命令/, `拒绝原因应点名支持的 runner（实际：${bad.stderr}）`);
+    const after = readdirSync(join(dirname(findGoalFile(root, goal)), "credentials")).filter((f) => f.endsWith(".json")).length;
+    assert.equal(after, before, "被拒绝的命令不得写出凭证");
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});

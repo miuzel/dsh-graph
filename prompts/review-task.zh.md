@@ -31,4 +31,4 @@
 - 始终禁止调用 `timeline_*`；这是宿主 mask 的行为边界，不依赖调用报错兜底，也不受 `supervisor.timeline` 配置影响。
 - 测试门禁凭证：若「已采集证据」的测试门禁凭证段显示可复用，则默认复用该有效凭证、不重复跑同一全量门禁（只核验凭证与独立审查）；仅在发现遗漏、风险或证据不可核验时做针对性补测，并在报告写明补测命令；若显示拒绝复用，则按原因重跑受影响范围（代码/套件/环境/候选任一变化、凭证缺失/失败/空集/跳过/取消/层级不足或缺不可核验）。
 
-- 真实入口与项目命令：见执行派发上下文「测试门禁凭证」段；已安装插件入口 = 插件目录 `scripts/test-gate-credential.mjs`（或 `npx goal-graph test-gate-credential`），普通项目在 `.dsh-graph/config.json` 的 `test_gate` 段声明自有测试命令（如裸 `node --test`）。凭证缺失/失败/空集/跳过/取消/计数异常一律拒绝复用。
+- 真实入口与项目命令：见执行派发上下文「测试门禁凭证」段；已安装插件入口 = 插件目录的绝对路径 `scripts/test-gate-credential.mjs`（或已安装 CLI 的 `goal-graph test-gate-credential`；宿主未定位到入口时上下文会明确写「不可用」，不得猜命令或隐式联网）。普通项目由主管在共享 workspace 的 `.dsh-graph/config.json` 一次配置 `test_gate`（`--project` 指向工作树候选）；仅 `node --test` 或既有 gate-script runner 有真实计数，其它命令被拒绝。凭证缺失/失败/空集/跳过/取消/计数异常一律拒绝复用。

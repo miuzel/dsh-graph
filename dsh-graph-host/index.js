@@ -6910,6 +6910,11 @@ function readPromptAsset(name, language = "zh") {
   }
 }
 
+/** g-760：当前插件安装目录（`index.js` 所在包根，绝对路径）。派发上下文用它定位随包凭证入口。 */
+function currentPluginDir() {
+  try { return fileURLToPath(new URL(".", import.meta.url)); } catch { return null; }
+}
+
 /** 某资产名的**所有权**（`"public"` | `"host"`）—— 取自**唯一注册表** `HELP_ASSET_REGISTRY`。
  *
  *  g-496 返工：所有权不再另持第二份清单（原 `HOST_OWNED_PROMPT_ASSETS` 已删除）——
@@ -10592,7 +10597,7 @@ export function apply(ctx, config) {
         promptLanguage,
         // g-760：执行派发上下文携带测试门禁凭证的真实入口与项目自有测试命令
         //（已安装插件入口 / `.dsh-graph/config.json` 的 test_gate；普通项目无 tier-manifest 也可用）。
-        testGateEntry: resolveTestGateEntryContext(root, { goal, attempt: nextAttId, cwd: workspace }),
+        testGateEntry: resolveTestGateEntryContext(root, { goal, attempt: nextAttId, cwd: workspace, pluginDir: currentPluginDir() }),
         // v1.4.0-B：第二层密度由 profile 决定；第三层条件由**真实派发事实**决定（不传则渲染器自行判定，
         // 这里显式传入以便把 goal.type 与 isWorktree 一并纳入判定，避免只在 brief 文本里猜）。
         executionProfile: effProfileRes.profile,

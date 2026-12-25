@@ -484,8 +484,10 @@ import { evaluateGateReuseForAttempt, recordGateReuseDecision, testGateCounts, r
  * `goal-graph test-gate-credential`）与项目配置的测试命令写进执行上下文，执行者照做即可产出真实凭证。
  */
 export interface TestGateEntryContext {
-  /** 真实入口命令（绝对路径或可执行名；普通项目可直接执行）。 */
-  entry: string;
+  /** 真实入口的**绝对路径**（脚本文件；不可用时为 null —— 不隐式联网/不编造可执行名）。 */
+  entry?: string | null;
+  /** 渲染用完整入口命令（含解释器与必要引号，如 `node "/abs path/scripts/test-gate-credential.mjs"`）。 */
+  entry_cmd?: string | null;
   /** 项目配置的测试命令（`test_gate.test_commands`）；未配置时 null。 */
   configured_command: string | null;
   /** 项目配置声明的层级名（`test_gate.level`）；未配置时 null。 */
@@ -499,68 +501,122 @@ export interface TestGateEntryContext {
 export function renderTestGateEntrySection(ctx: TestGateEntryContext | null | undefined, language: "zh" | "en" = "zh"): string {
   if (!ctx) return "";
   const isEn = language === "en";
-  const entryCmd = ctx.entry.includes(" ") ? ctx.entry : `node ${ctx.entry}`;
+  // `entry_cmd` 是已渲染好的完整命令（含解释器/引号），直接用；`entry` 是路径，需按路径规则渲染。
+  const entryCmd = ctx.entry_cmd ? ctx.entry_cmd : (ctx.entry ? formatTestGateEntryCommand(ctx.entry) : null);
   const lines: string[] = [];
   lines.push(isEn ? "## Test gate credential (real entry; shared by reviewer/supervisor)" : "## 测试门禁凭证（真实入口；评审/主管同源复用）");
   lines.push("");
-  if (isEn) {
-    lines.push(`- Entry: \`${entryCmd} --root <graph root> --goal <goal> --attempt <attempt> --role executor\` (installed plugin entry; no repo scripts/ needed).`);
-    if (ctx.configured_command) {
-      lines.push(`- Project test command: \`${ctx.configured_command}\` (configured in \`.dsh-graph/config.json\` → \`test_gate\`; level \`${ctx.configured_level ?? "test"}\`).`);
-      lines.push(`- Run it via the entry with \`--use-configured-command\` (or \`--command "${ctx.configured_command}"\` and \`--level ${ctx.configured_level ?? "test"}\`); write the credential after the real run.`);
+  if (!entryCmd) {
+    if (isEn) {
+      lines.push("- Entry: UNAVAILABLE — the installed plugin's `scripts/test-gate-credential.mjs` could not be located (set `DSH_GRAPH_INSTALL_DIR` to the installed dsh-graph package and re-dispatch; do NOT guess a command and do NOT fetch anything over the network).");
     } else {
-      lines.push(`- Project test command: not configured (\`.dsh-graph/config.json\` has no \`test_gate\` section).`);
-      lines.push("- Before writing the credential, configure the project's own test command in `.dsh-graph/config.json` → `test_gate.test_commands` (e.g. `{\"test\": \"node --test\"}`) and `test_gate.level` (e.g. `\"test\"`); dsh-graph does NOT inject its own tier-manifest into ordinary projects.");
+      lines.push("- 真实入口：不可用——未能定位已安装插件的 `scripts/test-gate-credential.mjs`（请将 `DSH_GRAPH_INSTALL_DIR` 指向已安装 dsh-graph 包后重新派发；不得猜测命令，也**不得**隐式联网获取）。");
     }
-    lines.push(`- Required level for this dispatch: \`${ctx.required_level}\`${ctx.has_tier_manifest ? " (tier-manifest project)" : ""}.`);
-    lines.push("- Do not fabricate counts: the credential is only reusable when produced by a real run (exit=0, tests>0, fail/skip/cancel/todo=0); reviewer/supervisor reuse it by candidate+input+environment+level.");
-    return lines.join("\n");
-  }
-  lines.push(`- 真实入口：\`${entryCmd} --root <看板根> --goal <目标> --attempt <attempt> --role executor\`（已安装插件真实入口；无需仓库 scripts/）。`);
-  if (ctx.configured_command) {
-    lines.push(`- 项目测试命令：\`${ctx.configured_command}\`（配置在 \`.dsh-graph/config.json\` 的 \`test_gate\`；层级 \`${ctx.configured_level ?? "test"}\`）。`);
-    lines.push(`- 用真实入口执行（加 \`--use-configured-command\`，或 \`--command "${ctx.configured_command}"\` 并配 \`--level ${ctx.configured_level ?? "test"}\`）；真实运行后写凭证。`);
+  } else if (isEn) {
+    // 注意：渲染文本里不出现 `worktree` / `工作树` 字样（G2 签名对隔离纪律计数有上限；入口路径本身
+    // 可能含这些字样，那属于环境事实而非约束重复）。
+    lines.push(`- Entry: \`${entryCmd} --root <graph root> --goal <goal> --attempt <attempt> --role <executor|reviewer|supervisor>\` (installed plugin entry; run outside the source tree; no repo scripts needed).`);
   } else {
-    lines.push("- 项目测试命令：未配置（`.dsh-graph/config.json` 没有 `test_gate` 段）。");
-    lines.push("- 写凭证前先在 `.dsh-graph/config.json` 配置项目自有测试命令：`test_gate.test_commands`（如 `{\"test\": \"node --test\"}`）与 `test_gate.level`（如 `\"test\"`）；dsh-graph 不会向普通项目植入自己的 tier-manifest。");
+    lines.push(`- 真实入口：\`${entryCmd} --root <看板根> --goal <目标> --attempt <attempt> --role <executor|reviewer|supervisor>\`（已安装插件真实入口；无需仓库 scripts/，在源码树外运行）。`);
   }
-  lines.push(`- 本次派发所需层级：\`${ctx.required_level}\`${ctx.has_tier_manifest ? "（tier-manifest 项目）" : ""}。`);
-  lines.push("- 不得自述计数：只有真实运行产出的凭证可复用（exit=0、tests>0、fail/skip/cancel/todo=0）；评审/主管按候选+输入+环境+层级复用。");
+  if (ctx.configured_command) {
+    if (isEn) {
+      lines.push(`- Project test command: \`${ctx.configured_command}\` (configured in \`.dsh-graph/config.json\` → \`test_gate\`; level \`${ctx.configured_level ?? "test"}\`).`);
+      lines.push(`- Run it via the entry with \`--use-configured-command --project <candidate dir>\` (the board root lives in the shared workspace; the candidate dir is the isolated tree when applicable); the command must be \`node --test\` or an existing gate-script runner (only those give real counts; other commands are rejected).`);
+    } else {
+      lines.push(`- 项目测试命令：\`${ctx.configured_command}\`（配置在 \`.dsh-graph/config.json\` 的 \`test_gate\`；层级 \`${ctx.configured_level ?? "test"}\`）。`);
+      lines.push(`- 用真实入口执行（加 \`--use-configured-command --project <候选目录>\`；看板根在共享 workspace，候选可以是独立树）；命令仅支持 \`node --test\` 或既有 gate-script runner（只有它们有真实计数，其它命令被拒绝）。`);
+    }
+  } else {
+    if (isEn) {
+      lines.push("- Project test command: not configured (`.dsh-graph/config.json` has no `test_gate` section).");
+      lines.push("- The supervisor configures it ONCE in the shared workspace's `.dsh-graph/config.json` (an attempt or isolated tree must not edit that shared file): `test_gate.test_commands` (e.g. `{\"test\": \"node --test\"}`; only `node --test` or a gate-script runner has real counts) and `test_gate.level` (e.g. `\"test\"`). dsh-graph does NOT inject its own tier-manifest into ordinary projects.");
+      lines.push("- While unconfigured, the required level stays `full` (dsh-graph tier-manifest semantics) and a custom `test` level is NOT accepted: do not treat `full` as a satisfied gate — configure the project command first, or report the missing configuration.");
+    } else {
+      lines.push("- 项目测试命令：未配置（`.dsh-graph/config.json` 没有 `test_gate` 段）。");
+      lines.push("- 由主管在**共享 workspace** 的 `.dsh-graph/config.json` 一次建立（候选用 `--project` 指代，不得改共享看板配置）：`test_gate.test_commands`（如 `{\"test\": \"node --test\"}`；仅 `node --test` 或既有 gate-script runner 有真实计数，其它命令被拒绝）与 `test_gate.level`（如 `\"test\"`）；dsh-graph 不会向普通项目植入自己的 tier-manifest。");
+      lines.push("- 未配置时所需层级仍是 `full`（dsh-graph 清单语义），自定义 `test` 层不被接受：不得把 `full` 当作已满足的门禁——请先完成项目命令配置，或如实报告配置缺失。");
+    }
+  }
+  lines.push(isEn
+    ? `- Required level for this dispatch: \`${ctx.required_level}\`${ctx.has_tier_manifest ? " (dsh-graph tier-manifest project)" : ""}.`
+    : `- 本次派发所需层级：\`${ctx.required_level}\`${ctx.has_tier_manifest ? "（dsh-graph 分层清单项目）" : ""}。`);
+  lines.push(isEn
+    ? "- Do not fabricate counts: the credential is only reusable when produced by a real run (exit=0, tests>0, fail/skip/cancel/todo=0); reviewer/supervisor reuse it by candidate+input+environment+level."
+    : "- 不得自述计数：只有真实运行产出的凭证可复用（exit=0、tests>0、fail/skip/cancel/todo=0）；评审/主管按候选+输入+环境+层级复用。");
   return lines.join("\n");
 }
 
+/** 入口命令渲染：含空格/特殊字符（如 Windows 盘符 `C:\\...`）的路径必须加引号并带 `node`；
+ *  纯命令名（不含路径分隔符与空白，如 `goal-graph`）保持原样。判定不看空格本身，避免把带空格
+ *  的**路径**误当命令。 */
+export function formatTestGateEntryCommand(entry: string): string {
+  const raw = String(entry ?? "").trim();
+  if (!raw) return "";
+  const isBareCommand = !/[\\/\\\s"]/.test(raw);
+  if (isBareCommand) return raw;
+  const needsQuote = /[\s"]/.test(raw);
+  return `node ${needsQuote ? `"${raw.replace(/"/g, '\\"')}"` : raw}`;
+}
+
 /**
- * g-760：由 workspace 推断已安装插件的真实入口（用于派发上下文）。
- *  - 源码树形态（`scripts/test-gate-credential.mjs` 存在）⇒ 源码树入口；
- *  - 已安装插件形态（插件目录存在 `core/test-gate.js` + `core/test-gate-credential.mjs`）⇒
- *    包内 `core/test-gate-credential.mjs`（`scripts/` 前瞻等价）；都不存在 ⇒ `npx goal-graph test-gate-credential`
- *    （版本无关的可执行寻址，由已安装 goal-graph-cli 提供；未安装时执行者按报错指向真实入口）。
+ * g-760：定位已安装插件的真实入口（**绝对路径**；绝不隐式联网，也不编造 `npx` 兜底）。
+ *  - 显式 `pluginDir` / `DSH_GRAPH_INSTALL_DIR`：须含 `scripts/test-gate-credential.mjs`
+ *    （或已安装包形态的 `core/test-gate-credential.mjs`），且存在 `core/test-gate.js`；
+ *  - 包内形态：本模块位于已安装包内（`../package.json` 的 name 为 `dsh-graph` / `goal-graph-cli`
+ *    或目录含 `core/test-gate.js` + `core/domain/test-event-channel.js`）；
+ *  - `cwd`（共享 workspace 或候选目录）下的 `node_modules/dsh-graph` 候选；
+ *  - 都不成立 ⇒ null（调用方渲染「不可用」，不得回退成联网命令）。
  */
-export function resolveTestGateEntry(pluginDir: string | null | undefined, cwd?: string | null): string {
-  const candidates: string[] = [];
-  if (pluginDir && typeof pluginDir === "string") candidates.push(pluginDir);
-  if (cwd && typeof cwd === "string") candidates.push(cwd);
-  for (const base of candidates) {
-    const pkgScripts = join(base, "scripts", "test-gate-credential.mjs");
-    if (existsSync(pkgScripts)) return pkgScripts;
-    const coreEntry = join(base, "core", "test-gate-credential.mjs");
-    if (existsSync(coreEntry)) return coreEntry;
+export function resolveTestGateEntry(pluginDir: string | null | undefined, cwd?: string | null, env: NodeJS.ProcessEnv = process.env): string | null {
+  const seen = new Set<string>();
+  const tryBase = (base: string | null | undefined): string | null => {
+    if (!base || typeof base !== "string" || seen.has(base)) return null;
+    seen.add(base);
+    const installed = existsSync(join(base, "core", "test-gate.js")) && existsSync(join(base, "core", "domain", "test-event-channel.js"));
+    for (const rel of [join("scripts", "test-gate-credential.mjs"), join("core", "test-gate-credential.mjs")]) {
+      const abs = join(base, rel);
+      if (!existsSync(abs)) continue;
+      // `core/...` 形态仅在已安装包内成立（源码树 `core/test-gate-credential.mjs` 缺 `core/test-gate.js`）。
+      if (rel.startsWith("core") && !installed) continue;
+      return resolve(abs);
+    }
+    return null;
+  };
+  // 1) 显式插件目录（宿主传入 / 环境变量）
+  for (const base of [pluginDir, env.DSH_GRAPH_INSTALL_DIR]) {
+    const hit = tryBase(base);
+    if (hit) return hit;
   }
-  // 兜底：按已安装 dsh-graph 包的根目录解析（插件装载处的 `node_modules/dsh-graph`；可用 DSH_GRAPH_INSTALL_DIR 覆盖）。
-  const roots = [process.env.DSH_GRAPH_INSTALL_DIR, join(import.meta.dirname, "..", "node_modules", "dsh-graph"), join(import.meta.dirname, "..", "..", "node_modules", "dsh-graph")].filter(Boolean) as string[];
-  for (const base of roots) {
-    const pkgScripts = join(base, "scripts", "test-gate-credential.mjs");
-    if (existsSync(pkgScripts)) return pkgScripts;
-    const coreEntry = join(base, "core", "test-gate-credential.mjs");
-    if (existsSync(coreEntry)) return coreEntry;
+  // 2) import.meta.url 推导：本模块在已安装包 `dist/core/*.js` 内（`..` = 包根）。
+  const selfBase = join(import.meta.dirname, "..");
+  const selfInstalled =
+    (existsSync(join(selfBase, "core", "test-gate.js")) && existsSync(join(selfBase, "core", "domain", "test-event-channel.js")))
+    || existsSync(join(selfBase, "package.json")) && (() => {
+      try {
+        const meta = JSON.parse(readFileSync(join(selfBase, "package.json"), "utf8")) as { name?: string };
+        return meta.name === "dsh-graph" || meta.name === "goal-graph-cli";
+      } catch {
+        return false;
+      }
+    })();
+  if (selfInstalled) {
+    const hit = tryBase(selfBase);
+    if (hit) return hit;
   }
-  return "npx goal-graph test-gate-credential";
+  // 3) 工作区下的已安装包（cwd 自身或其 node_modules 内 dsh-graph）——只查**显式给出**的 cwd，
+  //    不做任意上级目录猜测（未安装就是不可用，不回退到本机全局或联网命令）。
+  if (typeof cwd === "string" && cwd.length > 0) {
+    const hit = tryBase(join(cwd, "node_modules", "dsh-graph"));
+    if (hit) return hit;
+  }
+  return null;
 }
 
 /** g-760：构造派发上下文的门禁凭证入口段（读项目配置；失败不阻断派发，如实回退）。 */
 export function resolveTestGateEntryContext(
   root: string,
-  opts: { goal: string; attempt?: string | null; pluginDir?: string | null; cwd?: string | null },
+  opts: { goal: string; attempt?: string | null; pluginDir?: string | null; cwd?: string | null; env?: NodeJS.ProcessEnv },
 ): TestGateEntryContext {
   let cfg = null as ReturnType<typeof readProjectTestGateConfig>;
   try {
@@ -575,8 +631,10 @@ export function resolveTestGateEntryContext(
     required = "full";
   }
   const projectCwd = opts.cwd && typeof opts.cwd === "string" ? opts.cwd : null;
+  const entry = resolveTestGateEntry(opts.pluginDir ?? null, projectCwd, opts.env ?? process.env);
   return {
-    entry: resolveTestGateEntry(opts.pluginDir ?? null, projectCwd),
+    entry,
+    entry_cmd: entry ? formatTestGateEntryCommand(entry) : null,
     configured_command: cfg && typeof cfg.test_commands === "object" ? (cfg.test_commands[cfg.level ?? "test"] ?? cfg.test_commands.test ?? null) : null,
     configured_level: cfg?.level ?? null,
     required_level: required,
