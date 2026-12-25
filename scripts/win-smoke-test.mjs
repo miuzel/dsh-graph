@@ -632,10 +632,11 @@ const OS_SITE_ROWS = [
   ["core/ops.ts", "processLiveness", 1, ["acquireTagsLock"],
    "标签锁陈旧回收的持有者存活探测",
    "ws:T3.tx_lock_reclaim"],
-  ["core/ops.ts", "realpathSync", 9, ["assertContainedPath", "ensureAttachmentsRoot", "resolveAttachmentPath", "reassertContainedParent", "resolveExistingAttachmentReal", "attachmentProblems", "assertNoActiveExecutionChild"],
+  ["core/ops.ts", "realpathSync", 15, ["assertContainedPath", "ensureAttachmentsRoot", "resolveAttachmentPath", "reassertContainedParent", "resolveExistingAttachmentReal", "attachmentProblems", "frozenCandidateRepo", "collectAttemptFacts", "assertNoActiveExecutionChild"],
    "附件 / root 的 realpath 越界与 symlink 校验；g-610 clean 按真实 canonical 路径核归属" +
-   "（g-630：`assertNoSymlinkPath` 的实现下沉到 core/cli/goal-files.ts，见该文件台账行）",
-   "ws:T3.attachments_store_delete"],
+   "（g-630：`assertNoSymlinkPath` 的实现下沉到 core/cli/goal-files.ts，见该文件台账行）；" +
+   "g-749 frozenCandidateRepo / collectAttemptFacts 的 realpath：工作树路径与 git toplevel 比较（junction/8.3 短名/大小写/`/tmp` 别名）",
+   "ws:T3.attachments_store_delete,exempt:g-749 realpath 两侧（记录路径、canonical_root、git rev-parse --show-toplevel 输出）都经同一 realpathSync 归一后再比较，Windows junction/大小写/短名/驱动器盘符差异两侧同口径消解，不产生平台分叉；失败沿字面路径兜底（fail-closed 回 null，不越界读他人仓库）"],
   // ---- g-630：`core/cli/` 纳入台账扫描面后补齐的**既有**调用点（此前因「只扫 core/*.ts 顶层」而漏账）。
   // 这些不是新代码引入的问题，是扫描面缺口暴露出来的真实盲区；逐项如实登记，不留「未登记即判红」豁免。
   // g-667：纸条只读投影的缓存键归一（root → realpath）。失败即回退字面 resolve，
@@ -719,9 +720,17 @@ const OS_SITE_ROWS = [
   ["core/ops.ts", "rmSync", 18, ["addCard", "convertOwnedToShared", "convertSharedToOwned", "deleteSharedCard", "atomicWrite", "deleteAttachment", "deleteCard", "startAttempt", "deleteGoal", "acquireTagsLock", "setGoalTags"],
    "目标目录删除 / trash 清理 / 失败回滚清理",
    "ws:T3.dir_delete_archived,ws:T3.attachments_store_delete,ws:T3.flat_archive_delete"],
-  ["core/ops.ts", "statSync", 7, ["versionSlugDiagnostics", "readAttemptResultsFile", "buildBoardGoalItem", "setGoalTags", "collectionTreeDir"],
-   "版本诊断 / 结果文件大小 / 标签写前 mode 快照（g-496：提示词资产定位改为单一 `../prompts/` 静态相对定位，删去了两形态存在性判别，故不再有 statSync 调用点）",
-   "ws:T3.tags_write,ws:T3.validate"],
+  ["core/ops.ts", "statSync", 11, ["versionSlugDiagnostics", "readAttemptResultsFile", "buildBoardGoalItem", "setGoalTags", "collectionTreeDir", "frozenCandidateRepo"],
+   "版本诊断 / 结果文件大小 / 标签写前 mode 快照（g-496：提示词资产定位改为单一 `../prompts/` 静态相对定位，删去了两形态存在性判别，故不再有 statSync 调用点）；" +
+   "g-749 frozenCandidateRepo 判定记录路径/仓库根 .git 是目录还是指针文件（只读）",
+   "ws:T3.tags_write,ws:T3.validate,exempt:g-749 只读 stat：目录/文件判定在 Windows 上对 junction、.git 文件、8.3 短名同语义（Node stat 跟随重解析点），无写入、无错误码外泄；异常统一 catch 后按「不是仓库」fail-closed"],
+  // ---- g-744 / g-758 新增：门禁凭证读写（core/test-gate.ts）
+  ["core/test-gate.ts", "mkdirSync", 1, ["writeTestGateCredential"],
+   "门禁凭证目录 `<goalDir>/credentials` 创建（mkdir recursive 幂等；随后再 appendEvent 写事件）",
+   "ws:T3.attempts_dir_present,exempt:Windows 路径分隔符/长路径由 Node 原生 mkdir recursive 处理；目标已在则 EEXIST 被 recursive 忽略；权限/只读拒绝抛错向上传播为写入失败，不静默吞；与 core/ops.ts#mkdirSync 同 API 语义由 ws:T3.init_create 覆盖"],
+  ["core/test-gate.ts", "realpathSync", 1, ["canonicalGoalDir"],
+   "门禁凭证 goal 目录规范化（realpath 若存在，失败回退 resolve 字面路径）",
+   "exempt:纯路径归一、无写入；Windows junction/大小写/8.3 短名在 realpath 结果中规范到真实长路径，失败回退字面 resolve 保持只读可用，不产生平台分叉"],
   ["core/ops.ts", "unlinkSync", 2, ["releaseTagsLock"],
    "标签锁释放",
    "ws:T3.tags_write,ws:T3.tx_lock_reclaim"],
