@@ -10564,9 +10564,11 @@ export function apply(ctx, config) {
         baseline_fallback_reason: wtResult.baseline_fallback_reason ?? null,
       };
 
-      // g-760 att-003：普通项目首次初始化/首次派发前自动发现并一次配置门禁（写入共享 workspace 的
-      // `.dsh-graph/config.json` 一次，记录 project.config_set；已有正确配置/清单原样保留；无法确定时
-      // 如实提示、不伪造）。候选目录 = 隔离 worktree 或项目根（`--root` 为 `.dsh-graph`，`--project` 指向候选）。
+      // g-760 att-003：普通项目首次初始化/首次派发前自动发现并一次配置门禁：
+      //   - 无隔离树（候选 = 项目根）：写入共享看板 `.dsh-graph/config.json`（项目根下的看板 = `root`）；
+      //   - 隔离 worktree（候选 = 隔离目录）：写入候选自己的 `<candidate>/.dsh-graph/config.json`，
+      //     不把候选配置混入共享看板（派发提示的 `--root` 仍为共享看板根、`--project` 指向候选）；
+      //   只写一次并记录 project.config_set；已有正确配置/清单原样保留；无法确定时如实提示、不伪造。
       let autoTestGate = null;
       try {
         const gp = wtResult.worktree && typeof wtResult.worktree === "object" && typeof wtResult.worktree.path === "string"

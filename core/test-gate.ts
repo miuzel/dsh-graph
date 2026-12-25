@@ -180,8 +180,11 @@ export function discoverNodeDefaultTestFiles(projectDir: string): { ok: true; fi
     const dirs = segs.slice(0, -1);
     if (dirs.some((d) => d === "test")) return true;
     if (base === "test" || base.startsWith("test-")) return true;
-    return base.endsWith(".test") || base.endsWith("_test") || base.endsWith("-test");
+    // Node kPatterns `*[._-]test`：前缀须至少一个字符（`.test.js`、`a/.test.js`、顶层 `.test.js` 不加载）。
+    return (base.length > 5 && base.endsWith(".test")) || (base.length > 5 && base.endsWith("_test")) || (base.length > 5 && base.endsWith("-test"));
   };
+  // Node Glob 在任意深度都按 dot 选项跳过 `.` 开头的**条目**（目录与文件都跳过；实测 Node 26）。
+  const isHidden = (name: string): boolean => name.startsWith(".");
   const visit = (abs: string, rel: string): void => {
     let entries;
     try {
@@ -192,17 +195,28 @@ export function discoverNodeDefaultTestFiles(projectDir: string): { ok: true; fi
     }
     for (const e of entries) {
       const relPath = rel ? `${rel}/${e.name}` : e.name;
+      if (isHidden(e.name)) continue;
       if (e.isDirectory()) {
         if (e.name === "node_modules") continue;
-        if (e.name.startsWith(".")) continue;
         visit(join(abs, e.name), relPath);
       } else if (e.isSymbolicLink()) {
+        // Node 26：Glob 不进入符号链接目录（`linkdir -> realdir` 下的测试不加载）；
+        // 命中规则的符号链接文件按 link 路径加载（link_named.test.js -> src/foo.js 会计为测试）。
+        // 无法静态证明完全等价（目录链接后是否应计/文件链接在某些平台语义不同）⇒ 明确拒绝复用。
+        let st;
         try {
-          if (statSync(join(abs, e.name)).isFile() && hit(relPath)) {
-            problems.push(`符号链接文件命中测试规则，无法证明 Node 是否计入：${relPath}`);
-          }
+          st = statSync(join(abs, e.name));
         } catch {
-          /* 断链忽略 */
+          continue; // 断链：Node 不加载
+        }
+        if (st.isDirectory()) {
+          if (e.name === "node_modules") continue;
+          // 符号链接目录在 Node 默认发现下不进入；为免「部分等价/漏报」争议，明确拒绝复用。
+          problems.push(`存在符号链接目录，无法证明与 Node 默认发现严格等价：${relPath}`);
+          continue;
+        }
+        if (st.isFile() && hit(relPath)) {
+          problems.push(`符号链接文件命中测试规则，无法证明 Node 是否计入：${relPath}`);
         }
       } else if (e.isFile()) {
         if (hit(relPath)) files.push(relPath);
@@ -884,13 +898,23 @@ export function planProjectAutoTestGate(root: string, projectDir: string): AutoT
   // 只对 Node 项目枚举 Node 默认发现集（非 Node 不写死 Node）。
   let discovery: { ok: boolean; files?: string[]; reason?: string } | null = null;
   if (pkg.present) discovery = discoverNodeDefaultTestFiles(projectDir);
-  const plan = planAutoTestGate({
-    hasTierManifest: false,
-    existing,
-    packageTestScript: pkg.test,
-    packageJsonPresent: pkg.present,
-    nodeTestFiles: discovery && discovery.ok ? discovery.files ?? [] : null,
-  });
+  // 空集（ok=false 且 reason 为「未发现 Node 默认测试文件（空集）」）不是「无法枚举」：
+  // 明确按空集提示（不写 test_gate），避免消息误导。
+  const isEmptyDiscovery = discovery !== null && discovery.ok === false && /空集/.test(discovery.reason ?? "");
+  const plan = isEmptyDiscovery
+    ? {
+        kind: "no-auto" as const,
+        reason: "项目未发现任何 Node 默认测试文件（test/ tests/ *.test.js 等）",
+        hint: "在项目中添加 Node 测试（如 test/*.test.js），或在 .dsh-graph/config.json 配置 test_gate",
+        hint_en: "no Node default test files found (test/ tests/ *.test.js ...); add tests or configure test_gate",
+      }
+    : planAutoTestGate({
+        hasTierManifest: false,
+        existing,
+        packageTestScript: pkg.test,
+        packageJsonPresent: pkg.present,
+        nodeTestFiles: discovery && discovery.ok ? discovery.files ?? [] : null,
+      });
   return { ...plan, project_dir: projectDir, discovery };
 }
 

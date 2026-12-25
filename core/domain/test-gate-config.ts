@@ -71,40 +71,12 @@ function shellQuote(token: string): string {
 }
 
 /**
- * 完整覆盖 Node 默认发现规则（g-760 att-003）：Node 默认模式见 {@link nodeDefaultTestPattern}
- * （`**\/{test,test/**,test-*,**​*.test,**​*_test,**​*-test}.{js,mjs,cjs,ts,mts,cts}`，排除 `node_modules`）。
- * 本模块返回的候选文件集合必须与裸 `node --test` 实际加载的文件集合**逐字相等**，否则拒绝复用
- * （绝不拿部分文件冒充全部）。只枚举普通文件（不做符号链接跟随/自定义 exclude）。
- *
- * g-760 att-002 的旧实现只扫 test/ tests/ core/tests/ src/ 下 `*.test.{ts,..}`，会静默漏掉
- * `a/b/c.test.js`、`test/**\/*.js`（无 .test 后缀）、`test-*.js`、`foo_test.js` 等，
- * 导致部分通过冒充全部 —— 本实现按 Node 规则重写。
+ * Node 默认测试发现规则（g-760 att-003）：`kPatterns = ['test','test 目录下通配','test-*','*[._-]test']`，
+ * `kFileExtensions = ['js','mjs','cjs']`（启用 --strip-types 时 + `ts,mts,cts`），排除 `node_modules`，
+ * 任意段 `.` 开头的条目被 Glob 跳过；`test-*` 为文件模式（非目录）。
+ * 枚举实现见 `core/test-gate.ts` 的 `discoverNodeDefaultTestFiles`（唯一真源）。
  */
 export const NODE_TEST_DEFAULT_EXTENSIONS = ["js", "mjs", "cjs", "ts", "mts", "cts"] as const;
-
-/** Node 默认测试发现通配（与 Node 内置 `**\/{test,test/**,test-*,**\/*[._-]test}.{js,mjs,cjs(,ts,mts,cts)}` 等价；排除 node_modules）。 */
-export function nodeDefaultTestPattern(): string {
-  const exts = [...NODE_TEST_DEFAULT_EXTENSIONS].join(",");
-  return "**/{test,test/**,test-*,**/*.test,**/*_test,**/*-test}.{js,mjs,cjs,ts,mts,cts}";
-}
-
-/** 某 basename 是否命中 Node 默认测试文件名规则（用于 IO 层遍历）。 */
-export function isNodeDefaultTestFileName(name: string, stripTypes: boolean): boolean {
-  let ext = "";
-  for (const e of NODE_TEST_DEFAULT_EXTENSIONS) {
-    if (e === "ts" || e === "mts" || e === "cts") {
-      if (!stripTypes) continue;
-    }
-    if (name.endsWith("." + e)) {
-      ext = "." + e;
-      break;
-    }
-  }
-  if (!ext) return false;
-  const base = name.slice(0, -ext.length);
-  if (base === "test") return true;
-  return /^(test-|.*(\.test|_test|-test)$)/.test(base);
-}
 
 /** 裸 `node --test`：恰好两个 token（`node` 与 `--test`），且无任何选项/目标。 */
 export function isBareNodeTest(tokens: readonly string[]): boolean {

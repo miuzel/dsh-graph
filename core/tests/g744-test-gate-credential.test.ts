@@ -1123,6 +1123,73 @@ import {
 import { discoverNodeDefaultTestFiles, readProjectTestGateConfig } from "../test-gate.ts";
 import { buildGateRunCommand } from "../test-gate.ts";
 
+test("g-760 att-003 返工：已有 test_gate 命令非 node --test（npx jest）且自动配置未成功 ⇒ 中英文 prompt 明确提示命令被拒绝/未能自动配置，不含运行该命令的指引", () => {
+  const ctx = {
+    entry: "goal-graph",
+    entry_cmd: "goal-graph",
+    configured_command: "npx jest",
+    configured_level: "test",
+    required_level: "full",
+    has_tier_manifest: false,
+    gate_configured: false,
+    setup_hint: "保留现有配置（不覆写）；该命令无法证明覆盖面、不能产出可复用凭证；如需自动门禁覆盖，请将 test_gate.test_commands.test 改为 \"node --test\"",
+    setup_hint_en: "existing test_gate command is not `node --test`; kept as-is (not overwritten). Set test_gate.test_commands.test to \"node --test\" to get a reusable gate credential",
+    graph_root: "/proj/.dsh-graph",
+    candidate_dir: "/proj",
+  };
+  const zh = renderTestGateEntrySection(ctx as any, "zh");
+  const en = renderTestGateEntrySection(ctx as any, "en");
+  assert.ok(zh.includes("未能自动配置") && zh.includes("被拒绝"), `zh 必须显示未能自动配置/命令被拒绝（实际：${zh}）`);
+  assert.ok(zh.includes("配置提示") && zh.includes("node --test"), "zh 必须含 setup_hint（含改为 node --test 明确提示）");
+  assert.ok(!zh.includes("npx jest"), "zh prompt 不得显示 npx jest 作为项目测试命令");
+  assert.ok(!zh.includes("--use-configured-command"), "zh prompt 不得指示直接运行该被拒命令");
+  assert.ok(en.includes("NOT auto-configured") && en.includes("rejected"), `en 必须显示 not configured/rejected（实际：${en}）`);
+  assert.ok(en.includes("Setup hint") && en.includes("node --test"), "en 必须含 setup_hint（含改为 node --test 明确提示）");
+  assert.ok(!en.includes("npx jest"), "en prompt 不得显示 npx jest 作为项目测试命令");
+  assert.ok(!en.includes("--use-configured-command"), "en prompt 不得指示直接运行该被拒命令");
+  assert.ok(!/[\u3400-\u9fff]/.test(en), "en 渲染不得含汉字");
+});
+
+test("g-760 att-003 返工：test-gate-config CLI 的 --root 必须指向看板根（.dsh-graph 或含 project.yaml）；非看板目录拒绝", () => {
+  const base = mkdtempSync(join(tmpdir(), "dsh-graph-g760-cli-root-"));
+  try {
+    const cli = join(REPO_ROOT, "dist", "bin", "goal-graph.mjs");
+    if (!existsSync(cli)) return;
+    const r = spawnSync(process.execPath, [cli, "test-gate-config", "--root", base, "--project", base], { encoding: "utf8", timeout: 60000 });
+    assert.notEqual(r.status, 0, `非看板目录 --root 必须拒绝（实际 exit=${r.status}）`);
+    assert.match(r.stdout + r.stderr, /找不到看板根|看板根/, "必须提示看板根问题");
+    // 名为 .dsh-graph 的看板根可被接受
+    const board = join(base, ".dsh-graph");
+    mkdirSync(join(base, "test"), { recursive: true });
+    writeFileSync(join(base, "test", "a.test.js"), "import { test } from 'node:test'; test('a', () => {});\n", "utf8");
+    writeFileSync(join(base, "package.json"), JSON.stringify({ name: "p", type: "module", scripts: { test: "node --test" } }), "utf8");
+    init(board);
+    const ok = spawnSync(process.execPath, [cli, "test-gate-config", "--root", board, "--project", base], { encoding: "utf8", timeout: 60000 });
+    assert.equal(ok.status, 0, `看板根 .dsh-graph 应可自动配置：stdout=${ok.stdout} stderr=${ok.stderr}`);
+    assert.equal(readProjectTestGateConfig(board)?.level, "test");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("g-760 att-003 返工：空集发现明确提示「未发现 Node 默认测试文件」而非「无法枚举」", () => {
+  const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g760-emptyplan-"));
+  try {
+    mkdirSync(join(ws, "src"), { recursive: true });
+    writeFileSync(join(ws, "src", "index.js"), "export const x = 1;\n", "utf8");
+    writeFileSync(join(ws, "package.json"), JSON.stringify({ name: "p", scripts: { test: "node --test" } }), "utf8");
+    const root = join(ws, ".dsh-graph");
+    init(root);
+    const r = ensureTestGateAutoConfigured(root, { actor: "system:auto-test-gate", projectDir: ws });
+    assert.equal(r.configured, false, "空集不得自动配置");
+    assert.ok(!existsSync(join(root, "config.json")), "空集不写 test_gate");
+    assert.match(r.reason, /未发现.*测试文件|空/, `消息应为未发现测试文件而非无法枚举（实际：${r.reason}）`);
+    assert.ok(r.hint, "给出具体配置提示");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 test("g-760 att-003 发现：普通项目 discoverNodeDefaultTestFiles 与真实裸 node --test 加载集合逐字等价（标准 + 非默认路径/命名）", () => {
   const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g760-discovery-"));
   try {
@@ -1147,6 +1214,13 @@ test("g-760 att-003 发现：普通项目 discoverNodeDefaultTestFiles 与真实
       ["node_modules/x/test.js", "import { test } from 'node:test'; test('F:node_modules/x/test.js', () => {});"],
       ["x.test.d.ts", "export {};"],
       ["spec.spec.js", "import { test } from 'node:test'; test('F:spec.spec.js', () => {});"],
+      // g-760 att-003 返工：隐藏条目（文件与目录）与空前缀 .test 不加载（Node 实测）
+      ["test/.mocharc.js", "import { test } from 'node:test'; test('F:test/.mocharc.js', () => {});"],
+      ["test/.env.test.js", "import { test } from 'node:test'; test('F:test/.env.test.js', () => {});"],
+      ["test/.test.js", "import { test } from 'node:test'; test('F:test/.test.js', () => {});"],
+      ["a/.test.js", "import { test } from 'node:test'; test('F:a/.test.js', () => {});"],
+      [".test.js", "import { test } from 'node:test'; test('F:.test.js', () => {});"],
+      ["a/test-.js", "import { test } from 'node:test'; test('F:a/test-.js', () => {});"],
     ];
     for (const [rel, content] of files) {
       const abs = join(ws, rel);
@@ -1170,6 +1244,10 @@ test("g-760 att-003 发现：普通项目 discoverNodeDefaultTestFiles 与真实
     assert.ok(ours.includes("sp ace.test.js"), "含空格文件名必须被发现");
     assert.ok(!ours.some((f) => f.startsWith("test-utils/") || f.startsWith(".hidden/") || f.startsWith("node_modules/")), "test-* 目录 / 隐藏目录 / node_modules 不命中");
     assert.ok(!ours.includes("spec.spec.js") && !ours.includes("x.test.d.ts"), "spec 后缀与 .d.ts 不命中");
+    assert.ok(!ours.some((f) => f.split("/").some((seg) => seg.startsWith("."))), "发现集合不得含任何点前缀条目（隐藏文件/目录）");
+    assert.ok(!ours.includes("test/.test.js") && !ours.includes("a/.test.js") && !ours.includes(".test.js"), ".test.js 空前缀不得命中");
+    // 门禁命令（配置层）不得含隐藏/点前缀文件：发现集/resolve 的测试列表同样不含
+    for (const f of ours) assert.ok(!f.split("/").some((seg) => seg.startsWith(".")), `门禁命令不得纳入隐藏/点前缀文件：${f}`);
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }
@@ -1185,6 +1263,22 @@ test("g-760 att-003 发现拒绝：符号链接文件命中测试规则 / 空集
       symlinkSync(join(ws, "real", "linked.js"), join(ws, "test", "linked.test.js"));
     } catch {
       /* 无符号链接权限（如 Windows 无特权）：跳过该子断言 */
+    }
+    // 符号链接目录：明确拒绝复用（不静默漏、不报不同路径）
+    const wsDir = mkdtempSync(join(tmpdir(), "dsh-graph-g760-symdir-"));
+    try {
+      mkdirSync(join(wsDir, "realdir"), { recursive: true });
+      writeFileSync(join(wsDir, "realdir", "r.test.js"), "import { test } from 'node:test'; test('r', () => {});\n", "utf8");
+      try {
+        symlinkSync(join(wsDir, "realdir"), join(wsDir, "linkdir"), "dir");
+        const d = discoverNodeDefaultTestFiles(wsDir);
+        assert.equal(d.ok, false, "存在符号链接目录 ⇒ 拒绝复用（明确拒绝，不静默漏）");
+        assert.match((d as any).reason, /符号链接目录/);
+      } catch {
+        /* 无符号链接权限：跳过 */
+      }
+    } finally {
+      rmSync(wsDir, { recursive: true, force: true });
     }
     const withLink = discoverNodeDefaultTestFiles(ws);
     if (existsSync(join(ws, "test", "linked.test.js"))) {

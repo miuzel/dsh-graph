@@ -64,6 +64,8 @@ const HELP_TEXT = `goal-graph — 轻量目标看板命令行（默认只读；�
   mcp [...]        零配置 stdio MCP 服务（自启内嵌 Web 共享权威时默认 44 个工具 = 11 只读 + 31 写 + 2 纸条，复用他人 Web 或 --no-web 为 42；--read-only 只读面 12 / 11 + 按工作区自动起/复用本地 Web 看板）
   root-fingerprint 打印当前工作区规范化 graphRoot 的 16 位指纹（--cwd <dir> 指定目录）
   request-hook-poll 零密钥索取已验待办纸条摘要（hook 用；错误只写 stderr，非零退出）
+  test-gate-credential 随包测试门禁凭证真实入口（透传同源实现：--root/--goal/--attempt/--role/--project）
+  test-gate-config 自动发现并一次配置普通项目测试门禁（--root <看板根> [--project <候选/项目目录>] [--json]）
   version          显示 goal-graph 版本
   help             显示本帮助
 
@@ -300,11 +302,14 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       }
     }
     if (!rootArg) return failure("缺少 --root <看板根 .dsh-graph>（或设置 DSH_GRAPH_ROOT）");
-    const { resolve, dirname } = await import("node:path");
+    const { resolve, dirname, basename } = await import("node:path");
     const root = resolve(rootArg);
     const projectDir = projectArg ? resolve(projectArg) : resolve(dirname(root));
-    if (!existsSync(join(root, "project.yaml")) && !existsSync(root)) {
-      return failure(`找不到看板根：${root}`);
+    // `--root` 必须指向看板根：名为 `.dsh-graph` 的目录，或已含 `.dsh-graph/project.yaml` 的看板目录
+    // （拒绝把任意路径/项目根当作看板根）。
+    const looksLikeBoard = basename(root) === ".dsh-graph" || existsSync(join(root, "project.yaml"));
+    if (!looksLikeBoard) {
+      return failure(`找不到看板根（--root 必须是名为 .dsh-graph 的目录或含 project.yaml 的看板目录）：${root}`);
     }
     const res = autoConfigureTestGate(root, {
       actor: actor.startsWith("agent:") || actor.startsWith("human:") || actor.startsWith("system:") ? actor : `human:${actor}`,

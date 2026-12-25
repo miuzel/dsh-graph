@@ -559,18 +559,18 @@ export function renderTestGateEntrySection(ctx: TestGateEntryContext | null | un
     lines.push(`- 真实入口：\`${entryCmd} --root <看板根> --goal <目标> --attempt <attempt> --role <executor|reviewer|supervisor>\`（已安装插件真实入口；无需仓库 scripts/，在源码树外运行）。`);
   }
   const hasRunCmd = typeof ctx.run_command === "string" && ctx.run_command.trim().length > 0;
-  if (ctx.configured_command) {
+  // 已有 test_gate 但自动配置未成功（如命令被拒绝：npx jest / 非 node --test）：不得显示「项目测试命令」
+  // 或指示直接运行该命令；应显示未能自动配置/命令被拒绝并给出 setup_hint。
+  const gateRejected = ctx.gate_configured === false && Boolean(ctx.configured_command);
+  if (gateRejected || ctx.gate_configured === false) {
     if (isEn) {
-      lines.push(`- Project test command: \`${ctx.configured_command}\` (configured in \`.dsh-graph/config.json\` → \`test_gate\`; level \`${ctx.configured_level ?? "test"}\`).`);
+      lines.push(gateRejected
+        ? "- Project test command: NOT auto-configured — the existing `test_gate` command is rejected (not `node --test` / not a verifiable runner); no reusable credential can be produced from it."
+        : "- Project test command: NOT auto-configured — this project needs a manual `test_gate` configuration before a reusable credential can be produced.");
     } else {
-      lines.push(`- 项目测试命令：\`${ctx.configured_command}\`（配置在 \`.dsh-graph/config.json\` 的 \`test_gate\`；层级 \`${ctx.configured_level ?? "test"}\`）。`);
-    }
-  } else if (ctx.gate_configured === false) {
-    // g-760 att-003：未配置/无法自动确定时由派发上下文给出明确提示与所需配置，不把缺配置职责丢给 worker。
-    if (isEn) {
-      lines.push("- Project test command: NOT auto-configured — this project needs a manual `test_gate` configuration before a reusable credential can be produced.");
-    } else {
-      lines.push("- 项目测试命令：未能自动配置——本项目需要手动配置 `test_gate` 后才能产出可复用凭证。");
+      lines.push(gateRejected
+        ? "- 项目测试命令：未能自动配置——已有 `test_gate` 命令被拒绝（不是 `node --test` / 非可验证 runner），该命令不能产出可复用凭证。"
+        : "- 项目测试命令：未能自动配置——本项目需要手动配置 `test_gate` 后才能产出可复用凭证。");
     }
     if (isEn) {
       const enHint = ctx.setup_hint_en?.trim();
@@ -578,6 +578,12 @@ export function renderTestGateEntrySection(ctx: TestGateEntryContext | null | un
       else if (ctx.setup_hint && !/[\u3400-\u9fff]/.test(ctx.setup_hint)) lines.push(`- Setup hint (for the supervisor/owner, not the worker): ${ctx.setup_hint}`);
     } else if (ctx.setup_hint) {
       lines.push(`- 配置提示（给主管/负责人，不是给执行者的任务）：${ctx.setup_hint}`);
+    }
+  } else if (ctx.configured_command) {
+    if (isEn) {
+      lines.push(`- Project test command: \`${ctx.configured_command}\` (configured in \`.dsh-graph/config.json\` → \`test_gate\`; level \`${ctx.configured_level ?? "test"}\`).`);
+    } else {
+      lines.push(`- 项目测试命令：\`${ctx.configured_command}\`（配置在 \`.dsh-graph/config.json\` 的 \`test_gate\`；层级 \`${ctx.configured_level ?? "test"}\`）。`);
     }
   }
   if (hasRunCmd) {
@@ -587,7 +593,7 @@ export function renderTestGateEntrySection(ctx: TestGateEntryContext | null | un
     lines.push(isEn
       ? "- Run only the targeted tests you need while developing; run the configured gate command exactly once after the final commit, and rerun only on a real failure or a candidate/input change. Reviewer/supervisor reuse the same credential (same candidate+input+environment+level) and do not rerun the full gate."
       : "- 日常只跑必要的定向测试；最终提交后只运行一次上述配置层测试，真实失败或候选/输入变更才重跑；评审/主管对同一候选+输入+环境+层级复用凭证，不再重跑全量门禁。");
-  } else if (ctx.configured_command) {
+  } else if (ctx.configured_command && !gateRejected) {
     lines.push(isEn
       ? `- Run it once after the final commit via the entry: \`${entryCmd ?? "<entry>"} --role executor --root <graph root> --goal <goal> --attempt <attempt> --project <candidate dir> --use-configured-command\` (only \`node --test\` or an existing gate-script runner give real counts; other commands are rejected).`
       : `- 最终提交后执行一次真实入口：\`${entryCmd ?? "<入口>"} --role executor --root <看板根> --goal <目标> --attempt <attempt> --project <候选目录> --use-configured-command\`（仅 \`node --test\` 或既有 gate-script runner 有真实计数，其它命令被拒绝）。`);
