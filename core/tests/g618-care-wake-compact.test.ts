@@ -523,7 +523,8 @@ test("g618 真实宿主：首份全量 → 二份精简 → 关闭开关逐字�
     assert.equal(insp1.details.wake_form, "full");
     assert.equal(insp1.details.wake_discipline_source, "asset");
     assert.equal(insp1.details.wake_discipline_degraded, false);
-    assert.equal(insp1.details.care_state.disciplineSeen.session, sup.id, "首发后必须记住主管会话");
+    const insp1Snap = insp1.details.care_state ?? insp1.details.care_snapshot?.summary;
+    assert.equal(insp1Snap.disciplineSeen.session, sup.id, "首发后必须记住主管会话");
 
     // ── 第 2 份：同一主管会话 ⇒ 精简 ──
     // 回传 progress 让任务转入复查（recheck 300s），再推进到下一次到期。
@@ -672,7 +673,8 @@ test("g618 首次判定：按主管会话，持久化到 care_state 快照；换
     assert.equal(events.filter((e) => e.event === "care.inspection").at(-1).details.wake_form, "compact", "第二份 = 精简");
 
     // ① 状态**持久化**在 care_state 快照里（不是纯内存标志、也不依赖 UI）
-    const snap = events.filter((e) => e.event === "care.inspection").at(-1).details.care_state;
+    const lastInsp = events.filter((e) => e.event === "care.inspection").at(-1);
+    const snap = lastInsp.details.care_state ?? lastInsp.details.care_snapshot?.summary;
     assert.equal(snap.disciplineSeen.session, sup.id, "disciplineSeen 必须随快照落盘，且记录主管会话 id");
     assert.equal(typeof snap.disciplineSeen.at, "number", "disciplineSeen 必须带时间戳");
   } finally {

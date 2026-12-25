@@ -63,7 +63,8 @@ function makeCare(h: any, idPrefix: string) {
 function lastCareState(root: string): any {
   const evs = readEvents(root);
   for (let i = evs.length - 1; i >= 0; i -= 1) {
-    const c = (evs[i] as any)?.details?.care_state;
+    const d = (evs[i] as any)?.details;
+    const c = d?.care_state ?? d?.care_snapshot?.summary;
     if (c && typeof c === "object") return c;
   }
   return null;

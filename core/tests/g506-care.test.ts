@@ -388,8 +388,11 @@ test("g506 B17 原子提交：care.outcome 成功后 escalated 单次写失败�
     const lastOutcome = disk.filter((e) => e.event === "care.outcome").pop()!;
     assert.equal(lastOutcome.details.escalated, true);
     assert.equal(lastOutcome.details.stagnation ?? lastOutcome.details.stagnant_rounds, 3);
-    assert.equal(lastOutcome.details.care_state.tasks[0].humanLocked, true);
-    assert.equal(lastOutcome.details.care_state.tasks[0].stagnantRounds, 3);
+    // g-759：新格式事件只带轻量 care_snapshot 引用摘要，旧内联 care_state 仍可读。
+    const snapView = lastOutcome.details.care_state ?? lastOutcome.details.care_snapshot?.summary;
+    assert.ok(snapView, "care.outcome 必须携带可读快照（内联或 care_snapshot 摘要）");
+    assert.equal(snapView.tasks[0].humanLocked, true);
+    assert.equal(snapView.tasks[0].stagnantRounds, 3);
     assert.equal(lastOutcome.actor, `supervisor:${sup.id}`);
     const st = first.runtime.statusFor(root);
     assert.equal(st.tasks[0].human_locked, true, "提交后内存必须立即与磁盘一致");

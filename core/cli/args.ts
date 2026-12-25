@@ -55,6 +55,8 @@ export interface ParsedArgs {
   mcpArgv?: string[];
   /** g-660：`root-fingerprint` / `request-hook-poll` 原始参数（交由 core/cli/request-hook.ts 解析）。 */
   hookArgv?: string[];
+  /** g-759：`care-migrate` 原始参数（交由 core/cli/care-migrate.ts 解析）。 */
+  careArgv?: string[];
 }
 
 export interface ParseResult {
@@ -66,7 +68,7 @@ export interface ParseResult {
 export const TOP_LEVEL_COMMANDS = [
   "info", "status", "version", "goal", "sync", "claim", "submit", "serve", "open", "mcp",
   // g-660：纸条通道配套子命令（hook 零密钥轮询 + 本地 root 指纹）
-  "root-fingerprint", "request-hook-poll", "help",
+  "root-fingerprint", "request-hook-poll", "care-migrate", "help",
 ] as const;
 /** `goal` 的已知子命令。 */
 export const GOAL_SUBCOMMANDS = ["list", "show"] as const;
@@ -259,6 +261,42 @@ export function parseArgs(argv: readonly string[]): ParseResult {
           skipTests: false,
           graphDirName: null,
           hookArgv: tail,
+        },
+        error: null,
+      };
+    }
+  }
+
+  // ── g-759：care-migrate 走独立解析路径（选项由 care-migrate.ts 解析）──
+  {
+    const VALUE_FLAGS = new Set(["--root"]);
+    let careIdx = -1;
+    for (let i = 0; i < argv.length; i++) {
+      const t = argv[i];
+      if (t === "--") break;
+      if (VALUE_FLAGS.has(t)) { i += 1; continue; }
+      if (t.startsWith("-")) continue;
+      if (t === "care-migrate") careIdx = i;
+      break;
+    }
+    if (careIdx >= 0) {
+      const tail = [...argv.slice(0, careIdx), ...argv.slice(careIdx + 1)];
+      return {
+        args: {
+          command: "care-migrate",
+          subcommand: null,
+          positionals: [],
+          root: null,
+          json: tail.includes("--json"),
+          help: tail.some((t) => t === "--help" || t === "-h"),
+          version: false,
+          all: false,
+          full: false,
+          activeOnly: false,
+          target: null,
+          skipTests: false,
+          graphDirName: null,
+          careArgv: tail,
         },
         error: null,
       };

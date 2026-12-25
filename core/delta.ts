@@ -26,6 +26,7 @@ import {
 } from "./ops.ts";
 import { goalReviewFacts } from "./review-facts.ts";
 import { careLockStillActive } from "./decisions.ts";
+import { latestCareStateView } from "./care-store.ts";
 
 /** 游标版本前缀（格式 `dg1:<position>:<digest16>`）。 */
 export const DELTA_CURSOR_VERSION = "dg1";
@@ -423,15 +424,8 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
    * 返回 null 表示该目标没有需要 care 决策的有效锁（按无该锁的常规分类）。
    */
   const careLockedFor = (goal: BoardGoal): Array<{ child: string | null; attempt: string | null }> | null => {
-    let state: any = null;
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      const ev = events[i];
-      if (!ev || !String(ev.event ?? "").startsWith("care.")) continue;
-      const cs = ev.details && typeof ev.details === "object" ? (ev.details as Record<string, any>).care_state : null;
-      if (!cs || typeof cs !== "object" || Array.isArray(cs)) continue;
-      state = cs;
-      break;
-    }
+    const view = latestCareStateView(events);
+    const state: any = view?.state ?? null;
     if (!state || state.version !== 1) return null;
     if (typeof state.root === "string" && normalizeRootForCompare(state.root) !== normalizeRootForCompare(root)) return null;
     const out: Array<{ child: string | null; attempt: string | null }> = [];
@@ -468,15 +462,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
     // 0) g-700 返工：有效 care 人工锁 ⇒ 需要决策（过期锁按无锁处理，继续常规分类）。
     const careLocked = careLockedFor(g);
     if (careLocked) {
-      const careSnapIdx = (() => {
-        for (let i = events.length - 1; i >= 0; i -= 1) {
-          const ev = events[i];
-          if (!ev || !String(ev.event ?? "").startsWith("care.")) continue;
-          const cs = ev.details && typeof ev.details === "object" ? (ev.details as Record<string, any>).care_state : null;
-          if (cs && typeof cs === "object" && !Array.isArray(cs)) return i;
-        }
-        return -1;
-      })();
+      const careSnapIdx = latestCareStateView(events)?.index ?? -1;
       const caretEv = careSnapIdx >= 0 ? events[careSnapIdx] : null;
       const careRefs = caretEv && careSnapIdx >= 0 ? [eventRef(caretEv, careSnapIdx)] : [];
       decision.push({
