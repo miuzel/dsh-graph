@@ -169,7 +169,8 @@ export function discoverNodeDefaultTestFiles(projectDir: string): { ok: true; fi
   //   - 路径中存在目录段 test（任意深度；`test/**/*` 对应 `**/test/**`，目录下任意扩展名文件）。
   //     `test-*` 是文件模式，不是目录模式：`test-dir/x.js` 不命中（实测 Node 不加载）。
   const hit = (relPath: string): boolean => {
-    const segs = relPath.split("/");
+    const normalized = relPath.replace(/\\/g, "/");
+    const segs = normalized.split("/");
     const name = segs[segs.length - 1];
     const dot = name.lastIndexOf(".");
     if (dot < 0) return false;
