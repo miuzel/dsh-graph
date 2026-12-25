@@ -374,6 +374,10 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
 - **事件流对账**：`events.jsonl` 记录每一次状态流转与操作，是唯一事实来源，可通过 `graph_rebuild` 随时对账；
 - **多 Worktree 适配**：Git Linked Worktrees 自动解析归一到主工作树的同一 `.dsh-graph/` 根目录。
 
+### 许可
+
+本项目以 [MIT 许可](LICENSE)（MIT License，Copyright © 2026 miuzel）开源：见本包 [LICENSE](LICENSE)（与仓库根 [LICENSE](../LICENSE) 内容一致）。
+
 ---
 
 ## English
@@ -658,4 +662,6 @@ All data resides in `.dsh-graph/` within your workspace:
 
 ## License
 
-[MIT](LICENSE)
+MIT —— this project is licensed under the [MIT License](LICENSE) (Copyright © 2026 miuzel); see the package [LICENSE](LICENSE) (identical to the repository-root [LICENSE](../LICENSE)).
+
+本项目以 MIT 许可开源 —— 见 [LICENSE](LICENSE)（MIT License，Copyright © 2026 miuzel）。
