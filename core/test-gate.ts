@@ -43,6 +43,45 @@ export const GATE_EVENT_NAMES = [GATE_EVENT_CREATED, GATE_EVENT_REUSED, GATE_EVE
 /** 凭证目录名（相对 goal 目录）。 */
 export const CREDENTIALS_DIR = "credentials";
 
+/**
+ * g-760：读取普通用户项目的测试门禁配置（`.dsh-graph/config.json` 的 `test_gate` 段）。
+ * 不存在/非法 JSON/无该段 ⇒ null（fail-safe：按未配置处理，不阻断派发）。只读、不抛错。
+ * 配置文件是「测试输入」的一部分：已纳入 `input_digest`（`config:.dsh-graph/config.json`）。
+ */
+export function readProjectTestGateConfig(root: string): {
+  path: string;
+  level: string | null;
+  test_commands: Record<string, string>;
+  levels: Record<string, unknown>;
+} | null {
+  try {
+    const file = join(root, "config.json");
+    if (!existsSync(file)) return null;
+    const box = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const tg = box?.test_gate;
+    if (!tg || typeof tg !== "object" || Array.isArray(tg)) return null;
+    const raw = tg as Record<string, unknown>;
+    const test_commands: Record<string, string> = {};
+    if (raw.test_commands && typeof raw.test_commands === "object" && !Array.isArray(raw.test_commands)) {
+      for (const [k, v] of Object.entries(raw.test_commands as Record<string, unknown>)) {
+        if (typeof v === "string" && v.trim()) test_commands[k] = v.trim();
+      }
+    }
+    const levels: Record<string, unknown> = {};
+    if (raw.levels && typeof raw.levels === "object" && !Array.isArray(raw.levels)) {
+      for (const [k, v] of Object.entries(raw.levels as Record<string, unknown>)) levels[k] = v;
+    }
+    return {
+      path: file,
+      level: typeof raw.level === "string" && raw.level.trim() ? raw.level.trim() : null,
+      test_commands,
+      levels,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** 一次 `git` 调用（在指定树内）。 */
 function gitRun(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
@@ -63,6 +102,8 @@ export const TEST_GATE_CONFIG_FILES = [
   "scripts/run-tests.mjs",
   "scripts/test-tier.mjs",
   "package.json",
+  // g-760：普通项目的测试门禁配置（test_gate 段）同样影响测试输入。
+  ".dsh-graph/config.json",
 ] as const;
 
 /**
@@ -504,7 +545,20 @@ export function isValidAcceptanceTier(v: unknown): v is string {
 }
 
 /**
+ * g-760：普通项目配置声明的**自定义层级名**（非日常层/非 focused/files；`isValidAcceptanceTier` 之外的
+ * 合法层级标识）。用于 `resolveRequiredLevel` 接受项目配置的自定义层级并判定复用。
+ */
+export function isValidConfigLevel(v: unknown): v is string {
+  if (typeof v !== "string") return false;
+  const s = v.trim();
+  // 只接受纯标识符（不含 `/`）⇒ 自然排除 `focused/<topic>` 与 `files`（代码层无相对路径分隔符手术）。
+  if (s === "files") return false;
+  return /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(s);
+}
+
+/**
  * 解析「所需门禁层级」：attempt 记录的 `acceptance_tier`（g-744 派发时写入）→ goal 的 `acceptance_tier`
+ * → 项目配置 `.dsh-graph/config.json` 的 `test_gate.level`（g-760：普通用户项目自有测试命令声明）
  * → 固定缺省 `"full"`。
  *
  * **不得**用「本 attempt 最新凭证的层级」自授所需层级：那会让 `tierCovers(gate.level, required)` 恒成立，
@@ -543,7 +597,16 @@ export function resolveRequiredLevel(root: string, goal: string, attempt?: strin
       }
     }
   } catch {
-    /* 读取失败 ⇒ 回落缺省 */
+    /* 读取失败 ⇒ 回落 */
+  }
+  // g-760：普通用户项目在 `.dsh-graph/config.json` 的 test_gate.level 声明自有测试层级名
+  // （如 `test`）；只在 attempt/goal 都未设时生效，非法值不采纳。
+  try {
+    const tgLevel = readProjectTestGateConfig(root)?.level ?? null;
+    if (tgLevel && isValidAcceptanceTier(tgLevel)) return tgLevel;
+    if (tgLevel && isValidConfigLevel(tgLevel)) return tgLevel.trim();
+  } catch {
+    /* 读不到 ⇒ 回落缺省 */
   }
   return TEST_GATE_DEFAULT_REQUIRED_LEVEL;
 }

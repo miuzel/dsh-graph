@@ -77,6 +77,7 @@ const EN_FRAMEWORK_HEADINGS = [
   "## Task positioning",
   "## Current attempt brief/directive",
   "## Goal context",
+  "## Test gate credential (real entry; shared by reviewer/supervisor)",
   "## Goal description",
   "## Quality criteria",
   "## Override declaration",

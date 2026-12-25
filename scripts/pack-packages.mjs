@@ -97,6 +97,10 @@ export function classifyDistPath(rel) {
   if (p.startsWith("prompts/")) return "prompts";
   if (p === "index.js" || p.startsWith("lib/") || p === "cordis.patch.yml" || p === "icon.svg") return "plugin";
   if (p.startsWith("diagrams/")) return "plugin";
+  // g-760：测试门禁凭证生产者（版本无关入口 `test-gate-credential`）属于插件/CLI 共享的随包资产；
+  // `dist/scripts/` 与 `dist/core/domain/*.mjs` 由 build.sh 生成，不得落入 "other" 被各包丢弃。
+  if (p.startsWith("scripts/")) return "shared";
+  if (p.startsWith("core/")) return "shared";
   return "other";
 }
 
@@ -141,16 +145,17 @@ export function packageEntries() {
     "dsh-graph": {
       entries: ["index.js", "lib/client.js", "lib/server-i18n.js"],
       // index.js 静态 import ./core/{ops,care,root,events}.js；宿主另读 lib/client.js。
-      assets: ["prompts", "diagrams", "icon.svg", "cordis.patch.yml"],
+      // g-760：测试门禁凭证真实入口随包提供（scripts/test-gate-credential.mjs + core/test-gate.js 闭包）。
+      assets: ["prompts", "diagrams", "icon.svg", "cordis.patch.yml", "scripts/test-gate-credential.mjs", "core/test-gate-credential.mjs", "core/domain/test-reporter-events.mjs", "core/domain/test-event-channel.js", "core/domain/test-gate-config.js"],
     },
     "goal-graph-cli": {
       entries: ["bin/goal-graph.mjs", "core/cli/main.js"],
       // 携带 core/ ⇒ 必须带 prompts/（运行期现读）。cli 不读 diagrams/client。
-      assets: ["prompts", "lib/client.js", "lib/client.css", "lib/standalone.js", "diagrams"],
+      assets: ["prompts", "lib/client.js", "lib/client.css", "lib/standalone.js", "diagrams", "scripts/test-gate-credential.mjs", "core/test-gate-credential.mjs", "core/domain/test-reporter-events.mjs", "core/domain/test-event-channel.js", "core/domain/test-gate-config.js"],
     },
     "goal-graph-service": {
       entries: ["core/service/serve.js", "core/service/stdio-mcp.js"],
-      assets: ["prompts", "lib/client.js", "lib/client.css", "lib/standalone.js", "diagrams"],
+      assets: ["prompts", "lib/client.js", "lib/client.css", "lib/standalone.js", "diagrams", "scripts/test-gate-credential.mjs", "core/test-gate-credential.mjs", "core/domain/test-reporter-events.mjs", "core/domain/test-event-channel.js", "core/domain/test-gate-config.js"],
     },
     "goal-graph-skills": { entries: [], assets: [] },
     "goal-graph-mcp": { entries: [], assets: [] },

@@ -30,7 +30,7 @@ export type TestGateRole = (typeof TEST_GATE_ROLES)[number];
 
 /** 门禁范围：层级（或指定专题/文件集）+ 真实命令 + 套件配置版本。 */
 export interface TestGateScope {
-  /** 层级名（shakedown / integration / full / everything）或 `focused/<topic>` / `files`。 */
+  /** 层级名（shakedown / integration / full / everything）或 `focused/<topic>` / `files` / 普通项目自定义层级（如 `test`）。 */
   level: string;
   /** 实际执行的门禁命令原文（如 `node scripts/test-tier.mjs integration`）。 */
   command: string;
@@ -104,7 +104,15 @@ export interface CredentialExpectation {
   environment_fingerprint: string;
 }
 
-/** 层级包含：`provided` 是否覆盖 `required`（同层级或更高层）。 */
+/**
+ * 层级包含：`provided` 是否覆盖 `required`（同层级或更高层）。
+ *
+ * g-760：除 dsh-graph 四层清单语义外，普通项目可配置**自定义层级名**（如 `test`）：
+ *   - 两边都是日常层级 ⇒ 高层覆盖低层（g-741 的包含语义：shakedown ⊊ integration ⊊ full ⊊ everything）；
+ *   - 任一侧是自定义层级名（非日常层、非 `focused/<topic>`、非 `files`）⇒ 只有**同一层级名**才可复用
+ *     （自定义层级不得冒充/顶替日常层级，日常层级也不得覆盖自定义层级）；
+ *   - 专题/文件集等非包含范围只接受同一范围（不跨范围冒充）。
+ */
 export function tierCovers(provided: string, required: string): boolean {
   const p = String(provided ?? "").trim();
   const r = String(required ?? "").trim();
@@ -114,9 +122,10 @@ export function tierCovers(provided: string, required: string): boolean {
   const ri = (TEST_GATE_TIERS as readonly string[]).indexOf(r);
   // 两边都是日常层级：高层覆盖低层（g-741 的包含语义：shakedown ⊊ integration ⊊ full ⊊ everything）。
   if (pi !== -1 && ri !== -1) return pi >= ri;
-  // 专题/文件集等非包含范围只接受同一范围（不跨范围冒充）。
+  // 专题/文件集等包含范围只接受同一范围（不跨范围冒充）。
   return false;
 }
+
 
 /** 结果计数是否「有效通过」：exit 0、tests > 0、无 fail/skip/cancel/todo（空集/失败/跳过不得复用）。 */
 export function resultIsCleanPass(r: TestGateResult | null | undefined): { ok: boolean; detail: string } {

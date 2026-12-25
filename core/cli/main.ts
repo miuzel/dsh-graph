@@ -254,6 +254,24 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
     return { exitCode, stdout: out.join(""), stderr: err.join("") };
   }
 
+  // g-760：`test-gate-credential` 是随包测试门禁凭证真实入口的**版本无关命令形态**
+  //（`goal-graph test-gate-credential --root <看板根> --goal <目标> --attempt <att> ...`）。
+  // 参数原样转交同源实现（core/test-gate-credential.mjs），本 CLI 不解析门禁参数；
+  // 找不到同包实现（如包不完整）时 fail-closed 非零退出，不编造凭证。
+  if (args.command === "test-gate-credential") {
+    const { existsSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { spawnSync } = await import("node:child_process");
+    const { fileURLToPath } = await import("node:url");
+    const here = join(fileURLToPath(import.meta.url), "..");
+    const impl = join(here, "..", "test-gate-credential.mjs");
+    if (!existsSync(impl)) {
+      return failure(`找不到随包测试门禁凭证实现：${impl}（安装包不完整，请重新安装 dsh-graph / goal-graph 包）`);
+    }
+    const r = spawnSync(process.execPath, [impl, ...((args as any).hookArgv ?? [])], { stdio: "inherit" });
+    return { exitCode: typeof r.status === "number" ? r.status : 1, stdout: "", stderr: "" };
+  }
+
   // 其余命令都需要定位 graph root。
   let located;
   try {

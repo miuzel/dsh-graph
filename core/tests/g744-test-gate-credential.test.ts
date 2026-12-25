@@ -782,3 +782,200 @@ test("g-744 判据5：acceptance_tier 持久化与所需层级解析；未设时
     rmSync(sim.ws, { recursive: true, force: true });
   }
 });
+
+/* ============================================================================
+ * g-760：已安装 dsh-graph 包自带的门禁凭证生产者在**普通用户项目**（无 tier-manifest、无源码树）
+ * 可用 —— profile 由安装包内的 `scripts/test-gate-credential.mjs` + 项目 `.dsh-graph/config.json`
+ * 的 `test_gate` 段驱动；完成后的凭证被 reviewer/supervisor 同源复用。
+ * ========================================================================== */
+
+/** 普通用户项目（非 dsh-graph 仓库）：无 tier-manifest、测试在 `test/`、项目自有 `node --test` 命令。 */
+function makeOrdinaryProject() {
+  const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g760-ordinary-"));
+  git(ws, ["init", "-q"]);
+  git(ws, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+  git(ws, ["config", "user.email", "t@e"]);
+  git(ws, ["config", "user.name", "t"]);
+  mkdirSync(join(ws, "test"), { recursive: true });
+  mkdirSync(join(ws, "src"), { recursive: true });
+  writeFileSync(join(ws, ".gitignore"), ".dsh-graph/\ntmp-count/\n", "utf8");
+  writeFileSync(join(ws, "package.json"), JSON.stringify({ name: "ordinary-proj", commonjs: true, scripts: { test: "node --test" } }, null, 2) + "\n", "utf8");
+  writeFileSync(join(ws, "src", "sum.js"), "module.exports = { sum: (a, b) => a + b };\n", "utf8");
+  writeFileSync(
+    join(ws, "test", "sum.test.js"),
+    `const { test } = require("node:test");\nconst assert = require("node:assert/strict");\n`
+      + `const { sum } = require("../src/sum.js");\n`
+      + `test("sum", () => { assert.equal(sum(1, 2), 3); });\n`
+      + `test("sum negative", () => { assert.equal(sum(-1, 1), 0); });\n`,
+    "utf8",
+  );
+  writeFileSync(
+    join(ws, "test", "extra.test.js"),
+    `const { test } = require("node:test");\nconst assert = require("node:assert/strict");\n`
+      + `const { sum } = require("../src/sum.js");\n`
+      + `test("sum big", () => { assert.equal(sum(1000000, 1), 1000001); });\n`,
+    "utf8",
+  );
+  git(ws, ["add", "."]);
+  git(ws, ["-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "init ordinary project"]);
+  return { ws, head: git(ws, ["rev-parse", "HEAD"]).trim() };
+}
+
+/** 以**已安装包形态**运行凭证生产者：dist/core（编译产物）+ dist/scripts（包内入口），无源码树 scripts/。 */
+function runInstalledProducer(args: string[], env: Record<string, string | undefined> = {}) {
+  const dist = join(REPO_ROOT, "dist");
+  const script = join(dist, "scripts", "test-gate-credential.mjs");
+  const r = spawnSync(process.execPath, [script, ...args], {
+    cwd: join(dist, ".."),
+    encoding: "utf8",
+    env: cleanTestEnv({ ...env }),
+    timeout: 120000,
+  });
+  let json: any = null;
+  try {
+    json = JSON.parse(String(r.stdout ?? "").trim());
+  } catch {
+    json = null;
+  }
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, json };
+}
+
+/** 初始化普通项目看板并写入了 `test_gate` 配置段（`.dsh-graph/config.json`）。 */
+function initOrdinaryBoard(ws: string, config: Record<string, unknown>) {
+  const root = join(ws, ".dsh-graph");
+  init(root);
+  writeFileSync(join(root, "config.json"), JSON.stringify(config, null, 2) + "\n", "utf8");
+  const goal = createGoal(root, { title: "g-760 普通项目", version: "v-sim", type: "feature", actor: "human:gui" });
+  setCriteria(root, goal, ["判据1 ✅已验"], "human:gui");
+  const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui" });
+  return { root, goal, attempt };
+}
+
+test("g-760 已安装包入口（无源码树）在普通项目真实运行并产出可复用凭证", () => {
+  const sim = makeOrdinaryProject();
+  try {
+    const { ws } = sim;
+    assert.equal(existsSync(join(ws, "core", "tests", "tier-manifest.json")), false, "普通项目不得有 tier-manifest");
+    const { root, goal, attempt } = initOrdinaryBoard(ws, { test_gate: { level: "test", test_commands: { test: "node --test" } } });
+    const base = ["--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor", "--project", ws];
+
+    // 已安装包入口（dist/scripts + dist/core 编译产物）下运行；cwd 不是源码树，也没有 scripts/test-tier.mjs。
+    const run = runInstalledProducer([...base, "--use-configured-command"]);
+    assert.equal(run.status, 0, `已安装包入口应能运行普通项目自有测试：stdout=${run.stdout} stderr=${run.stderr}`);
+    assert.ok(run.json && run.json.credential_id, `凭证书出 JSON（stdout=${run.stdout}）`);
+    const credFile = join(dirname(findGoalFile(root, goal)), "credentials", `${run.json.credential_id}.json`);
+    assert.ok(existsSync(credFile), "凭证 JSON 落盘");
+    const cred = JSON.parse(readFileSync(credFile, "utf8"));
+    assert.equal(cred.gate.level, "test", "自定义层级名（项目 test_gate.level）");
+    assert.equal(cred.result.exit_code, 0);
+    assert.equal(cred.result.fail, 0);
+    assert.ok(cred.result.pass > 0, `真实运行 pass>0（实际 ${cred.result.pass}）`);
+    assert.equal(cred.result.skip, 0);
+    assert.equal(cred.result.todo, 0);
+    assert.match(String(cred.gate.command), /test\/extra\.test\.js/, "裸 `node --test` 被规范化成显式测试文件清单");
+    assert.equal(cred.candidate.commit, sim.head, "候选 commit 取自真实仓库 HEAD");
+
+    // 事件流有 gate.credential.created。
+    const events = readEvents(root).map((e: any) => e.event);
+    assert.ok(events.includes(GATE_EVENT_CREATED), `事件流记 gate.credential.created（实际：${events.filter((e) => e.startsWith("gate.")).join(",")}）`);
+
+    // App-level：evaluateGateReuseForAttempt（reviewer 视角）对普通项目自定义层级可复用，且写 gate.credential.reused。
+    const reuse = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(reuse.decision.reusable, true, `reviewer 复用应命中：${JSON.stringify(reuse.decision.reasons)}`);
+    assert.equal(reuse.credential_id, run.json.credential_id);
+    assert.equal(reuse.required_level, "test");
+    // 同一输入下不会因为 reviewer 再用而重复运行命令；再由 supervisor 视角核验亦同源。
+    const reuseSup = evaluateGateReuseForAttempt(root, goal, attempt, "supervisor");
+    assert.equal(reuseSup.decision.reusable, true, "supervisor 复用同一凭证");
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-760 普通项目：自身输入/候选/环境变化 ⇒ 复用被拒绝并给出对应 reason code", () => {
+  const sim = makeOrdinaryProject();
+  try {
+    const { ws } = sim;
+    const { root, goal, attempt } = initOrdinaryBoard(ws, { test_gate: { level: "test", test_commands: { test: "node --test" } } });
+    const base = ["--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor", "--project", ws];
+    const run = runInstalledProducer([...base, "--use-configured-command"]);
+    assert.equal(run.status, 0, `初跑通过（stderr=${run.stderr}）`);
+    assert.equal(evaluateGateReuseForAttempt(root, goal, attempt, "reviewer").decision.reusable, true);
+
+    // 1) 未提交输入变化 ⇒ input_digest 拒绝。
+    writeFileSync(join(ws, "src", "sum.js"), "module.exports = { sum: (a, b) => a + b + 0 };\n", "utf8");
+    let rej = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(rej.decision.reusable, false, "未提交输入变化必须拒绝复用");
+    assert.ok(rej.decision.reasons.some((r: any) => r.code === "input_digest"), JSON.stringify(rej.decision.reasons));
+
+    // 2) 重新产出后成立；新 commit（候选变化）⇒ candidate_commit 拒绝。
+    const run2 = runInstalledProducer([...base, "--use-configured-command"]);
+    assert.equal(run2.status, 0);
+    assert.equal(evaluateGateReuseForAttempt(root, goal, attempt, "reviewer").decision.reusable, true);
+    writeFileSync(join(ws, "README.md"), "changed\n", "utf8");
+    git(ws, ["add", "."]);
+    git(ws, ["-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "candidate change"]);
+    rej = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(rej.decision.reusable, false, "候选变化必须拒绝复用");
+    assert.ok(rej.decision.reasons.some((r: any) => r.code === "candidate_commit" || r.code === "candidate_tree" || r.code === "input_digest"));
+
+    // 3) 环境变化 ⇒ environment 拒绝。
+    const run3 = runInstalledProducer([...base, "--use-configured-command"]);
+    assert.equal(run3.status, 0);
+    assert.equal(evaluateGateReuseForAttempt(root, goal, attempt, "reviewer").decision.reusable, true);
+    rej = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer", { env: { ...process.env, TEST_GATE_ENV: "changed" } });
+    assert.equal(rej.decision.reusable, false, "环境变化必须拒绝复用");
+    assert.ok(rej.decision.reasons.some((r: any) => r.code === "environment" || r.code === "candidate_tree"), JSON.stringify(rej.decision.reasons));
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-760 普通项目：失败/跳过/空集/计数异常 ⇒ 凭证不合格不复用；自定义层与日常层不互相冒充", () => {
+  const sim = makeOrdinaryProject();
+  try {
+    const { ws } = sim;
+    const { root, goal, attempt } = initOrdinaryBoard(ws, { test_gate: { level: "test", test_commands: { test: "node --test" } } });
+    const base = ["--root", root, "--goal", goal, "--attempt", attempt, "--role", "executor", "--project", ws];
+
+    // 测试失败 ⇒ 凭证写入但 result 非 clean pass，复用拒绝（result）。
+    writeFileSync(join(ws, "test", "sum.test.js"), `const { test } = require("node:test");\nconst assert = require("node:assert/strict");\n`
+      + `test("sum", () => { assert.equal(1, 2); });\n`, "utf8");
+    const failed = runInstalledProducer([...base, "--use-configured-command"]);
+    assert.notEqual(failed.status, 0, "失败运行不得以 0 退出（不得伪绿）");
+    let reuse = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(reuse.decision.reusable, false);
+    // 未落「有效通过」凭证时复用被拒（缺凭证或 result 不合格，两者都可解释为拒绝）。
+    assert.ok(reuse.decision.reasons.length > 0);
+
+    // 跳过的测试（skip 计数）⇒ 不算有效通过。
+    writeFileSync(join(ws, "test", "sum.test.js"), `const { test } = require("node:test");\nconst assert = require("node:assert/strict");\n`
+      + `test("sum", () => { assert.equal(1 + 1, 2); });\n`
+      + `test("skipped", { skip: true }, () => {});\n`, "utf8");
+    const skipped = runInstalledProducer([...base, "--use-configured-command"]);
+    assert.ok(skipped.status !== 0, "含 skip 的运行不得视为通过");
+    reuse = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(reuse.decision.reusable, false);
+
+    // 空集（没有测试文件）⇒ 拒绝运行（不落凭证）。
+    rmSync(join(ws, "test", "sum.test.js"));
+    rmSync(join(ws, "test", "extra.test.js"));
+    const empty = runInstalledProducer([...base, "--use-configured-command"]);
+    assert.equal(empty.status, 2, `空集必须拒绝（stderr=${empty.stderr}）`);
+    assert.match(empty.stderr, /空|没有.*测试|无测试文件|未发现/);
+
+    // 自定义层级 `test` 的凭证不得冒充 `full`（日常层级）所需；反之亦然（tierCovers 纯域已覆盖）。
+    assert.equal(tierCovers("full", "test"), false, "日常 full 不覆盖自定义 test");
+    assert.equal(tierCovers("test", "full"), false, "自定义 test 不覆盖日常 full");
+    assert.equal(tierCovers("test", "test"), true, "自定义层同层可复用");
+
+    // 普通项目不配置 test_gate 且无 --command ⇒ fail-closed（退出非 0，且绝不编造「有效通过」凭证）。
+    rmSync(join(root, "config.json"));
+    const unconfigured = runInstalledProducer(base);
+    assert.notEqual(unconfigured.status, 0, "未配置 test_gate 不得视为通过（stderr=" + unconfigured.stderr + "）");
+    const reuseUnconfigured = evaluateGateReuseForAttempt(root, goal, attempt, "reviewer");
+    assert.equal(reuseUnconfigured.decision.reusable, false, "未配置项目不得复用任何凭证");
+  } finally {
+    rmSync(sim.ws, { recursive: true, force: true });
+  }
+});

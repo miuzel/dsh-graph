@@ -344,6 +344,9 @@ import {
   attemptObservation,
   // P1④：现场值必须先排除 `NOT_COLLECTED: …` 标记，才能当作「真实采到的 HEAD」。
   isNotCollectedMarker,
+  // g-760：执行派发上下文携带测试门禁凭证的真实入口与项目测试命令（普通用户项目自有命令）。
+  renderTestGateEntrySection,
+  resolveTestGateEntryContext,
 } from "./core/ops.js";
 import {
   classifyCareSignal,
@@ -7414,6 +7417,8 @@ const PROMPT_MARKER_REPLACEMENTS = {
     [/## Task positioning/g, "## in-text: Task positioning"],
     [/## Current attempt brief\/directive/g, "## in-text: Current attempt brief/directive"],
     [/## Goal context/g, "## in-text: Goal context"],
+    // g-760：测试门禁凭证段的框架标题（普通项目/已安装插件真实入口；g401 枚举登记）。
+    [/## Test gate credential \(real entry; shared by reviewer\/supervisor\)/g, "## in-text: Test gate credential (real entry; shared by reviewer/supervisor)"],
     [/## Goal description/g, "## in-text: Goal description"],
     [/## Quality criteria/g, "## in-text: Quality criteria"],
     [/## Override declaration/g, "## in-text: Override declaration"],
@@ -8280,7 +8285,7 @@ function formatReworkZones(zones, language = "zh") {
 }
 
 /** English counterpart of the execution prompt. User-provided brief/context remains verbatim. */
-function formatAttemptPromptEnglish({ goal, attempt, goalRel, goalRelEn, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary, cardFiles, reworkCardsSection } = {}) {
+function formatAttemptPromptEnglish({ goal, attempt, goalRel, goalRelEn, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary, cardFiles, reworkCardsSection, testGateEntry } = {}) {
   // g-400：本渲染器即英文派发路径 ⇒ 本函数内**每一处** protectPromptMarkers 调用都必须显式传 "en"，
   // 使反伪装替换串走零汉字的英文表（回归守卫：core/tests/g400-marker-guard-i18n.test.ts）。
   const missing = "(not provided)";
@@ -8420,7 +8425,7 @@ function formatAttemptPromptEnglish({ goal, attempt, goalRel, goalRelEn, attempt
   // 走 protectSectionBody 的显式保留清单；该段正文在派发点已反伪装（幂等），此处逐行保护对直接
   // 调用方同样生效（现有 5 条契约标记的保护强度不因 g-401 减弱）。
   // v1.4.0-B: tier-1 heading announces the current-task contract block (the brief / criteria / boundary payloads above).
-  return [enTiers.tier1, position, current, enZonesText, targetContext ? "## Goal context\n" + protectSectionBody(targetContext, "en", EN_TARGET_CONTEXT_HEADINGS) : "", override, enReworkReference ? enReworkReference.text : "", ...(enReworkActive
+  return [enTiers.tier1, position, current, enZonesText, targetContext ? "## Goal context\n" + protectSectionBody(targetContext, "en", EN_TARGET_CONTEXT_HEADINGS) : "", renderTestGateEntrySection(testGateEntry, "en"), override, enReworkReference ? enReworkReference.text : "", ...(enReworkActive
     ? [
       // Rework form: the locator summary replaces the full card block, then whatever real residue is
       // left in the handoff history block (skeleton-only blocks are dropped entirely).
@@ -8467,9 +8472,11 @@ export function formatAttemptPrompt({
   //  · reworkCardsSection —— 卡片**摘要段**（id/digest/路径，正文不注入）；返工形态下替代整段卡片
   cardFiles,
   reworkCardsSection,
+  // g-760：测试门禁凭证真实入口与项目测试命令（未传 ⇒ 不渲染该段，既有直接调用方产物不变）。
+  testGateEntry,
 } = {}) {
   if (normalizePromptLanguage(promptLanguage) === "en") {
-    return formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary, cardFiles, reworkCardsSection });
+    return formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary, cardFiles, reworkCardsSection, testGateEntry });
   }
   const brief = promptText(attemptBrief);
   const currentDirective = promptText(directive);
@@ -8626,7 +8633,7 @@ export function formatAttemptPrompt({
   const historyWithCards = reworkActive
     ? [cardsOutBlock, ...historyOut].filter((block) => block && block.trim())
     : historyOut;
-  return [tiers.tier1, positioning, current.join("\n"), formatReworkZones(reworkActive ? reworkZones : null), modeStrategySection, override, reworkReference ? reworkReference.text : "", ...historyWithCards, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
+  return [tiers.tier1, positioning, current.join("\n"), formatReworkZones(reworkActive ? reworkZones : null), renderTestGateEntrySection(testGateEntry, "zh"), modeStrategySection, override, reworkReference ? reworkReference.text : "", ...historyWithCards, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
     .filter((section) => section && section.trim())
     .join("\n\n");
 }
@@ -10583,6 +10590,9 @@ export function apply(ctx, config) {
         modeStrategySection,
         worktreeBlock,
         promptLanguage,
+        // g-760：执行派发上下文携带测试门禁凭证的真实入口与项目自有测试命令
+        //（已安装插件入口 / `.dsh-graph/config.json` 的 test_gate；普通项目无 tier-manifest 也可用）。
+        testGateEntry: resolveTestGateEntryContext(root, { goal, attempt: nextAttId, cwd: workspace }),
         // v1.4.0-B：第二层密度由 profile 决定；第三层条件由**真实派发事实**决定（不传则渲染器自行判定，
         // 这里显式传入以便把 goal.type 与 isWorktree 一并纳入判定，避免只在 brief 文本里猜）。
         executionProfile: effProfileRes.profile,

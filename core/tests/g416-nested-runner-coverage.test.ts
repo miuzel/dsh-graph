@@ -25,7 +25,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -254,6 +254,10 @@ test("g-416 判据4 变异对照：私有副本去掉覆盖检查 ⇒ 反射早�
     mkdirSync(fixturesDir, { recursive: true });
     mkdirSync(join(dir, "scripts"), { recursive: true });
     symlinkSync(REPORTER, join(dir, "scripts", "test-reporter-events.mjs"));
+  // g-760：helper 的 parseEventChannel 唯一实现已下沉到 core/domain/test-event-channel.ts；
+  // 变异副本与真实 helper 同构（相对导入 `../../domain/test-event-channel.ts`）须同步镜像该域模块。
+  mkdirSync(join(dir, "core", "domain"), { recursive: true });
+  copyFileSync(join(repoRoot, "core", "domain", "test-event-channel.ts"), join(dir, "core", "domain", "test-event-channel.ts"));
     const mutantPath = join(fixturesDir, "nested-runner-mutant.ts");
     writeFileSync(mutantPath, mutantSrc);
     const mutant = (await import(pathToFileURL(mutantPath).href)) as typeof import("./fixtures/nested-runner.ts");

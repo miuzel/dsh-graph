@@ -111,7 +111,9 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-699 att-002: 可审事实派生编译到 dist/core/review-facts.js（+1）⇒ 146 + 1 = 147（基线实测 146）。
 // g-743: 隔离实例子代理 TMPDIR 授权模块随包复制到 dist/instance-tmpdir.js（+1）⇒ 147 + 1 = 148。
 // g-744: 测试门禁凭证纯域模型 dist/core/domain/test-gate.js 与 IO 层 dist/core/test-gate.js（+2）⇒ 148 + 2 = 150。
-const DIST_FILE_COUNT = 150;
+// g-760: 测试门禁凭证真实入口随包提供（dist/core/test-gate-credential.mjs、dist/scripts/test-gate-credential.mjs、
+//        dist/core/domain/test-reporter-events.mjs）+ 域模块 test-event-channel.js / test-gate-config.js（+5）⇒ 150 + 5 = 155。
+const DIST_FILE_COUNT = 155;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）
@@ -142,7 +144,8 @@ function makeSandbox(): Sandbox {
   // g-623：独立本地服务（core/service/*.ts → dist/core/service/*.js）同样是构建必需源目录。
   cpSync(join(repoRoot, "core", "service"), join(repo, "core", "service"), { recursive: true });
   for (const name of readdirSync(join(repoRoot, "core"))) {
-    if (name.endsWith(".ts")) cpSync(join(repoRoot, "core", name), join(repo, "core", name));
+    // g-760：`core/*.ts`（编译真源）与 `core/test-gate-credential.mjs`（随包复制进 dist 的真实入口）。
+    if (name.endsWith(".ts") || name.endsWith(".mjs")) cpSync(join(repoRoot, "core", name), join(repo, "core", name));
   }
   for (const name of ["tsconfig.json", "package.json"]) {
     cpSync(join(repoRoot, name), join(repo, name));
