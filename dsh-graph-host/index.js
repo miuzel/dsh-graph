@@ -12759,7 +12759,7 @@ export function apply(ctx, config) {
     {
       def: {
         name: "graph_start_review",
-        description: "为**既有执行 attempt** 派发独立评审子代理（reviewer，只读审查）。评审是附属记录：不新建 attempt、不迁移状态、不覆盖作者 child_id 与结果文件；复用作者工作树；结论落盘 <goalDir>/reviews/<review_id>.md。同一 attempt + 同一候选幂等。reviewer 不得自行 accept/force/fast_track/delivered。",
+        description: "为**既有执行 attempt** 派发独立评审子代理（reviewer，只读审查）。评审是附属记录：不新建 attempt、不迁移状态、不覆盖作者 child_id 与结果文件；复用作者工作树；结论落盘 <goalDir>/reviews/<review_id>.md。同一 attempt + 同一候选幂等。reviewer 不得自行 accept/force/fast_track/delivered。**guidance 必须服从单一门禁决策**：返回体/事件 `gate.credential.reused` 显示可复用时，guidance 写「核对凭证与已采集证据（候选/输入/环境/命令/计数/日志）」，不得要求对同一候选同一层级再实跑同一全量门禁（如 `node --test`）；无凭证或 `gate.credential.rejected` 时才写明受影响范围与具体重跑命令；有具体风险/失效可要求针对性补测并说明原因。`reused` 不等于已实际省下测试，合并后新树的必要门禁保留。",
         parameters: params({
           goal: str,
           attempt: str,

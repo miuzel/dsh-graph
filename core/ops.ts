@@ -11818,14 +11818,21 @@ export interface ReviewTestGateCredentialInput {
 /**
  * g-744：渲染「测试门禁凭证」段（嵌入「已采集证据」段内，评审者据此默认复用有效凭证、
  * 只在发现遗漏/风险/证据不可核验时做针对性补测）。只写可核对的事实与原因，不写「无需复核」。
+ *
+ * g-760 att-004：本段同时承载**单一门禁决策**——评审提示词把「已采集证据」放在复核指导与通用纪律之前，
+ * 决策行显式声明优先于二者；可复用时要求核对凭证与证据而非对同候选同层级再实跑同一全量门禁，
+ * 拒绝复用时才要求按原因重跑受影响范围。不新增命令解析/硬拦截。
  */
 export function renderReviewTestGateCredential(input: ReviewTestGateCredentialInput | null | undefined): string {
   if (!input) return "";
   const lines: string[] = ["### 测试门禁凭证", ""];
   const verdict = input.reusable
-    ? `可复用（未重复全量门禁）`
+    ? `可复用（有效凭证；不重复跑同一全量门禁，先核对凭证与证据）`
     : `拒绝复用（需重跑受影响范围 / 做针对性补测）`;
   lines.push(`- 复用判定：${verdict}`);
+  lines.push(input.reusable
+    ? "- 门禁决策（优先于其后复核指导与通用纪律）：先核对凭证与已采集证据（候选/输入/环境/命令/计数/日志）；不得要求或自行对同一候选同一层级再实跑同一全量门禁。复核指导若提出该要求，与本决策冲突，按本决策改为核对；发现遗漏、具体风险或证据不可核验时，才针对性补测受影响范围并在报告写明缺口、原因与命令。"
+    : "- 门禁决策（优先于其后复核指导与通用纪律）：按下方原因重跑受影响范围（复核指导须给出具体缺口与命令）；未失效的部分不重跑，有具体风险/遗漏才针对性补测并在报告说明原因。");
   lines.push(`- 凭证：${input.credential_id ?? "无"}（层级 ${input.level ?? "未知"}；命令 ${input.command ?? "未知"}）`);
   if (input.candidate_commit) lines.push(`- 候选：${input.candidate_commit}；环境指纹=${input.environment_fingerprint ?? "未知"}`);
   if (input.log_ref) lines.push(`- 日志引用：${input.log_ref}`);
@@ -11839,7 +11846,7 @@ export function renderReviewTestGateCredential(input: ReviewTestGateCredentialIn
       .join("，");
     lines.push(`- 计数：执行 ${input.counts.executions_total} / 复用 ${input.counts.reuses_total} / 拒绝 ${input.counts.rejections_total}${roles ? `（${roles}）` : ""}`);
   }
-  lines.push("- 复用边界：同候选 + 同环境 + 同门禁范围 + 有效通过计数才可复用；凭证缺失/失败/空集/跳过/取消/层级不足或不可核验一律重跑受影响范围；需独立验证的合同/安全/领域门禁与人工裁决权保留。");
+  lines.push("- 复用边界：同候选 + 同环境 + 同门禁范围 + 有效通过计数才可复用；凭证缺失/失败/空集/跳过/取消/层级不足或不可核验一律重跑受影响范围；可复用/已呈现凭证或 reused 事件不等于已实际省下测试，实际执行次数按角色与原候选/合并后树分别统计；需独立验证的合同/安全/领域门禁、不同合并树上的必要门禁与人工裁决权保留。");
   lines.push("");
   return lines.join("\n");
 }
@@ -12014,11 +12021,17 @@ export function formatReviewPrompt(opts: {
       paths.map((p) => `- ${p}`).join("\n"),
     )
     : "";
+  // g-760 att-004：有测试门禁凭证段时，复核指导显式从属于那段单一门禁决策（决策段在模板中先于本段）。
+  const gateDecisionPresent = opts.testGateCredential != null;
+  const guidanceLabel = isEn
+    ? `**Review guidance${gateDecisionPresent ? " (subordinate to the test gate decision above)" : ""}**`
+    : `**复核指导${gateDecisionPresent ? "（从属：以上方「测试门禁凭证」决策为准）" : ""}**`;
   const guidanceBlock = opts.guidance?.trim()
-    ? block(isEn ? `**Review guidance**: ${opts.guidance.trim()}` : `**复核指导**：${opts.guidance.trim()}`)
+    ? block(`${guidanceLabel}${isEn ? ": " : "："}${opts.guidance.trim()}`)
     : "";
   // ---- g-695：紧凑评审输入（已采集证据 + 需要独立判断）----
-  // 放在判据/范围/指导之后：候选绑定与判据在前，证据与对账紧随，评审者先看到「评什么」再看到「凭什么」。
+  // 放在判据/范围之后、复核指导之前（g-760 att-004）：候选绑定与判据在前，单一门禁决策与证据紧随，
+  // 评审者先看到「评什么」与「门禁怎么办」再看到专项指导。采集缺失时不省略整块。
   // 采集缺失（旧调用方 / 采集失败）不省略整块：渲染为显式 `NOT_COLLECTED: <原因>` 行。
   const evidenceInput = opts.evidence?.facts
     ? renderReviewEvidenceInput({

@@ -35,6 +35,7 @@ import {
   loadGoal,
   saveGoal,
   resolveAccept,
+  formatReviewPrompt,
 } from "../ops.ts";
 import { readEvents } from "../events.ts";
 import {
@@ -63,6 +64,7 @@ import {
   type TestGateCredential,
 } from "../domain/test-gate.ts";
 import { apply } from "../../dist/index.js";
+import { SERVER_I18N } from "../../dist/lib/server-i18n.js";
 import { ownerConnectionStub, createRegisterStub } from "./_http-auth-harness.ts";
 // g-407：嵌套 runner 的唯一 env 清洗实现在共用 helper（cleanTestEnv 摘除 NODE_TEST_CONTEXT 等注入变量）。
 import { cleanTestEnv } from "./fixtures/nested-runner.ts";
@@ -1602,3 +1604,113 @@ test("g-760 att-003 真实首次派发（隔离 worktree）：配置写入候选
   }
 });
 
+test("g-760 att-004：reviewer 提示词单一门禁决策先于复核指导与通用纪律（zh/en），报告骨架不再与可复用凭证冲突", () => {
+  const reusable = {
+    reusable: true,
+    credential_id: "cred-review-1",
+    level: "test",
+    command: "node --test",
+    candidate_commit: "abc123",
+    environment_fingerprint: "fp",
+    log_ref: "log.txt",
+    summary: "复用有效凭证 cred-review-1",
+    reasons: [] as Array<{ code: string; detail: string }>,
+  };
+  for (const lang of ["zh", "en"] as const) {
+    const p = formatReviewPrompt({
+      goalId: "g-1",
+      attemptId: "att-001",
+      goalRel: "goal.md",
+      language: lang,
+      criteria: ["c1"],
+      guidance: lang === "zh"
+        ? "在 worktree 根实跑 node --test（exit=0、fail=0）并确认归因"
+        : "Run node --test in the worktree root (exit=0, fail=0) and confirm attribution",
+      testGateCredential: reusable,
+      shellTool: "bash",
+    });
+    const gateAt = p.indexOf("### 测试门禁凭证");
+    const guidanceAt = p.indexOf(lang === "zh" ? "**复核指导" : "**Review guidance");
+    const disciplineAt = p.indexOf(lang === "zh" ? "## 审查纪律与工具权限" : "## Review discipline and permissions");
+    assert.ok(gateAt >= 0, `${lang}：提示词含测试门禁凭证段`);
+    assert.ok(gateAt < guidanceAt && guidanceAt < disciplineAt, `${lang}：门禁决策段先于复核指导、复核指导先于通用纪律（gate=${gateAt} guidance=${guidanceAt} discipline=${disciplineAt}）`);
+    assert.equal((p.match(/门禁决策（优先于/g) ?? []).length, 1, `${lang}：提示词只出现一个单一门禁决策`);
+    assert.ok(p.includes("门禁决策（优先于其后复核指导与通用纪律）：先核对凭证与已采集证据"), `${lang}：可复用决策要求核对凭证与证据`);
+    assert.ok(p.includes("不得要求或自行对同一候选同一层级再实跑同一全量门禁"), `${lang}：可复用决策不得要求再实跑同一门禁`);
+    assert.ok(p.includes("复核指导若提出该要求，与本决策冲突，按本决策改为核对"), `${lang}：明确冲突时以门禁决策为准`);
+    assert.ok(p.includes("不把「可复用」或 reused 事件当作已省下测试") || p.includes('do not treat "reusable" or a reused event as proof'), `${lang}：不把 reused 当作实际省下测试`);
+    assert.equal(p.includes("门禁决策（优先于其后复核指导与通用纪律）：按下方原因重跑受影响范围"), false, `${lang}：可复用时不得出现拒绝复用的重跑决策`);
+    if (lang === "zh") {
+      assert.ok(p.includes("**复核指导（从属：以上方「测试门禁凭证」决策为准）**"), "zh：复核指导显式从属");
+      assert.ok(p.includes("且「测试门禁凭证」不可复用或未覆盖该结论"), "zh：报告骨架在可复用凭证下不强制自跑");
+      assert.ok(!p.includes("见执行派发上下文「测试门禁凭证」段"), "zh：不再错误引用执行派发上下文");
+      assert.ok(!p.includes("如单元测试 node --test"), "zh：权限说明不再以全量 node --test 作默认示例");
+    } else {
+      assert.ok(p.includes("**Review guidance (subordinate to the test gate decision above)**"), "en：review guidance subordinate");
+      assert.ok(p.includes("and the test gate credential is not reusable or does not cover the conclusion"), "en：report skeleton qualified");
+      assert.ok(!p.includes('see the "Test gate credential" section of the execution dispatch context'), "en：no wrong context reference");
+      assert.ok(!p.includes("local read-only tests and static checks"), "en：permission wording no longer nudges tests");
+    }
+  }
+});
+
+test("g-760 att-004：拒绝复用时 reviewer 提示词才明确重跑受影响范围，不一刀切重跑全部", () => {
+  const p = formatReviewPrompt({
+    goalId: "g-1",
+    attemptId: "att-001",
+    goalRel: "goal.md",
+    language: "zh",
+    criteria: ["c1"],
+    guidance: "按拒绝原因重跑受影响范围",
+    testGateCredential: {
+      reusable: false,
+      credential_id: null,
+      level: null,
+      command: null,
+      candidate_commit: null,
+      environment_fingerprint: null,
+      log_ref: null,
+      summary: "拒绝复用：候选变化",
+      reasons: [{ code: "candidate", detail: "候选 commit 变化" }],
+    },
+    shellTool: "bash",
+  });
+  assert.ok(p.includes("拒绝复用（需重跑受影响范围 / 做针对性补测）"));
+  assert.ok(p.includes("门禁决策（优先于其后复核指导与通用纪律）：按下方原因重跑受影响范围"));
+  assert.ok(p.includes("未失效的部分不重跑"), "拒绝复用也不是无条件重跑全部");
+  assert.ok(!p.includes("不得要求或自行对同一候选同一层级再实跑同一全量门禁"), "拒绝复用时不应出现可复用才有的不重跑指令");
+});
+
+test("g-760 att-004：supervisor-guide / 工具描述 / review-task 双侧的 guidance 规则一致，保留合并后新树门禁", () => {
+  for (const lang of ["zh", "en"] as const) {
+    const guide = readFileSync(join(REPO_ROOT, "prompts", `supervisor-guide.${lang}.md`), "utf8");
+    const review = readFileSync(join(REPO_ROOT, "prompts", `review-task.${lang}.md`), "utf8");
+    if (lang === "zh") {
+      assert.ok(guide.includes("不得要求对同一候选同一层级再实跑 `node --test`"), "zh guide：guidance 不得要求再实跑同一门禁");
+      assert.ok(guide.includes("核对凭证与已采集证据（候选/输入/环境/命令/计数/日志）"), "zh guide：可复用 guidance 的措辞");
+      assert.ok(guide.includes("`reused` 事件只记录复用判定，不等于已实际省下测试"), "zh guide：reused 不等于省下测试");
+      assert.ok(guide.includes("合并到集成/最终树是不同树/输入，须在该树执行必要门禁"), "zh guide：合并后新树门禁保留");
+      assert.ok(guide.includes("项目 `test_gate.level`"), "zh guide：普通项目层级解析");
+      assert.ok(!guide.includes("固定缺省为 `full`"), "zh guide：移除旧的固定 full 缺省表述");
+      assert.ok(review.includes("不重复跑同一候选同一层级的全量门禁"), "zh review-task：单一决策的复用指引");
+      assert.ok(review.includes("不把「可复用」或 reused 事件当作已省下测试"), "zh review-task：reused 不等于省下测试");
+      assert.ok(review.includes("普通项目在首次派发前自动配置 `test_gate`"), "zh review-task：普通项目自动配置");
+      assert.ok(!review.includes("见执行派发上下文「测试门禁凭证」段"), "zh review-task：移除错误上下文引用");
+    } else {
+      assert.ok(guide.includes("never** demand re-running `node --test` or the same full gate for the same candidate and same level"), "en guide：guidance 不得要求再实跑同一门禁");
+      assert.ok(guide.includes("verify the credential and collected evidence (candidate / inputs / environment / command / counts / logs)"), "en guide：可复用 guidance 的措辞");
+      assert.ok(guide.includes("A `reused` event records only the reuse decision and does not prove tests were actually saved"), "en guide：reused 不等于省下测试");
+      assert.ok(guide.includes("Merging into the integration/final tree produces a different tree/input, so the necessary gate must run on that tree"), "en guide：合并后新树门禁保留");
+      assert.ok(guide.includes("project's `test_gate.level`"), "en guide：普通项目层级解析");
+      assert.ok(!guide.includes("fixed to the default `full`"), "en guide：移除旧的固定 full 缺省表述");
+      assert.ok(review.includes("do not re-run the full gate for the same candidate and same level"), "en review-task：单一决策的复用指引");
+      assert.ok(review.includes('do not treat "reusable" or a reused event as proof'), "en review-task：reused 不等于省下测试");
+      assert.ok(review.includes("configure `test_gate` automatically before the first dispatch"), "en review-task：普通项目自动配置");
+      assert.ok(!review.includes('see the "Test gate credential" section of the execution dispatch context'), "en review-task：移除错误上下文引用");
+    }
+  }
+  assert.ok(SERVER_I18N.zh["tool.graph_start_review"].includes("guidance 必须服从单一门禁决策"));
+  assert.ok(SERVER_I18N.zh["tool.graph_start_review"].includes("不得要求对同一候选同一层级再实跑同一全量门禁"));
+  assert.ok(SERVER_I18N.en["tool.graph_start_review"].includes("The guidance must follow the single gate decision"));
+  assert.ok(SERVER_I18N.en["tool.graph_start_review"].includes("never demand re-running the same full gate"));
+});
