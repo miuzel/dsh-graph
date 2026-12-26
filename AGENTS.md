@@ -58,7 +58,7 @@
 - 日常层级为 `shakedown ⊂ integration ⊂ full ⊂ everything`。新增测试必须登记进 manifest 的合适层，并按需登记专题/标签；未分类文件必须 fail-closed，不得静默漏跑。
 - **可信绿证据可以复用**：同一候选（同一 commit/diff）、同一层次或专题、同一环境下已有完整自证通过记录，就直接引用，不得机械重跑。只有代码、测试、分层清单、依赖或环境变化，或证据过期、范围不再覆盖当前候选时，才重跑受影响范围。
 - 不得为省时间删除测试、跳过必要层、削弱断言或降低判据。空集、非零退出、失败、跳过、取消、todo、输出截断或覆盖不全都不得伪装成全绿；低层绿证据不得冒充高层证据。
-- **`tmp/` 规则的显式例外**（g-681 方案 B2）：`core/tests/_clean-sandbox.ts` 的干净沙箱根在**仓库外** `<realpath(os.tmpdir())>/dsh-graph-clean-sandbox/`（取 `realpath` 是防软链绕过祖先链判定），是唯一被认作「干净沙箱」的根。「祖先链无 `.dsh-graph`」与「产物放仓库 `tmp/`」结构性互斥：仓库内任何位置（含主树 `tmp/`，其父即仓库根）祖先链必含主树看板。**另一类例外**只有负向对照临时目录：`g681` 守卫用例为验证 fail-closed 会在 `os.tmpdir()` 下临时建 `g681-dirty-*` / `g681-pre-dirty-*`（判据 2 与判据 3b 各一个），里面**故意**放脏 `.dsh-graph` 供断言命中——它不能放进干净根（会污染被测前提），也不在 `tmp/` 下，`finally` 用完即删。其余产物仍按规范放仓库 `tmp/`；理由与证据见 `docs/test-redline-cleanup-plan.md` §10。
+- **`tmp/` 规则的显式例外**（g-681 方案 B2；g-757 增 prep 会话分支）：`core/tests/_clean-sandbox.ts` 的干净沙箱根在**仓库外**——通用 shell 为 `<realpath(os.tmpdir())>/dsh-graph-clean-sandbox/`（取 `realpath` 是防软链绕过祖先链判定），经 `prep` 入口时为 prep 在宿主 `os.tmpdir()` 下独占分配的 `$DSH_GRAPH_HOST_PREP_ROOT/clean-sandbox/`（用完即删）——是唯一被认作「干净沙箱」的根，详见 `docs/test-temp-dir-fixtures.md`。「祖先链无 `.dsh-graph`」与「产物放仓库 `tmp/`」结构性互斥：仓库内任何位置（含主树 `tmp/`，其父即仓库根）祖先链必含主树看板。**另一类例外**只有负向对照临时目录：`g681` 守卫用例为验证 fail-closed 会在 `os.tmpdir()` 下临时建 `g681-dirty-*` / `g681-pre-dirty-*`（判据 2 与判据 3b 各一个），里面**故意**放脏 `.dsh-graph` 供断言命中——它不能放进干净根（会污染被测前提），也不在 `tmp/` 下，`finally` 用完即删。其余产物仍按规范放仓库 `tmp/`；理由与证据见 `docs/test-redline-cleanup-plan.md` §10。
 
 - **治理质量的评价依据是周期性工程审查与实际成本数据，不是守卫数/断言数**（g-718）；新增守卫的判断标准见 `docs/test-tiers.md` §9，负向对照只对安全/鉴权/隔离/发布门禁/证据真实性这类关键测试强制，普通文案/文档/结构守卫不受此负担。
 

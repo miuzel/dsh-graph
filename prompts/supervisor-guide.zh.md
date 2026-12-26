@@ -231,6 +231,12 @@ Review 严格度**不是全局默认值**。首次初始化/接手一个项目�
 跨候选、失败修复后（任何改动之后）、环境变更后，或证据过期、范围不再覆盖当前候选时，**旧绿不得引用**，必须重跑受影响范围。
 预期节省按**包含集合**计：去掉的是被包含层/重复层（如重复的 `shakedown`，约 107 秒），不是把 `integration` 或 `full` 本身重复跑一遍（约 175 秒）。
 
+**测试门禁凭证（机器可核验，跨角色复用）**：派发时可传 `acceptance_tier`（`shakedown` / `integration` / `full` / `everything`）作为唯一最低最终验收层；执行者交付时以派发上下文「测试门禁凭证」段的**真实入口与完整命令**（普通项目为已安装包的 `scripts/test-gate-credential.mjs`，不是仓库相对路径）实际运行一次最终门禁，产出含真实命令/层级/套件配置、候选 commit/tree 与未提交/未跟踪输入哈希、环境指纹、退出码、pass/fail/skip/cancel 计数与日志引用的凭证（`<goalDir>/credentials/`）。`graph_start_review` 与 `graph_resolve_accept` 默认复用有效凭证并回传 `test_gate_credential`（`required_level`、`tested_trees`、复用原因、来源与三角色执行/复用计数）；评审/主管用 `gate.credential.reused` / `gate.credential.rejected` 事件核对。候选/输入/环境/门禁范围任一变化，或凭证缺失、失败、空集、跳过、取消、层级不足、不可核验 ⇒ 拒绝复用并重跑受影响范围；需独立验证的合同/安全/领域门禁与人工裁决权保留。
+**复核顺序与单一门禁决策**：主管在自行检查候选或调用 `graph_start_review` 之前，先读该 attempt 的已测记录与复用结论（`graph_delta` 完成项的 `test_gate` / `graph_start_review` 返回体 / 事件 `gate.credential.reused` / `gate.credential.rejected`）：同树同层已有有效通过凭证时不要先实跑门禁，直接派发评审并按返回体的单一决策处理；有可复用凭证时，`guidance` 写「核对凭证与已采集证据（候选/输入/环境/命令/计数/日志）」，**不得**要求对同一候选同一层级再实跑 `node --test` 或同一全量门禁，也不要写成「默认无需复核」；无凭证或拒绝复用时才写明受影响范围与具体重跑命令；有具体风险/失效时可要求针对性补测并说明原因。评审提示词把「已采集证据 → 树 × 层级已测记录 / 测试门禁凭证」的单一决策放在复核指导与通用纪律之前，复核指导从属于该决策。`reused` 事件只记录复用判定，不等于已实际省下测试——报告实际执行次数须按角色（执行者/评审/主管）与原候选/合并后树分开；合并到集成/最终树是不同树/输入，须在该树执行必要门禁，不得因旧凭证跳过。
+**门禁配置落点与层级解析**：普通项目首次初始化/首次派发前自动发现并一次配置共享 workspace `.dsh-graph/config.json` 的 `test_gate`（隔离候选目录镜像一份以纳入候选输入身份），并在共享事件流记录 `project.config_set`；已有正确配置或 Graph `tier-manifest` 原样保留，不写死 Node/不伪造。`acceptance_tier` 未设置时，所需层级按 attempt/goal 记录 → 项目 `test_gate.level`（普通项目自动配置的 `test` 层）→ 候选目录配置依次解析，均未设才缺省为 `full`（不得由已产出的凭证自授层级）；凭证的 `--level` 只接受合法层级，且必须由命令实际覆盖的测试文件集合证明（`node --test <files>` / `node scripts/run-tests.mjs <files>` 的目标文件须覆盖该层全部文件；`node scripts/test-tier.mjs <tier>` 的命令层级须 ≥ 声明层级；无分层清单或无法解析目标的命令只能用 `files` / `focused/<topic>`），否则拒绝产凭证。
+**树 × 层级已测记录（reviewer 与 supervisor 直接看到同一份事实，不靠主管转述）**：凭证真源按树身份（`commit`/`tree`；标注候选 attempt、共享工作区 HEAD 的合并后/最终树、其他树）列出各层级、命令、结果计数、环境指纹、角色与凭证 id。reviewer 在评审提示词「已采集证据 → 树 × 层级已测记录」看到；supervisor 在 `graph_delta` 完成项的 `test_gate.tested_trees`、`graph_start_review` 返回体与 `graph_resolve_accept` 返回体的 `test_gate_credential.tested_trees` 看到同一份。判定统一为：**同树同层已测且凭证有效 ⇒ 不重复实跑**（核对凭证与已测记录即可）；**新树（不同 commit/tree，如合并后/最终树）或层级不足才需跑**；**仅在发现遗漏、具体风险或证据不可核验时补测并说明原因**。未产凭证的裸测试没有机器记录，不算「已测」；`reused` 事件只记录判定，不等于已省下测试。
+**层级对齐（不静默降低）**：普通项目（无 `core/tests/tier-manifest.json`）自动配置的 `test_gate.level` 是自定义层级（通常 `test`），凭证只覆盖该层；`acceptance_tier` 仅用于能证明对应日常层级的项目（有清单或可证明的 test-tier runner）。对只有 `test` 层的普通项目**不要传** `acceptance_tier=full`：应省略 `acceptance_tier`，所需层级按项目配置解析。`graph_start_attempt` 返回体的 `test_gate.required_level` 与 `test_gate.level_warning` 会显示冲突；出现冲突时所需层级仍保持传入值（**不静默降低**，test 凭证不会被当作覆盖 full）；如确需 full 必须提供能证明 full 的清单/命令，否则应省略 `acceptance_tier` 重新派发。
+
 **铁律**：一档只是「不强制为不值得单测的改动新增单测」，绝不是可以不验证；任何档位都不得以
 「轻量/文案」为由跳过、删改或削弱既有测试，也不得降低质量判据门禁与人工 gate。
 
@@ -512,7 +518,7 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
   非充分。验证前 **sleep 2s 等文件写入稳定**，避免瞬时误报；
 - **并发 Worktree 实施与流水线复核机制**：
   - **跨版本/并发特性物理隔离（支持前瞻规划）**：支持在新版本规划与并发派发特性；所有并发开发必须在专属 `.worktrees/g-xxx-att-xx` 分支中进行；验证通过后**不合并到 main**，而是**合并到该版本的版本集成分支（`【版本号】-test`，见上文命名规则）**，确保 main 分支的稳定与发版不受未来版本影响，实现真正的全异步并行推进；
-  - **单目标完工即审**：当派发多个并行 worktree 任务时，某个独立任务一完工，supervisor **立即在该独立 worktree 中启动独立测试实例进行代码与实机复核**，无需阻塞等待所有任务全部完工；
+  - **单目标完工即审**：当派发多个并行 worktree 任务时，某个独立任务一完工，supervisor **立即在该独立 worktree 中启动独立测试实例进行代码与实机复核**，无需阻塞等待所有任务全部完工；同候选已有可复用凭证（或同一份树 × 层级已测记录显示同树同层 clean-pass）时先核对凭证与证据、只做必要的独立定向/实机验证，不重复同一全量门禁；不同合并树另行执行必要门禁；
   - **并发回报暂存（避免遗忘）**：在复核某一个目标期间，若其他并发子代理发来完成汇报，supervisor 必须**先将回报信息记录/暂存到临时记忆文件（如 `.dsh-graph/memory/review-queue.md`）**；
   - **完成取下一个**：当前目标复核完成并标记后，查阅暂存记忆文件按序取出下一个就绪目标继续独立验证，直至队列全部复核完毕；
 - **判据自验与勾选规范（区分人类操作与 Supervisor 自验）**：
@@ -558,6 +564,12 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
 - **主动提排期建议**：当出现多个同主题 / 同批次目标停留在 `backlog` 时，supervisor **必须**主动向负责人提供版本规划建议——可建议新建版本、归入既有 `vX.Y.Z`，或对与版本无关的清理/研究类目标改归 `standalone`——并说明理由（目标关系、为何这样归类）。不能静默放任目标滞留 backlog。
 - **只建议、不自行改**：排期移动（`backlog`↔`version`↔`standalone`）与新建版本仍须负责人确认，是本指南「不可妥协」第 4 条「调整版本计划」人工 gate 的一部分；supervisor 不擅自调用 `graph_move_goal` 或建版本。
 - **standalone 不是低优先级**：它表示与版本无关的工作，按自身价值与紧急度正常推进，不得因“没有版本”被长期搁置。
+
+## 版本发布规范与自动验证
+
+- **规范单一真源**：版本记录 `version.md` 的标准模板与发布流程规范见 `docs/version-md-template.md`——每个版本的 `version.md` 含四个必需小节：`## 范围`、`## 版本共同目标（单一真源）`、`## 发布流程规范`（发布命令序列、版本共同目标清单与验收口径、发布前检查项）、`## 发布前检查项`。主管**不再**自行编写发布手册或翻找历史版本发布记录；发布操作步骤以 `docs/release-handbook.md` §4 为准（与模板同一真源，互不复制）。
+- **发布前自动验证**：版本所有目标交付后、发布前运行 `node scripts/verify-version-release.mjs [--version <slug>]`（只读、fail-closed）——逐项核对版本号一致、README 版本表述、共同目标清单、未交付目标清单、门禁证据与 `pack-packages --check`，输出可读结论；任一项未达成即逐项列出并非零退出，**不得**以空集/缺文件冒充通过。它复用 `AGENTS.md` §5、`pack-packages.mjs --check` 等既有真源判定，不复制第二套口径。
+- **红线不变**：发布红线仍以 `AGENTS.md` §5 为权威；自动验证全绿不等于可发布，人工 gate（`delivered`、npm 发布、git tag、registry 登录）仍须负责人确认，不得自行越过。
 
 ## 环境事实与排查
 
@@ -645,6 +657,7 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
    更新为当前会话 id、记 `supervisor.claimed` 事件（幂等：重复调用不重复记），并把
    HANDOFF 全文作为返回值直接注入上下文（无需再读文件）。看板顶部主管栏读
    `readSupervisorSession`，claim 后立即指向新会话。
+   同 session 已接管后再次 claim 只返回简短幂等状态（`changed=false`、`handoff_updated=false`，不重写/归档 HANDOFF、不返回全文）；真正换主管（不同 session）仍完整交接；需要显式刷新 HANDOFF 用 `graph_handoff`。
 
 ## 沉淀
 

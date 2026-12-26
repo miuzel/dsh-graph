@@ -118,6 +118,11 @@ ln -s "$REPO_ROOT/dsh-graph-host" "$STAGE_ROOT/dsh-graph-host"
 # g-314 / g-634：goal-graph 入口源目录同构软链（使步骤 3 能用仓库相对路径 `bin/...` 作为 cp 源，
 # 从而保持 A 族复制清单的字面形态）。
 ln -s "$REPO_ROOT/bin" "$STAGE_ROOT/bin"
+# g-760：`scripts/` 同构软链（步骤 3 以仓库相对路径 `scripts/...` 复制门禁凭证入口与事件 reporter，
+# 保持 A 族复制清单的字面形态）。
+ln -s "$REPO_ROOT/scripts" "$STAGE_ROOT/scripts"
+# g-760：`core/` 同构软链（步骤 3 以仓库相对路径 `core/test-gate-credential.mjs` 复制随包真实入口）。
+ln -s "$REPO_ROOT/core" "$STAGE_ROOT/core"
 
 echo ""
 echo "--- 步骤 1/3：编译核心层 → dist/core/ ---"
@@ -134,6 +139,8 @@ cd "$STAGE_ROOT"
 
 # 复制 dsh-graph-host 中的非构建产物（源码文件）
 cp dsh-graph-host/index.js dist/index.js
+# g-743：隔离实例子代理 TMPDIR 授权模块（index.js 的 `./instance-tmpdir.js` 同目录依赖）。
+cp dsh-graph-host/instance-tmpdir.js dist/instance-tmpdir.js
 mkdir -p dist/lib
 cp dsh-graph-host/lib/server-i18n.js dist/lib/server-i18n.js
 cp dsh-graph-host/cordis.patch.yml dist/cordis.patch.yml
@@ -222,6 +229,20 @@ cp -r dsh-graph-host/diagrams dist/diagrams
 mkdir -p dist/bin
 cp bin/goal-graph.mjs dist/bin/goal-graph.mjs
 chmod +x dist/bin/goal-graph.mjs
+
+# g-760：测试门禁凭证生产者随发布包提供（已安装 dsh-graph 插件可调用的版本无关真实入口）。
+# 机制：共享运行时 `core/**` 整份复制进各包，故这里只复制 `core/*.mjs` 编译/静态资产（生产入口、
+# 事件通道 reporter、记录层）到 dist/core/；再在 dist/scripts/ 与根 scripts/test-gate-credential.mjs
+# 同构（源码树入口；产物由本脚本生成，均不提交）。包内 `scripts/test-gate-credential.mjs` 解析同目录
+# `../core/test-gate.js`，无需源码树 `scripts/` 或 TS 测试夹具即可运行。
+cp core/test-gate-credential.mjs dist/core/test-gate-credential.mjs
+mkdir -p dist/scripts
+cp scripts/test-gate-credential.mjs dist/scripts/test-gate-credential.mjs
+chmod +x dist/scripts/test-gate-credential.mjs
+# g-760：事件通道 reporter 的包内副本 = scripts/test-reporter-events.mjs（开发树唯一真源）的构建副本
+#（dist/scripts/ 供源码树形态的解析；包内 core/domain/ 供已安装插件无源码树定位）。二者同源同字节。
+mkdir -p dist/core/domain
+cp scripts/test-reporter-events.mjs dist/core/domain/test-reporter-events.mjs
 
 # 从 dsh-graph-host/package.json 生成 dist/package.json：
 # 移除 scripts（构建已在仓库根完成），添加 main 和 exports（指向 dist 内产物），

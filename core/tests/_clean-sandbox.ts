@@ -22,14 +22,14 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
-import { findGraphWorkspace } from "../cli/locate.ts";
+import { dirname, isAbsolute, join, sep } from "node:path";
+import { repoRoot as resolvedRepoRoot, repoTmpRoot as resolvedRepoTmpRoot } from "./_repo-tmp.ts";
 
-/** 仓库根（本文件位于 `<repo>/core/tests/`）。 */
-export const repoRoot = join(import.meta.dirname, "..", "..");
+/** 仓库根（g-757：见 `_repo-tmp.ts`——经软链运行时归属调用方所在 worktree，不落到别的树）。 */
+export const repoRoot = resolvedRepoRoot;
 
 /** 仓库 `tmp/` —— 普通隔离产物（不需要祖先链干净的那些）的唯一允许落点。 */
-export const repoTmpRoot = join(repoRoot, "tmp");
+export const repoTmpRoot = resolvedRepoTmpRoot;
 
 /**
  * 外部干净沙箱根的**固定前缀**。它是「仓库外」这条例外的**唯一允许区域**，也是判据与清理的锚点：
@@ -40,13 +40,41 @@ export const CLEAN_SANDBOX_DIRNAME = "dsh-graph-clean-sandbox";
 const GRAPH_DIR = ".dsh-graph";
 
 /**
- * 外部干净沙箱根：`<realpath(os.tmpdir())>/dsh-graph-clean-sandbox`。
+ * g-757：宿主 prep 为**本次调用**分配的干净沙箱根（见 `scripts/host-profile.mjs` 的 `allocateHostPrepTmp`）。
  *
- * 取 `realpath(tmpdir())` 是因为 `TMPDIR` 常带软链（如 WSL 下的 `/tmp` → `/private/tmp` 或反挂载点），
- * 而真实的祖先链判定必须落在**解析后的**路径上，否则「不在仓库内」可能被一道软链绕过。
+ * g-740 的 `prep` 把进程 `TMPDIR` 设为 worktree 私有运行态 `<worktree>/tmp/env/<profile>/tmp`，其祖先链
+ * 必经 worktree 与主树 `.dsh-graph` ⇒ g-681 的根 `<realpath(TMPDIR)>/dsh-graph-clean-sandbox` 在 prep 下
+ * 永远不干净。故 prep 另在**宿主 `os.tmpdir()`** 下独占分配干净根并经本变量导出；本模块在 prep 会话
+ * 内把干净根解析为 `<prepRoot>/clean-sandbox`。不撤销私有运行态、不改全局 TMPDIR。
+ */
+export const HOST_PREP_ROOT_ENV = "DSH_GRAPH_HOST_PREP_ROOT";
+
+/**
+ * 干净根解析（g-681 方案 B2 + g-757）：默认 `<realpath(os.tmpdir())>/dsh-graph-clean-sandbox`；
+ * 仅当 `DSH_GRAPH_HOST_PREP_ROOT` 存在（prep 会话）时改为 `<prepRoot>/clean-sandbox`。
+ * `prepRoot` 必须是绝对路径（相对路径可被 cwd 改写，拒绝）。
+ * 所有候选都仍要经 {@link assertClean} 的祖先链/非 Git 工作树自证，不满足即 fail-closed。
  */
 export function cleanSandboxRoot(): string {
+  const prepRoot = (process.env[HOST_PREP_ROOT_ENV] ?? "").trim();
+  if (prepRoot) {
+    if (!isAbsolute(prepRoot)) throw new Error(`${HOST_PREP_ROOT_ENV} 必须是绝对路径（实际 ${prepRoot}）`);
+    const real = (() => { try { return realpathSync(prepRoot); } catch { return join(prepRoot); } })();
+    return join(real, "clean-sandbox");
+  }
   return join(realpathSync(tmpdir()), CLEAN_SANDBOX_DIRNAME);
+}
+
+/** 祖先链上**自身带 `.dsh-graph`** 的目录（原始 fs 遍历，不经 `findGraphWorkspace` 的 workspace/git 根短路）。 */
+export function boardInRawAncestors(dir: string): string | null {
+  let cur: string;
+  try { cur = realpathSync(dir); } catch { cur = dir; }
+  for (;;) {
+    if (existsSync(join(cur, GRAPH_DIR))) return cur;
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
 }
 
 /** 判据 2 的前置：`TMPDIR` 必须解析到仓库 `tmp/` 内。 */
@@ -70,7 +98,8 @@ export function isInsideCleanSandboxRoot(dir: string): boolean {
  * 否则用户会去清理一个根本不存在的目录（g-681 判据 5 的原始事故就是这句误导文案）。
  */
 export function boardRootInAncestors(dir: string): string | null {
-  return findGraphWorkspace(dir, GRAPH_DIR);
+  // g-757：用原始祖先链（目录自身是否带 .dsh-graph），不经 locate 的 workspace/git 根短路。
+  return boardInRawAncestors(dir);
 }
 
 /** 目录自身及其全部祖先都没有 `.dsh-graph`（`locateGraphRoot` 向上查找会返回 null）。 */
@@ -159,13 +188,13 @@ export function cleanSandboxContainer(tag = "g647-clean-sandbox"): string {
     disposeContainer(candidate, realRoot);
     throw new Error(`沙箱容器落在干净沙箱根之外：${candidate}（根 ${realRoot}）`);
   }
-  const hit = boardRootInAncestors(candidate);
+  const hit = boardInRawAncestors(candidate);
   if (hit !== null) {
     disposeContainer(candidate, realRoot);
     throw new Error(
       `沙箱容器 ${candidate} 的祖先链上有 ${GRAPH_DIR}（命中 ${join(hit, GRAPH_DIR)}）⇒「非工作区」语义不成立。`
-      + ` 系统临时目录 ${realpathSync(tmpdir())} 里不应出现看板；请排查该目录后重跑，`
-      + `**不要**去清理与本沙箱无关的看板。`,
+      + ` 干净根 ${realRoot} 的祖先链上不应出现看板；请确认干净根位于仓库外（prep 会话见 ${HOST_PREP_ROOT_ENV}）`
+      + `后重跑，**不要**去清理与本沙箱无关的看板。`,
     );
   }
   return candidate;
@@ -212,8 +241,9 @@ export function makeCleanSandbox(prefix: string, tag = "g647-clean-sandbox"): { 
     if (!real || !isInsideCleanSandboxRoot(real)) return; // 绝不清理干净根之外的路径
     try { rmSync(real, { recursive: true, force: true }); } catch { /* 清理失败不掩盖测试结论 */ }
     // 容器删掉后若干净根已空，根也一并收掉：任何路径都不在 /tmp 留痕。
+    // g-757：prep 会话的干净根归本次 prep 所有（由 prep 在结束时整体删除），这里只收自己的容器。
     try {
-      if (readdirSync(cleanSandboxRoot()).length === 0) rmdirSync(cleanSandboxRoot());
+      if (!process.env[HOST_PREP_ROOT_ENV] && readdirSync(cleanSandboxRoot()).length === 0) rmdirSync(cleanSandboxRoot());
     } catch { /* 根非空/已消失都无所谓 */ }
   };
   try {

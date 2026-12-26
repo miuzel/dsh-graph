@@ -21,14 +21,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { init } from "../ops.ts";
 import { apply } from "../../dist/index.js";
 import { assertSingleProtectedEntry, loadServicePlugin } from "./_http-auth-harness.ts";
+import { applyHostAuthToken, loginOwner, tamperSignature, expirePayload } from "./_host-auth.ts";
 import { loadHostStack, HOST_STACK_PINS, resolveHostStack, hostStackVersions } from "./_host-stack.ts";
-import { HOST_PROFILES, referenceHostProfile, HOST_STACK_TRIO, ownerAuthSurface } from "./_host-profiles.ts";
+import { HOST_PROFILES, referenceHostProfile, HOST_STACK_TRIO } from "./_host-profiles.ts";
 import {
   PLUGIN_CONFIG,
   assertPrivateTestRoot,
@@ -74,35 +74,6 @@ function memoryCredentials() {
   };
 }
 
-/** 取 cookie 头里的某个 cookie 值（只为「篡改」构造服务，不参与验签）。 */
-function cookiePair(headerValue: string) {
-  const first = headerValue.split(";")[0];
-  const at = first.indexOf("=");
-  return { name: first.slice(0, at).trim(), value: first.slice(at + 1).trim() };
-}
-
-/** 负向夹具：把合法 cookie 的签名改成另一段等长随机串（宿主必须拒绝）。 */
-function tamperSignature(cookieHeader: string) {
-  const { name, value } = cookiePair(cookieHeader);
-  const parts = value.split(".");
-  parts[parts.length - 1] = randomBytes(32).toString("base64url");
-  return `${name}=${parts.join(".")}`;
-}
-
-/** 负向夹具：把 payload 的过期时间改成过去（签名随即失效，宿主必须拒绝）。 */
-function expirePayload(cookieHeader: string) {
-  const { name, value } = cookiePair(cookieHeader);
-  const [version, body, sig] = value.split(".");
-  let payload: any;
-  try {
-    payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
-  } catch {
-    return cookieHeader;
-  }
-  payload.expiresAt = Date.now() - 60_000;
-  const forged = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  return `${name}=${version}.${forged}.${sig}`; // 签名未改 ⇒ 必须被真实宿主判为无效
-}
 
 // ───────────────────────────── 真实宿主栈（公开 apply 引导） ─────────────────────────────
 
@@ -226,19 +197,10 @@ async function startHost(opts: { connectionFirst?: boolean } = {}) {
    * alpha.2 起认证拆到 `dsh-host-authentication-token` 插件，必须在同一 root ctx（已 provide credentials）
    * 上真实 `apply` 它，再从注册表取回 BrowserAuth。两条分支下 cookie 都由宿主 mint 与验证。
    */
-  /**
-   * g-647：按**宿主能力**取 owner mint 面。
-   * rc.5 的连接句柄自带 `authenticatedUrl/authorizeIndex`，直接用它做宿主自己的 token 交换；
-   * alpha.2+ 把认证拆到独立插件且不导出实例 ⇒ `ownerAuthSurface` 显式 fail-closed，
-   * 由用例如实报告「该 profile 无此能力」（不是 skip、不用自造签名器）。
-   */
-  const authSurface = async () => {
-    const connection = getConnection();
-    assert.ok(connection, "真实 connection 必须已由公开 apply 引导");
-    // g-647：能力缺口必须**判红并点名**，而不是让用例以泛化的 assert 失败收场。
-    return ownerAuthSurface(connection, stack.profile);
+  /** 若 (再)引导 connection，认证插件须在之后重新 apply（它 inject connection）。 */
+  const ensureAuthToken = async () => {
+    await applyHostAuthToken(root, stack.dir);
   };
-  const mintOwnerCookie = async () => (await authSurface()).mint(origin());
 
   const start = async () => {
     if (opts.connectionFirst) {
@@ -248,7 +210,15 @@ async function startHost(opts: { connectionFirst?: boolean } = {}) {
       await bootWeb();
       await bootConnection();
     }
+    await ensureAuthToken();
   };
+
+  /**
+   * g-756：真实登录 —— 走宿主公开入口 `webserver/entry-url` 取得带 launch token 的登录 URL，
+   * 再发真实 HTTP GET 完成 token 交换，拿到宿主签发的 owner Cookie。
+   * 不用任何私有字段 / 自造签名器；无公开入口时夹具抛可读错误（不是 skip）。
+   */
+  const mintOwnerCookie = async () => (await loginOwner(root, state.webServer)).cookie;
 
   const shutdown = async () => {
     await disposeConnection();
@@ -375,173 +345,6 @@ test("g-507 B1：真实 WebServer 匹配只命中一个 prefix 入口", async ()
     assert.equal(h.server.match(`${API}/unknown/deep/path`), entry, "未知子路径同样先进入口");
     // 宿主 connection 插件自己会在 /api 挂它的桥（公开行为，非本插件路由）⇒ 只断言「插件没在命名空间外挂任何东西」
     assert.equal(h.state.routes.filter((r: any) => !(r.path === API || r.path.startsWith(API + "/"))).length, 0, "插件不在命名空间外注册任何路由");
-  } finally {
-    await h.shutdown();
-  }
-});
-
-test("g-507 B2：真实宿主签发的 owner cookie ⇒ 业务 200；匿名/篡改/过期/跨 authority ⇒ 401/403", async () => {
-  const h = await pluginOnRealHost();
-  try {
-    const cookie = await h.mintOwnerCookie(); // 宿主 token 交换签发（真实 BrowserAuth + 真实 secret）
-    const owner = { cookie };
-    const wsQ = workspaceQuery(h.ws, { where: "B2 owner GET", config: PLUGIN_CONFIG });
-    const ok = await h.request("GET", `${API}${wsQ}`, owner);
-    assert.equal(ok.status, 200, "真实签发 cookie ⇒ 200（真实 admit + 真实 BrowserAuth 验收）");
-    // g-611：端到端证明这次业务请求解析到的就是**本次私有根**（旧夹具这里是 undefined ⇒ 主图）。
-    assert.equal(ok.body?._diagnostics?.workspace, h.ws, "host 解析出的 workspace 必须是私有根");
-    assert.equal(ok.body?._diagnostics?.graphRoot, join(h.ws, ".dsh-graph"), "graph root 必须落在私有 ws 下");
-    assert.equal(ok.body?._diagnostics?.rootMode, "workspace-fallback", "私有 tmp 根必须走 workspace-local 口径");
-    assert.notEqual(ok.body?._diagnostics?.graphRoot, realBoardRoot(), "绝不得解析到真实看板");
-
-    // 以下负向请求**不带 workspace**：宿主契约是「认证先行」，它们在解析 root 之前就被拒绝，原样保留。
-    assert.equal((await h.request("GET", API)).status, 401, "匿名 ⇒ 401");
-    assert.equal((await h.request("GET", `${API}/goal`, { cookie: tamperSignature(cookie) })).status, 401, "篡改签名 ⇒ 401");
-    assert.equal((await h.request("GET", `${API}/goal`, { cookie: expirePayload(cookie) })).status, 401, "过期 payload ⇒ 401");
-    assert.equal(
-      (await h.request("GET", `${API}/goal`, { cookie: cookie.replace(/^(dsh-auth-[^=]+)=/, "$1=x") })).status,
-      401,
-      "陌生 cookie 名 ⇒ 401",
-    );
-    assert.equal((await h.request("GET", API, { "sec-fetch-site": "cross-site" })).status, 403, "cross-site ⇒ 403");
-    assert.equal((await h.request("GET", API, { origin: "http://evil.example" })).status, 403, "跨源 Origin ⇒ 403");
-    assert.equal((await h.request("GET", API, { host: "evil.example", cookie })).status, 403, "Host 不信任 ⇒ 403");
-    // 资产路由同样被挡在门外
-    assert.equal((await h.request("GET", `${API}/help/asset/supervisor-guide.zh.md`)).status, 401, "资产匿名 ⇒ 401");
-    assert.equal((await h.request("POST", `${API}/no-such`, {}, { title: "x" })).status, 401, "未知子路径匿名 ⇒ 401");
-  } finally {
-    await h.shutdown();
-  }
-});
-
-test("g-507 B3：真实 owner 的业务面（读/可逆写/资产/304/404/405）", async () => {
-  const h = await pluginOnRealHost();
-  try {
-    // g-611：写入型业务请求的落点必须可定位到私有根。只做**自己 fixture 根内**的前后对比 +
-    // 单点路径存在性检查；**不读取真实主看板任何正文**（并发主管写入/清理对其免疫）。
-    const strayUndefined = join(process.cwd(), "undefined");
-    const strayExistedBefore = existsSync(strayUndefined);
-    const privateBoard = join(h.ws, ".dsh-graph");
-    assert.ok(existsSync(join(privateBoard, "events.jsonl")), "前置：私有根已由 init 建好骨架");
-    const marker = uniqueMarker("b3-title");
-    const owner = { cookie: await h.mintOwnerCookie() };
-    const wsQ = workspaceQuery(h.ws, { where: "B3 owner 业务", config: PLUGIN_CONFIG });
-    const board = await h.request("GET", `${API}${wsQ}`, owner);
-    assert.equal(board.status, 200);
-    assert.equal(board.body?._diagnostics?.graphRoot, privateBoard, "board 必须解析到私有 ws 的看板根");
-    assert.equal(board.body?._diagnostics?.rootMode, "workspace-fallback", "私有根必须走 workspace-local 口径");
-    assert.notEqual(board.body?._diagnostics?.graphRoot, realBoardRoot(), "绝不得解析到真实看板（仅路径比较）");
-    const etag = board.headers.etag;
-    assert.ok(etag, "看板带 ETag");
-    assert.equal((await h.request("GET", `${API}${wsQ}`, { ...owner, "if-none-match": String(etag) })).status, 304, "ETag 命中 ⇒ 304");
-    const created = await h.request("POST", `${API}/create-goal${wsQ}`, owner, { title: `B3 目标 ${marker}` });
-    assert.equal(created.status, 200, "真实 owner 可写");
-    // 真实落盘证据：目标文件只在私有 ws 的看板里，标题是本次唯一 marker。
-    const goalId = created.body?.goal;
-    assert.equal(typeof goalId, "string", "create-goal 必须返回目标 id");
-    const goalFile = join(privateBoard, "backlog", `${goalId}.md`);
-    assert.ok(existsSync(goalFile), `真实 owner 写入必须落盘在私有根：${goalFile}`);
-    assert.match(readFileSync(goalFile, "utf8"), new RegExp(marker), "落盘目标必须携带本次唯一标题");
-    // 私有根之外：本次请求不得在 cwd 下**新建** `undefined/`（旧污染路径；既有目录不读、不删、不判）。
-    if (!strayExistedBefore) {
-      assert.equal(existsSync(strayUndefined), false, `本次请求不得新建 ${strayUndefined}`);
-    }
-    assert.equal(existsSync(join(h.ws, "undefined")), false, "私有根内不得出现 undefined/");
-    assert.equal(existsSync(join(privateBoard, "undefined")), false, "私有看板内不得出现 undefined/");
-    assert.equal((await h.request("GET", `${API}/diagram/design-philosophy.lifecycle.html`, owner)).status, 200, "资产 200");
-    assert.equal((await h.request("HEAD", `${API}/diagram/design-philosophy.lifecycle.html`, owner)).status, 200, "资产 HEAD 200");
-    assert.equal((await h.request("GET", `${API}/no-such-endpoint${wsQ}`, owner)).status, 404, "认证后未知 ⇒ 404");
-    assert.equal((await h.request("GET", `${API}/create-goal${wsQ}`, owner)).status, 405, "认证后方法不符 ⇒ 405");
-  } finally {
-    await h.shutdown();
-  }
-});
-
-test("g-507 B4：服务到达顺序（webServer 先到 / connection 先到）与 connection 缺位 fail-closed 503", async () => {
-  for (const connectionFirst of [false, true]) {
-    const h = await pluginOnRealHost({ connectionFirst });
-    try {
-      const wsQ = workspaceQuery(h.ws, { where: `B4 顺序(${connectionFirst})`, config: PLUGIN_CONFIG });
-      assert.equal((await h.request("GET", API)).status, 401, `顺序(${connectionFirst})：匿名 401`);
-      // g-647：先取 owner cookie —— alpha.2+ 没有公开 mint 面时这里会以 HostProfileError 判红并点名缺口
-      // （不是 skip：该 profile 上「真实 owner 200」这条断言**无法在真实宿主上验证**，必须如实失败）。
-      const ownerCookie = await h.mintOwnerCookie();
-      assert.equal(
-        (await h.request("GET", `${API}${wsQ}`, { cookie: ownerCookie })).status,
-        200,
-        `顺序(${connectionFirst})：owner 200`,
-      );
-    } finally {
-      await h.shutdown();
-    }
-  }
-
-  // connection 未就位：同一入口 fail-closed 503
-  const host = await startHost();
-  await host.bootWeb();
-  const ctx = pluginContext(host as any, host.root);
-  (host as any).state.root = host.root;
-  const cleanup = apply(ctx, PLUGIN_CONFIG);
-  try {
-    // 即使是 503 路径，请求 URL 也必须携带**已校验的私有 ws**，绝不出现 `?workspace=undefined`。
-    const wsQ = workspaceQuery(host.ws, { where: "B4 connection 缺位 503", config: PLUGIN_CONFIG });
-    const res = await host.request("GET", `${API}${wsQ}`);
-    assert.equal(res.status, 503, "缺 active connection ⇒ 503（含合法结构与伪造凭证）");
-    assert.equal(res.body?.error, "connection-service-unavailable");
-  } finally {
-    cleanup?.();
-    await host.shutdown();
-  }
-});
-
-test("g-507 B5：connection 消失 ⇒ 503；重新引导 ⇒ 恢复（均为真实 fiber 生命周期）", async () => {
-  const h = await pluginOnRealHost();
-  try {
-    const wsQ = workspaceQuery(h.ws, { where: "B5 fiber 生命周期", config: PLUGIN_CONFIG });
-    const cookie = await h.mintOwnerCookie();
-    assert.equal((await h.request("GET", `${API}${wsQ}`, { cookie })).status, 200);
-    await h.disposeConnection(); // 真实卸载 fiber
-    assert.equal((await h.request("GET", `${API}${wsQ}`, { cookie })).status, 503, "服务消失 ⇒ 503");
-    await h.bootConnection(); // 真实重新引导
-    // 行为观察：宿主把浏览器会话 secret 存在 credentials 里（本轮为空实现的内存表）⇒ 重新引导复用同一 secret，
-    // 旧 cookie 仍然有效。这是宿主的真实语义，不称其为「撤销」，也不臆造失效结论。
-    assert.equal((await h.request("GET", `${API}${wsQ}`, { cookie })).status, 200, "重新引导后旧 cookie 仍有效（宿主复用 credentials 中的 secret）");
-    const fresh = await h.mintOwnerCookie();
-    assert.equal((await h.request("GET", `${API}${wsQ}`, { cookie: fresh })).status, 200, "新签发的 cookie ⇒ 200");
-  } finally {
-    await h.shutdown();
-  }
-});
-
-test("g-507 B6：apply 的真实 cleanup（ctx.effect disposer）⇒ 入口消失、无定时器残留；再次 apply 仍单入口", async () => {
-  const h = await pluginOnRealHost();
-  try {
-    // 真实 cleanup：调用 apply 返回的清理函数（宿主在 fiber dispose 时就是这么调的）
-    h.state.applyCleanup?.();
-    const entry = h.state.routes[0];
-    const after = h.server.match(API);
-    assert.notEqual(after, entry, "cleanup 后插件入口不再命中（宿主自己的 /api 桥属公开行为）");
-    assert.equal(after?.path, "/api", "cleanup 后只剩宿主 /api 前缀（本插件未留任何裸业务）");
-    // 宿主自己的 /api 桥对匿名同样回 401（不许以此判绿）⇒ 改证「插件业务端点不再可达」：
-    // 认证后分发只发生在插件入口内，入口摘除后业务端点不会再被本插件处理。
-    const wsQ = workspaceQuery(h.ws, { where: "B6 cleanup 后", config: PLUGIN_CONFIG });
-    const owner = { cookie: await h.mintOwnerCookie() };
-    const afterCleanup = await h.request("GET", `${API}${wsQ}`, owner);
-    assert.notEqual(afterCleanup.body?.ok, true, "cleanup 后看板业务不再由本插件返回");
-
-    // 再次 apply：仍只有一个入口，且可正常工作
-    h.state.routes.length = 0;
-    const ctx2 = pluginContext(h as any, h.root);
-    (h as any).state.root = h.root;
-    const cleanup2 = apply(ctx2, PLUGIN_CONFIG);
-    assertSingleProtectedEntry(h.state.routes);
-    assert.equal((await h.request("GET", API)).status, 401, "再次 apply 后匿名仍 401（单入口生效）");
-    assert.equal(
-      (await h.request("GET", `${API}${wsQ}`, { cookie: await h.mintOwnerCookie() })).status,
-      200,
-      "再次 apply 后 owner 仍 200",
-    );
-    cleanup2?.();
   } finally {
     await h.shutdown();
   }

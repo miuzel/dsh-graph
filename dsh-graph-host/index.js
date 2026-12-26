@@ -21,9 +21,9 @@ import { createRequire } from "node:module";
 /**
  * 选出一个具备**可续轮派发能力**的 subagent provider（g-627 收窄后为**单版本**探测）。
  *
- * g-627 把宿主下限提到 `>=0.2.2-rc.5`：该线起 `subagents.list()`（provider 枚举）已被删除，
+ * g-627 把宿主下限提到 `>=0.3.0`（g-747 收口）：该线起 `subagents.list()`（provider 枚举）已被删除，
  * 官方只保留**具名查询** `getProvider(name)`，默认 provider 名固定为 `spawn` / `fork`。
- * 旧的 `list()` 枚举分支（`0.2.2-rc.2` 及更早）因此删除 —— 只在高于下限的宿主上才会用到，
+ * 旧的 `list()` 枚举分支（`0.2.2-rc.2` 及更早，已不在支持范围）因此删除 —— 只在高于下限的宿主上才会用到，
  * 且走的是同一条 `getProvider` 能力判定，不改变任何仍受支持宿主的行为。
  *
  * 能力形状（g-664，单分支**二条件并集**，宿主差异只是成员改名）：
@@ -88,6 +88,8 @@ import {
   readRepoHead,
   reportStatus,
   reportSupervisorStatus,
+  REPORT_STATUS_NOTE,
+  CRITERIA_WARNINGS_NOTE,
   readSupervisorStatus,
   readSupervisorStatusAt,
   generateHandoff,
@@ -342,6 +344,10 @@ import {
   attemptObservation,
   // P1④：现场值必须先排除 `NOT_COLLECTED: …` 标记，才能当作「真实采到的 HEAD」。
   isNotCollectedMarker,
+  // g-760：执行派发上下文携带测试门禁凭证的真实入口与项目测试命令（普通用户项目自有命令）。
+  renderTestGateEntrySection,
+  resolveTestGateEntryContext,
+  ensureTestGateAutoConfigured,
 } from "./core/ops.js";
 import {
   classifyCareSignal,
@@ -364,6 +370,7 @@ import {
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
 import { readEvents, readEventsSkipped, appendEvent } from "./core/events.js";
+import { evaluateGateReuseForAttempt, recordGateReuseDecision, testGateCounts, collectTestGateTestedTrees, CREDENTIALS_DIR } from "./core/test-gate.js";
 import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revokeBoardNotes } from "./core/board-notes.js";
 // g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
 //   · `RequestAuthority` 来自 `core/requests.ts` 编译产物 —— 与独立服务（g-660）**同一模块**，
@@ -385,6 +392,9 @@ import { goalDelta } from "./core/delta.js";
 import { decisionCenter } from "./core/decisions.js";
 // g-701（v1.6.0-E）：版本级批量协作 —— 批量管理操作（逐目标经 resolveAccept 单目标门禁，逐目标独立授权记录）。
 import { batchAccept, batchCandidates, batchRecord } from "./core/batch.js";
+// g-743：隔离 DSH Web 实例子代理 TMPDIR 跨沙箱不可见 —— 会话级登记「该 workspace 所属隔离实例的
+// TMPDIR」为额外可写根（`ctx.sandboxPolicy.registerWritableRoot`，宿主公开 API），不改宿主/正式 profile。
+import { ensureInstanceTmpGrant, instanceTmpDirFromEnv, probeWorkspaceGitRoots } from "./instance-tmpdir.js";
 import { sT, TOOL_CATEGORIES, TOOL_TAXONOMY, helpToolTaxonomyProblems } from "./lib/server-i18n.js";
 // g-133：接入 DSH profile 级用户设置（dsh-settings）。为避免在 @deepseek-ai/* 不可解析的上下文
 // （工作树 link、仅 headless、无 settings 供应商的组合）导致整个插件加载失败、拖垮 GUI，
@@ -918,7 +928,7 @@ export const inject = ["tools"];
  * `0.2.2-rc.3` 又把 spec 的 `request` 嵌套层扁平化（`docs/upgrade-guide/v0.2.1-rc.2/
  * subagent-activation-options`：`request: task` 换成 `...task`，label/signal 保留在 spread 之后）。
  *
- * g-627 收窄（宿主下限 = `>=0.2.2-rc.5`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
+ * g-627 收窄（g-747 起宿主下限 = `>=0.3.0-0 <0.5.0-0`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
  *   · `startContinuable` 旧名回退**删除** —— 只有它能用的宿主是 `≤ 0.2.1-alpha.1`，已在声明范围外；
  *   · 嵌套 `request` 形态**删除** —— 最后用到它的是 `0.2.2-rc.2`，同样在声明范围外。
  * 现只剩一条路径：`startActivation` + **扁平** spec。缺 `startActivation` ⇒ **fail-closed**：
@@ -949,6 +959,15 @@ function buildSubagentActivationSpec(payload) {
   return { provider, label, ...task, signal, delivery: "parent" };
 }
 
+/**
+ * 0.4.x 线（`0.4.0-alpha.1` 起）：`dsh-subagent` 把 provider 的可续轮能力由
+ * `prepareContinuable()` 方法改为 `continuable: true` 布尔位（`startActivation` 读它分流
+ * `manager.startLocal` / `manager.startExternal`）；扁平 spec 与 `delivery: "parent"`
+ * 不变，故只需 `probeContinuableProvider()` 的二条件并集（`continuable === true ||
+ * typeof provider?.prepareContinuable === "function"`）——不按宿主版本分流。
+ * `startActivation` 的返回 receipt（`childId` 可读）与 `sendMessage` / `rootOf` /
+ * `interrupt` 签名在 0.4.0-alpha.1 与 0.3.x 同形（见 docs/host-compat-0.4.0.md §2）。
+ */
 export async function startSubagentCompat(subagents, spec) {
   if (subagents && typeof subagents.startActivation === "function") {
     return subagents.startActivation(buildSubagentActivationSpec(spec));
@@ -964,7 +983,7 @@ export async function startSubagentCompat(subagents, spec) {
     }
   } catch { /* 探测失败不影响 fail-closed 结论 */ }
   throw new Error(
-    "subagents 服务缺少派发 API（需 startActivation，DSH ≥ 0.2.2-rc.5；"
+    "subagents 服务缺少派发 API（需 startActivation，DSH ≥ 0.3.0；"
     + "本插件已不再支持更早宿主）："
     + `无法启动子代理，已注册 provider：${registered}`,
   );
@@ -978,8 +997,8 @@ export async function startSubagentCompat(subagents, spec) {
 // `.../v0.2.1-rc.2/subagent-user-controls`、`.../v0.2.1-rc.3/subagent-runtime-ownership`）删除了三个
 // 旧 API，本模块早期为「同时支持 rc.1 与 rc.3」保留了双路径（旧 API 优先、缺失才走新 API）。
 //
-// g-627：宿主下限提到 `>=0.2.2-rc.5` ⇒ `0.2.2-rc.1` / `rc.2` 已不在
-// 声明范围内 ⇒ 删除 rc.1 专用分支，只保留 rc.3 及之后的公开面：
+// g-627：宿主下限提到 `>=0.3.0`（g-747 收口）⇒ `0.2.x` 线已不在支持范围（含 `0.2.2-rc.1` / `rc.2`）；
+// 因此删除 rc.1 专用分支，只保留 rc.3 及之后的公开面：
 //   1. 中断：`subagents.interrupt(target, {kind:"ancestor", agent})`（插件派出 child 时持有确切
 //      父 Agent）。`interruptByUser` 只是 **Remote face**（user 语义），**不得**冒充本地收敛 ——
 //      本收口只用 ancestor 身份；
@@ -1732,7 +1751,7 @@ function spawnErrorProvesNoChild(error) {
  * 处理，绝不把「读不到」当成「没有 child」。
  *
  * g-627：旧服务方法 `subagents.listChildren()`（rc.1 专用）分支已删除 —— 它在 rc.3 之前被移除，
- * 且下限（`0.2.2-rc.3`）之上的宿主都不再暴露它。`services.subagents` 仍作为参数保留，
+ * 且当前下限（`0.3.0`）之上的宿主都不再暴露它。`services.subagents` 仍作为参数保留，
  * 因为调用点传的是同一份服务包（仅不再读取该属性）。
  *
  * @param services `{ subagents?, sessionQuery? }`（分别来自 `ctx.get("subagents")` / `ctx.get("sessionQuery")`）
@@ -6524,6 +6543,13 @@ const ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA = {
   nullable: true,
   description: "当前验收项数组，每项一个非空 string；传 [] 明确表示无单独验收项，传 null 或省略表示未提供；不要从 brief 猜测。",
 };
+/** g-744：唯一最低最终验收层（测试门禁凭证「所需层级」的显式来源；不传=未提供）。 */
+const ATTEMPT_ACCEPTANCE_TIER_SCHEMA = {
+  type: "string",
+  enum: ["shakedown", "integration", "full", "everything"],
+  nullable: true,
+  description: "唯一最低最终验收层（shakedown/integration/full/everything）：作为测试门禁凭证的「所需层级」来源（较高层凭证可覆盖较低所需层）；传 null 或省略表示未提供。普通项目（无 core/tests/tier-manifest.json、test_gate.level 为自定义层级如 test）请省略此参数，由项目 test_gate.level 解析；传 full 无法由 test 层凭证覆盖（不会静默降低，层级不足仍拒绝），会在返回体 test_gate.level_warning 给出冲突提示。",
+};
 const ATTEMPT_STATUS_STATE_SCHEMA = {
   type: "string",
   enum: ["working", "blocked", "done", "error"],
@@ -6883,6 +6909,11 @@ function readPromptAsset(name, language = "zh") {
   } catch {
     return ""; // 由 requirePromptAsset fail-closed 抛错（含包内缺资产 / 目录缺失）
   }
+}
+
+/** g-760：当前插件安装目录（`index.js` 所在包根，绝对路径）。派发上下文用它定位随包凭证入口。 */
+function currentPluginDir() {
+  try { return fileURLToPath(new URL(".", import.meta.url)); } catch { return null; }
 }
 
 /** 某资产名的**所有权**（`"public"` | `"host"`）—— 取自**唯一注册表** `HELP_ASSET_REGISTRY`。
@@ -7392,6 +7423,8 @@ const PROMPT_MARKER_REPLACEMENTS = {
     [/## Task positioning/g, "## in-text: Task positioning"],
     [/## Current attempt brief\/directive/g, "## in-text: Current attempt brief/directive"],
     [/## Goal context/g, "## in-text: Goal context"],
+    // g-760：测试门禁凭证段的框架标题（普通项目/已安装插件真实入口；g401 枚举登记）。
+    [/## Test gate credential \(real entry; shared by reviewer\/supervisor\)/g, "## in-text: Test gate credential (real entry; shared by reviewer/supervisor)"],
     [/## Goal description/g, "## in-text: Goal description"],
     [/## Quality criteria/g, "## in-text: Quality criteria"],
     [/## Override declaration/g, "## in-text: Override declaration"],
@@ -7577,13 +7610,18 @@ function acceptanceFactLine(value) {
   ].join("\n");
 }
 
-function validateAttemptPromptFields({ taskType, baselineCommit, sourceAttempt, acceptanceItems } = {}) {
+function validateAttemptPromptFields({ taskType, baselineCommit, sourceAttempt, acceptanceItems, acceptanceTier } = {}) {
   if (taskType !== undefined && taskType !== null && !hasTaskType(taskType)) {
     return "task_type 必须是 merge、rewrite 或 fix；空值请传 null 或省略";
   }
   for (const [field, value] of [["baseline_commit", baselineCommit], ["source_attempt", sourceAttempt]]) {
     if (value !== undefined && value !== null && (typeof value !== "string" || !value.trim())) {
       return field + " 必须是非空 string；空值请传 null 或省略";
+    }
+  }
+  if (acceptanceTier !== undefined && acceptanceTier !== null) {
+    if (typeof acceptanceTier !== "string" || !["shakedown", "integration", "full", "everything"].includes(acceptanceTier)) {
+      return "acceptance_tier 只允许 shakedown/integration/full/everything；空值请传 null 或省略";
     }
   }
   if (acceptanceItems !== undefined && acceptanceItems !== null) {
@@ -8253,7 +8291,7 @@ function formatReworkZones(zones, language = "zh") {
 }
 
 /** English counterpart of the execution prompt. User-provided brief/context remains verbatim. */
-function formatAttemptPromptEnglish({ goal, attempt, goalRel, goalRelEn, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary, cardFiles, reworkCardsSection } = {}) {
+function formatAttemptPromptEnglish({ goal, attempt, goalRel, goalRelEn, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary, cardFiles, reworkCardsSection, testGateEntry } = {}) {
   // g-400：本渲染器即英文派发路径 ⇒ 本函数内**每一处** protectPromptMarkers 调用都必须显式传 "en"，
   // 使反伪装替换串走零汉字的英文表（回归守卫：core/tests/g400-marker-guard-i18n.test.ts）。
   const missing = "(not provided)";
@@ -8393,7 +8431,7 @@ function formatAttemptPromptEnglish({ goal, attempt, goalRel, goalRelEn, attempt
   // 走 protectSectionBody 的显式保留清单；该段正文在派发点已反伪装（幂等），此处逐行保护对直接
   // 调用方同样生效（现有 5 条契约标记的保护强度不因 g-401 减弱）。
   // v1.4.0-B: tier-1 heading announces the current-task contract block (the brief / criteria / boundary payloads above).
-  return [enTiers.tier1, position, current, enZonesText, targetContext ? "## Goal context\n" + protectSectionBody(targetContext, "en", EN_TARGET_CONTEXT_HEADINGS) : "", override, enReworkReference ? enReworkReference.text : "", ...(enReworkActive
+  return [enTiers.tier1, position, current, enZonesText, targetContext ? "## Goal context\n" + protectSectionBody(targetContext, "en", EN_TARGET_CONTEXT_HEADINGS) : "", renderTestGateEntrySection(testGateEntry, "en"), override, enReworkReference ? enReworkReference.text : "", ...(enReworkActive
     ? [
       // Rework form: the locator summary replaces the full card block, then whatever real residue is
       // left in the handoff history block (skeleton-only blocks are dropped entirely).
@@ -8440,9 +8478,11 @@ export function formatAttemptPrompt({
   //  · reworkCardsSection —— 卡片**摘要段**（id/digest/路径，正文不注入）；返工形态下替代整段卡片
   cardFiles,
   reworkCardsSection,
+  // g-760：测试门禁凭证真实入口与项目测试命令（未传 ⇒ 不渲染该段，既有直接调用方产物不变）。
+  testGateEntry,
 } = {}) {
   if (normalizePromptLanguage(promptLanguage) === "en") {
-    return formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary, cardFiles, reworkCardsSection });
+    return formatAttemptPromptEnglish({ goal, attempt, goalRel, attemptBrief, briefSource, directive, taskType, baselineCommit, sourceAttempt, acceptanceItems, handoffSection, handoffFields, cardsSection, targetContext, subagentPromptSection, modeStrategySection, worktreeBlock, executionProfile, executionConditions, isWorktree, ownerSupplementary, cardFiles, reworkCardsSection, testGateEntry });
   }
   const brief = promptText(attemptBrief);
   const currentDirective = promptText(directive);
@@ -8599,7 +8639,7 @@ export function formatAttemptPrompt({
   const historyWithCards = reworkActive
     ? [cardsOutBlock, ...historyOut].filter((block) => block && block.trim())
     : historyOut;
-  return [tiers.tier1, positioning, current.join("\n"), formatReworkZones(reworkActive ? reworkZones : null), modeStrategySection, override, reworkReference ? reworkReference.text : "", ...historyWithCards, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
+  return [tiers.tier1, positioning, current.join("\n"), formatReworkZones(reworkActive ? reworkZones : null), renderTestGateEntrySection(testGateEntry, "zh"), modeStrategySection, override, reworkReference ? reworkReference.text : "", ...historyWithCards, structuredStateInstruction, discipline, ATTEMPT_PROMPT_WARNING, formatAttemptReportSkeleton("zh")]
     .filter((section) => section && section.trim())
     .join("\n\n");
 }
@@ -9983,7 +10023,7 @@ export function apply(ctx, config) {
    * 由 dispatch 的既有失败收敛把该 attempt 结算为 child_error（**零残留**：不投递、不迁移）。
    * 绑定成功后 closeFailure 失效，后续投递失败只改本 attempt 的记录与事件，绝不误伤别的目标。
    */
-  const buildReuseIntake = (root, { goal, attempt, childId, actor, parentSessionId, callerAgent, prompt, promptHash, contextDigest, modelRoute, mode, modeSource, injectedCards, injectedHandoffs, brief, briefSource, baselineCommit, baselineInfo }) => {
+  const buildReuseIntake = (root, { goal, attempt, childId, actor, parentSessionId, callerAgent, prompt, promptHash, contextDigest, modelRoute, mode, modeSource, injectedCards, injectedHandoffs, brief, briefSource, baselineCommit, baselineInfo, testGate }) => {
     let closeFailure = true;
     const fail = (message) => {
       if (!closeFailure) return;
@@ -10027,6 +10067,7 @@ export function apply(ctx, config) {
     return {
       root, goal, attempt, childId, bindingVersion, prior, actor, callerAgent, prompt, promptHash, contextDigest,
       modelRoute, mode, modeSource, injectedCards, injectedHandoffs, brief, briefSource, baselineCommit, baselineInfo,
+      testGate: testGate ?? null,
       closeFailure: () => closeFailure,
     };
   };
@@ -10058,6 +10099,7 @@ export function apply(ctx, config) {
       worktree: false,
       isolated: false,
       worktree_reason: "reused_child",
+      test_gate: r.testGate ?? null,
       worktree_created: false,
       worktree_reused: false,
       baseline_commit: r.baselineCommit ?? null,
@@ -10190,6 +10232,7 @@ export function apply(ctx, config) {
     baseline_commit,
     source_attempt,
     acceptance_items,
+    acceptance_tier,
     provider,
     model,
     reasoning_effort,
@@ -10212,6 +10255,7 @@ export function apply(ctx, config) {
       baselineCommit: baseline_commit,
       sourceAttempt: source_attempt,
       acceptanceItems: acceptance_items,
+      acceptanceTier: acceptance_tier,
     });
     if (structuredFieldError) throw new GraphError(structuredFieldError);
     if (mode !== undefined && mode !== null && mode !== "") {
@@ -10522,6 +10566,44 @@ export function apply(ctx, config) {
         baseline_fallback_reason: wtResult.baseline_fallback_reason ?? null,
       };
 
+      // g-760 att-003/att-005：普通项目首次初始化/首次派发前自动发现并一次配置门禁：
+      //   - 配置落在共享 workspace `.dsh-graph/config.json`（合并后/最终树与 reviewer/supervisor 读同一份），
+      //     并在共享事件流记录一次 `project.config_set`；隔离候选树再镜像一份（纳入候选输入身份）；
+      //   已有正确配置/清单原样保留；无法确定时如实提示、不伪造。
+      let autoTestGate = null;
+      try {
+        const gp = wtResult.worktree && typeof wtResult.worktree === "object" && typeof wtResult.worktree.path === "string"
+          ? wtResult.worktree.path
+          : (reuseChildId ? workspace : resolve(dirname(root)));
+        autoTestGate = { result: ensureTestGateAutoConfigured(root, { actor: `system:auto-test-gate (${actor})`, projectDir: gp }) };
+      } catch (e) {
+        process.stderr.write(`[dsh-graph-host] ⚠️ 自动测试门禁配置失败（不阻断派发）：${e?.message ?? e}\n`);
+        autoTestGate = null;
+      }
+      // g-760 att-005：派发上下文（真实入口/项目命令/所需层级/层级冲突提示）。主管也能在返回体
+      // `test_gate` 看到同一份，不必等 reviewer 提示词。
+      const testGateEntry = resolveTestGateEntryContext(root, {
+        goal,
+        attempt: nextAttId,
+        cwd: workspace,
+        pluginDir: currentPluginDir(),
+        candidateDir: wtResult.worktree && typeof wtResult.worktree === "object" && typeof wtResult.worktree.path === "string" ? wtResult.worktree.path : null,
+        auto: autoTestGate,
+        requestedTier: acceptance_tier ?? null,
+      });
+      const testGateReply = testGateEntry ? {
+        required_level: testGateEntry.required_level,
+        configured_level: testGateEntry.configured_level,
+        configured_command: testGateEntry.configured_command,
+        gate_configured: testGateEntry.gate_configured,
+        run_command: testGateEntry.run_command,
+        graph_root: testGateEntry.graph_root,
+        candidate_dir: testGateEntry.candidate_dir,
+        acceptance_tier_requested: testGateEntry.acceptance_tier_requested ?? null,
+        level_warning: testGateEntry.level_warning ?? null,
+        setup_hint: testGateEntry.setup_hint ?? null,
+      } : null;
+
       const prompt = formatAttemptPrompt({
         goal,
         attempt: nextAttId,
@@ -10554,6 +10636,9 @@ export function apply(ctx, config) {
         modeStrategySection,
         worktreeBlock,
         promptLanguage,
+        // g-760：执行派发上下文携带测试门禁凭证的真实入口与项目自有测试命令
+        //（已安装插件入口 / `.dsh-graph/config.json` 的 test_gate；普通项目无 tier-manifest 也可用）。
+        testGateEntry,
         // v1.4.0-B：第二层密度由 profile 决定；第三层条件由**真实派发事实**决定（不传则渲染器自行判定，
         // 这里显式传入以便把 goal.type 与 isWorktree 一并纳入判定，避免只在 brief 文本里猜）。
         executionProfile: effProfileRes.profile,
@@ -10610,6 +10695,7 @@ export function apply(ctx, config) {
         baselineFallbackReason: wtResult.baseline_fallback_reason,
         sourceAttempt: source_attempt,
         acceptanceItems: acceptance_items,
+        acceptanceTier: acceptance_tier,
         templateVersion,
         promptHash,
         contextDigest,
@@ -10643,12 +10729,13 @@ export function apply(ctx, config) {
             briefSource: resolvedBrief.source,
             baselineCommit: engineBaselineCommit ?? null,
             baselineInfo: isolationReport,
+            testGate: testGateReply,
           }),
         };
       }
-      return { attempt, wtResult, isolationReport, prompt };
+      return { attempt, wtResult, isolationReport, prompt, testGateReply };
     }, { lockTimeoutMs: 5000 });
-    const { attempt, wtResult, isolationReport, prompt } = reservation;
+    const { attempt, wtResult, isolationReport, prompt, testGateReply } = reservation;
     // g-613：复用分支在此提前返回一个 Promise，不进入下方「建树 → 启动子代理」的同步临界区。
     //（结构性约束：该临界区内不得出现异步等待关键字，见 g-406 守卫 A。）
     if (reservation.reuse) return finishReuseDispatch(reservation.reuse, { signal, force });
@@ -10678,6 +10765,7 @@ export function apply(ctx, config) {
         brief: resolvedBrief.brief,
         brief_source: resolvedBrief.source,
         prompt,
+        test_gate: testGateReply,
       };
     }
 
@@ -10762,6 +10850,7 @@ export function apply(ctx, config) {
           brief: resolvedBrief.brief,
           brief_source: resolvedBrief.source,
           prompt,
+          test_gate: testGateReply,
         };
       } catch (e) {
         // g-610 rev-02：
@@ -10821,6 +10910,7 @@ export function apply(ctx, config) {
           brief: resolvedBrief.brief,
           brief_source: resolvedBrief.source,
           prompt,
+          test_gate: testGateReply,
         };
       }
     } else {
@@ -10847,6 +10937,7 @@ export function apply(ctx, config) {
         brief: resolvedBrief.brief,
         brief_source: resolvedBrief.source,
         prompt,
+        test_gate: testGateReply,
       };
     }
   };
@@ -11043,6 +11134,7 @@ export function apply(ctx, config) {
     ...(o.status ? { status: o.status } : {}),
     ...(o.conclusion ? { conclusion: o.conclusion } : {}),
     ...(o.model_route ? { model_route: o.model_route } : {}),
+    test_gate_credential: o.test_gate_credential ?? null,
     prompt: o.prompt ?? null,
   });
 
@@ -11131,6 +11223,43 @@ export function apply(ctx, config) {
     const detail = goalDetail(root, goal);
     const reviewerToolCap = toolCapabilityFor(parentAgent);
     const bundle = reviewEvidenceBundle(root, goal, attempt);
+    // g-744：测试门禁凭证跨角色复用 —— Reviewer 默认复用 Executor 的有效凭证，不重复跑同一全量门禁。
+    // 判定依据当前有效源码树的候选身份（commit/tree/未提交输入哈希）+ 环境指纹 + 所需层级；
+    // 判定结果以事件流留痕（gate.credential.reused / gate.credential.rejected，role=reviewer），
+    // 并随评审输入展示复用原因与来源（可核对）。
+    let gateReuse = { credential_id: null, credential: null, decision: { reusable: false, reasons: [{ code: "missing", detail: "未找到可核验的门禁凭证" }], summary: "拒绝复用（需重跑）：未找到可核验的门禁凭证" }, required_level: "full", repo_dir: "" };
+    try {
+      gateReuse = evaluateGateReuseForAttempt(root, goal, String(attempt), "reviewer");
+      recordGateReuseDecision(root, goal, {
+        role: "reviewer",
+        credential_id: gateReuse.credential_id,
+        required_level: gateReuse.required_level,
+        decision: gateReuse.decision,
+        actor: requestedBy ? `agent:${requestedBy}` : actor,
+        attempt: String(attempt),
+        source: gateReuse.credential_id ? `<goalDir>/${CREDENTIALS_DIR}/${gateReuse.credential_id}.json` : null,
+      });
+    } catch {
+      /* 凭证判定失败不得阻断评审本身（判定缺省为拒绝复用，评审仍照常进行） */
+    }
+    const gateCred = gateReuse.credential ?? null;
+    const gateCounts = (() => { try { return testGateCounts(root, goal); } catch { return null; } })();
+    // g-760 att-005：reviewer 与 supervisor 同源看到本目标全部树的已测层级记录（候选/合并后/最终）。
+    const testedTrees = (() => { try { return collectTestGateTestedTrees(root, goal); } catch { return []; } })();
+    const gatePromptSection = {
+      reusable: gateReuse.decision.reusable,
+      credential_id: gateReuse.credential_id,
+      level: gateCred?.gate.level ?? null,
+      command: gateCred?.gate.command ?? null,
+      candidate_commit: gateCred?.candidate.commit ?? null,
+      environment_fingerprint: gateCred?.environment.fingerprint ?? null,
+      log_ref: gateCred?.result.log_ref ?? null,
+      summary: gateReuse.decision.summary,
+      reasons: gateReuse.decision.reasons,
+      counts: gateCounts ? { executions_total: gateCounts.executions_total, reuses_total: gateCounts.reuses_total, rejections_total: gateCounts.rejections_total, by_role: gateCounts.by_role } : null,
+      required_level: gateReuse.required_level,
+      tested_trees: testedTrees,
+    };
     const prompt = formatReviewPrompt({
       goalId: goal,
       attemptId: String(attempt),
@@ -11149,6 +11278,7 @@ export function apply(ctx, config) {
       liveCandidate: bundle.liveCandidate,
       executorClaims: bundle.executorClaims,
       executorClaimsOrigin: bundle.executorClaimsOrigin,
+      testGateCredential: gatePromptSection,
       language: resolvePromptLanguage(readGraphSettings().promptLanguage, ctx),
       // g-473：评审只读 shell 权限点名「本组合实际解析出的 shell」，不硬编码 bash。
       shellTool: resolveShellTool(reviewerToolCap).name,
@@ -11197,6 +11327,17 @@ export function apply(ctx, config) {
       independent_ok: dispatchedState.independent_ok,
       independent_missing: dispatchedState.independent_missing,
       model_route: effRoute,
+      test_gate_credential: {
+        reusable: gateReuse.decision.reusable,
+        credential_id: gateReuse.credential_id,
+        required_level: gateReuse.required_level,
+        reasons: gateReuse.decision.reasons,
+        summary: gateReuse.decision.summary,
+        source: gateReuse.credential_id ? `<goalDir>/${CREDENTIALS_DIR}/${gateReuse.credential_id}.json` : null,
+        log_ref: gateCred?.result.log_ref ?? null,
+        counts: gateCounts ? { executions_total: gateCounts.executions_total, reuses_total: gateCounts.reuses_total, rejections_total: gateCounts.rejections_total, by_role: gateCounts.by_role } : null,
+        tested_trees: testedTrees,
+      },
       prompt,
     };
 
@@ -11540,12 +11681,12 @@ export function apply(ctx, config) {
           "登记目标的质量判据（判据先于执行；自动快照规则库版本）。"
           + "只收「会因实现错误而失败的产品行为断言」：门禁命令（build/tsc/测试层级）不算成就、"
           + "越界禁令与通用纪律不是验收条件。门禁归 AGENTS.md §1/§3/§4/§5；边界用 graph_set_goal_scope；"
-          + "纪律归长期记忆与 AGENTS.md §3。写入时对高置信流程性判据返回 warnings 软提示（永不拒绝）。",
+          + "纪律归长期记忆与 AGENTS.md §3。写入时对高置信流程性判据返回 warnings 软提示（永不拒绝；判据已保存，warnings 只是软建议，无需重试去清空）。",
         parameters: params({ goal: str, criteria: strArr }, ["goal", "criteria"]),
       },
       run: (a, ex) => {
         const r = setCriteria(rootFor(ex), a.goal, a.criteria, actorOf(ex));
-        return { ok: true, criteria_count: r.criteria_count, summary: r.summary, warnings: r.warnings };
+        return { ok: true, criteria_count: r.criteria_count, summary: r.summary, warnings: r.warnings, warnings_note: CRITERIA_WARNINGS_NOTE };
       },
     },
     {
@@ -12194,15 +12335,15 @@ export function apply(ctx, config) {
         description: sT("reportStatus"),
         parameters: params({ goal: str, attempt: str, status: str, state: ATTEMPT_STATUS_STATE_SCHEMA }, ["goal", "attempt", "status"]),
       },
-      run: (a, ex) => { reportStatus(rootFor(ex), a.goal, a.attempt, a.status, actorOf(ex), a.state); return { ok: true }; },
+      run: (a, ex) => { reportStatus(rootFor(ex), a.goal, a.attempt, a.status, actorOf(ex), a.state); return { ok: true, note: REPORT_STATUS_NOTE }; },
     },
     {
       def: {
         name: "graph_report_supervisor_status",
-        description: "supervisor 汇报自己的一句最新工作状态（显示在看板顶部状态栏，带运行动画）。status 要简短（一句人话）。",
+        description: "supervisor 汇报自己的一句最新工作状态（显示在看板顶部状态栏，带运行动画）。status 要简短（一句人话）。仅更新看板，不投递、不唤醒。",
         parameters: params({ status: str }, ["status"]),
       },
-      run: (a, ex) => { reportSupervisorStatus(rootFor(ex), a.status, actorOf(ex)); return { ok: true }; },
+      run: (a, ex) => { reportSupervisorStatus(rootFor(ex), a.status, actorOf(ex)); return { ok: true, note: REPORT_STATUS_NOTE }; },
     },
     {
       def: {
@@ -12263,7 +12404,7 @@ export function apply(ctx, config) {
     {
       def: {
         name: "graph_claim_supervisor",
-        description: "新会话接手时调用：把 project.yaml 的 supervisor.session 更新为当前会话 id（ex.agent.session 链），记 supervisor.claimed 事件（幂等：重复调用不重复记），返回 HANDOFF 交接全文并同时落盘 HANDOFF.md（写盘统一走归档逻辑：旧版先归档到 <root>/handoffs/）。成功 claim 后自动开启本会话的维护通道（纯内存态）：先用 graph_get_settings 读取项目 settings（如 reviewer、regions 等），用 graph_update_settings 修改；完成项目设置后调用 graph_maintenance_mode(action=\"disable\") 自行关闭（无需 compact）。",
+        description: "新会话接手时调用：把 project.yaml 的 supervisor.session 更新为当前会话 id（ex.agent.session 链），记 supervisor.claimed 事件（幂等：重复调用不重复记），返回 HANDOFF 交接全文并同时落盘 HANDOFF.md（写盘统一走归档逻辑：旧版先归档到 <root>/handoffs/）。同 session 已接管（重复 claim）只返回简短幂等状态（changed=false、handoff_updated=false），不重写/归档 HANDOFF、不返回全文；真正换主管（不同 session）才完整交接；需显式刷新 HANDOFF 用 graph_handoff。成功 claim 后自动开启本会话的维护通道（纯内存态）：先用 graph_get_settings 读取项目 settings（如 reviewer、regions 等），用 graph_update_settings 修改；完成项目设置后调用 graph_maintenance_mode(action=\"disable\") 自行关闭（无需 compact）。",
         parameters: params({}, []),
       },
       run: (a, ex) => {
@@ -12288,7 +12429,11 @@ export function apply(ctx, config) {
         } catch { /* 忽略 */ }
         return {
           supervisor_session: res.supervisor_session,
-          handoff: res.handoff,
+          changed: res.changed,
+          handoff_updated: res.handoff_updated,
+          // g-750（X-02）：同 session 重复 claim 只回简短幂等状态，不带 HANDOFF 全文。
+          ...(res.handoff_updated ? { handoff: res.handoff } : {}),
+          ...(res.message ? { message: res.message } : {}),
           maintenance: {
             enabled: maintenanceOn,
             tools: maintenanceOn ? [...MAINTENANCE_TOOLS] : [],
@@ -12452,7 +12597,7 @@ export function apply(ctx, config) {
       def: {
         name: "graph_start_attempt",
         description: sT("tool.graph_start_attempt"),
-        parameters: params({ goal: str, card: str, executor: str, provider: str, model: str, reasoning_effort: str, mode: str, execution_profile: { type: "string", enum: [...EXECUTION_PROFILES] }, worktree: { type: "boolean" }, attempt_brief: str, task_type: ATTEMPT_TASK_TYPE_SCHEMA, baseline_commit: ATTEMPT_OPTIONAL_STRING_SCHEMA, source_attempt: ATTEMPT_OPTIONAL_STRING_SCHEMA, acceptance_items: ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA, child_id: ATTEMPT_REUSE_CHILD_ID_SCHEMA }, ["goal"]),
+        parameters: params({ goal: str, card: str, executor: str, provider: str, model: str, reasoning_effort: str, mode: str, execution_profile: { type: "string", enum: [...EXECUTION_PROFILES] }, worktree: { type: "boolean" }, attempt_brief: str, task_type: ATTEMPT_TASK_TYPE_SCHEMA, baseline_commit: ATTEMPT_OPTIONAL_STRING_SCHEMA, source_attempt: ATTEMPT_OPTIONAL_STRING_SCHEMA, acceptance_items: ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA, acceptance_tier: ATTEMPT_ACCEPTANCE_TIER_SCHEMA, child_id: ATTEMPT_REUSE_CHILD_ID_SCHEMA }, ["goal"]),
       },
       run: async (a, ex) => {
         // 校验 attempt_brief 类型（g-150 review 问题 4）
@@ -12464,6 +12609,7 @@ export function apply(ctx, config) {
           baselineCommit: a.baseline_commit,
           sourceAttempt: a.source_attempt,
           acceptanceItems: a.acceptance_items,
+          acceptanceTier: a.acceptance_tier,
         });
         if (structuredFieldError) throw new GraphError(structuredFieldError);
         if (a.mode !== undefined && a.mode !== null && a.mode !== "") {
@@ -12573,6 +12719,7 @@ export function apply(ctx, config) {
           baseline_commit: a.baseline_commit,
           source_attempt: a.source_attempt,
           acceptance_items: a.acceptance_items,
+          acceptance_tier: a.acceptance_tier,
           provider: a.provider,
           model: a.model,
           reasoning_effort: a.reasoning_effort,
@@ -12633,13 +12780,15 @@ export function apply(ctx, config) {
         // 保证工具响应对来源的表述与 attempt meta/事件/goalDetail 三处完全一致。
         if (execRes.brief_source) result.brief_source = execRes.brief_source;
         if (execRes.model_route) result.model_route = execRes.model_route;
+        // g-760 att-005：派发门禁计划（所需层级/配置层/层级冲突提示）回传主管，白名单登记才可见。
+        if (execRes.test_gate) result.test_gate = execRes.test_gate;
         return result;
       },
     },
     {
       def: {
         name: "graph_start_review",
-        description: "为**既有执行 attempt** 派发独立评审子代理（reviewer，只读审查）。评审是附属记录：不新建 attempt、不迁移状态、不覆盖作者 child_id 与结果文件；复用作者工作树；结论落盘 <goalDir>/reviews/<review_id>.md。同一 attempt + 同一候选幂等。reviewer 不得自行 accept/force/fast_track/delivered。",
+        description: "为**既有执行 attempt** 派发独立评审子代理（reviewer，只读审查）。评审是附属记录：不新建 attempt、不迁移状态、不覆盖作者 child_id 与结果文件；复用作者工作树；结论落盘 <goalDir>/reviews/<review_id>.md。同一 attempt + 同一候选幂等。reviewer 不得自行 accept/force/fast_track/delivered。**guidance 必须服从单一门禁决策**：返回体/事件 `gate.credential.reused` 显示可复用时，guidance 写「核对凭证与已采集证据（候选/输入/环境/命令/计数/日志）」，不得要求对同一候选同一层级再实跑同一全量门禁（如 `node --test`）；无凭证或 `gate.credential.rejected` 时才写明受影响范围与具体重跑命令；有具体风险/失效可要求针对性补测并说明原因。`reused` 不等于已实际省下测试，合并后新树的必要门禁保留。返回体与 reviewer 提示词含同一份 `test_gate_credential.tested_trees`（树 commit/tree × 已测层级 × 凭证有效性）与 `required_level`；guidance 与已测记录冲突时以已测记录/单一决策为准。",
         parameters: params({
           goal: str,
           attempt: str,
@@ -12683,7 +12832,7 @@ export function apply(ctx, config) {
         // 注意（g-437 P3-b 措辞纠正）：注册处在 `...t.def` **之后**用 sT 取 i18n 字典值覆盖 `description`
         // ⇒ **生效面是 lib/server-i18n.js 的 tool.graph_resolve_accept（zh/en）**，本字面量只是**同步副本**
         // （可读性/兜底）。改文案必须两处同改；prompt-i18n-parity 要求「每个注册工具恰有一把 tool.* 键」⇒ 键不可删。
-        description: "主管裁决目标的接受请求（review.requested 出现后调用）：verdict=accept 通过 / object 提出异议。不含 force 参数：force 仅限人工授权通道（human:*，如负责人经 GUI/HTTP 强制接受）——会话/子代理（agent:*）传 force 一律被拒绝且零副作用；force 不能等同于跳过人工 verdict 直接 delivered。fast_track=true 走机器快速放行：须策略判定为 auto（patch/chore 派生；契约变更/跨 3 个顶层区域/≥150 行产品代码/显式 strict_required 一律升级 strict），且 ①tests（exit_code=0 且 fail=0）②typecheck（exit_code=0）为**调用方证据**（引擎不复跑，须留痕 command/collected_at/source）、③变更规模由**引擎 Git 自算**（machine_report.attempt 必填）、④全部判据以 ✅已验 结尾，四项全绿方可。详见 i18n tool.graph_resolve_accept。",
+        description: "主管裁决目标的接受请求（review.requested 出现后调用）：verdict=accept 通过 / object 提出异议。不含 force 参数：force 仅限人工授权通道（human:*，如负责人经 GUI/HTTP 强制接受）——会话/子代理（agent:*）传 force 一律被拒绝且零副作用；force 不能等同于跳过人工 verdict 直接 delivered。fast_track=true 走机器快速放行：须策略判定为 auto（patch/chore 派生；契约变更/跨 3 个顶层区域/≥150 行产品代码/显式 strict_required 一律升级 strict），且 ①tests（exit_code=0 且 fail=0）②typecheck（exit_code=0）为**调用方证据**（引擎不复跑，须留痕 command/collected_at/source）、③变更规模由**引擎 Git 自算**（machine_report.attempt 必填）、④全部判据以 ✅已验 结尾，四项全绿方可。返回体 `test_gate_credential` 含 `required_level`、`tested_trees`（候选/合并后/最终树 × 已测层级 × 凭证有效性）与复用结论。详见 i18n tool.graph_resolve_accept。",
         parameters: params({
           goal: str,
           verdict: { type: "string", enum: ["accept", "object"] },
@@ -12725,7 +12874,7 @@ export function apply(ctx, config) {
           fast_track: a.fast_track,
           machine_report: a.machine_report,
         });
-        return { ok: true, fast_track: result.fast_track === true };
+        return { ok: true, fast_track: result.fast_track === true, ...(result.test_gate_credential ? { test_gate_credential: result.test_gate_credential } : {}) };
       },
     },
     {
@@ -14723,7 +14872,7 @@ export function apply(ctx, config) {
         try {
           if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
           const body = await readBody(req);
-          const { goal, provider, model, reasoning_effort, mode, worktree, attempt_brief, task_type, baseline_commit, source_attempt, acceptance_items, execution_profile } = body;
+          const { goal, provider, model, reasoning_effort, mode, worktree, attempt_brief, task_type, baseline_commit, source_attempt, acceptance_tier, acceptance_items, execution_profile } = body;
           if (!goal) return json(res, 400, { error: "missing goal" });
           const rRoot = rootForReq(req, body);
           const ws = workspaceOf(req, body) ?? dirname(rRoot);
@@ -14745,6 +14894,7 @@ export function apply(ctx, config) {
             baseline_commit,
             source_attempt,
             acceptance_items,
+            acceptance_tier,
             provider,
             model,
             reasoning_effort,
@@ -15410,7 +15560,7 @@ export function apply(ctx, config) {
 
     // g-374 F1：注册完成摘要截获（宿主生命周期事件；O(1) 回调，非轮询 / 非 fs watcher）。
     // 特性探测：宿主无 ctx.on（不支持该事件面的旧宿主）⇒ **不注册、静默降级**（不写文件、不抛错、
-    // 不影响 attempt 生命周期与既有功能）。engines 下界 = `>=0.2.2-rc.5`（见 `package.json`）；
+    // 不影响 attempt 生命周期与既有功能）。engines 下界 = `>=0.3.0`（见 `package.json`）；
     // 此处特性探测仅用于缺能力时静默降级，**不改变下限**。
     if (typeof ctx?.on === "function") {
       try {
@@ -15488,7 +15638,7 @@ export function apply(ctx, config) {
     //      `tools.get(name)`（**全局视图**）与 `tools.get(name, agent)`（**该 agent 视图**）双向确认：
     //      只有「全局存在且对该 agent 可见」的名字才放进 deny。作用域自有注册永不出现在全局视图 ⇒ 被排除。
     //   ② **特性探测 + 静默降级**：旧宿主（或测试夹具）没有 `ctx.on` / `tools.restrict` ⇒ **不注册监听**、
-    //      不抛错、不改变任何东西（51 个工具照常注册可见）。engines 下界 = `>=0.2.2-rc.5`（见
+    //      不抛错、不改变任何东西（51 个工具照常注册可见）。engines 下界 = `>=0.3.0`（见
     //      `package.json`）；此处特性探测仅用于缺能力时静默降级，**不改变下限**。
     //   ③ **注册期无条件**：apply 期 51 个 `graph_*` 工具**照常全部注册**（判据 4 的 51 红线），
     //      裁剪只发生在**会话可见面**，绝不写成「按配置跳过注册」——否则工具计数会随配置漂移。
@@ -15519,6 +15669,81 @@ export function apply(ctx, config) {
         if (typeof offSurface === "function") disposers.push(offSurface);
       } catch { /* 事件面不支持 ⇒ 静默降级（工具面不受影响） */ }
     }
+    // ==== g-743：隔离 DSH Web 实例子代理 TMPDIR 跨沙箱不可见/丢失 ====
+    // 根因在宿主 0.2.3-alpha.3 的 bwrap `workspace-write` profile：`--tmpfs /tmp` 使 `/tmp` 成为
+    // **单次调用内**的临时挂载，启动器设在 expRoot 上的 `TMPDIR=<expRoot>/tmp` 位于 `/tmp` 之下，
+    // 每个被沙箱包装的命令都看不到它（一次 mkdir 成功、下一条独立命令 ENOENT；mkdtemp 同样 ENOENT）。
+    // 宿主只把 workspaceRoot 与 additionalWritableRoots 以 `--bind` 真实挂回 ⇒ 这里用宿主公开 API
+    // `ctx.sandboxPolicy.registerWritableRoot(session, dir)` 把「该会话 workspace 所属隔离实例的
+    // TMPDIR」登记为**会话级**额外可写根；每个会话只拿自己实例的 tmp（不同实例互不可写）。
+    // 判定与登记全部在 dsh-graph-host/instance-tmpdir.js（唯一真源）：非 `<expRoot>/tmp` 形态、
+    // 建不成、指向仓库/worktree、~/.dsh 或系统 /tmp 一律拒绝（fail-closed，不回落）；宿主缺
+    // `sandboxPolicy.registerWritableRoot`（旧宿主/无沙箱）时静默跳过。
+    // 登记在 `agent/created` 时进行（宿主在 setup 之后、首次提示词组装之前按序触发；所有 shell
+    // 调用 policy resolve 时读取该注册，见 dsh-sandbox-policy：`this.writableRootRegistrations`）。
+    // 插件自身包根（dist/ 或 dsh-graph-host/）：生产面「TMPDIR 不得位于仓库/worktree 内」的
+    // 推导来源之一（另一来源是 workspace 的 Git 归属）。不依赖测试注入 —— 生产路径默认生效。
+    const instanceTmpPkgRoot = (() => { try { return fileURLToPath(new URL(".", import.meta.url)); } catch { return null; } })();
+    const grantRepoRootsFor = (workspace) => probeWorkspaceGitRoots(workspace, { packageRoot: instanceTmpPkgRoot });
+    if (typeof ctx?.on === "function") {
+      const instanceTmpGrants = new WeakMap(); // agent → { tmpDir, dispose, workspace }
+      const grantInstanceTmp = (info) => {
+        try {
+          const agent = info?.agent ?? (info?.ctx?.tools ? info : null);
+          if (!agent) return;
+          const sandboxPolicy = ctx.get?.("sandboxPolicy");
+          if (!sandboxPolicy || typeof sandboxPolicy.registerWritableRoot !== "function") return;
+          const session = agent.session;
+          if (!session || instanceTmpGrants.has(agent)) return;
+          // 与宿主 sandboxPolicy.sessionWorkspaceRoot 同源：workingDirectory 优先，其次 session.header.cwd；
+          // 两者皆空则不猜测、不登记（fail-closed）。
+          let ws;
+          try { ws = ctx.get?.("workingDirectory")?.get?.(session); } catch { ws = undefined; }
+          if (typeof ws !== "string" || !ws) ws = session.header?.cwd;
+          if (typeof ws !== "string" || !ws) return;
+          let repoRoots = [];
+          try { repoRoots = grantRepoRootsFor(ws); } catch { repoRoots = []; }
+          const r = ensureInstanceTmpGrant({
+            sandboxPolicy, session, workspace: ws, tmpdir: instanceTmpDirFromEnv(),
+            options: { repoRoots },
+            warn: (m) => { try { process.stderr.write(m + "\n"); } catch { /* 忽略 */ } },
+          });
+          if (r.granted) {
+            const entry = { tmpDir: r.tmpDir, dispose: r.dispose, workspace: ws };
+            instanceTmpGrants.set(agent, entry);
+            instanceTmpGrantEntries.add(entry);
+          }
+        } catch (e) {
+          try { process.stderr.write(`[dsh-graph-host] TMPDIR 授权跳过：${e?.message ?? e}\n`); } catch { /* 忽略 */ }
+        }
+      };
+      // 卸载/HMR 时释放所有仍存活的会话级登记（不只依赖 agent/disposed）。
+      const releaseInstanceTmpGrants = () => {
+        try {
+          for (const entry of instanceTmpGrantEntries) {
+            try { entry.dispose?.(); } catch { /* 忽略 */ }
+          }
+          instanceTmpGrantEntries.clear();
+        } catch { /* 忽略 */ }
+      };
+      const instanceTmpGrantEntries = new Set();
+      try {
+        const offTmp = ctx.on("agent/created", (info) => grantInstanceTmp(info));
+        if (typeof offTmp === "function") disposers.push(offTmp);
+        // 会话销毁时释放该会话的登记（dispose 是幂等的；宿主侧亦随 session 生命周期回收）。
+        const offTmpDrop = ctx.on("agent/disposed", (info) => {
+          try {
+            const agent = info?.agent;
+            if (!agent) return;
+            const e = instanceTmpGrants.get(agent);
+            if (e) { try { e.dispose?.(); } catch { /* 忽略 */ } instanceTmpGrantEntries.delete(e); instanceTmpGrants.delete(agent); }
+          } catch { /* 忽略 */ }
+        });
+        if (typeof offTmpDrop === "function") disposers.push(offTmpDrop);
+        disposers.push(releaseInstanceTmpGrants);
+      } catch { /* 事件面不支持 ⇒ 静默降级（特性探测） */ }
+    }
+
     if (moduleTrimSupported) {
       try {
         const off = ctx.on("agent/created", (info) => {
@@ -16155,7 +16380,7 @@ export function apply(ctx, config) {
     //   ① dsh-graph-guide-hint（order 10）—— 本地化资产 guide-hint.<lang>.md；
     //   ② dsh-graph-supervisor-discipline（order 11）—— 本地化资产 discipline.<lang>.md；
     //   ③ dsh-graph-standing-memory（order 92）—— **用户/Agent 动态文本**（记忆库正文）。
-    // 当前声明范围（`engines.dsh` = `>=0.2.2-rc.5 <0.3.1-0`，见 `package.json`）：范围内的宿主
+    // 当前声明范围（`engines.dsh` = `>=0.3.0-0 <0.5.0-0`，见 `package.json`）：范围内的宿主
     // renderPrompt 均认 `interpolate: false` ⇒ 逐字保留（修复生效）；本插件据此无条件传该字段。
     // 历史描述（**已不在支持范围**，仅解释代码为何仍容忍该字段被忽略）：0.1.5-rc.2 / 0.1.5-rc.3
     // 旧 renderPrompt **忽略**该字段并仍无条件插值；0.2.0-rc.2 / 0.1.6-alpha.1 已认该字段。

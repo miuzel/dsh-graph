@@ -74,6 +74,8 @@ function makeSandbox(prefix: string): { dir: string; cleanup: () => void } {
  * 「向上直到文件系统根都没有 .dsh-graph」。用后即删。
  */
 function makeOutsideSandbox(prefix: string): { dir: string; cleanup: () => void } {
+  // g-757：经 prep 入口运行时，干净根由 prep 在宿主 os.tmpdir() 下分配并导出（见 `_clean-sandbox.ts`），
+  // 不再落在 worktree 私有 TMPDIR 的祖先链里；本 helper 只转发，不自行分配/清理根。
   return makeCleanSandbox(`OUTSIDE-${prefix}`);
 }
 

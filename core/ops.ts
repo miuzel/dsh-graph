@@ -472,6 +472,351 @@ import {
   formatInProgressGateError,
 } from "./machine.ts";
 import { readBoardNotes } from "./board-notes.ts";
+import {
+  evaluateGateReuseForAttempt,
+  recordGateReuseDecision,
+  testGateCounts,
+  readProjectTestGateConfig,
+  resolveRequiredLevel,
+  autoConfigureProjectTestGate,
+  buildDispatchGateContext,
+  readTestGateConfigInDir,
+  writeProjectTestGateConfig,
+  isValidAcceptanceTier,
+  collectTestGateTestedTrees,
+  CREDENTIALS_DIR as TEST_GATE_CREDENTIALS_DIR,
+  type AutoTestGateResult,
+  type DispatchGateContext,
+  type TestGateTestedTree,
+} from "./test-gate.ts";
+import { tierCovers } from "./domain/test-gate.ts";
+
+/** g-760 att-003：公开配置工作流——普通项目自动发现并一次配置测试门禁（写入 .dsh-graph/config.json 的 test_gate，记录 project.config_set）。 */
+export function autoConfigureTestGate(root: string, opts: { actor: string; projectDir?: string | null; configRoot?: string | null } = { actor: "human:cli" }): AutoTestGateResult {
+  return autoConfigureProjectTestGate(root, {
+    actor: opts.actor ?? "human:cli",
+    projectDir: opts.projectDir ?? null,
+    configRoot: opts.configRoot ?? null,
+  });
+}
+
+/** g-760 att-003：首次派发前的自动门禁配置（只写一次；已有正确配置/清单原样保留；无法确定时不伪造）。 */
+export function ensureTestGateAutoConfigured(root: string, opts: { actor: string; projectDir: string; configRoot?: string | null }): AutoTestGateResult {
+  return autoConfigureTestGate(root, { actor: opts.actor, projectDir: opts.projectDir, configRoot: opts.configRoot ?? null });
+}
+
+/**
+ * g-760：执行派发上下文携带的「测试门禁凭证入口」段（普通用户项目自有测试命令 / 安装包真实入口）。
+ *
+ * 为什么必须携带：g-744 的凭证生产者原先只存在于 dsh-graph 开发仓库 `scripts/`，已安装插件
+ * （tarball）没有该文件，普通项目也没有 `core/tests/tier-manifest.json`，提示词指向项目相对路径
+ * `node scripts/test-gate-credential.mjs` 必然缺失 ⇒ reviewer 全部 `gate.credential.rejected(missing)`。
+ * 派发时把**真实可发现的入口**（插件安装目录内的 `scripts/test-gate-credential.mjs` 或
+ * `goal-graph test-gate-credential`）与项目配置的测试命令写进执行上下文，执行者照做即可产出真实凭证。
+ */
+export interface TestGateEntryContext {
+  /** 真实入口的**绝对路径**（脚本文件；不可用时为 null —— 不隐式联网/不编造可执行名）。 */
+  entry?: string | null;
+  /** 渲染用完整入口命令（含解释器与必要引号，如 `node "/abs path/scripts/test-gate-credential.mjs"`）。 */
+  entry_cmd?: string | null;
+  /** 项目配置的测试命令（`test_gate.test_commands`）；未配置时 null。 */
+  configured_command: string | null;
+  /** 项目配置声明的层级名（`test_gate.level`）；未配置时 null。 */
+  configured_level: string | null;
+  /** 本次派发解析出的所需层级（acceptance_tier → 项目配置 → 缺省 full）。 */
+  required_level: string;
+  /** 是否 dsh-graph 分层清单项目（core/tests/tier-manifest.json 存在）。 */
+  has_tier_manifest: boolean;
+  /** g-760 att-003：完整可复制的凭证运行命令（`--root <看板根> --project <候选目录>`；已带正确引号）。 */
+  run_command?: string | null;
+  /** g-760 att-003：无法自动配置/不支持时给用户的具体提示（所需配置与命令）；已配置时为 null。 */
+  setup_hint?: string | null;
+  /** g-760 att-003：en 提示（en prompt 不得含汉字）。 */
+  setup_hint_en?: string | null;
+  /** g-760 att-003：派发前是否已具备可用门禁配置（既有正确配置/清单或本次自动写入）。 */
+  gate_configured?: boolean;
+  /** g-760 att-003：看板根（`.dsh-graph`）绝对路径。 */
+  graph_root?: string | null;
+  /** g-760 att-003：候选目录（隔离 worktree 或项目根）绝对路径。 */
+  candidate_dir?: string | null;
+  /** g-760 att-005：本次派发显式传入的 acceptance_tier（未传为 null）。 */
+  acceptance_tier_requested?: string | null;
+  /** g-760 att-005：显式 acceptance_tier 与当前项目测试门禁能力冲突时的提示（给主管；不静默降低层级）。 */
+  level_warning?: string | null;
+  level_warning_en?: string | null;
+}
+
+export function renderTestGateEntrySection(ctx: TestGateEntryContext | null | undefined, language: "zh" | "en" = "zh"): string {
+  if (!ctx) return "";
+  const isEn = language === "en";
+  // `entry_cmd` 是已渲染好的完整命令（含解释器/引号），直接用；`entry` 是路径，需按路径规则渲染。
+  const entryCmd = ctx.entry_cmd ? ctx.entry_cmd : (ctx.entry ? formatTestGateEntryCommand(ctx.entry) : null);
+  const lines: string[] = [];
+  lines.push(isEn ? "## Test gate credential (real entry; shared by reviewer/supervisor)" : "## 测试门禁凭证（真实入口；评审/主管同源复用）");
+  lines.push("");
+  if (!entryCmd) {
+    if (isEn) {
+      lines.push("- Entry: UNAVAILABLE — the installed plugin's `scripts/test-gate-credential.mjs` could not be located (set `DSH_GRAPH_INSTALL_DIR` to the installed dsh-graph package and re-dispatch; do NOT guess a command and do NOT fetch anything over the network).");
+    } else {
+      lines.push("- 真实入口：不可用——未能定位已安装插件的 `scripts/test-gate-credential.mjs`（请将 `DSH_GRAPH_INSTALL_DIR` 指向已安装 dsh-graph 包后重新派发；不得猜测命令，也**不得**隐式联网获取）。");
+    }
+  } else if (isEn) {
+    // 注意：渲染文本里不出现 `worktree` / `工作树` 字样（G2 签名对隔离纪律计数有上限；入口路径本身
+    // 可能含这些字样，那属于环境事实而非约束重复）。
+    lines.push(`- Entry: \`${entryCmd} --root <graph root> --goal <goal> --attempt <attempt> --role <executor|reviewer|supervisor>\` (installed plugin entry; run outside the source tree; no repo scripts needed).`);
+  } else {
+    lines.push(`- 真实入口：\`${entryCmd} --root <看板根> --goal <目标> --attempt <attempt> --role <executor|reviewer|supervisor>\`（已安装插件真实入口；无需仓库 scripts/，在源码树外运行）。`);
+  }
+  const hasRunCmd = typeof ctx.run_command === "string" && ctx.run_command.trim().length > 0;
+  // 已有 test_gate 但自动配置未成功（如命令被拒绝：npx jest / 非 node --test）：不得显示「项目测试命令」
+  // 或指示直接运行该命令；应显示未能自动配置/命令被拒绝并给出 setup_hint。
+  const gateRejected = ctx.gate_configured === false && Boolean(ctx.configured_command);
+  if (gateRejected || ctx.gate_configured === false) {
+    if (isEn) {
+      lines.push(gateRejected
+        ? "- Project test command: NOT auto-configured — the existing `test_gate` command is rejected (not `node --test` / not a verifiable runner); no reusable credential can be produced from it."
+        : "- Project test command: NOT auto-configured — this project needs a manual `test_gate` configuration before a reusable credential can be produced.");
+    } else {
+      lines.push(gateRejected
+        ? "- 项目测试命令：未能自动配置——已有 `test_gate` 命令被拒绝（不是 `node --test` / 非可验证 runner），该命令不能产出可复用凭证。"
+        : "- 项目测试命令：未能自动配置——本项目需要手动配置 `test_gate` 后才能产出可复用凭证。");
+    }
+    if (isEn) {
+      const enHint = ctx.setup_hint_en?.trim();
+      if (enHint) lines.push(`- Setup hint (for the supervisor/owner, not the worker): ${enHint}`);
+      else if (ctx.setup_hint && !/[\u3400-\u9fff]/.test(ctx.setup_hint)) lines.push(`- Setup hint (for the supervisor/owner, not the worker): ${ctx.setup_hint}`);
+    } else if (ctx.setup_hint) {
+      lines.push(`- 配置提示（给主管/负责人，不是给执行者的任务）：${ctx.setup_hint}`);
+    }
+  } else if (ctx.configured_command) {
+    if (isEn) {
+      lines.push(`- Project test command: \`${ctx.configured_command}\` (configured in the shared \`.dsh-graph/config.json\` → \`test_gate\`, mirrored to the isolated candidate; level \`${ctx.configured_level ?? "test"}\`).`);
+    } else {
+      lines.push(`- 项目测试命令：\`${ctx.configured_command}\`（配置在共享 \`.dsh-graph/config.json\` 的 \`test_gate\`，隔离候选镜像一份；层级 \`${ctx.configured_level ?? "test"}\`）。`);
+    }
+  }
+  if (hasRunCmd) {
+    lines.push(isEn
+      ? `- Run the gate once, after the final commit, via the real entry (copy as-is; board root \`${ctx.graph_root ?? "<graph root>"}\`, candidate \`${ctx.candidate_dir ?? "<candidate dir>"}\`):\n\`\`\`sh\n${ctx.run_command}\n\`\`\``
+      : `- 最终提交后执行一次真实入口（原样复制；看板根 \`${ctx.graph_root ?? "<看板根>"}\`，候选 \`${ctx.candidate_dir ?? "<候选目录>"}\`）：\n\`\`\`sh\n${ctx.run_command}\n\`\`\``);
+    lines.push(isEn
+      ? "- Run only the targeted tests you need while developing; run the configured gate command exactly once after the final commit, and rerun only on a real failure or a candidate/input change. A valid credential already existing for the same tree and level (same commit/tree/input/environment) is not re-run; only a new tree/commit or an insufficient level needs a run; reviewer/supervisor reuse the same credential (same candidate+input+environment+level) and do not rerun the full gate."
+      : "- 日常只跑必要的定向测试；最终提交后只运行一次上述配置层测试，真实失败或候选/输入变更才重跑；同一棵树同一层级已有有效凭证（同 commit/tree/输入/环境）不重复实跑，新提交/新树或层级不足才需跑；评审/主管对同一候选+输入+环境+层级复用凭证，不再重跑全量门禁。");
+  } else if (ctx.configured_command && !gateRejected) {
+    lines.push(isEn
+      ? `- Run it once after the final commit via the entry: \`${entryCmd ?? "<entry>"} --role executor --root <graph root> --goal <goal> --attempt <attempt> --project <candidate dir> --use-configured-command\` (only \`node --test\` or an existing gate-script runner give real counts; other commands are rejected).`
+      : `- 最终提交后执行一次真实入口：\`${entryCmd ?? "<入口>"} --role executor --root <看板根> --goal <目标> --attempt <attempt> --project <候选目录> --use-configured-command\`（仅 \`node --test\` 或既有 gate-script runner 有真实计数，其它命令被拒绝）。`);
+  }
+  if (ctx.level_warning) {
+    const w = isEn ? (ctx.level_warning_en?.trim() || null) : ctx.level_warning;
+    if (w) lines.push(isEn
+      ? `- Level warning (for the supervisor, not the worker): ${w}`
+      : `- 层级冲突提示（给主管，不是给执行者的任务）：${w}`);
+  }
+  lines.push(isEn
+    ? `- Required level for this dispatch: \`${ctx.required_level}\`${ctx.has_tier_manifest ? " (dsh-graph tier-manifest project)" : ""}.`
+    : `- 本次派发所需层级：\`${ctx.required_level}\`${ctx.has_tier_manifest ? "（dsh-graph 分层清单项目）" : ""}。`);
+  lines.push(isEn
+    ? "- Do not fabricate counts: the credential is only reusable when produced by a real run (exit=0, tests>0, fail/skip/cancel/todo=0); reviewer/supervisor reuse it by candidate+input+environment+level."
+    : "- 不得自述计数：只有真实运行产出的凭证可复用（exit=0、tests>0、fail/skip/cancel/todo=0）；评审/主管按候选+输入+环境+层级复用。");
+  return lines.join("\n");
+}
+
+/** 入口命令渲染：含空格/特殊字符（如 Windows 盘符 `C:\\...`）的路径必须加引号并带 `node`；
+ *  纯命令名（不含路径分隔符与空白，如 `goal-graph`）保持原样。判定不看空格本身，避免把带空格
+ *  的**路径**误当命令。 */
+export function formatTestGateEntryCommand(entry: string): string {
+  const raw = String(entry ?? "").trim();
+  if (!raw) return "";
+  const isBareCommand = !/[\\/\\\s"]/.test(raw);
+  if (isBareCommand) return raw;
+  const needsQuote = /[\s"]/.test(raw);
+  return `node ${needsQuote ? `"${raw.replace(/"/g, '\\"')}"` : raw}`;
+}
+
+/**
+ * g-760：定位已安装插件的真实入口（**绝对路径**；绝不隐式联网，也不编造 `npx` 兜底）。
+ *  - 显式 `pluginDir` / `DSH_GRAPH_INSTALL_DIR`：须含 `scripts/test-gate-credential.mjs`
+ *    （或已安装包形态的 `core/test-gate-credential.mjs`），且存在 `core/test-gate.js`；
+ *  - 包内形态：本模块位于已安装包内（`../package.json` 的 name 为 `dsh-graph` / `goal-graph-cli`
+ *    或目录含 `core/test-gate.js` + `core/domain/test-event-channel.js`）；
+ *  - `cwd`（共享 workspace 或候选目录）下的 `node_modules/dsh-graph` 候选；
+ *  - 都不成立 ⇒ null（调用方渲染「不可用」，不得回退成联网命令）。
+ */
+export function resolveTestGateEntry(pluginDir: string | null | undefined, cwd?: string | null, env: NodeJS.ProcessEnv = process.env): string | null {
+  const seen = new Set<string>();
+  const tryBase = (base: string | null | undefined): string | null => {
+    if (!base || typeof base !== "string" || seen.has(base)) return null;
+    seen.add(base);
+    const installed = existsSync(join(base, "core", "test-gate.js")) && existsSync(join(base, "core", "domain", "test-event-channel.js"));
+    for (const rel of [join("scripts", "test-gate-credential.mjs"), join("core", "test-gate-credential.mjs")]) {
+      const abs = join(base, rel);
+      if (!existsSync(abs)) continue;
+      // `core/...` 形态仅在已安装包内成立（源码树 `core/test-gate-credential.mjs` 缺 `core/test-gate.js`）。
+      if (rel.startsWith("core") && !installed) continue;
+      return resolve(abs);
+    }
+    return null;
+  };
+  // 1) 显式插件目录（宿主传入 / 环境变量）
+  for (const base of [pluginDir, env.DSH_GRAPH_INSTALL_DIR]) {
+    const hit = tryBase(base);
+    if (hit) return hit;
+  }
+  // 2) import.meta.url 推导：本模块在已安装包 `dist/core/*.js` 内（`..` = 包根）。
+  const selfBase = join(import.meta.dirname, "..");
+  const selfInstalled =
+    (existsSync(join(selfBase, "core", "test-gate.js")) && existsSync(join(selfBase, "core", "domain", "test-event-channel.js")))
+    || existsSync(join(selfBase, "package.json")) && (() => {
+      try {
+        const meta = JSON.parse(readFileSync(join(selfBase, "package.json"), "utf8")) as { name?: string };
+        return meta.name === "dsh-graph" || meta.name === "goal-graph-cli";
+      } catch {
+        return false;
+      }
+    })();
+  if (selfInstalled) {
+    const hit = tryBase(selfBase);
+    if (hit) return hit;
+  }
+  // 3) 工作区下的已安装包（cwd 自身或其 node_modules 内 dsh-graph）——只查**显式给出**的 cwd，
+  //    不做任意上级目录猜测（未安装就是不可用，不回退到本机全局或联网命令）。
+  if (typeof cwd === "string" && cwd.length > 0) {
+    const hit = tryBase(join(cwd, "node_modules", "dsh-graph"));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** g-760：构造派发上下文的门禁凭证入口段（读项目配置；失败不阻断派发，如实回退）。 */
+export function resolveTestGateEntryContext(
+  root: string,
+  opts: {
+    goal: string;
+    attempt?: string | null;
+    pluginDir?: string | null;
+    cwd?: string | null;
+    env?: NodeJS.ProcessEnv;
+    /** g-760 att-003：候选目录（隔离 worktree 或项目根）；缺省为 `dirname(root)`。 */
+    candidateDir?: string | null;
+    /** g-760 att-003：派发前自动门禁配置结果（调用方已执行 ensureTestGateAutoConfigured 则传入，避免重复规划）。 */
+    auto?: { result: AutoTestGateResult; has_tier_manifest?: boolean } | null;
+    /** g-760 att-005：本次派发显式传入的 acceptance_tier（用于检测与项目门禁能力冲突；不改变所需层级）。 */
+    requestedTier?: string | null;
+  },
+): TestGateEntryContext {
+  let cfg = null as ReturnType<typeof readProjectTestGateConfig>;
+  try {
+    cfg = readProjectTestGateConfig(root);
+  } catch {
+    cfg = null;
+  }
+  const candidateDir = typeof opts.candidateDir === "string" && opts.candidateDir.trim() ? resolve(opts.candidateDir) : null;
+  let auto = opts.auto ?? null;
+  if (!auto) {
+    try {
+      auto = { result: ensureTestGateAutoConfigured(root, { actor: "system:auto-test-gate", projectDir: candidateDir ?? resolve(dirname(root)) }) };
+    } catch {
+      auto = null;
+    }
+  }
+  if (auto) {
+    try {
+      cfg = readProjectTestGateConfig(root);
+    } catch {
+      /* ignore */
+    }
+  }
+  const requestedTierEarly = typeof opts.requestedTier === "string" && opts.requestedTier.trim() ? opts.requestedTier.trim() : null;
+  let required = "full";
+  try {
+    // g-760 att-005：派发时 attempt 尚未创建，显式 acceptance_tier 就是本次所需层级（与 attempt 记录同源）；
+    // 否则按 attempt/goal 记录 → 项目 test_gate.level → 候选配置解析。
+    required = requestedTierEarly && isValidAcceptanceTier(requestedTierEarly)
+      ? requestedTierEarly
+      : resolveRequiredLevel(root, opts.goal, opts.attempt ?? null, null, candidateDir);
+  } catch {
+    required = "full";
+  }
+  // g-760 att-005：共享 `root` 的 test_gate 为主（自动配置写共享看板）；隔离候选镜像一份，
+  // 候选目录只在共享未配置时兜底（level/command/所需层级同源）。
+  if (!cfg && candidateDir) {
+    try {
+      const cand = readTestGateConfigInDir(candidateDir);
+      if (cand && (cand.level || Object.keys(cand.test_commands).length > 0)) cfg = { path: join(candidateDir, ".dsh-graph", "config.json"), ...cand };
+    } catch {
+      /* ignore */
+    }
+  }
+  const projectCwd = opts.cwd && typeof opts.cwd === "string" ? opts.cwd : null;
+  const entry = resolveTestGateEntry(opts.pluginDir ?? null, projectCwd, opts.env ?? process.env);
+  const entryCmd = entry ? formatTestGateEntryCommand(entry) : null;
+  const configuredCommand = cfg && typeof cfg.test_commands === "object" ? (cfg.test_commands[cfg.level ?? "test"] ?? cfg.test_commands.test ?? null) : null;
+  const hasTierManifest = Boolean(opts.candidateDir && existsSync(join(opts.candidateDir, "core", "tests", "tier-manifest.json")))
+    || existsSync(join(resolve(dirname(root)), "core", "tests", "tier-manifest.json"));
+  // g-760 att-005：显式 acceptance_tier 与普通项目门禁能力冲突时**只提示、不降级**。
+  // 普通项目（无 tier-manifest）的 test_gate 只能证明其配置的层（通常 `test`）；除非配置命令就是
+  // 能证明该日常层的 test-tier runner，否则传入 shakedown/integration/full/everything 会令所需层级
+  // 保持该值而配置层凭证（如 test）不足以覆盖（层级不足仍拒绝，绝不静默把 full 当 test）。
+  let levelWarning: string | null = null;
+  let levelWarningEn: string | null = null;
+  const requestedTier = typeof opts.requestedTier === "string" && opts.requestedTier.trim() ? opts.requestedTier.trim() : null;
+  if (requestedTier && isValidAcceptanceTier(requestedTier) && !hasTierManifest) {
+    const tokens = configuredCommand ? configuredCommand.trim().split(/\s+/) : [];
+    let runnerCovers = false;
+    if (tokens[0] === "node" && tokens[1] === "scripts/test-tier.mjs") {
+      const tiers = tokens.slice(2).filter((t) => !t.startsWith("-")).map((t) => t.split("+")[0]);
+      runnerCovers = tiers.some((t) => tierCovers(t, requestedTier));
+    }
+    if (!runnerCovers) {
+      const lvl = cfg?.level ?? "?";
+      levelWarning = `本次显式 acceptance_tier=${requestedTier}，但项目没有 core/tests/tier-manifest.json，当前配置命令 \`${configuredCommand ?? "<未配置>"}\`（配置层 ${lvl}）无法证明 ${requestedTier} 层；所需层级仍为 ${required}（不静默降低），${lvl} 层凭证不会被当作覆盖 ${requestedTier}。普通项目请省略 acceptance_tier（按项目 test_gate.level 解析），或提供能证明 ${requestedTier} 的 tier-manifest / test-tier runner。`;
+      levelWarningEn = `acceptance_tier=${requestedTier} was passed, but this project has no core/tests/tier-manifest.json and the configured command \`${configuredCommand ?? "<not configured>"}\` (configured level ${lvl}) cannot prove tier ${requestedTier}; the required level stays ${required} (never silently lowered), and a level-${lvl} credential will NOT count as covering ${requestedTier}. For an ordinary project omit acceptance_tier (the required level resolves from the project test_gate.level), or provide a tier-manifest / test-tier runner that proves ${requestedTier}.`;
+    }
+  }
+  const effectiveCandidate = candidateDir ?? resolve(dirname(root));
+  const gateConfigured = auto ? auto.result.configured : Boolean(configuredCommand);
+  let runCmd: string | null = null;
+  let setupHint: string | null = auto?.result.hint ?? null;
+  if (entryCmd) {
+    const dispatch = buildDispatchGateContext({
+      autoconfig: auto
+        ? auto.result
+        : { configured: gateConfigured, written: false, level: cfg?.level ?? null, command: configuredCommand, reason: "equipoise", hint: null },
+      entryCmd,
+      root,
+      goal: opts.goal,
+      attempt: opts.attempt ?? "<att-NNN>",
+      candidateDir: effectiveCandidate,
+    });
+    runCmd = dispatch.configured ? dispatch.run_command : null;
+    setupHint = dispatch.hint;
+  } else if (!gateConfigured) {
+    setupHint = [setupHint, "已安装插件入口不可用：设置 DSH_GRAPH_INSTALL_DIR 指向已安装 dsh-graph 包后重新派发；不得猜测命令，也不得隐式联网获取"].filter(Boolean).join("；");
+  }
+  const setupHintEn = gateConfigured
+    ? null
+    : (auto?.result.hint_en && !/[\u3400-\u9fff]/.test(auto.result.hint_en)
+      ? auto.result.hint_en
+      : (entryCmd ? null : "installed plugin entry unavailable: set DSH_GRAPH_INSTALL_DIR to the installed dsh-graph package and re-dispatch"));
+  return {
+    entry,
+    entry_cmd: entryCmd,
+    configured_command: configuredCommand,
+    configured_level: cfg?.level ?? null,
+    required_level: required,
+    has_tier_manifest: hasTierManifest,
+    run_command: runCmd,
+    setup_hint: gateConfigured ? null : setupHint,
+    setup_hint_en: setupHintEn,
+    gate_configured: gateConfigured,
+    graph_root: root,
+    candidate_dir: effectiveCandidate,
+    acceptance_tier_requested: requestedTier,
+    level_warning: levelWarning,
+    level_warning_en: levelWarningEn,
+  };
+}
 import { withTx, withLocalLock, TxError, TxCasError, commitPrepared, type TxContext } from "./transaction.ts";
 import { validateSchema, assertSchema, schemaErrorResponse, settingsPostSchema, unbindPostSchema, abandonAttemptPostSchema, assertVersionSlug, isVersionSlug, type ObjectSchema } from "./schema.ts";
 
@@ -1269,19 +1614,49 @@ function handoffTs(): string {
 /** supervisor 会话交接（g-117）：把 project.yaml 的 supervisor.session 更新为 sessionId，
  *  记 supervisor.claimed 事件（幂等：值未变不重复记事件），并返回 HANDOFF 交接全文。
  *  返回 HANDOFF 时同时落盘（写盘统一走 writeHandoff 归档逻辑，g-121 判据 3）。
- *  sessionId 取 ex.agent.session.id 同链（调用方注入）。 */
+ *  sessionId 取 ex.agent.session.id 同链（调用方注入）。
+ *
+ *  g-750（X-02）：当前会话已是 supervisor（同 session 重复 claim）时不重写/归档 HANDOFF，
+ *  也不返回全文，只回简短幂等状态（changed=false、handoff_updated=false）——避免每次重复
+ *  claim 都生成约 15KB HANDOFF 的写入与上下文开销。真正换主管（不同 session）仍走完整
+ *  交接 + 落盘；需要显式刷新 HANDOFF 用 graph_handoff。 */
+export interface ClaimSupervisorResult {
+  supervisor_session: string;
+  /** 仅真正换主管（不同 session）时为 true；同 session 幂等重复 claim 为 false。 */
+  changed: boolean;
+  /** 仅真正换主管时为 true（HANDOFF 随后落盘并返回全文）；同 session 幂等为 false。 */
+  handoff_updated: boolean;
+  /** 仅真正换主管时存在（HANDOFF 全文）。 */
+  handoff?: string;
+  /** 同 session 幂等时给出的一句话说明（不返回全文）。 */
+  message?: string;
+}
+
 export function claimSupervisor(
   root: string,
   sessionId: string,
   actor: string,
-): { supervisor_session: string; handoff: string } {
+): ClaimSupervisorResult {
   if (!sessionId || !sessionId.trim()) {
     throw new GraphError("无法确定当前会话 id（ex.agent.session.id 缺失）");
   }
-  if (readSupervisorSession(root) !== sessionId) {
-    writeSupervisorSession(root, sessionId, actor);
+  if (readSupervisorSession(root) === sessionId) {
+    return {
+      supervisor_session: sessionId,
+      changed: false,
+      handoff_updated: false,
+      message:
+        "本会话已是 supervisor（幂等重复 claim）：未重写/归档 HANDOFF，也未生成交接全文；"
+        + "需要刷新 HANDOFF 请显式调用 graph_handoff()",
+    };
   }
-  return { supervisor_session: sessionId, handoff: generateHandoff(root, { write: true, actor }) };
+  writeSupervisorSession(root, sessionId, actor);
+  return {
+    supervisor_session: sessionId,
+    changed: true,
+    handoff_updated: true,
+    handoff: generateHandoff(root, { write: true, actor }),
+  };
 }
 
 /** supervisor 汇报自己的状态摘要（看板顶部状态栏 status_line，g-a92e1406 判据 3① 扩展）。
@@ -6166,6 +6541,15 @@ export function createGoal(
  * 所有既有调用点（`if (x) setCriteria(...)` 之外的 `setCriteria(...)` 语句）均不受影响。
  * 若确需 `void`，用 `void setCriteria(...)` 即可。
  */
+/** g-750（G-11）：graph_set_criteria 成功软建议说明（文案可核验）。 */
+export const CRITERIA_WARNINGS_NOTE =
+  "判据已保存（成功）；warnings 只是软建议、永不拒绝，无需重试去清空 warnings。";
+
+/** g-750（G-13）：graph_report_status / graph_report_supervisor_status 的返回说明——
+ *  仅更新看板，不投递、不唤醒（不新增通知系统）。 */
+export const REPORT_STATUS_NOTE =
+  "已更新看板（仅更新看板，不投递、不唤醒）";
+
 export interface SetCriteriaResult {
   goal: string;
   /** 判据条数。 */
@@ -6176,6 +6560,8 @@ export interface SetCriteriaResult {
   summary: string;
   /** 目标是否为里程碑型（v1 豁免已生效时为 true）。 */
   milestone: boolean;
+  /** g-750（G-11）：成功软建议说明——判据已保存，warnings 只是软建议，无需重试去清空。 */
+  warnings_note: string;
 }
 
 export function setCriteria(
@@ -6223,6 +6609,7 @@ export function setCriteria(
     warnings: purityWarnings,
     summary: puritySummary,
     milestone: criteriaMilestone,
+    warnings_note: CRITERIA_WARNINGS_NOTE,
   };
 }
 
@@ -11456,6 +11843,89 @@ export const REVIEW_INDEPENDENT_JUDGMENT_ITEMS: readonly string[] = [
 export const REVIEW_INDEPENDENT_JUDGMENT_NOTE =
   "本节材料是**待核实的输入**，不是评审结论：请自行检查代码与关键证据（git 差异、测试、判据对应），不要仅凭本节下判。";
 
+/** g-744：评审输入里的「测试门禁凭证」决策（可复用 / 拒绝复用 + 原因与来源）。 */
+export interface ReviewTestGateCredentialInput {
+  reusable: boolean;
+  credential_id: string | null;
+  level: string | null;
+  command: string | null;
+  candidate_commit: string | null;
+  environment_fingerprint: string | null;
+  log_ref: string | null;
+  summary: string;
+  reasons: Array<{ code: string; detail: string }>;
+  /** 该目标当前的门禁执行/复用计数（三角色可核对，判据 4）。 */
+  counts?: { executions_total: number; reuses_total: number; rejections_total: number; by_role: Record<string, { executions: number; reuses: number; rejections: number }> } | null;
+  /** g-760 att-005：当前所需层级（未提供时不渲染）。 */
+  required_level?: string | null;
+  /** g-760 att-005：本目标全部凭证按树身份（commit/tree）归并的已测层级记录（reviewer/supervisor 同源）。 */
+  tested_trees?: TestGateTestedTree[] | null;
+}
+
+/** g-760 att-005：渲染「树 × 层级已测记录」段（reviewer 提示词与主管侧同源事实）。 */
+export function renderTestGateTestedTrees(trees: TestGateTestedTree[] | null | undefined): string {
+  if (!trees) return "";
+  const lines: string[] = ["### 树 × 层级已测记录（凭证真源；reviewer 与 supervisor 同源）", ""];
+  if (trees.length === 0) {
+    lines.push("- 尚无本目标的已落盘凭证：没有已测记录（未产凭证的裸测试无机器记录，不算「已测」）。");
+    lines.push("");
+    return lines.join("\n");
+  }
+  const kindLabel = (t: TestGateTestedTree): string => {
+    if (t.kind === "candidate") return `候选树（attempt ${t.attempts.join(",") || "?"}）`;
+    if (t.kind === "workspace-head") return "共享工作区 HEAD（合并后/最终树）";
+    return "其他树（合并后/最终/未登记为候选的树）";
+  };
+  lines.push("- 判定口径：同树同层已测且凭证有效 ⇒ 不重复实跑（核对凭证与记录即可）；新树（不同 commit/tree，如合并后/最终树）或层级不足才需跑；仅在发现遗漏、具体风险或证据不可核验时针对性补测，并在报告写明缺口、原因与命令。未产凭证的裸测试无机器记录，不算「已测」。");
+  for (const t of trees) {
+    lines.push(`- 树 commit=${t.commit} tree=${t.tree} [${kindLabel(t)}]`);
+    for (const r of t.records) {
+      lines.push(`  - 层级=${r.level} 结果=${r.clean_pass ? "有效通过(clean-pass)" : "无效/未通过"} pass/fail/skip/cancel/todo=${r.pass}/${r.fail}/${r.skip}/${r.cancel}/${r.todo} 退出码=${r.exit_code ?? "未知"} 角色=${r.role} attempt=${r.attempt} 凭证=${r.credential_id} 命令=\`${r.command}\` 环境=${r.environment_fingerprint} 输入=${r.input_digest.slice(0, 12)} 日志=${r.log_ref} 时间=${r.created_at}`);
+    }
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+/**
+ * g-744：渲染「测试门禁凭证」段（嵌入「已采集证据」段内，评审者据此默认复用有效凭证、
+ * 只在发现遗漏/风险/证据不可核验时做针对性补测）。只写可核对的事实与原因，不写「无需复核」。
+ *
+ * g-760 att-004：本段同时承载**单一门禁决策**——评审提示词把「已采集证据」放在复核指导与通用纪律之前，
+ * 决策行显式声明优先于二者；可复用时要求核对凭证与证据而非对同候选同层级再实跑同一全量门禁，
+ * 拒绝复用时才要求按原因重跑受影响范围。不新增命令解析/硬拦截。
+ */
+export function renderReviewTestGateCredential(input: ReviewTestGateCredentialInput | null | undefined): string {
+  if (!input) return "";
+  const lines: string[] = ["### 测试门禁凭证", ""];
+  const verdict = input.reusable
+    ? `可复用（有效凭证；不重复跑同一全量门禁，先核对凭证与证据）`
+    : `拒绝复用（需重跑受影响范围 / 做针对性补测）`;
+  lines.push(`- 复用判定：${verdict}`);
+  lines.push(input.reusable
+    ? "- 门禁决策（优先于其后复核指导与通用纪律）：先核对凭证与已采集证据（候选/输入/环境/命令/计数/日志）；不得要求或自行对同一候选同一层级再实跑同一全量门禁。复核指导若提出该要求，与本决策冲突，按本决策改为核对；发现遗漏、具体风险或证据不可核验时，才针对性补测受影响范围并在报告写明缺口、原因与命令。"
+    : "- 门禁决策（优先于其后复核指导与通用纪律）：按下方原因重跑受影响范围（复核指导须给出具体缺口与命令）；未失效的部分不重跑，有具体风险/遗漏才针对性补测并在报告说明原因。");
+  lines.push(`- 凭证：${input.credential_id ?? "无"}（层级 ${input.level ?? "未知"}；命令 ${input.command ?? "未知"}）`);
+  if (input.candidate_commit) lines.push(`- 候选：${input.candidate_commit}；环境指纹=${input.environment_fingerprint ?? "未知"}`);
+  if (input.required_level) lines.push(`- 所需层级：${input.required_level}`);
+  if (input.log_ref) lines.push(`- 日志引用：${input.log_ref}`);
+  const treeSection = renderTestGateTestedTrees(input.tested_trees ?? null);
+  if (treeSection) lines.push(treeSection.replace(/\n+$/, ""));
+  lines.push(`- 说明：${input.summary}`);
+  if (input.reasons.length > 0) {
+    for (const r of input.reasons) lines.push(`- 拒绝原因 [${r.code}]：${r.detail}`);
+  }
+  if (input.counts) {
+    const roles = Object.entries(input.counts.by_role)
+      .map(([role, c]) => `${role}=执行${c.executions}/复用${c.reuses}/拒绝${c.rejections}`)
+      .join("，");
+    lines.push(`- 计数：执行 ${input.counts.executions_total} / 复用 ${input.counts.reuses_total} / 拒绝 ${input.counts.rejections_total}${roles ? `（${roles}）` : ""}`);
+  }
+  lines.push("- 复用边界：同候选 + 同环境 + 同门禁范围 + 有效通过计数才可复用；凭证缺失/失败/空集/跳过/取消/层级不足或不可核验一律重跑受影响范围；可复用/已呈现凭证或 reused 事件不等于已实际省下测试，实际执行次数按角色与原候选/合并后树分别统计；需独立验证的合同/安全/领域门禁、不同合并树上的必要门禁与人工裁决权保留。");
+  lines.push("");
+  return lines.join("\n");
+}
+
 /** 渲染完整的「已采集证据」+「需要独立判断」两段（评审输入的可复用单元）。 */
 export function renderReviewEvidenceInput(opts: {
   facts: AttemptFactsCollection;
@@ -11475,6 +11945,8 @@ export function renderReviewEvidenceInput(opts: {
   claimsOrigin?: string | null;
   /** 采集失败/无采集结果时的显式说明（此时 facts 仍须给出「未采集」形态，绝不用空代替）。 */
   unavailableReason?: string | null;
+  /** g-744：测试门禁凭证的复用决策（缺省不渲染该段，旧调用方输出不变）。 */
+  testGateCredential?: ReviewTestGateCredentialInput | null;
 }): string {
   const lines: string[] = [];
   const why = String(opts.unavailableReason ?? "").trim();
@@ -11494,6 +11966,8 @@ export function renderReviewEvidenceInput(opts: {
   lines.push(renderReviewLiveCandidateLine(consistency, opts.liveCandidate ?? null), "");
   // g-695 P1④②：diff 规模的来源（展示面同一条原则：现场值必须自报家门）。
   lines.push(renderReviewDiffBasisLine(opts.facts.diff_basis ?? null, opts.reviewCandidate ?? null), "");
+  const gateSection = renderReviewTestGateCredential(opts.testGateCredential ?? null);
+  if (gateSection) lines.push(gateSection.replace(/\n+$/, ""), "");
   lines.push("## 需要独立判断", "");
   for (const item of REVIEW_INDEPENDENT_JUDGMENT_ITEMS) lines.push(`- ${item}`);
   lines.push("");
@@ -11567,6 +12041,8 @@ export function formatReviewPrompt(opts: {
   evidenceCandidateOrigin?: string | null;
   /** 现采候选（现场值；只标注来源不同，**不参与**一致性判定）。 */
   liveCandidate?: string | null;
+  /** g-744：测试门禁凭证复用决策（缺省不渲染该段）。 */
+  testGateCredential?: ReviewTestGateCredentialInput | null;
   /**
    * g-695：执行者自述原文（判据 3：**只**以「执行者声称 X」形貌出现）。
    *
@@ -11620,11 +12096,17 @@ export function formatReviewPrompt(opts: {
       paths.map((p) => `- ${p}`).join("\n"),
     )
     : "";
+  // g-760 att-004：有测试门禁凭证段时，复核指导显式从属于那段单一门禁决策（决策段在模板中先于本段）。
+  const gateDecisionPresent = opts.testGateCredential != null;
+  const guidanceLabel = isEn
+    ? `**Review guidance${gateDecisionPresent ? " (subordinate to the test gate decision above)" : ""}**`
+    : `**复核指导${gateDecisionPresent ? "（从属：以上方「测试门禁凭证」决策为准）" : ""}**`;
   const guidanceBlock = opts.guidance?.trim()
-    ? block(isEn ? `**Review guidance**: ${opts.guidance.trim()}` : `**复核指导**：${opts.guidance.trim()}`)
+    ? block(`${guidanceLabel}${isEn ? ": " : "："}${opts.guidance.trim()}`)
     : "";
   // ---- g-695：紧凑评审输入（已采集证据 + 需要独立判断）----
-  // 放在判据/范围/指导之后：候选绑定与判据在前，证据与对账紧随，评审者先看到「评什么」再看到「凭什么」。
+  // 放在判据/范围之后、复核指导之前（g-760 att-004）：候选绑定与判据在前，单一门禁决策与证据紧随，
+  // 评审者先看到「评什么」与「门禁怎么办」再看到专项指导。采集缺失时不省略整块。
   // 采集缺失（旧调用方 / 采集失败）不省略整块：渲染为显式 `NOT_COLLECTED: <原因>` 行。
   const evidenceInput = opts.evidence?.facts
     ? renderReviewEvidenceInput({
@@ -11637,6 +12119,7 @@ export function formatReviewPrompt(opts: {
       claimsText: opts.executorClaims ?? null,
       claimsOrigin: opts.executorClaimsOrigin ?? null,
       unavailableReason: opts.evidence.unavailable_reason ?? null,
+      testGateCredential: opts.testGateCredential ?? null,
     })
     : renderReviewEvidenceInput({
       facts: emptyFactsCollection("本次派发未提供已采集证据"),
@@ -11648,6 +12131,7 @@ export function formatReviewPrompt(opts: {
       claimsText: opts.executorClaims ?? null,
       claimsOrigin: opts.executorClaimsOrigin ?? null,
       unavailableReason: "本次派发未提供已采集证据（调用方未注入采集结果）——凡未在此列出的事项均为未知。",
+      testGateCredential: opts.testGateCredential ?? null,
     });
   const evidenceBlock = block(evidenceInput);
 
@@ -13040,6 +13524,8 @@ export function startAttempt(
     baselineFallbackReason?: string | null;
     sourceAttempt?: string | null;
     acceptanceItems?: string[] | null;
+    /** g-744：唯一最低最终验收层（shakedown/integration/full/everything；缺省不落盘）。 */
+    acceptanceTier?: string | null;
     templateVersion?: string | null;
     promptHash?: string | null;
     contextDigest?: string | null;
@@ -13069,6 +13555,11 @@ export function startAttempt(
   }
   if (opts.sourceAttempt !== undefined && opts.sourceAttempt !== null && (typeof opts.sourceAttempt !== "string" || !opts.sourceAttempt.trim())) {
     throw new GraphError("source_attempt 必须是非空 string；空值请传 null 或省略");
+  }
+  if (opts.acceptanceTier !== undefined && opts.acceptanceTier !== null) {
+    if (typeof opts.acceptanceTier !== "string" || !["shakedown", "integration", "full", "everything"].includes(opts.acceptanceTier)) {
+      throw new GraphError("acceptanceTier 只允许 shakedown/integration/full/everything；空值请传 null 或省略");
+    }
   }
   if (opts.acceptanceItems !== undefined && opts.acceptanceItems !== null) {
     if (!Array.isArray(opts.acceptanceItems)) {
@@ -13155,6 +13646,10 @@ export function startAttempt(
   if (opts.acceptanceItems !== undefined) {
     meta.acceptance_items = opts.acceptanceItems !== null ? opts.acceptanceItems.map((it) => it.trim()) : null;
   }
+  // g-744：唯一最低最终验收层（测试门禁凭证的「所需层级」真源；缺省不落盘）。
+  if (opts.acceptanceTier !== undefined) {
+    meta.acceptance_tier = opts.acceptanceTier !== null ? String(opts.acceptanceTier).trim() : null;
+  }
   // g-241：持久化模板版本、prompt hash、上下文快照 digest 及上下文版本
   if (opts.templateVersion && opts.templateVersion.trim()) {
     meta.template_version = opts.templateVersion.trim();
@@ -13209,6 +13704,7 @@ export function startAttempt(
     ...(opts.baselineFallbackReason !== undefined ? { baseline_fallback_reason: opts.baselineFallbackReason } : {}),
     ...(opts.sourceAttempt !== undefined ? { source_attempt: opts.sourceAttempt !== null ? opts.sourceAttempt.trim() : null } : {}),
     ...(opts.acceptanceItems !== undefined ? { acceptance_items: opts.acceptanceItems !== null ? opts.acceptanceItems.map((it) => it.trim()) : null } : {}),
+    ...(opts.acceptanceTier !== undefined ? { acceptance_tier: opts.acceptanceTier !== null ? String(opts.acceptanceTier).trim() : null } : {}),
     ...(opts.templateVersion && opts.templateVersion.trim() ? { template_version: opts.templateVersion.trim() } : {}),
     ...(opts.promptHash && opts.promptHash.trim() ? { prompt_hash: opts.promptHash.trim() } : {}),
     ...(opts.contextDigest && opts.contextDigest.trim() ? { context_digest: opts.contextDigest.trim() } : {}),
@@ -14663,10 +15159,19 @@ export function attemptGitFacts(
   const m = attemptMeta && typeof attemptMeta === "object" ? attemptMeta : {};
   const pick = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
   const truth = opts.gitTruth ?? null;
+  // g-749：`worktree` 在 attempt 记录里是对象（{path, branch, canonical_root}），不是字符串；
+  // 此前 `pick(m.worktree)` 恒为 null，即使有记录字段也会被 truth 顶掉。按记录优先取 path。
+  const wtPath = (() => {
+    const w = m.worktree;
+    if (w && typeof w === "object" && typeof (w as any).path === "string" && String((w as any).path).trim()) {
+      return String((w as any).path).trim();
+    }
+    return pick(w);
+  })();
   return {
     baseline_commit: pick(m.baseline_commit) ?? truth?.baseline_commit ?? null,
     candidate_commit: pick(m.candidate_commit) ?? pick(m.commit) ?? pick(m.candidate_sha) ?? truth?.candidate_commit ?? null,
-    worktree: pick(m.worktree) ?? truth?.worktree ?? null,
+    worktree: wtPath ?? truth?.worktree ?? null,
   };
 }
 
@@ -14984,6 +15489,154 @@ export interface CollectAttemptFactsOptions {
   runner?: (cwd: string, args: string[]) => string;
 }
 
+/**
+ * g-749：冻结候选事实的 diff 走**所属仓库** Git 对象，而不是已删 worktree 的目录。
+ *
+ * 背景：worktree 被清理后 `collectionTreeDir` 返回 null，`runGit` 随即抛「没有可绑定的执行树」，
+ * 于是即使 baseline/candidate SHA 都已冻结且仍在仓库对象库里，`changed_paths` / `change_scale`
+ * 也被标成未采集 —— 冻结候选的证据死在「树还在不在」上。
+ *
+ * 口径（与 `gitRaw` 同一 runner/同一条命令，不复制第二套 diff 解析）：
+ *  - 只接受**所属仓库**：`attempt.md` 的 `worktree.path`（或 `worktree=false` 的看板父目录）；
+ *    该路径不存在时，**仅当** `meta.worktree.canonical_root` 存在、且它是上面那个路径的祖先时才回落到
+ *    那个**已登记的看板根**（它是本看板的仓库根，不是别的仓库）；非所属仓库、非本祖先链一律拒绝。
+ *  - 只读 Git 对象：命令在 `repoDir` 内以 `GIT_CEILING_DIRECTORIES=<repoDir 的父目录>` 执行，
+ *    git 向上发现仓库时不得越过 `repoDir`（`rev-parse --show-toplevel` 必须等于 realpath(repoDir)）；
+ *    否则该路径只是嵌在另一个仓库里的普通目录（例如 workspace 下的非仓库子目录），会读到**别人的**仓库。
+ *  - 不冒充候选：这里只用冻结的 baseline/candidate 两端，不读 HEAD。因此 `tree`（执行树）保持
+ *    `collectionTreeDir` 的真实语义（删除后仍为 null），`live_head` 同样为 null，不会读主树 HEAD。
+ */
+function frozenCandidateRepo(
+  root: string,
+  meta: Record<string, any> | null,
+): { dir: string; toplevel: string; ceiling: string } | null {
+  const wt = meta?.worktree;
+  let recorded: string | null = null;
+  if (wt && typeof wt === "object" && typeof (wt as any).path === "string" && String((wt as any).path).trim()) {
+    recorded = resolve(String((wt as any).path).trim());
+  } else if (wt === false) {
+    recorded = resolve(dirname(root));
+  }
+  if (!recorded) return null;
+  let repoDir: string | null = null;
+  try {
+    if (statSync(recorded).isDirectory()) repoDir = recorded;
+  } catch {
+    repoDir = null;
+  }
+  if (!repoDir) {
+    // 记录的树不存在：**仅当**登记过的 canonical_root 指向记录路径所在的父级（真实看板里
+    // canonical_root = 仓库根下的 `.dsh-graph`，worktree 惯例在仓根下 `.worktrees/<goal>-att-NN`）
+    // 时，回落到那个已登记看板根所在的仓库根。其它路径一律拒绝，绝不读别人的仓库。
+    const canonicalRaw = typeof (wt as any)?.canonical_root === "string" ? String((wt as any).canonical_root).trim() : "";
+    if (!canonicalRaw) return null;
+    const canonical = resolve(canonicalRaw);
+    let canonicalReal = "";
+    try {
+      canonicalReal = realpathSync(canonical);
+    } catch {
+      // 看板目录本身可能还未创建；按字面路径判祖先，但要求其后仓库根存在且是 git 仓库。
+      canonicalReal = canonical;
+    }
+    // 祖先判定统一按 realpath 后的路径做（macOS /tmp → /private/tmp 等软链场景）。
+    let recordedReal = recorded;
+    try { recordedReal = resolve(realpathSync(recorded)); } catch { /* 已删除的树：沿字面记录路径 */ }
+    const under = (parent: string): boolean => {
+      let p = parent;
+      try { p = resolve(realpathSync(parent)); } catch { /* 同字面 */ }
+      const rel = relative(p, recordedReal);
+      return !!rel && rel.split(/[\\/]/)[0] !== ".." && !isAbsolute(rel);
+    };
+    const parents = [dirname(canonicalReal), canonicalReal];
+    let found: string | null = null;
+    for (const p of parents) {
+      if (!under(p)) continue;
+      try {
+        if (!statSync(p).isDirectory()) continue;
+        if (!existsSync(join(p, ".git"))) continue;
+      } catch {
+        continue;
+      }
+      found = p;
+      break;
+    }
+    if (!found) return null;
+    repoDir = found;
+  }
+  try {
+    if (!existsSync(join(repoDir, ".git"))) return null;
+    const toplevel = resolve(realpathSync(repoDir));
+    const gitPath = join(toplevel, ".git");
+    // 目录是真仓库根（.git 是目录）或 linked worktree（.git 是文件）。linked worktree 的 .git
+    // 文件只指向主仓库的 `.git/worktrees/<n>`（链接存储），**不**意味着「另一个仓库」：
+    // 它的 toplevel 仍是本 worktree 自身。用 ceiling 探测确认它确实以此为 toplevel。
+    let isGitRoot = false;
+    try {
+      isGitRoot = statSync(gitPath).isDirectory();
+    } catch {
+      isGitRoot = false;
+    }
+    if (!isGitRoot) {
+      try {
+        if (!statSync(gitPath).isFile()) return null;
+        const probeTop = String(execFileSync("git", ["rev-parse", "--show-toplevel"], {
+          cwd: repoDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+          env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(toplevel) },
+        })).trim();
+        if (!probeTop || resolve(realpathSync(probeTop)) !== toplevel) return null;
+      } catch {
+        return null;
+      }
+    }
+    return { dir: repoDir, toplevel, ceiling: dirname(toplevel) };
+  } catch {
+    return null;
+  }
+}
+
+/** g-749：在所属仓库内运行 git（ceiling = 仓库父目录，向上发现不得越出该仓库）。 */
+function gitRawWithCeiling(cwd: string, ceiling: string, args: string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_CEILING_DIRECTORIES: ceiling },
+  });
+}
+
+/** g-749：冻结候选事实的可复用入口（g-744 同源复用，不复制实现）。 */
+export interface FrozenCandidateFactsOptions {
+  /** 给 g-744/评审输入展示用：是否把 `git.changed_paths` / `git.change_scale` 的采集方式写成本次实际端点。 */
+  includeDiffMethods?: boolean;
+}
+
+/**
+ * g-749：导出**冻结候选事实**的冷读契约（只读 Git 对象，不读 HEAD、不写盘、不抛错）。
+ *
+ * 契约：
+ *  - `baseline` / `candidate` 两端都来自 attempt 记录的冻结 SHA（`meta.baseline_commit` +
+ *    `resolveAttemptCandidate` 结果），**不**取当前主树/执行树 HEAD 冒充候选；
+ *  - `changed_paths` / `change_scale` 经所属仓库对象计算 `baseline..candidate`，与 worktree 存活时
+ *    由 `collectAttemptFacts` 走同一 `git diff --numstat -z` 口径，结果一致；
+ *  - 端点不可解析（SHA 无效/对象缺失/仓库不可定位）⇒ `not_collected` + 原因，**不伪造 0**；
+ *  - 无 worktree 路径 ⇒ `not_collected`，且不读取任何非所属仓库。
+ *
+ * 实现委托 `collectAttemptFacts`（同一实现、同一 runner），因此不存在第二套事实口径。
+ */
+export function collectFrozenCandidateFacts(
+  root: string,
+  goalId: string,
+  attempt: string,
+  opts: { meta?: Record<string, any> | null; runner?: (cwd: string, args: string[]) => string; collectedAt?: string | null } = {},
+): AttemptFactsCollection {
+  return collectAttemptFacts(root, goalId, attempt, {
+    meta: opts.meta ?? null,
+    runner: opts.runner,
+    collectedAt: opts.collectedAt,
+  });
+}
+
 /** 解析 attempt 记录里可绑定的执行树目录（与门禁③同一绑定口径，但**只读不校验注册状态**）。 */
 function collectionTreeDir(root: string, meta: Record<string, any> | null): string | null {
   const wt = meta?.worktree;
@@ -15058,6 +15711,32 @@ export function collectAttemptFacts(
     if (!tree) throw new Error("attempt 记录里没有可绑定的执行树（worktree 既非含 path 的对象也不是 false）");
     return runner(tree, args);
   };
+  // g-749：冻结候选事实不依赖 worktree 存活 —— 记录的执行树目录不存在时，经**所属仓库** Git 对象
+  // 计算 `baseline..candidate`（只读对象：不读 HEAD、不冒充候选；非所属仓库一律不读）。
+  // 这里只在 `runGit` 不可用（tree 已删除）时启用；命令环境用每次 spawn 的 env 传
+  // `GIT_CEILING_DIRECTORIES`（不写全局 env、不并行共享），runner 注入点沿用测试 runner。
+  const frozenRepo = frozenCandidateRepo(root, meta);
+  const runOwned = (args: string[]): string => {
+    if (!frozenRepo) {
+      throw new Error("所属仓库不可定位（worktree 路径不存在且未登记可用的 canonical_root）");
+    }
+    const r = frozenRepo;
+    const exec = opts.runner
+      ? (a: string[]) => opts.runner!(r.dir, a)
+      : (a: string[]) => gitRawWithCeiling(r.dir, r.ceiling, a);
+    // 防「目录只是嵌在别的仓库里的普通子目录」：向上发现不得越过 repoDir 自身。
+    const topRaw = String(exec(["rev-parse", "--show-toplevel"])).trim();
+    let topReal = "";
+    try {
+      topReal = topRaw ? resolve(realpathSync(topRaw)) : "";
+    } catch {
+      topReal = "";
+    }
+    if (!topReal || topReal !== r.toplevel) {
+      throw new Error(`目录 ${r.dir} 不属于其自身仓库（toplevel=${topRaw || "unknown"}）`);
+    }
+    return exec(args);
+  };
 
   // ── 基线提交：派发记录（attempt.md 的 meta.baseline_commit）───────────────
   const baselineRaw = typeof meta?.baseline_commit === "string" ? meta.baseline_commit.trim() : "";
@@ -15117,9 +15796,14 @@ export function collectAttemptFacts(
     changeScale = notCollected(why);
   } else {
     const diffTry = collectT("git diff --numstat", () => {
-      const base = String(runGit(["rev-parse", "--verify", "--quiet", `${baselineSha}^{commit}`])).trim();
+      // g-749：执行树还在 ⇒ 原口径逐字不变（在 tree 内跑，行为与既有测试一致）；
+      // 执行树已删除 ⇒ 走所属仓库的 Git 对象（冻结 SHA 两端都从对象库解析，不读 HEAD）。
+      const run = tree ? runGit : runOwned;
+      const base = String(run(["rev-parse", "--verify", "--quiet", `${baselineSha}^{commit}`])).trim();
       if (!base) throw new Error(`基线 ${baselineSha} 在本仓库不可解析`);
-      return parseNumstatTotals(runGit(["diff", "--numstat", "-z", base, candidateSha]));
+      const cand = String(run(["rev-parse", "--verify", "--quiet", `${candidateSha}^{commit}`])).trim();
+      if (!cand) throw new Error(`候选 ${candidateSha} 在本仓库不可解析`);
+      return parseNumstatTotals(run(["diff", "--numstat", "-z", base, cand]));
     });
     // 采集方式写**本次实际端点**（不是声明表里的 `<baseline> <candidate>` 占位符）：评审者据此
     // 可以自己重跑同一条命令核对，而不必回去猜那次到底 diff 的是谁。
@@ -17021,6 +17705,31 @@ export function goalProof(root: string, goalId: string, goalFile?: string): Goal
     };
   } catch {
     return { ...empty, module_enabled: moduleEnabled };
+  }
+}
+
+/**
+ * g-736：目标描述小节里引用的附件只读投影（最小版）。
+ *
+ * 复用既有附件解析（{@link parseAttachmentRefs}：越界/恶意引用被丢弃，URL 语境不计）与
+ * 安全元数据（{@link attachmentInfoSafe}：contentType/inline/previewable 由 core 白名单
+ * 派生）。客户端**只认** `previewable === true` 决定是否把 `@att/<name>` 渲染成 `<img>`，
+ * 不按扩展名猜（预览白名单单一真源仍在 core）。
+ *
+ * 设计约束（最小管理）：
+ *  - 纯只读，不抛错（缺失/越界一律降级，绝不阻塞详情）；
+ *  - 只返回引用名与安全元数据，绝不返回 attachments 根/绝对路径；
+ *  - 不新增/改动 goal 文件语义（只从既有 `description` 提取）。
+ */
+export function descriptionAttachments(root: string, description: string): Array<{
+  name: string; exists: boolean; size: number | null;
+  contentType: string; inline: boolean; previewable: boolean;
+}> {
+  try {
+    const names = parseAttachmentRefs(typeof description === "string" ? description : "");
+    return names.map((n) => attachmentInfoSafe(root, n));
+  } catch {
+    return [];
   }
 }
 
@@ -19941,6 +20650,9 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
     meta: doc.meta,
     body: doc.body,
     description: extractGoalDescription(doc.body),
+    // g-736：描述小节里 @att 引用的附件安全元数据（只读投影；客户端据此决定是否内联显示图片）。
+    // 与 results/proof 同理：只在此处新增字段，不碰看板缓存签名；永不抛错（缺失/越界降级）。
+    description_attachments: descriptionAttachments(root, extractGoalDescription(doc.body)),
     // g-170：判据编辑弹窗数据源（与看板 criteria_items 同构，供 base_items 乐观并发 token）
     criteria_items: criteriaItems(doc.body),
     criteria_count: countCriteria(doc.body),
@@ -20965,6 +21677,57 @@ function collectCallerEvidenceProvenance(raw: Record<string, unknown>): {
  *      与报告逐项对账，并对未提交 tracked 改动、未跟踪用户文件、不可解析输出一律拒绝；
  *   ④ 为**引擎自算**（goal.md 判据文本）。
  *  采集、对账与留痕校验全部发生在**任何事件之前**；普通（非 fast_track）accept 与 force/object 路径不变。 */
+/** g-744：主管侧（resolveAccept）测试门禁凭证复用判定（展示复用原因与来源、可核对计数）。 */
+export interface SupervisorTestGateCredential {
+  reusable: boolean;
+  credential_id: string | null;
+  required_level: string;
+  reasons: Array<{ code: string; detail: string }>;
+  summary: string;
+  source: string | null;
+  log_ref: string | null;
+  counts: { executions_total: number; reuses_total: number; rejections_total: number; by_role: Record<string, { executions: number; reuses: number; rejections: number }> } | null;
+  /** g-760 att-005：本目标全部凭证按树身份归并的已测层级记录（与 reviewer 同源；候选/合并后/最终树可辨）。 */
+  tested_trees: TestGateTestedTree[];
+}
+
+/** g-744：主管侧（resolveAccept）记录一次凭证复用/拒绝判定（role=supervisor）并返回可展示结果。 */
+function supervisorGateCredential(root: string, id: string, actor: string, attempt: string | null): SupervisorTestGateCredential | null {
+  try {
+    const r = evaluateGateReuseForAttempt(root, id, attempt, "supervisor");
+    const testedTrees = (() => { try { return collectTestGateTestedTrees(root, id); } catch { return []; } })();
+    // 目标从未产出过门禁凭证 ⇒ 不记录「拒绝复用」事件、不向返回体新增字段：既有交付路径零回归
+    // （无凭证并不等于凭证失效；凭证缺失由评审输入/工具入口单独提示）。
+    // g-760 att-005：目标有其他树（合并后/最终）的凭证时仍展示已测记录，不因本 attempt 无凭证而隐藏。
+    if (!r.found && testedTrees.length === 0) return null;
+    if (r.found) {
+      recordGateReuseDecision(root, id, {
+        role: "supervisor",
+        credential_id: r.credential_id,
+        required_level: r.required_level,
+        decision: r.decision,
+        actor,
+        attempt,
+        source: r.credential_id ? `<goalDir>/${TEST_GATE_CREDENTIALS_DIR}/${r.credential_id}.json` : null,
+      });
+    }
+    const counts = testGateCounts(root, id);
+    return {
+      reusable: r.decision.reusable,
+      credential_id: r.credential_id,
+      required_level: r.required_level,
+      reasons: r.decision.reasons,
+      summary: r.decision.summary,
+      source: r.credential_id ? `<goalDir>/${TEST_GATE_CREDENTIALS_DIR}/${r.credential_id}.json` : null,
+      log_ref: r.credential?.result.log_ref ?? null,
+      counts: { executions_total: counts.executions_total, reuses_total: counts.reuses_total, rejections_total: counts.rejections_total, by_role: counts.by_role },
+      tested_trees: testedTrees,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function resolveAccept(
   root: string,
   id: string,
@@ -20995,7 +21758,7 @@ export function resolveAccept(
      */
     statePrep?: true;
   },
-): { ok: boolean; fast_track?: boolean } {
+): { ok: boolean; fast_track?: boolean; test_gate_credential?: SupervisorTestGateCredential | null } {
   // g-693 att-006 P0①：`statePrep` 的**运行时强门**（见该参数的说明）。
   //
   // 两道判定，任一不满足就**抛错**（不是静默忽略）：
@@ -21255,7 +22018,9 @@ export function resolveAccept(
   );
   if (status === "review") registerWorktreeCandidates(root, id, opts.actor);
   markIndependentReviewMissing(root, id, doc, opts.actor);
-  return { ok: true };
+  // g-744：主管默认复用有效测试门禁凭证；候选/输入/环境/层级变化或缺凭证 ⇒ 判定为拒绝复用并留痕（不改变接受语义）。
+  const supervisorGate = supervisorGateCredential(root, id, opts.actor, currentAttemptOf(root, id));
+  return { ok: true, ...(supervisorGate ? { test_gate_credential: supervisorGate } : {}) };
 }
 
 /** 接受映射覆盖的六态（由 applyAcceptMapping 分支派生，单一真源）。 */

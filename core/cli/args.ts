@@ -66,7 +66,12 @@ export interface ParseResult {
 export const TOP_LEVEL_COMMANDS = [
   "info", "status", "version", "goal", "sync", "claim", "submit", "serve", "open", "mcp",
   // g-660：纸条通道配套子命令（hook 零密钥轮询 + 本地 root 指纹）
-  "root-fingerprint", "request-hook-poll", "help",
+  "root-fingerprint", "request-hook-poll",
+  // g-760：测试门禁凭证真实入口（已安装插件可调用的版本无关命令；参数原样转交同源实现）
+  "test-gate-credential",
+  // g-760 att-003：普通项目自动发现并一次配置测试门禁（公开配置工作流）
+  "test-gate-config",
+  "help",
 ] as const;
 /** `goal` 的已知子命令。 */
 export const GOAL_SUBCOMMANDS = ["list", "show"] as const;
@@ -216,7 +221,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
   // 若先过通用扫描会被当成「未知选项」直接报用法错误。这里只认**第一个位置 token**
   // （跳过带取值标志），避免把 `--root request-hook-poll info` 里的路径值误判成子命令。
   {
-    const HOOK_SUBCOMMANDS = ["root-fingerprint", "request-hook-poll"] as const;
+    const HOOK_SUBCOMMANDS = ["root-fingerprint", "request-hook-poll", "test-gate-credential", "test-gate-config"] as const;
     const VALUE_FLAGS = new Set(["--root", "--graph-dir-name", "--target", "--state-dir", "--cwd", "--url", "--timeout-ms", "--limit"]);
     let hookIdx = -1;
     for (let i = 0; i < argv.length; i++) {

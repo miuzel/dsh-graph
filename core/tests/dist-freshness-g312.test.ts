@@ -348,7 +348,14 @@ test("g-312 判据 4：逐字复制族（build.sh 的 cp 清单）dist 与源逐
       "dsh-graph-host/README.md",
       "dsh-graph-host/cordis.patch.yml",
       "dsh-graph-host/index.js",
+      // g-743：隔离实例子代理 TMPDIR 授权模块（dist/index.js 的 `./instance-tmpdir.js` 同目录依赖）。
+      "dsh-graph-host/instance-tmpdir.js",
       "dsh-graph-host/lib/server-i18n.js",
+      // g-760：测试门禁凭证生产者真实入口随包提供（dist/core/test-gate-credential.mjs、
+      // dist/scripts/test-gate-credential.mjs、dist/core/domain/test-reporter-events.mjs）。
+      "core/test-gate-credential.mjs",
+      "scripts/test-gate-credential.mjs",
+      "scripts/test-reporter-events.mjs",
     ].sort(),
     "build.sh 的复制清单发生变化时必须同步复核本断言（防止清单被悄悄缩减）",
   );

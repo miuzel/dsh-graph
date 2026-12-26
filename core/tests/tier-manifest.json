@@ -172,7 +172,6 @@
         "g612-budget-cooldown-fake-clock.test.ts",
         "g612-d1-budget-edit-after-care.test.ts",
         "g612-d2-old-outcome-multitarget.test.ts",
-        "g612-goal-budget-http.test.ts",
         "g612-idle-cold-resume.test.ts",
         "g612-pause-resume-budget-field.test.ts",
         "g612-pause-resume-cooldown.test.ts",
@@ -278,7 +277,9 @@
         "g723-request-notes-module.test.ts",
         "g729-maintenance-channel.test.ts",
         "g730-read-path-perf.test.ts",
-        "g732-file-open-sidebar.test.ts"
+        "g732-file-open-sidebar.test.ts",
+        "g736-goal-image-attachment.test.ts",
+        "g743-instance-tmpdir.test.ts"
       ]
     },
     "integration": {
@@ -317,8 +318,13 @@
         "g505-keepalive-ui-effective.test.ts",
         "g506-care-ui.test.ts",
         "g506-g505-g610-combined-real-host.test.ts",
+        "g507-http-auth-owner-mint.test.ts",
+        "g610-owner-mint-real-host.test.ts",
         "g610-single-active-real-host.test.ts",
+        "g612-att011-F-owner-mint.test.ts",
         "g612-care-real-host.test.ts",
+        "g612-goal-budget-http-owner-mint.test.ts",
+        "g612-goal-budget-ui-owner-mint.test.ts",
         "g612-goal-budget-ui.test.ts",
         "g612-legacy-pause-upgrade-cooldown.test.ts",
         "g612-legacy-unknown-run.test.ts",
@@ -339,27 +345,32 @@
         "g635-standalone.test.ts",
         "g642-tool-registry-stack-shape.test.ts",
         "g647-host-profile-matrix.test.ts",
-        "g740-host-prep.test.ts",
         "g649-minor-batch-verification.test.ts",
-        "g685-package-readme-guard.test.ts",
-        "g652-ensure-gitignores.test.ts",
-        "prompt-newline-escape-g331.test.ts",
-        "root.test.ts",
         "g650-care-capabilities.test.ts",
         "g651-care-panel-config.test.ts",
-        "requests-g661-real-host.test.ts",
-        "g702-tool-surface-real-host.test.ts",
-        "g739-child-maintenance-real-host.test.ts",
-        "g723-request-notes-claim-surface-real-host.test.ts",
+        "g652-ensure-gitignores.test.ts",
+        "g667-plugin-archive-http-owner-mint.test.ts",
         "g667-plugin-archive-http.test.ts",
+        "g667-plugin-revoke-http-owner-mint.test.ts",
         "g667-plugin-revoke-http.test.ts",
+        "g685-package-readme-guard.test.ts",
         "g696-real-host-e2e.test.ts",
+        "g697-observation-ui.test.ts",
         "g699-review-facts.test.ts",
-        "g697-observation-ui.test.ts"
+        "g702-tool-surface-real-host.test.ts",
+        "g723-request-notes-claim-surface-real-host.test.ts",
+        "g738-version-release-spec.test.ts",
+        "g739-child-maintenance-real-host.test.ts",
+        "g740-host-prep.test.ts",
+        "g744-test-gate-credential.test.ts",
+        "prompt-newline-escape-g331.test.ts",
+        "requests-g661-real-host-owner-mint.test.ts",
+        "requests-g661-real-host.test.ts",
+        "root.test.ts"
       ]
     },
     "full": {
-      "description": "integration + 重且低风险/平台专属/待核验（不含 microTests）。full 是「值得按需完整回归」的边界；比它更细小的低风险测试只在 everything（= full ∪ microTests）里。",
+      "description": "integration + 重且低风险/平台专属/待核验（不含 microTests）。full 是「值得按需完整回归」的边界；比它更细小的低风险测试只在 everything（= full ∪ microTests）里。 g-756：g-755 拆出的 8 个 *-owner-mint.test.ts（24 例）已改用真实宿主鉴权夹具（core/tests/_host-auth.ts，经 webserver/entry-url 公开入口登录）并迁回 integration；g756-host-auth-fixture.test.ts（夹具自证 6 例）归 full。",
       "include": [
         "integration"
       ],
@@ -371,7 +382,8 @@
         "g613-reuse-idle-child-real-host.test.ts",
         "g613-reuse-idle-child.test.ts",
         "g618-care-wake-compact.test.ts",
-        "g667-note-archive-perf.test.ts"
+        "g667-note-archive-perf.test.ts",
+        "g756-host-auth-fixture.test.ts"
       ]
     }
   },
@@ -453,14 +465,22 @@
         ]
       },
       "auth-surface": {
-        "description": "安全/鉴权面：HTTP 鉴权守卫与负向对照、token 起点与脱敏、面板可见性、锁归属。为 g-383/g-507 系列「未鉴权即读看板 / token 落盘明文 / 并发写撕裂」而定；防鉴权只在正向路径被验证、负向绕过未被断言的复发。",
+        "description": "安全/鉴权面：HTTP 鉴权守卫与负向对照、token 起点与脱敏、面板可见性、锁归属。为 g-383/g-507 系列「未鉴权即读看板 / token 落盘明文 / 并发写撕裂」而定；防鉴权只在正向路径被验证、负向绕过未被断言的复发。 g-756：8 个 *-owner-mint.test.ts（24 例，真实宿主登录夹具 _host-auth.ts）同属本专题（并与 integration 层重叠）。",
         "files": [
           "g383-lock-ownership.test.ts",
           "g507-auth-negative-controls.test.ts",
           "g507-evidence-collect.test.ts",
           "g507-http-auth-guard.test.ts",
+          "g507-http-auth-owner-mint.test.ts",
           "g507-http-auth-real-host.test.ts",
-          "g507-http-auth-surface.test.ts"
+          "g507-http-auth-surface.test.ts",
+          "g610-owner-mint-real-host.test.ts",
+          "g612-att011-F-owner-mint.test.ts",
+          "g612-goal-budget-http-owner-mint.test.ts",
+          "g612-goal-budget-ui-owner-mint.test.ts",
+          "g667-plugin-archive-http-owner-mint.test.ts",
+          "g667-plugin-revoke-http-owner-mint.test.ts",
+          "requests-g661-real-host-owner-mint.test.ts"
         ]
       },
       "event-first": {
@@ -487,7 +507,6 @@
           "g612-budget-cooldown-fake-clock.test.ts",
           "g612-d1-budget-edit-after-care.test.ts",
           "g612-d2-old-outcome-multitarget.test.ts",
-          "g612-goal-budget-http.test.ts",
           "g612-idle-cold-resume.test.ts",
           "g612-legacy-pause-upgrade-cooldown.test.ts",
           "g612-legacy-unknown-run.test.ts",
@@ -519,7 +538,7 @@
         ]
       },
       "hostProfiles": {
-        "description": "g-647 真实宿主 profile 矩阵的**默认专题集合**：三 profile（0.2.2-rc.5 参考栈 / 0.2.3-alpha.2 / 0.2.3-alpha.3）各自必跑的真实宿主用例——g474 真实宿主 child 工作目录基线、g505 保活、g506 关照、g506 启动自举。为 g-645 回归「未固定栈 + 整层无输出重跑」事故而建；防「用本机当前全局宿主冒充兼容证据」与「隐性混栈跑到中途才炸」复发。**只是矩阵默认集合**，不是层级、不被任何层 include；矩阵另可用 --suite 追加 g507/g610/g612/g618/g628 等文件（它们的归类口径见 docs/test-tiers.md §3.1）。",
+        "description": "g-647 真实宿主 profile 矩阵的**默认专题集合**：两 profile（0.3.0 参考栈 / 0.4.0-alpha.1）各自必跑的真实宿主用例——g474 真实宿主 child 工作目录基线、g505 保活、g506 关照、g506 启动自举。为 g-645 回归「未固定栈 + 整层无输出重跑」事故而建；防「用本机当前全局宿主冒充兼容证据」与「隐性混栈跑到中途才炸」复发。**只是矩阵默认集合**，不是层级、不被任何层 include；矩阵另可用 --suite 追加 g507/g610/g612/g618/g628 等文件（它们的归类口径见 docs/test-tiers.md §3.1）。",
         "files": [
           "g474-child-reuse.test.ts",
           "g505-keepalive.test.ts",
@@ -530,8 +549,8 @@
         "extraSuites": {
           "description": "矩阵 `--suite` 可追加的真实宿主文件及其**不进默认集合**的理由（归类口径，与 docs/test-tiers.md §3.1 一致）。",
           "files": {
-            "g507-http-auth-real-host.test.ts": "真实 WebServer + 宿主鉴权链路；B2–B6 需要宿主签发 owner cookie —— alpha.2/alpha.3 无公开 mint 面（见环境文档 §9），故不进默认集合，按 --suite 显式跑并如实报告。",
-            "g610-single-active-real-host.test.ts": "单活派发/管理动作；rev-02/rev-03 的 owner HTTP 路径同 g507 的认证面依赖，其余用例三 profile 可跑。",
+            "g507-http-auth-real-host.test.ts": "真实 WebServer + 宿主鉴权链路；B0/B1/B7 留在本文件（参考栈可跑），B2–B6 需要宿主签发 owner cookie 的用例已按用例粒度迁到 g507-http-auth-owner-mint.test.ts（focused/owner-mint，见环境文档 §9）。",
+            "g610-single-active-real-host.test.ts": "单活派发/管理动作；15 个非 mint 用例留在本文件（参考栈可跑），rev-02/rev-03 的 owner HTTP 用例迁到 g610-owner-mint-real-host.test.ts（focused/owner-mint）。",
             "g612-pause-budget-realhost.test.ts": "关照暂停/预算计时的真实宿主版；慢（真实等待），归 perf 标签按需单跑。",
             "g618-care-wake-compact.test.ts": "curator/唤醒压缩真实宿主版；单轮约 60s 真实等待，归 full + perf 标签按需单跑。",
             "g628-real-cold-child.test.ts": "冷启动子代理真实宿主版；慢，归 focused/reuse-baseline 与按需运行。"
@@ -774,6 +793,10 @@
         {
           "file": "worktree-isolation-g283.test.ts",
           "g713-family": "isolation"
+        },
+        {
+          "file": "g743-instance-tmpdir.test.ts",
+          "g713-family": "isolation"
         }
       ]
     },
@@ -830,6 +853,10 @@
         },
         {
           "file": "g629-tier-manifest.test.ts",
+          "g713-family": "gateIntegrity"
+        },
+        {
+          "file": "g744-test-gate-credential.test.ts",
           "g713-family": "gateIntegrity"
         }
       ]

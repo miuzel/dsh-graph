@@ -27,7 +27,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -249,7 +249,13 @@ test("g-415 判据3 变异对照：去掉覆盖断言后提前退出形态复活
 
   const dir = mkdtempSync(join(tmpdir(), "dsh-graph-g415-mutant-"));
   try {
-    const mutantHelper = join(dir, "nested-runner-mutant.ts");
+    // g-760：nested-runner 的 parseEventChannel 唯一实现在 core/domain/test-event-channel.ts，
+    // 变异副本经相对路径 `../../domain/test-event-channel.ts` 引用它 ⇒ 沙箱内按同构层级镜像：
+    // `<dir>/core/tests/fixtures/nested-runner-mutant.ts` ↔ `<dir>/core/domain/test-event-channel.ts`。
+    mkdirSync(join(dir, "core", "domain"), { recursive: true });
+    mkdirSync(join(dir, "core", "tests", "fixtures"), { recursive: true });
+    copyFileSync(join(repoRoot, "core", "domain", "test-event-channel.ts"), join(dir, "core", "domain", "test-event-channel.ts"));
+    const mutantHelper = join(dir, "core", "tests", "fixtures", "nested-runner-mutant.ts");
     writeFileSync(mutantHelper, mutantHelperSrc);
     const fixed = mutantSrc.replace(
       /const repoRoot = join\(dirname\(fileURLToPath\(import\.meta\.url\)\), "\.\."\);/,

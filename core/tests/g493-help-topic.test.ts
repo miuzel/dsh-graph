@@ -834,7 +834,7 @@ test("g-493 D6（g-495 返工项 A）：usage 资产不可读 ⇒ **真实 execu
   const pkgRoot = mkdtempSync(join(tmpRoot, "g495-d6-"));
   try {
     // 逐字节复制私有包（index.js + prompts/ + core/ + lib/），使副本可**真实 apply()**。
-    for (const rel of ["index.js", "package.json"]) {
+    for (const rel of ["index.js", "instance-tmpdir.js", "package.json"]) {
       const from = join(distDir, rel);
       if (existsSync(from)) copyFileSync(from, join(pkgRoot, rel));
     }

@@ -123,3 +123,58 @@ node scripts/isolated-dsh-instance.mjs stop --config cfg.json        # 端口释
 - 不改正式仓库 `.dsh-graph`，不动 `main` / 发布 / Alpha tarball / `g-731`；不影响 3080 / 44860 / 46101 上的实例。
 - 不运行耗时的真实 dsh-graph 基准；轻量验证上限 1 个微型模拟项目、1 次启动、1 组会话/子代理。
 - 平台：linux/WSL2（bash + GNU coreutils）；原生 Windows/macOS 未验证。
+
+## 8. 子代理 TMPDIR 的跨调用语义与已知宿主限制（g-743）
+
+### 8.1 根因（宿主 0.2.3-alpha.3，不改宿主）
+
+宿主 `dsh-sandbox-local` 对 `workspace-write` 的 bwrap profile 是
+`--ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp --bind <workspaceRoot> <workspaceRoot> ...`
+（`dsh-sandbox-local/src/profiles.ts` 的 `bwrapProfileArgs`）：**`/tmp` 被单次调用内的临时 tmpfs 覆盖**。
+
+启动器（`scripts/isolated-dsh-instance.mjs`）把 `TMPDIR` 设为 `<expRoot>/tmp`（默认在 `/tmp` 之下的
+`/tmp/dsh-ab-exp/arm-x/exp/tmp` 一类路径）——它位于被覆盖的 `/tmp` 子树内 ⇒ 每个被沙箱包装的 bash 命令里
+这个目录都不存在：第一次 `mkdir -p` 成功（写进该次调用的 tmpfs），**下一条独立命令再访问就 ENOENT**；
+Node `mkdtempSync` 于是在 executor 里报 `ENOENT ... mkdtemp '<expRoot>/tmp/...'`（A/B 日志
+`tmp/dsh-ab-exp/full-children-{a,b}.json`，B seq 41/49/73/81/89/97）。同一 profile 只把 `workspaceRoot`
+与 `additionalWritableRoots` 以 `--bind` 真实挂回，`/tmp` 不在其中。
+
+### 8.2 规避（dsh-graph 可控范围）
+
+`dsh-graph-host/instance-tmpdir.js` + `index.js` 的 `agent/created` 监听：用宿主公开 API
+`ctx.sandboxPolicy.registerWritableRoot(session, directory)` 把「该会话 workspace 所属隔离实例的 TMPDIR」
+登记为**会话级**额外可写根（不新增沙箱能力、不改正式 profile、不做 profile 级全局配置）。
+
+- **预期路径**：`TMPDIR === <expRoot>/tmp`，且 `workspace` 位于 `<expRoot>` 的兄弟运行根下（启动器布局
+  `<runRoot>/exp/tmp` + `<runRoot>/mock`；workspace 不在 `<expRoot>` 内）；`<expRoot>` 不在仓库/worktree、
+  不在 `$HOME/.dsh`、不是 `.dsh-graph`、不是 `/tmp` 根。
+- **跨调用语义**：登记后该会话的 **bash 调用**（含子代理 executor/reviewer 的独立命令）都在真实目录
+  `<expRoot>/tmp` 上读写——连续两次独立命令 `mkdir`/`cat` 成功，Node `mkdtempSync` 成功；不再出现
+  「一次 mkdir 后下一次失效」。
+- **会话级隔离**：每个会话只登记自己 workspace 所属实例的 TMPDIR（登记表是 `WeakMap<Agent, …>`，宿主侧
+  也按 session 隔离）；不同实例的 TMPDIR 互不相同、互不授权——A 实例的 workspace 不会拿到 B 实例的 TMPDIR。
+  会话 workspace 与宿主 `sandboxPolicy.sessionWorkspaceRoot` 同源：`workingDirectory.get(session)` 优先，
+  其次 `session.header.cwd`；两者皆空则不登记。插件卸载/HMR 时 `disposers` 会释放所有仍存活的会话级登记
+  （另由 `agent/disposed` 释放已销毁会话）。
+- **fail-closed（不回落）**：非 `<expRoot>/tmp` 形态、TMPDIR 不存在/非目录、workspace 与 expRoot 不同运行根、
+  TMPDIR 位于仓库/worktree、`$HOME/.dsh`、`.dsh-graph` 或 `/tmp` 根、无 `sandboxPolicy`/`registerWritableRoot`
+  或登记抛错 —— 一律**不授予**（打印 `[dsh-graph-host] TMPDIR 授权拒绝（fail-closed）：<原因>`），绝不
+  回落到 `/tmp`、仓库 tmp、其他 worktree 或 `~/.dsh`；沙箱仍按既有 workspace 边界执行。
+  仓库/worktree 根集合由**生产接线自行推导**（不依赖测试注入）：workspace 的 Git 归属（`git worktree list`
+  全部 worktree、`--show-toplevel`、`--git-common-dir` 的父目录）＋ 插件自身包根（`import.meta.url` 所在
+  目录及其父目录）；因此仓库/worktree 内任何路径（含仓库 `tmp/` 内的实例布局）都会被拒。
+- **旧宿主 / 无沙箱**：缺 `ctx.sandboxPolicy.registerWritableRoot` 时静默跳过（无沙箱就不存在该问题）。
+
+### 8.3 已知宿主限制（dsh 侧未修，需宿主改 profile 才能彻底解决）
+
+- 宿主若把 boot 的 `TMPDIR` 放在 `/tmp` 之下（本启动器默认如此），**不登记**该会话时仍会复现 8.1 的
+  ENOENT（负向对照见 `core/tests/g743-instance-tmpdir.test.ts` 用例 ①：不登记时第二次 `cat` 失败）。
+  彻底根治需宿主在 `bwrapProfileArgs` 里对 `workspace-write` 提供真实 `/tmp` 落盘（或显式 bind `os.tmpdir()`）。
+- 其他只读内核限制（`read-only` 模式）不授予 TMPDIR 可写根（`registerWritableRoot` 只影响 `workspace-write`）。
+- `dsh-test-web.sh` 的测试 workspace 位于仓库 `tmp/` 内，按 AGENTS.md 常驻约定不适用本授权（其 `TMPDIR`
+  不指向 `expRoot/tmp` 形态）；本模块只服务隔离实例（`isolated-dsh-instance.mjs`）。
+- 原生 Windows/macOS 的宿主沙箱语义不同，本模块未在原生平台验证。
+
+最小复现见 `core/tests/g743-instance-tmpdir.test.ts`：① 真实 bwrap 授权前后对照（`--tmpfs /tmp` 下授权
+`--bind <expRoot>/tmp` 后两次独立命令成功、Node `mkdtempSync` 成功）；② 两实例交叉判定；③ 拒绝面清单；
+④ `apply()` 的 `agent/created` 接线。启动器配置可照 §1 构造 `expRoot`/`workspace` 同运行根目录即可。

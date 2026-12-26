@@ -960,11 +960,11 @@ test("g-716 判据①：真实清单的**每一份**家族成员都自带归属�
       objects++;
     }
   }
-  assert.equal(members, 46, "真实清单必须有 46 条登记（43 份不同文件 + 3 份跨族重复登记）");
-  assert.equal(new Set([...familyOwnershipMap(manifest).keys()]).size, 43, "43 份不同文件一份不少");
+  assert.equal(members, 48, "真实清单必须有 48 条登记（45 份不同文件 + 3 份跨族重复登记；g-744 新增 1 份）");
+  assert.equal(new Set([...familyOwnershipMap(manifest).keys()]).size, 45, "45 份不同文件一份不少（g-744 新增 1 份）");
   assert.ok(nonFloor > 0, "必须存在非下限成员（否则本判据退化为只守下限）");
   t.diagnostic(
-    `evidence: suite=g716-family-self-attest members=${members} distinct=43 objects=${objects} ` +
+    `evidence: suite=g716-family-self-attest members=${members} distinct=44 objects=${objects} ` +
       `floor=${members - nonFloor} nonFloor=${nonFloor} missingClaims=0`,
   );
 });
@@ -975,11 +975,11 @@ test("g-716 验收（核心）：把**任一非下限成员**错放到别的家�
   const before = familyOwnershipMap(manifest0);
   // 遍历**每一个**非下限成员（不是只测一个样例）：全部都必须被判红。
   const victims = [...before].filter(([file]) => !floor.has(file));
-  assert.ok(victims.length >= 16, `非下限成员应 ≥16 份，实际 ${victims.length}（否则本判据覆盖面不足）`);
+  assert.ok(victims.length >= 19, `非下限成员应 ≥19 份，实际 ${victims.length}（否则本判据覆盖面不足）`);
   assert.equal(
     victims.filter(([, v]) => v.registered.length === 1).length,
-    15,
-    "非下限成员里应有 15 份单一归属（另 2 份跨族重复登记，见下方单独判据）",
+    17,
+    "非下限成员里应有 17 份单一归属（另 2 份跨族重复登记，见下方单独判据）",
   );
   let checked = 0;
   for (const [victim, slot] of victims) {
@@ -1040,7 +1040,7 @@ test("g-716 验收（核心）：把**任一非下限成员**错放到别的家�
     );
     checked++;
   }
-  assert.ok(checked >= 16, `必须逐个覆盖全部非下限成员，实际只覆盖 ${checked} 份`);
+  assert.ok(checked >= 17, `必须逐个覆盖全部非下限成员，实际只覆盖 ${checked} 份`);
 });
 
 test("g-716 验收（负向对照四步）：错放 ⇒ 红 / 还原 ⇒ 绿 / 错放别处 ⇒ 仍红 / 并集始终不变", () => {
@@ -1186,8 +1186,8 @@ test("g-716 判据：四个下游消费方对**混合形态**可预测（不得�
       if (f) mapped.set(f.replace(/^core\/tests\//, ""), labels[name] ?? name);
     }
   }
-  assert.deepEqual(list(new Set(mapped.keys())), list(new Set(familyFiles(real))), "g644 映射必须覆盖全部 43 份");
-  assert.equal(mapped.size, 43, "g644 家族映射必须是 43 份（对象形态不得丢失）");
+  assert.deepEqual(list(new Set(mapped.keys())), list(new Set(familyFiles(real))), "g644 映射必须覆盖全部 44 份");
+  assert.equal(mapped.size, 45, "g644 家族映射必须是 45 份（对象形态不得丢失；g-744 新增 1 份测试门禁凭证套件）");
 
   // ④ g660：`.includes` 必须改成按文件名比对（同一混合清单下能命中对象形态成员）。
   const g660Src = readFileSync(join(repoRoot, "core", "tests", "g660-board-request-service.test.ts"), "utf8");

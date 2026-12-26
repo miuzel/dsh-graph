@@ -7,7 +7,7 @@
 <!-- dsh-graph:phrase:concurrency -->
 - **并发逻辑**：涉及并发/状态机时必须做并发专项验证（重复调用、竞态窗口、CAS 冲突），不能只靠串行路径通过。
 <!-- dsh-graph:phrase:isolated -->
-- **独立工作树**：本次在隔离 worktree 内执行；工作位置步骤与提交边界见上方「强制 worktree 隔离」：先跑 `git worktree list` 核实路径与分支，之后每条命令先 `cd <该绝对路径>` 或对 git 用 `git -C <绝对路径>`。新建树可能缺 `node_modules` / `tmp/build-deps` / `dist`——构建或跑脚本前**先**用项目自带入口准备（脚本会自动解析依赖位置），**不要**逐个 export 环境变量，也**不要**跑任何包管理器安装。
+- **独立工作树**：本次在隔离 worktree 内执行；工作位置步骤与提交边界见上方「强制 worktree 隔离」块（含 `git worktree list`、`cd <绝对路径>`、`git -C <绝对路径>` 与主树禁止改动）。新建树可能缺 `node_modules` / `tmp/build-deps` / `dist`——构建或跑脚本前**先**用项目自带入口准备（脚本会自动解析依赖位置），**不要**逐个 export 环境变量，也**不要**跑任何包管理器安装。
 <!-- dsh-graph:phrase:shared -->
 - **共享工作区保护**：本次不是隔离执行，改动直接落在共享工作区——**不要**建 `.worktrees/` 子目录，也**不要** `cd` 到别的树执行；**先**确认没有其他尝试正在改动同一批文件，写盘前核对绝对路径，**绝不**删除或回退不属于本次改动的文件。
 <!-- dsh-graph:phrase:owner -->

@@ -1531,6 +1531,18 @@ harness 组合矩阵 | 平台=win32 | H1=PASS H2=PASS H3=SKIP(需真机/实例) 
 - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
 - **Linux / WSL2**：✅ 已实测（v1.7.0-rel，worktree `.worktrees/v1.7.0-rel`，代码候选提交 `a9137be`）：构建、类型检查、打包与无参全集门禁通过；发布清单数字见 `docs/release-checklist-v1.7.0.md`。
 
+### 7.19 v1.8.0（2026-12-26，正式发布准备）
+
+- **原生 Windows**：✅ **已实测通过**（最终发布包 `dsh-graph-1.8.0.tgz`，sha256 `c23f79ffd5912487e5ac11cd7b832d25e9fac6e98d032ce17aff9540e864a921`，2691052 B，128 文件；2026-12-26 主管真机回传，原生 `win32/x64`，Node `v24.21.0`；DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1` 两个隔离 profile 内精确 `allow-version`，未改全局 profile）：**PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 **32 步**，harness 组合 **5/6**（H3 显式跳过），T4/T5 通过。唯一 T1 台账层告警由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 98 项 / 329 处，忽略 0 行）闭环；详见 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md)。
+- **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
+- **Linux / WSL2**：✅ 已实测（v1.8.0 候选树 `.worktrees/g-761-att-01`，代码候选提交 `e6ad87b`）：构建、类型检查、打包与无参全集门禁通过；发布清单数字见 `docs/release-checklist-v1.8.0.md`。
+
+### 7.20 v1.8.1（2026-12-26，安装兼容补丁）
+
+- **Linux / WSL2**：✅ 已实测（候选树 `.worktrees/g-762-att-01`，代码候选提交 `292e568`）：构建、打包与无参全集门禁通过（`node scripts/run-tests.mjs`：`tests=4508 pass=4508 fail=0 skipped=0 cancelled=0 todo=0 exit=0`）；隔离 DSH `0.3.0-rc.4` 与 `0.3.0-rc.5` 执行 `plugin add out/dsh-graph-1.8.1.tgz` 成功、安装后版本为 `1.8.1`，无需 `allow-version`；`dsh-graph@1.8.1` 线上包解包后与本地 tarball 128 个文件 `diff -rq` 一致。
+- **原生 Windows**：⚠️ **本版未重跑 T1–T5**（本版只调整宿主兼容声明与版本号；v1.8.0 原生 Windows 证据见 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md)）。本版不宣称 Windows 已验证。
+- **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
+
 ### 7.16 v1.3.1（2026-12-16，承自 g-684 / g-687 发布清单 → g-685 归位）
 
 > 归位理由同 §7.15。原始报告：[windows-gate-v1.3.1.md](windows-gate-v1.3.1.md)。

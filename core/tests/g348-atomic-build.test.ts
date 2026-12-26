@@ -237,7 +237,8 @@ function makeSandbox(): Sandbox {
   cpSync(join(repoRoot, "core", "service"), join(repo, "core", "service"), { recursive: true });
   mkdirSync(join(repo, "core"), { recursive: true });
   for (const name of readdirSync(join(repoRoot, "core"))) {
-    if (name.endsWith(".ts")) cpSync(join(repoRoot, "core", name), join(repo, "core", name));
+    // g-760：`core/*.ts`（编译真源）与 `core/test-gate-credential.mjs`（随包复制进 dist 的真实入口）。
+    if (name.endsWith(".ts") || name.endsWith(".mjs")) cpSync(join(repoRoot, "core", name), join(repo, "core", name));
   }
   for (const name of ["tsconfig.json", "package.json"]) {
     cpSync(join(repoRoot, name), join(repo, name));

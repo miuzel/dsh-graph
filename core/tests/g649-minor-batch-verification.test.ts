@@ -50,7 +50,15 @@ const sourceI18n = () => readFileSync(join(clientDir, "i18n.js"), "utf8");
 
 const CJK = /[\u3400-\u9fff]/;
 
-/** 承重关键句（zh）——逐条对应验收项 1/3/4/5/6/7/8，缺任一条即视为豁免不成立。 */
+/**
+ * 承重关键句（zh）——逐条对应验收项 1/3/4/5/6/7/8，缺任一条即视为豁免不成立。
+ *
+ * g-724 F1 契约迁移：原本锁在这份**执行者**资产的「主管批次执行/证据口径」长文本已交还给
+ * 主管流程真源 `prompts/supervisor-guide.zh.md`（同源规则早已在那里）；执行者侧只保留一行
+ * 口径。故把「批次执行 / 失败归因 / 不得冒充独立证据」几条键**迁到指南侧断言**
+ * （见 `GUIDE_BATCH_KEYS_ZH`），执行者侧改为断言那一行执行者口径本身在场。承重语义一条不减，
+ * 不是删断言。
+ */
 const KEYS_ZH = [
   "豁免范围只有一件事",
   "自行跑 full 分层 / 全集",
@@ -70,13 +78,28 @@ const KEYS_ZH = [
   "依赖变更",
   "构建链改动",
   "负责人明确要求逐目标全量",
-  "项目约定的版本集成分支",
+  // —— 执行者侧一行口径（F1 后形态）：批次归主管、只报自跑证据、不得冒充独立证据。
+  "批次执行与证据口径",
+  "主管成批执行",
+  "prompts/supervisor-guide.zh.md",
+  "你的 attempt 只报自跑证据",
+  "full 已按小改动批量验证机制交由主管成批验证",
+  "不得以批次全量冒充本目标的独立证据",
+];
+
+/**
+ * 批次流程（主管动作）承重句（zh）——F1 后断言落点是**主管指南**真源，不是执行者资产。
+ * 原 KEYS_ZH 里锁在执行者资产上的批次键逐条迁到这里，等价覆盖、不删守卫。
+ */
+const GUIDE_BATCH_KEYS_ZH = [
+  "版本集成分支",
   "一次性",
-  "批次成员与验证时间点",
+  "批次成员（目标 id 列表）与验证时间点",
   "批次全量失败必须定位到具体改动并回退或返工",
   "不得以「批次混测」为由含糊收口",
   "不得冒充每个目标的独立证据",
 ];
+
 /** 承重关键句（en）：与 zh 语义一一对应（不要求逐字互译，但每条都必须真实存在）。 */
 const KEYS_EN = [
   "Exactly one step is exempt",
@@ -96,9 +119,20 @@ const KEYS_EN = [
   "dependency changes",
   "build-chain changes",
   "per-goal full runs",
-  "the project's agreed version integration branch",
+  // —— 执行者侧一行口径（F1 后形态）。
+  "Batch execution and evidence semantics",
+  "the supervisor runs the batch full suite",
+  "prompts/supervisor-guide.en.md",
+  "reports only the evidence you ran yourself",
+  "full has been handed to the supervisor for batch verification under the small-change batch mechanism",
+  "must not masquerade as this goal's independent evidence",
+];
+
+/** 批次流程（主管动作）承重句（en）——落点同 zh 侧：主管指南真源。 */
+const GUIDE_BATCH_KEYS_EN = [
+  "version integration branch",
   "once",
-  "batch members and verification timestamp",
+  "batch members (goal id list) and verification timestamp",
   "traced to the specific change and rolled back or reworked",
   'never settle vaguely as "mixed batch testing"',
   "must not masquerade as each goal's independent evidence",
@@ -132,6 +166,37 @@ test("g-649 判据 1/3-8：zh/en 豁免资产逐字对偶（行数相等且承�
   }
   assert.ok(exemptionPasses(zh, KEYS_ZH), "zh 豁免资产必须含全部承重句");
   assert.ok(exemptionPasses(en, KEYS_EN), "en 豁免资产必须含全部承重句");
+});
+
+test("g-649 判据 1/3-8（F1 迁移）：批次流程真源落在主管指南 zh/en，且执行者侧只留一行口径", () => {
+  // g-724 F1：主管批次执行/证据口径的执行者长文本已交还 supervisor-guide（同源规则早已在那里）。
+  // 等价覆盖：原 KEYS_ZH/KEYS_EN 里的批次键逐条改在指南侧断言，执行者资产断言那一行指针口径。
+  for (const [lang, guideKeys] of [["zh", GUIDE_BATCH_KEYS_ZH], ["en", GUIDE_BATCH_KEYS_EN]] as const) {
+    const guide = sourceGuide(lang);
+    for (const k of guideKeys) {
+      assert.ok(guide.includes(k), `主管指南（${lang}）必须承载批次流程承重句：${k}`);
+    }
+  }
+  // 负向对照：在批次小节内删掉任一批次承重句 ⇒ 述谓必红（用唯一出现的句子，证明确实是新断言在承重）。
+  const zhGuide = sourceGuide("zh");
+  const secStart = zhGuide.indexOf("#### 小改动批量验证豁免");
+  const secEnd = zhGuide.indexOf("## 技术选型与架构评估", secStart);
+  assert.ok(secStart >= 0 && secEnd > secStart, "zh 指南必须含批次小节");
+  const section = zhGuide.slice(secStart, secEnd);
+  for (const k of GUIDE_BATCH_KEYS_ZH) {
+    assert.ok(section.includes(k), `批次小节必须含指南承重句：${k}`);
+  }
+  // 只对唯一出现的承重句做「删掉必红」对照（多次出现的短语无法用单次替换证伪）。
+  for (const k of ["批次全量失败必须定位到具体改动并回退或返工", "不得以「批次混测」为由含糊收口", "不得冒充每个目标的独立证据"]) {
+    assert.equal(section.replace(k, "（已删）").includes(k), false, `批次小节删掉承重句必须判红：${k}`);
+  }
+  // 执行者侧只剩一行口径：原来承载长文本的「批次执行」「证据口径」两条标题不得再出现。
+  const zh = sourceAsset("zh");
+  const en = sourceAsset("en");
+  assert.ok(!zh.includes("**批次执行**"), "执行者资产不得再承载主管批次流程长文本");
+  assert.ok(!zh.includes("**证据口径**"), "执行者资产不得再承载主管证据口径长文本");
+  assert.ok(!en.includes("**Batch execution**"), "en 执行者资产不得再承载主管批次流程长文本");
+  assert.ok(!en.includes("**Evidence semantics**"), "en 执行者资产不得再承载主管证据口径长文本");
 });
 
 test("g-649 判据 1/3-8 负向对照：删掉任一承重句 / 破坏定界标记 ⇒ 述谓必红", () => {

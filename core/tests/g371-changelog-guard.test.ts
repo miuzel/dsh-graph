@@ -36,6 +36,14 @@ const CHANGELOG_PATH = join(repoRoot, "CHANGELOG.md");
  * 这是「删整节 / 删某节一条」必红的唯一可靠手段（M3 复盘：弱规则接不住多条节内的删除）。
  */
 const EXPECTED_SECTIONS: Array<{ version: string; bullets: number }> = [
+  // v1.8.0 正式版节；alpha.3–alpha.6 为预发布试用版本节（alpha 发布，正式节已收口）。
+  { version: "v1.8.1", bullets: 1 },
+  { version: "v1.8.0", bullets: 5 },
+  { version: "v1.8.0-alpha.6", bullets: 4 },
+  { version: "v1.8.0-alpha.5", bullets: 3 },
+  // g-760：v1.8.0-alpha.4 是预发布版本节（alpha 发布，v1.8.0 正式节尚未收口）。
+  { version: "v1.8.0-alpha.4", bullets: 4 },
+  { version: "v1.8.0-alpha.3", bullets: 3 },
   { version: "v1.7.0", bullets: 4 },
   { version: "v1.6.0", bullets: 5 },
   { version: "v1.3.1", bullets: 3 },
@@ -129,8 +137,9 @@ function newerFirst(a: Section, b: Section): number {
     if (a.parts[i] !== b.parts[i]) return a.parts[i] - b.parts[i];
   }
   if (a.prerelease === b.prerelease) return 0;
-  if (a.prerelease === null) return -1;
-  if (b.prerelease === null) return 1;
+  // 同版本号下正式版（无 prerelease）比预发布更新：倒序列表中正式版应排在 alpha 之前。
+  if (a.prerelease === null) return 1;
+  if (b.prerelease === null) return -1;
   const pa = a.prerelease.slice(1).split(".");
   const pb = b.prerelease.slice(1).split(".");
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {

@@ -27,7 +27,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -191,6 +191,10 @@ async function loadMutantHelper(transform: (src: string) => string): Promise<{
   mkdirSync(fixturesDir, { recursive: true });
   mkdirSync(join(dir, "scripts"), { recursive: true });
   symlinkSync(REPORTER, join(dir, "scripts", "test-reporter-events.mjs"));
+  // g-760：helper 的 parseEventChannel 唯一实现已下沉到 core/domain/test-event-channel.ts；
+  // 变异副本与真实 helper 同构（相对导入 `../../domain/test-event-channel.ts`）须同步镜像该域模块。
+  mkdirSync(join(dir, "core", "domain"), { recursive: true });
+  copyFileSync(join(repoRoot, "core", "domain", "test-event-channel.ts"), join(dir, "core", "domain", "test-event-channel.ts"));
   const mutantPath = join(fixturesDir, "nested-runner-mutant.ts");
   writeFileSync(mutantPath, mutantSrc);
   const helper = (await import(pathToFileURL(mutantPath).href)) as typeof import("./fixtures/nested-runner.ts");

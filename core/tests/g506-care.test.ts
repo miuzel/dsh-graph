@@ -732,8 +732,14 @@ async function loadHostStack() {
   const systemPrompt = await load("dsh-system-prompt");
   const tools = await load("dsh-tools");
   const loop = await load("dsh-agent-loop");
+  // g-747：0.4.x 线 SessionStore 在独立包 + 需要 sessionData 服务（0.3.x 线无该包）——能力探测。
+  let sessionStore: any = null;
+  try { sessionStore = await load("dsh-session-store"); } catch { /* 0.3.x 线 */ }
+  let sessionData: any = null;
+  try { sessionData = await load("dsh-session-data-persisted"); } catch { /* 0.3.x 线 */ }
   return {
-    Context: cordis.Context, llm, AgentRegistry: agent.AgentRegistry, SessionStore: session.SessionStore,
+    sessionData,
+    Context: cordis.Context, llm, AgentRegistry: agent.AgentRegistry, SessionStore: sessionStore?.SessionStore ?? session.SessionStore,
     SessionProjections: projection.default, SystemPrompt: systemPrompt.SystemPrompt, ToolRuntime: tools.ToolRuntime,
     AgentLoop: loop.AgentLoop,
     // g-617：0.2.2 起 tool 批次需要已装载的执行器；g-647：按栈实际形状安装（alpha.2 及更早 = executor-native，
@@ -780,11 +786,12 @@ function makeFakeAdapter(LlmAdapter: any) {
 }
 
 async function makeRealHost() {
-  const { Context, llm: llmMod, AgentRegistry, SessionStore, SessionProjections, SystemPrompt, ToolRuntime, AgentLoop, installToolRuntime } = await loadHostStack();
+  const { Context, llm: llmMod, AgentRegistry, SessionStore, SessionProjections, SystemPrompt, ToolRuntime, AgentLoop, installToolRuntime, sessionData } = await loadHostStack();
   const hostCtx = new Context();
   new SessionStore(hostCtx);
+  if (sessionData?.PersistedSessionDataService) new sessionData.PersistedSessionDataService(hostCtx);
   new SessionProjections(hostCtx);
-  const systemPrompt = new SystemPrompt(hostCtx, {});
+  const systemPrompt = new SystemPrompt(hostCtx, SystemPrompt.Config ? SystemPrompt.Config({}) : {});
   new ToolRuntime(hostCtx, {});
   await installToolRuntime(hostCtx);
   const reg = new AgentRegistry(hostCtx);

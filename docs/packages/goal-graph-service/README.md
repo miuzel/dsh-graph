@@ -8,3 +8,7 @@ MCP 每请求先验 `Authorization: Bearer` 再解析业务。
 或 `import { runServeCommand } from "goal-graph-service"`。
 
 完整安装、验证与排障见 **INSTALL.md**。
+
+## License
+
+MIT —— 见包内 [LICENSE](LICENSE)（与仓库根 [LICENSE](https://github.com/miuzel/dsh-graph/blob/main/LICENSE) 内容一致）。

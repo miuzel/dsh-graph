@@ -479,6 +479,23 @@ export function extractExplicitStructuredClaims(
         matchedAny = true;
         out.push({ key: claimKey, value: a.value, excerpt: line.slice(0, 120) });
       }
+      // g-749（G-02）：中文括号包裹的显式声明槽位。
+      //
+      // 窄形：列表符 + **已登记键** + 紧贴的全角/半角括号包裹单值；括号闭合后只允许行尾/标点/空白
+      // （复合句不拆第二份声明）。括号值必须是 sha 形态（7–40 位十六进制）才入账 —— 对账只认
+      // 显式槽位，不把散文变成声明。未登记的键照旧走上面的未登记说明（可见、不静默丢）。
+      if (!consumed && !matchedAny) {
+        const zh = /^(?:[-*]\s+)?([A-Za-z][\w.]*)\s*[（(]\s*([^（）()]+?)\s*[）)]\s*(?:[\s,;，；。、.]+)?$/.exec(line);
+        if (zh) {
+          const claimKey = resolveClaimKey(zh[1].trim());
+          const rawVal = claimValue(zh[2]);
+          const looksSha = /^[0-9a-f]{7,40}$/i.test(rawVal);
+          if (claimKey && looksSha) {
+            out.push({ key: claimKey, value: rawVal, excerpt: line.slice(0, 120) });
+            consumed = true;
+          }
+        }
+      }
       if (!matchedAny && inner.sawUnknownKey) pushUnregisteredNotice(parsed, inner.firstUnknownKey, line);
     }
   }

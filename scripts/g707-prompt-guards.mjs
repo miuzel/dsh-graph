@@ -386,6 +386,16 @@ export function signatureLineCount(text, wire) {
   return String(text ?? "").split("\n").filter((line) => line.includes(wire)).length;
 }
 
+/** g-760 返工：G2 的重复上限是「纪律约束不重复」的计数——**环境事实**行的 `worktree` 字样（已安装
+ *  入口的绝对路径可能经过 `.../.worktrees/g-760-att-02/...`）不是约束重复。签名匹配前先移除这类
+ *  路径 token（仅用于 `worktree` 签名；其它签名不受影响）。路径替换成占位符，不删除整行。
+ *  该归一化只对 `worktree` 生效，保持「同一约束多写一行即红」的判别力。 */
+function normalizeG2Line(line, wire) {
+  if (wire !== "worktree") return line;
+  // 路径 token 以 `<placeholder>` 整体替换（占位符里不含 `worktree` ⇒ 不再计入约束签名）。
+  return String(line ?? "").replace(/[^\s`"')]*[\\/]\.worktrees?\/[^\s`"')]*/g, "<wt-path>");
+}
+
 /**
  * @returns {{ ok: boolean, over: Array<{id,max,count}>, under: Array<{id,min,count}>, counts: Record<string,number> }}
  */
@@ -395,7 +405,7 @@ export function checkG2NoDuplicateConstraints(prompt, signatures = SIGNATURE_SOU
   const over = [];
   const under = [];
   for (const sig of signatures) {
-    const count = signatureLineCount(text, sig.wire);
+    const count = String(text ?? "").split("\n").filter((line) => normalizeG2Line(line, sig.wire).includes(sig.wire)).length;
     counts[sig.id] = count;
     if (typeof sig.max === "number" && count > sig.max) over.push({ id: sig.id, max: sig.max, count });
     if (typeof sig.min === "number" && count < sig.min) under.push({ id: sig.id, min: sig.min, count });

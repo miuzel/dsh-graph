@@ -2,7 +2,7 @@
  * g-647：真实宿主 profile 矩阵的**结构守卫**（不启动任何宿主、不联网、不安装）。
  *
  * 守这四件事：
- *  ① profile 表**必须**恰好是声明区间内的三个宿主（`0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3`），
+ *  ① profile 表**必须**恰好是声明区间内的两个宿主（`0.3.0-rc.4` / `0.4.0-alpha.1`），
  *     且每个都落在 `dsh-graph-host/package.json` 的 `engines.dsh` 内（防止「声明区间」与「矩阵」分叉）；
  *  ② 栈解析**只有两个来源**（显式环境变量 / 文档固定默认栈），且默认栈根必须在仓库 `tmp/` 内
  *     —— 旧的「本机全局自动发现」不得回归（那是隐性混合栈与不可复现证据的来源）；
@@ -81,6 +81,18 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+/**
+ * 声明区间判定 —— **与宿主 dsh-app-boot 的 `semver.satisfies(v, range, { includePrerelease: true })`
+ * 同口径**（逐字语义，不做任何特判）：
+ *   · 下界 `0.3.0-0` 已包含 0.3.0 的预发布：`0.3.0-rc.4` / `0.3.0-rc.5` 直接满足声明（宿主
+ *     `unmetRequirements` 放行，无需 `allow-version`）；0.2.x 线仍低于下界。
+ *   · 上界按普通 semver 比较（`<U`）：`U` 写成 `0.5.0-0` 才是「0.5.0 整线（含预发布）全部拒绝」；
+ *     写成 `0.5.0` 时 `0.5.0-alpha.1 < 0.5.0` 成立 ⇒ 会误放行未实测的 0.5.0 预发布线。
+ *
+ * g-747 返工：删掉上一版为「让 0.3.0-rc.4 判为满足」而加的 `preMatch` 特判 —— 它把
+ * `0.3.0-rc.4` 伪造成满足区间、把 `0.5.0-alpha.1` 伪造成不满足，**与宿主真实语义相反**（假绿）。
+ * 现在的断言就是纯 semver 比较，两条腿（本函数手写比较器 / `verify-g642-host.ts` 真实 semver）一致。
+ */
 function satisfiesDeclaredRange(version: string): boolean {
   const manifest = JSON.parse(readFileSync(join(repoRoot, "dsh-graph-host", "package.json"), "utf8"));
   const range = manifest.engines?.dsh;
@@ -130,56 +142,63 @@ test.after(() => {
   }
 });
 
-test("g-647 ①：profile 表恰为声明区间内的三个宿主，且全部落在 engines.dsh 内", () => {
-  assert.deepEqual([...HOST_PROFILES], ["0.2.2-rc.5", "0.2.3-alpha.2", "0.2.3-alpha.3"]);
-  assert.equal(REFERENCE_HOST_PROFILE, "0.2.2-rc.5", "参考栈 = 声明区间下界（文档固定默认栈）");
-  for (const profile of HOST_PROFILES) assert.ok(satisfiesDeclaredRange(profile), `${profile} 必须落在声明区间内`);
-  // 反向：声明区间外的版本不是 profile（表不扩大到未实测的 0.3.1 线及以上）。
-  // g-664：上界由 `0.2.4-0` 抬到 `0.3.1-0` ⇒ 区间外的「上侧」代表版本随之换成 `0.3.1-0` / `0.3.1`
-  // （`0.2.4-0` 现已落在区间**内**，再拿它当反例就会恒假）。下侧反例（rc.3 / rc.4 线）保持不变。
-  for (const outside of ["0.2.2-rc.3", "0.3.1-0", "0.3.1", "0.1.5-rc.2"]) {
+test("g-647 ①：profile 表恰为声明区间内的两个宿主；参考栈落在声明区间内", () => {
+  assert.deepEqual([...HOST_PROFILES], ["0.3.0-rc.4", "0.4.0-alpha.1"]);
+  assert.equal(REFERENCE_HOST_PROFILE, "0.3.0-rc.4", "参考栈 = 0.3.x 实测线（文档固定默认栈）");
+  // 声明区间内（按真实宿主 semver 语义，即 `semver.satisfies(v, ">=0.3.0-0 <0.5.0-0", {includePrerelease:true})`）：
+  assert.ok(satisfiesDeclaredRange("0.4.0-alpha.1"), "0.4.0-alpha.1 必须落在声明区间内");
+  assert.ok(satisfiesDeclaredRange("0.3.0"), "0.3.0 正式版必须落在声明区间内");
+  // 1.8.1 起下界为 `0.3.0-0`，参考栈 0.3.0-rc.4（及 rc.5）直接落在声明区间内，安装不再被宿主拒绝。
+  assert.ok(satisfiesDeclaredRange("0.3.0-rc.4"), "0.3.0-rc.4 必须落在声明区间内（1.8.1 下界 0.3.0-0）");
+  assert.ok(satisfiesDeclaredRange("0.3.0-rc.5"), "0.3.0-rc.5 必须落在声明区间内（当前 DSH latest）");
+  // 反向：声明区间外的版本不是 profile（表不扩大到未实测的 0.5.0 线及以上）。
+  for (const outside of ["0.2.2-rc.5", "0.2.3-alpha.3", "0.5.0", "0.5.1-alpha.1", "0.1.5-rc.2"]) {
     assert.equal(isHostProfile(outside), false, `${outside} 不得被当成 profile`);
     assert.ok(!satisfiesDeclaredRange(outside), `${outside} 本就不在声明区间（负向对照须真为假）`);
   }
 });
 
 /**
- * g-664 判据 3：`engines.dsh` 区间边界的**逐版本**断言（9 个）。
+ * g-747 判据 3：`engines.dsh` 区间边界的**逐版本**断言（与宿主真实 semver 语义同口径）。
  *
- * 为什么单列一条：g-664 把上界由 `<0.2.4-0` 抬到 `<0.3.1-0`，覆盖整个 `0.3.0` 线。
- * 这个边界的正确性**不能只靠一次人工 `node -e`**——那样下次改上界就没有任何防护。
- * 本用例把「哪些版本必须放行、哪些必须拒绝」钉成可执行断言。
- *
- * 三处易错点，本用例各自钉住：
- *   ① `<0.3.0` **看似收紧实则放宽**：`includePrerelease` 下 `0.3.0-rc.2 < 0.3.0` 成立，
- *      会把**未实测**的 rc.2 放进来 ⇒ 必须用 `<0.3.1-0`；
- *   ② `0.3.0+build.1` 的构建元数据**不参与** semver 优先级比较 ⇒ 与 `0.3.0` 同结论（放行）；
- *   ③ `0.3.1-0` 本身必须**被拒绝**：它是「下一条线上的最小预发布」，即上界的开区间端点。
+ * g-747 返工：上一版用 `preMatch` 把 `0.3.0-rc.4` 伪造成「满足 >=0.3.0」、把 `0.5.0-alpha.1`
+ * 伪造成「不满足 <0.5.0」—— 与宿主 `semver.satisfies(..., {includePrerelease:true})` 相反（假绿）。
+ * 现在区间声明收口为 `>=0.3.0-0 <0.5.0-0`，本用例按**纯 semver 比较**钉住：
+ *   · 下界 `0.3.0-0` 覆盖 0.3.0 的**预发布**（alpha/rc）；参考栈 0.3.0-rc.4 与 rc.5 都直接放行。
+ *   · 上界 `0.5.0-0` 把 0.5.0 整线（含预发布）全部拒绝 —— 若写成 `<0.5.0`，`0.5.0-alpha.1` 会被放行。
+ *   · `0.3.0+build.1` 的构建元数据不参与比较 ⇒ 与 `0.3.0` 同结论（放行）。
  */
-test("g-664 ③：engines.dsh 边界逐版本断言（区间内 7 个 / 区间外 2 个）", () => {
-  /** 声明区间**内**（必须放行）。 */
-  const INSIDE = ["0.2.2-rc.5", "0.2.3-alpha.4", "0.3.0-alpha.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0", "0.3.0+build.1"];
-  /** 声明区间**外**（必须拒绝）。 */
-  const OUTSIDE = ["0.3.1-alpha.1", "0.3.1"];
+test("g-747 ③：engines.dsh 边界逐版本断言（宿主真实 semver 语义）", () => {
+  /** 声明区间**内**（必须放行）：0.3.x 正式/补丁与 0.4.x 全系（含预发布）。 */
+  const INSIDE = ["0.3.0-0", "0.3.0-alpha.1", "0.3.0-rc.4", "0.3.0-rc.5", "0.3.0", "0.3.0+build.1", "0.3.1-alpha.1", "0.3.1", "0.4.0-alpha.1", "0.4.0", "0.4.9", "0.4.9-alpha.1"];
+  /** 声明区间**外**（必须拒绝）：低于下界的 0.2.x 线、0.3.0 的预发布线、0.5.0 整线（含预发布）。 */
+  const OUTSIDE = ["0.2.3-alpha.3", "0.5.0-0", "0.5.0-alpha.1", "0.5.0", "0.5.1-alpha.1"];
 
   for (const version of INSIDE) {
-    assert.ok(satisfiesDeclaredRange(version), `${version} 必须落在声明区间内（g-664：0.3.0 全系覆盖）`);
+    assert.ok(satisfiesDeclaredRange(version), `${version} 必须落在声明区间内（>=0.3.0-0 <0.5.0-0）`);
   }
   for (const version of OUTSIDE) {
-    assert.equal(satisfiesDeclaredRange(version), false, `${version} 必须落在声明区间外（未实测的 0.3.1 线）`);
+    assert.equal(satisfiesDeclaredRange(version), false, `${version} 必须落在声明区间外（0.2.x 线已放弃；0.5.0 整线被 <0.5.0-0 排除）`);
   }
 
-  // ③ 上界端点 `0.3.1-0` 自身必须被拒绝（`<` 是开区间）——防止把上界写成 `<=0.3.1-0` 而无人察觉。
-  assert.equal(satisfiesDeclaredRange("0.3.1-0"), false, "上界 0.3.1-0 自身必须被拒绝（区间为开区间）");
+  // ③ 上界端点 `0.5.0` 与整条 0.5.0 预发布线必须被拒绝 —— 防止把上界写成 `<0.5.0`（那会放行 0.5.0-alpha.1）。
+  assert.equal(satisfiesDeclaredRange("0.5.0"), false, "上界 0.5.0 自身必须被拒绝（区间为开区间）");
+  assert.equal(satisfiesDeclaredRange("0.5.0-alpha.1"), false, "0.5.0-alpha.1 必须被拒绝（<0.5.0-0 整线排除）");
+  // ③b 下界端点 `0.3.0` 自身必须被放行（`>=` 是闭区间）。
+  assert.equal(satisfiesDeclaredRange("0.3.0"), true, "下界 0.3.0 自身必须被放行");
+  // ③c 1.8.1 起下界 0.3.0-0 覆盖 0.3.0 预发布：参考栈与 alpha 均直接放行（不再需要 allow-version）。
+  assert.equal(satisfiesDeclaredRange("0.3.0-rc.4"), true, "0.3.0-rc.4 满足 >=0.3.0-0");
+  assert.equal(satisfiesDeclaredRange("0.3.0-alpha.1"), true, "0.3.0-alpha.1 满足 >=0.3.0-0");
 
-  // ① 反例钉子：若把上界改成 `<0.3.0`，`0.3.0-rc.2` 会被**误放行**。
-  // 这里直接对区间判定函数复算该假设，把「<0.3.0 是陷阱」这一事实固化进日常层。
-  const WOULD_ADMIT_UNDER_WRONG_UPPER = compareVersions("0.3.0-rc.2", "0.3.0") < 0;
+  // ① 反例钉子：若把上界改成 `<0.4.0`，`0.4.0-alpha.1` 会被**误放行**。
+  const WOULD_ADMIT_UNDER_WRONG_UPPER = compareVersions("0.4.0-alpha.1", "0.4.0") < 0;
   assert.equal(WOULD_ADMIT_UNDER_WRONG_UPPER, true,
-    "0.3.0-rc.2 < 0.3.0 ⇒ 用 <0.3.0 作上界必然误放行未实测的 rc.2（这正是 g-664 选 <0.3.1-0 的原因）");
-  // 而 `<0.3.1-0` 能把 rc.2 放进来、把 0.3.1-0 挡在外面，二者共同证明边界位置正确。
-  assert.equal(compareVersions("0.3.0-rc.2", "0.3.1-0") < 0, true, "0.3.0-rc.2 必须小于 0.3.1-0");
-  assert.equal(compareVersions("0.3.1-0", "0.3.1-0") < 0, false, "0.3.1-0 不小于自身 ⇒ 被开区间排除");
+    "0.4.0-alpha.1 < 0.4.0 ⇒ 用 <0.4.0 作上界必然误放行未实测的 0.4.0 线（这正是 g-747 选 <0.5.0-0 的原因）");
+  // ①' 反例钉子：若把上界写成 `<0.5.0`（无 -0），`0.5.0-alpha.1` 会被误放行 ⇒ 必须 `<0.5.0-0`。
+  assert.equal(compareVersions("0.5.0-alpha.1", "0.5.0") < 0, true, "0.5.0-alpha.1 < 0.5.0 ⇒ <0.5.0 会放行 0.5.0 预发布线（必须用 <0.5.0-0）");
+  assert.equal(compareVersions("0.5.0-alpha.1", "0.5.0-0") < 0, false, "0.5.0-0 是最小 0.5.0 预发布 ⇒ 0.5.0-alpha.1 不小于它，被拒绝");
+  // ② `0.4.0-alpha.1` 必须小于 `0.5.0-0`（放行）。
+  assert.equal(compareVersions("0.4.0-alpha.1", "0.5.0-0") < 0, true, "0.4.0-alpha.1 必须小于 0.5.0-0");
 });
 
 test("g-647 ②：栈解析只有显式栈与固定默认栈两个来源，默认栈根在仓库 tmp/ 内", () => {
@@ -207,9 +226,9 @@ test("g-647 ②：栈解析只有显式栈与固定默认栈两个来源，默�
   // 旧名兼容
   const legacy = resolveHostProfile(REFERENCE_HOST_PROFILE, { G507_HOST_STACK_DIR: explicit });
   assert.equal(legacy.envKey, "G507_HOST_STACK_DIR");
-  // 未知 profile ⇒ 判红并列出合法值（g-664：用区间外的 `0.3.1` 作样本；错误信息仍须列出下界）
-  assert.throws(() => selectHostProfile("0.3.1", {}), HostProfileError);
-  assert.throws(() => selectHostProfile("0.3.1", {}), /0\.2\.2-rc\.5/);
+  // 未知 profile ⇒ 判红并列出合法值（g-747：用区间外的 `0.5.0` 作样本；错误信息仍须列出下界）
+  assert.throws(() => selectHostProfile("0.5.0", {}), HostProfileError);
+  assert.throws(() => selectHostProfile("0.5.0", {}), /0\.3\.0-rc\.4/);
 });
 
 test("g-647 ③：预检对缺包/混栈/版本不符/缺工具执行能力都判红，正向栈零问题", () => {
@@ -219,10 +238,10 @@ test("g-647 ③：预检对缺包/混栈/版本不符/缺工具执行能力都�
   assert.equal(ok.dsh, REFERENCE_HOST_PROFILE);
   assert.equal(typeof ok.node, "string");
   assert.equal(ok.dir, good);
-  assert.equal(ok.toolExecutor, "dsh-tool-executor-native");
+  assert.equal(ok.toolExecutor, "dsh-tool-executor-native", "cleanSpec 给的是 executor 形状（0.2.x 遗留）；正向栈也要接受 registry 形状");
   // 一行报告必须带上 profile / dsh / node / 栈目录（判据 1 的「记录」）
   const line = describeHostProfile(ok);
-  assert.match(line, /"profile":"0\.2\.2-rc\.5"/);
+  assert.match(line, /"profile":"0\.3\.0-rc\.4"/);
   assert.match(line, /"node":"v\d+\./);
   assert.match(line, /"dir":".*node_modules[\\/]@deepseek-ai"/);
   assert.ok(!line.includes("\n"), "报告必须是单行（evidence 用）");
@@ -256,7 +275,7 @@ test("g-647 ③：预检对缺包/混栈/版本不符/缺工具执行能力都�
   );
 
   // 负向④：栈的 dsh 版本与 profile 不符（别的栈冒充该 profile）
-  const wrong = cleanSpec("0.2.3-alpha.2");
+  const wrong = cleanSpec("0.4.0-alpha.1");
   assert.match(
     preflightHostProfile({ profile: REFERENCE_HOST_PROFILE, dir: track(fakeStack(wrong)), source: "profile-dir" })
       .problems.join("\n"),
@@ -385,7 +404,7 @@ test("g-647 ⑧：宿主矩阵与跨树复验的 TMPDIR 前置口径一致（都
 test("g-647 ④：环境文档与分层文档登记矩阵入口，focused/hostProfiles 只作观测模板", () => {
   const envDoc = readFileSync(join(repoRoot, "docs", "host-test-environment.md"), "utf8");
   for (const needle of [
-    "0.2.2-rc.5", "0.2.3-alpha.2", "0.2.3-alpha.3",
+    "0.3.0-rc.4", "0.4.0-alpha.1",
     "node scripts/host-matrix.mjs", "node scripts/host-profile.mjs install",
     "g-645-att-01", "39bb8b8", "参考栈",
   ]) {
@@ -437,7 +456,7 @@ test("g-740：共享只读栈按版本固定在主树根 tmp/host-stack，运行
   const missingEnv = { DSH_GRAPH_SHARED_HOST_STACK_DIR: join(tmpRoot, "g740-absent-shared") };
   assert.throws(
     () => resolveSharedHostProfile(REFERENCE_HOST_PROFILE, missingEnv),
-    (err: any) => /install-shared 0\.2\.2-rc\.5/.test(err.message) && /查找路径/.test(err.message),
+    (err: any) => /install-shared 0\.3\.0/.test(err.message) && /查找路径/.test(err.message),
   );
   // 共享栈存在干净栈：source=shared-stack
   const sharedRoot = track(sharedStack(cleanSpec()));
@@ -446,7 +465,7 @@ test("g-740：共享只读栈按版本固定在主树根 tmp/host-stack，运行
   assert.equal(binding.dir, resolve(sharedRoot, REFERENCE_HOST_PROFILE, "node_modules", "@deepseek-ai"));
   // 预检只读：版本不匹配（别的版本的栈冒充该 profile）判红
   assert.match(
-    preflightHostProfile({ profile: REFERENCE_HOST_PROFILE, dir: track(fakeStack(cleanSpec("0.2.3-alpha.2"))), source: "shared-stack" }).problems.join("\n"),
+    preflightHostProfile({ profile: REFERENCE_HOST_PROFILE, dir: track(fakeStack(cleanSpec("0.4.0-alpha.1"))), source: "shared-stack" }).problems.join("\n"),
     /栈与 profile 不一致/,
   );
   // 脚本结构守卫：矩阵/复验/prep 走 resolveSharedHostProfile，文档给出唯一入口与共享栈位置

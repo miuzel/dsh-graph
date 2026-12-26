@@ -12,7 +12,7 @@
   <a href="https://raw.githubusercontent.com/miuzel/dsh-graph/main/dsh-graph-host/package.json"><img src="https://img.shields.io/node/v/dsh-graph?style=flat-square" alt="node engine"></a>
   <a href="https://awesome-dsh-plugin.com"><img src="https://img.shields.io/badge/awesome--dsh--plugin-listed-2f6feb?style=flat-square" alt="awesome-dsh-plugin listed"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license MIT"></a>
-  <a href="https://raw.githubusercontent.com/miuzel/dsh-graph/main/dsh-graph-host/package.json"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.3.1--0-2f6feb?style=flat-square" alt="DSH host range"></a>
+  <a href="https://raw.githubusercontent.com/miuzel/dsh-graph/main/dsh-graph-host/package.json"><img src="https://img.shields.io/badge/DSH-%3E%3D0.3.0--0%20%3C0.5.0--0-2f6feb?style=flat-square" alt="DSH host range"></a>
 </p>
 
 ---
@@ -40,9 +40,9 @@
 dsh plugin --profile <profile-name> add dsh-graph
 ```
 
-**当前版本**：v1.7.0。**环境要求**：Node.js ≥ 22（包内预编译 core 运行时）。宿主提供的核心包（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-settings`）以 `peerDependencies` + `peerDependenciesMeta.optional`（DSH 生态惯例）声明，由 DSH 宿主环境提供，安装不产生 peer 告警；`yaml` 为插件自带运行依赖（声明在 `dependencies` 中），避免产生重复的核心包实例。
+**当前版本**：v1.8.1。**环境要求**：Node.js ≥ 22（包内预编译 core 运行时）。宿主提供的核心包（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-settings`）以 `peerDependencies` + `peerDependenciesMeta.optional`（DSH 生态惯例）声明，由 DSH 宿主环境提供，安装不产生 peer 告警；`yaml` 为插件自带运行依赖（声明在 `dependencies` 中），避免产生重复的核心包实例。
 
-**宿主兼容范围**：以 `engines.dsh` 为真源，peer 同步声明 `>=0.2.2-rc.5 <0.3.1-0`；声明不等于逐版验证。`0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 已实测；`0.2.2-rc.3` / `rc.4` 不再声明支持且 UNVERIFIED；其他 `0.2.3` alpha/rc/正式版均 UNVERIFIED。**`0.3.0` 全系（alpha/rc/正式版）并入声明区间**：`0.3.0-alpha.1` 实测为同一失效（F1，已修）、`0.3.0-rc.1` 与 `0.3.0-rc.2` 已修后复测通过；`0.3.0` 正式版**尚未发布** ⇒ **UNVERIFIED**。⚠️ **前提披露**：「覆盖 0.3.0 全系」是基于负责人判断「暂不会有 breaking 改动」的**声明**，**不是**逐版实测结论；`0.3.1` 及以后仍排除在区间外。`0.1.x`、`0.2.0`、`0.2.1` 已不在支持范围。alpha.2 / alpha.3 要求 Node `^24.22.3 || >=26.13.1`，本插件 Node 下限不变。逐项矩阵及实测状态见 [兼容调查](../docs/g642-compatibility-investigation.md) 与 [0.3.0-rc.2 实测](../docs/host-compat-0.3.0-rc.2.md)，历史移除清单见 [host-compat-v0.25.0.md](../docs/host-compat-v0.25.0.md)。**门禁证据范围**：实测宿主在 engines 存在时独立据此准入（含预发布解析）。**安装提示**：推荐经 DSH 官方插件安装器（`dsh plugin add`，plugin-manager 路径）安装，该路径已验证；宿主携带预发布 cordis（如 `4.2.0-alpha.2`）时直接用 `npm install` 可能因 npm 严格 peer 解析报 `ERESOLVE`，请改用官方安装器（勿以 `--legacy-peer-deps` 作为常规用法）。另保留历史调查：已核实的 `0.2.1-rc.5`、`0.2.2-alpha.3` 和 `0.2.2-rc.1` 实现优先 engines，在上述已核实的新实现中 peer 分支不会执行；`0.2.0-rc.2` 及更早则只读 peer。这些旧版记录均属历史且已不在支持范围，不推断门禁切换的首次引入版本。
+**宿主兼容范围**：以 `engines.dsh` 为真源，peer 同步声明 `>=0.3.0-0 <0.5.0-0`（覆盖 0.3.x 与 0.4.x 线，含预发布）；声明不等于逐版验证。`0.4.0-alpha.1` 与参考栈 `0.3.0-rc.4` 已实测；1.8.1 起下限为 `0.3.0-0`，当前 DSH `0.3.0-rc.4` / `0.3.0-rc.5` 与 `0.4.0-alpha.*` 直接满足声明、无需 `allow-version`；`0.2.x` 线（含 `0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`）已随声明收口放弃、不再声明支持；`0.5.0` 整线（含 `0.5.0-alpha.1` 等预发布）被 `<0.5.0-0` 排除。`0.1.x`、`0.2.0`、`0.2.1` 及 `0.2.2-rc.3` / `rc.4`、`0.2.3` 各版均不再声明支持。未逐版实测的版本均 **UNVERIFIED**。Node 下限不变（宿主 alpha.2 / alpha.3 曾要求 Node `^24.22.3 || >=26.13.1`）。逐项矩阵及实测状态见 [兼容调查](../docs/g642-compatibility-investigation.md) 与 [0.3.0-rc.2 实测](../docs/host-compat-0.3.0-rc.2.md)，历史移除清单见 [host-compat-v0.25.0.md](../docs/host-compat-v0.25.0.md)。**门禁证据范围**：实测宿主在 engines 存在时独立据此准入（含预发布解析）；1.8.1 起 `0.3.0-rc.4` 直接满足声明（无需豁免）。**安装提示**：推荐经 DSH 官方插件安装器（`dsh plugin add`，plugin-manager 路径）安装，该路径已验证；宿主携带预发布 cordis（如 `4.2.0-alpha.2`）时直接用 `npm install` 可能因 npm 严格 peer 解析报 `ERESOLVE`，请改用官方安装器（勿以 `--legacy-peer-deps` 作为常规用法）。另保留历史调查：已核实的 `0.2.1-rc.5`、`0.2.2-alpha.3` 和 `0.2.2-rc.1` 实现优先 engines，在上述已核实的新实现中 peer 分支不会执行；`0.2.0-rc.2` 及更早则只读 peer。这些旧版记录均属历史且已不在支持范围，不推断门禁切换的首次引入版本。
 
 **平台状态**：逐项实测明细与留痕以 [docs/platform-gate.md](../docs/platform-gate.md) 为准（每个版本各自的原生门禁报告见 `docs/windows-gate-v<ver>.md`）。本文不再维护平台状态副本，以免出现「把上一版的实测记到本版名下」这类漂移。
 
@@ -113,10 +113,11 @@ curl -sL -b "" "<URL>" | grep -o '"@deepseek-ai/dsh-client-runtime"' | head -1
   支持文本（Text）、文件（File）、图片（Image）、数据（Data）等多种上下文类型。经历 `empty → collecting → filled → reviewed` 闭环生命周期，为执行子代理提供精确的上下文种子。
 - **二维泳道看板**：
   横向按生命周期阶段划分列，纵向按排期划分版本（Version）、暂存池（Backlog）与独立目标（Standalone）泳道；支持拖拽排期。
+  `version` 只是**分组标签**（不是产品版本号语义）：带该标签的目标归入 `versions/<version>/` 分组；未指定时默认归属 `backlog`（无版本分组）。
 - **目标间关系标记**：
   目标之间可标记「取代 / 调整 / 补充 / 相关」四类关系（也可解除），关系只记在目标文件（frontmatter）这一处真源；看板卡片显示关系徽标，目标弹窗在「目标描述」下方直接列出关系清单（含跨版本与已归档标注）。
 - **流畅跨会话交接（Handoff & Supervisor Claim）**：
-  支持生成包含看板投影、长期记忆与关键环境事实的 `HANDOFF.md`，换会话后新 Supervisor 可幂等认领上下文并快速接管。
+  支持生成包含看板投影、长期记忆与关键环境事实的 `HANDOFF.md`，换会话后新 Supervisor 可幂等认领上下文并快速接管。同 session 重复 claim 只返回简短幂等状态（不重写/归档 HANDOFF）；真正换主管或显式 `graph_handoff` 才刷新交接。
 - **现代交互与双主题适配**：
   完整适配深色与浅色双套主题（自动跟随 DSH 全局主题变量）；外部数据更新时支持微光动画提醒（支持系统的 `prefers-reduced-motion` 无障碍降级）；弹窗拖拽防误关。
 
@@ -218,7 +219,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
 
 | 分类 | 工具名称 | 核心说明 |
 |------|----------|----------|
-| **目标生命周期** | `graph_create_goal` | 创建目标（默认放入 Backlog，可指定版本） |
+| **目标生命周期** | `graph_create_goal` | 创建目标（默认放入 Backlog，可指定版本；version 只是分组标签，不是产品版本号语义：指定则归入对应版本分组 `versions/<标签>/`，未指定默认归属 Backlog） |
 | | `graph_rename_goal` | 重命名目标标题 |
 | | `graph_set_description` | 设置/更新目标描述正文（Markdown） |
 | | `graph_set_directive` | 为下一次 Attempt 注入补充指令与边界要求 |
@@ -234,7 +235,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
 | | `graph_clean_worktree` | 清理已验证的 worktree（用户确认后执行） |
 | | `graph_list_worktrees` | 查询 Git worktree 清理候选（只读，不自动删除） |
 | **目标关系** | `graph_set_relation` | 标记/解除目标间关系（取代/调整/补充/相关，可增可删；幂等，拒绝替代环） |
-| **质量判据** | `graph_set_criteria` | 登记目标验收判据（严格在执行前设定；只收产品行为断言） |
+| **质量判据** | `graph_set_criteria` | 登记目标验收判据（严格在执行前设定；只收产品行为断言；成功即已保存，warnings 为软建议、无需重试去清空） |
 | | `graph_set_goal_scope` | 设置目标执行边界（不许动的文件/分支/操作/范围；派发时与判据并列内联） |
 | **上下文卡片** | `graph_add_card` | 创建上下文卡片占位（text / file / image / data） |
 | | `graph_bind_collect_card` | 绑定收集子代理，卡片状态转为 collecting |
@@ -263,8 +264,8 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
 | | `graph_memory_recall` | 按关键词检索记忆 |
 | | `graph_memory_remove` | 删除指定记忆条目 |
 | | `graph_memory_replace` | 替换已有记忆条目内容 |
-| **状态汇报** | `graph_report_status` | 汇报当前 Attempt 进度（看板卡片实时显示） |
-| | `graph_report_supervisor_status` | Supervisor 汇报全局工作状态（顶部状态栏动画） |
+| **状态汇报** | `graph_report_status` | 汇报当前 Attempt 进度（看板卡片实时显示；仅更新看板，不投递、不唤醒） |
+| | `graph_report_supervisor_status` | Supervisor 汇报全局工作状态（顶部状态栏动画；仅更新看板，不投递、不唤醒） |
 | | `graph_care_outcome` | 子代理关照巡检回传（仅绑定主管；一次性、事件先行、有证据才计数） |
 | **评审裁决** | `graph_resolve_accept` | 裁决交付验收（verdict: accept / object） |
 | | `graph_batch_manage` | 批量管理操作（candidates 只读汇总同版本可批量集合 / accept 批量验收且逐目标经同一单目标门禁、逐目标独立授权记录 / record 按批次回看；失败不影响合格目标） |
@@ -274,7 +275,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
 | | `graph_delta` | 按游标只读读取自上次处理以来的增量变化（新完成/新阻塞/需要决策/可派发/正常执行计数；未变化目标不逐条出现；游标失效给恢复路径，不写盘） |
 | | `graph_decision_center` | 只读读取统一用户决策队列（目标验收/评审异议/执行阻塞/关照升级；每项带类型/依据/事件证据/排序编号与指向既有正式工具的可选项；普通活动不进入；不自动裁决、不写盘） |
 | | `graph_handoff` | 生成跨会话交接文档 `HANDOFF.md` |
-| | `graph_claim_supervisor` | 新会话接管 Supervisor 并更新会话元数据 |
+| | `graph_claim_supervisor` | 新会话接管 Supervisor 并更新会话元数据（同 session 重复 claim 只返回简短幂等状态；真正换主管才完整交接） |
 | | `graph_claim_request` | 领用看板纸条（todo → doing）。身份取宿主注入的当前会话，核心强制等于本工作区已登记主管；子代理不可用。纸条**永不自动执行**，是否处理由主管自主决定 |
 | | `graph_ack_request` | 纸条结单（doing → done）。身份口径同上；`verdict`=accepted/deferred/rejected + `note`，`done/` 留人读回执 |
 | | `graph_help` | 输出插件功能说明与 62 个工具速查清单 |
@@ -329,7 +330,7 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
   | 认证通过但路径不存在 / 方法不符 | `404` / `405`（认证之后才返回） |
 - **能力依赖**：判定完全依赖宿主公开能力 `connection.admit`。宿主没提供它时，HTTP 入口**一律 503 fail-closed**（不会退化成匿名放行）；该情形**不影响** Agent 工具面（`graph_*` 工具不经过 HTTP 入口）。
 - **尾斜杠与 query**：`/api/dsh-graph` 与 `/api/dsh-graph/` 不是同一路径（后者认证后 404）；两条资产 `prefix` 的 `prefix/` 会进入业务并由业务给 400（非法文件名）；query 不参与匹配。
-- **实测范围（如实）**：本节的鉴权行为已在声明范围内的 **DSH `0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`** 上实测（真实宿主鉴权 + 真实 Token 交换 + 真实 HTTP：匿名 `401`、owner 经一次性令牌换取会话后 `200`、宿主缺少公开 `admit` 时按上表 HTTP 入口 `503` fail-closed）；更早的 `0.2.1-rc.2` 实测轮次属历史记录。`0.1.x`、`0.2.0`、`0.2.1` 各版本已不在支持范围（见上「宿主兼容范围」一节）；未实测的其他 `0.2.3` alpha/rc/正式版的鉴权行为 **UNVERIFIED**。
+- **实测范围（如实）**：本节的鉴权行为已在声明范围内的 **DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1`** 上实测（真实宿主鉴权 + 真实 Token 交换 + 真实 HTTP：匿名 `401`、owner 经一次性令牌换取会话后 `200`、宿主缺少公开 `admit` 时按上表 HTTP 入口 `503` fail-closed）；更早的 `0.2.x` 线（`0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3`）与 `0.2.1-rc.2` 实测轮次属历史记录，已随声明收口放弃、不再声明支持（见上「宿主兼容范围」一节）；未实测的其他版本的鉴权行为 **UNVERIFIED**。
 
 
 ### Profile 全局设置（子代理默认值）
@@ -373,6 +374,10 @@ dsh-graph 为 Agent 提供了完善的工具链（共 62 个 `graph_*` 工具）
 - **事件流对账**：`events.jsonl` 记录每一次状态流转与操作，是唯一事实来源，可通过 `graph_rebuild` 随时对账；
 - **多 Worktree 适配**：Git Linked Worktrees 自动解析归一到主工作树的同一 `.dsh-graph/` 根目录。
 
+### 许可
+
+本项目以 [MIT 许可](LICENSE)（MIT License，Copyright © 2026 miuzel）开源：见本包 [LICENSE](LICENSE)（与仓库根 [LICENSE](../LICENSE) 内容一致）。
+
 ---
 
 ## English
@@ -398,9 +403,9 @@ Install the plugin using the DSH CLI:
 dsh plugin --profile <profile-name> add dsh-graph
 ```
 
-**Current version**: v1.7.0. **Requirements**: Node.js ≥ 22 (includes the precompiled core runtime). Core packages provided by the DSH host (`@deepseek-ai/cordis`, `@deepseek-ai/schemastery`, `@deepseek-ai/dsh-settings`) are declared under `peerDependencies` with `peerDependenciesMeta.optional` (standard DSH ecosystem convention) and provided by the host runtime without peer warnings; `yaml` is retained in `dependencies` as a plugin-specific runtime dependency, preventing duplicate core package instances.
+**Current version**: v1.8.1. **Requirements**: Node.js ≥ 22 (includes the precompiled core runtime). Core packages provided by the DSH host (`@deepseek-ai/cordis`, `@deepseek-ai/schemastery`, `@deepseek-ai/dsh-settings`) are declared under `peerDependencies` with `peerDependenciesMeta.optional` (standard DSH ecosystem convention) and provided by the host runtime without peer warnings; `yaml` is retained in `dependencies` as a plugin-specific runtime dependency, preventing duplicate core package instances.
 
-**Host compatibility range**: `engines.dsh` is the source of truth; its settings peer declares the same `>=0.2.2-rc.5 <0.3.1-0`. Declaration is not verification. `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.3`, `0.3.0-rc.1` and `0.3.0-rc.2` are verified on-device; `0.2.2-rc.3` / `rc.4` are no longer supported and are UNVERIFIED; other `0.2.3` alpha/rc/stable builds are UNVERIFIED. **The whole `0.3.0` line (alpha/rc/stable) is inside the declared range**: `0.3.0-alpha.1` showed the same failure (F1, now fixed), and `0.3.0-rc.1` and `0.3.0-rc.2` were re-verified after the fix; the `0.3.0` stable release is **not published yet** ⇒ **UNVERIFIED**. ⚠️ **Stated premise**: covering the whole `0.3.0` line is a **declaration** based on the maintainer's judgement that no breaking change is expected — it is **not** a version-by-version verification. `0.3.1` and later remain outside the range. Older `0.1.x`, `0.2.0`, `0.2.1` hosts are no longer supported. Alpha.2 / alpha.3 need Node `^24.22.3 || >=26.13.1`. See the [compatibility investigation](../docs/g642-compatibility-investigation.md) and the [0.3.0-rc.2 report](../docs/host-compat-0.3.0-rc.2.md), plus the historical [removal list](../docs/host-compat-v0.25.0.md). **Gate evidence scope**: the inspected implementations use engines alone when present, with prerelease-aware parsing. **Install note**: install via the official DSH plugin manager (`dsh plugin add`) — that path is verified. On hosts carrying a **prerelease** cordis (e.g. `4.2.0-alpha.2`), a direct `npm install` may fail with `ERESOLVE` because npm's strict peer resolution does not match prereleases into caret ranges; use the official installer instead (do not treat `--legacy-peer-deps` as the recommended path). Historical evidence is retained: verified `0.2.1-rc.5`, `0.2.2-alpha.3` and `0.2.2-rc.1` implementations prefer engines; in those verified newer implementations the peer branch is never reached; `0.2.0-rc.2` and earlier read only peers. These older builds are historical and no longer supported; this does not guess the first version introducing that gate behavior.
+**Host compatibility range**: `engines.dsh` is the source of truth; its settings peer declares the same `>=0.3.0-0 <0.5.0-0` (covers the 0.3.x and 0.4.x lines, including prereleases). Declaration is not verification. `0.4.0-alpha.1` and the reference stack `0.3.0-rc.4` are verified on-device; since 1.8.1 the floor is `0.3.0-0`, so current DSH `0.3.0-rc.4` / `0.3.0-rc.5` and `0.4.0-alpha.*` satisfy the declaration directly without `allow-version`; the whole `0.2.x` line (including `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.3`) was dropped with the range narrowing and is no longer supported; the whole `0.5.0` line (including prereleases such as `0.5.0-alpha.1`) is excluded by `<0.5.0-0`. `0.1.x`, `0.2.0`, `0.2.1`, `0.2.2-rc.3` / `rc.4` and the `0.2.3` builds are no longer supported. Versions not verified version by version remain **UNVERIFIED**. Node floor unchanged (alpha.2 / alpha.3 previously required Node `^24.22.3 || >=26.13.1`). See the [compatibility investigation](../docs/g642-compatibility-investigation.md) and the [0.3.0-rc.2 report](../docs/host-compat-0.3.0-rc.2.md), plus the historical [removal list](../docs/host-compat-v0.25.0.md). **Gate evidence scope**: the inspected implementations use engines alone when present, with prerelease-aware parsing; since 1.8.1 `0.3.0-rc.4` satisfies the declaration directly (no exemption). **Install note**: install via the official DSH plugin manager (`dsh plugin add`) — that path is verified. On hosts carrying a **prerelease** cordis (e.g. `4.2.0-alpha.2`), a direct `npm install` may fail with `ERESOLVE` because npm's strict peer resolution does not match prereleases into caret ranges; use the official installer instead (do not treat `--legacy-peer-deps` as the recommended path). Historical evidence is retained: verified `0.2.1-rc.5`, `0.2.2-alpha.3` and `0.2.2-rc.1` implementations prefer engines; in those verified newer implementations the peer branch is never reached; `0.2.0-rc.2` and earlier read only peers. These older builds are historical and no longer supported; this does not guess the first version introducing that gate behavior.
 
 **Platform status**: per-run evidence and detail live in [docs/platform-gate.md](../docs/platform-gate.md) (each release's raw on-device report is `docs/windows-gate-v<ver>.md`). This document no longer keeps a copy of the platform table, so a previous release's run cannot drift onto the current release's name.
 
@@ -516,7 +521,7 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (62 in total
 
 | Category | Tool | Description |
 |----------|------|-------------|
-| **Goal Lifecycle** | `graph_create_goal` | Create a goal (defaults to Backlog, optional Version) |
+| **Goal Lifecycle** | `graph_create_goal` | Create a goal (defaults to Backlog, optional Version; version is only a grouping label, not a product-version semantic: when given, the goal is grouped under `versions/<label>/`; omitted, it defaults to Backlog) |
 | | `graph_rename_goal` | Rename goal title |
 | | `graph_set_description` | Set/update goal description body (Markdown) |
 | | `graph_set_directive` | Inject instructions and boundaries for the upcoming attempt |
@@ -532,7 +537,7 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (62 in total
 | | `graph_clean_worktree` | Clean up a verified worktree (requires user confirmation) |
 | | `graph_list_worktrees` | Query Git worktree cleanup candidates (read-only, no auto-delete) |
 | **Goal Relations** | `graph_set_relation` | Mark or unmark a relation between goals (supersedes / amends / extends / related; idempotent, rejects supersede cycles) |
-| **Quality Criteria** | `graph_set_criteria` | Define quality criteria (required prior to execution; product behavior only) |
+| **Quality Criteria** | `graph_set_criteria` | Define quality criteria (required prior to execution; product behavior only; on success the criteria are saved, warnings are soft suggestions and need no retry to clear) |
 | | `graph_set_goal_scope` | Set execution boundaries (files/branches/operations that must not be touched; inlined next to criteria at dispatch) |
 | **Context Cards** | `graph_add_card` | Create a context card placeholder (text / file / image / data) |
 | | `graph_bind_collect_card` | Bind collection subagent; marks card status as collecting |
@@ -561,8 +566,8 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (62 in total
 | | `graph_memory_recall` | Recall memory entries by keyword search |
 | | `graph_memory_remove` | Remove a specific memory entry |
 | | `graph_memory_replace` | Replace an existing memory entry's content |
-| **Status Reporting** | `graph_report_status` | Report progress of current attempt (live card display) |
-| | `graph_report_supervisor_status` | Report supervisor status (top status bar animation) |
+| **Status Reporting** | `graph_report_status` | Report progress of current attempt (live card display; board only, delivers no messages and wakes no session) |
+| | `graph_report_supervisor_status` | Report supervisor status (top status bar animation; board only, delivers no messages and wakes no session) |
 | | `graph_care_outcome` | Report a subagent-care inspection outcome (bound supervisor only; one-shot, event-first, evidence required for counting) |
 | **Review & Verdict** | `graph_resolve_accept` | Accept or object to delivered attempts |
 | | `graph_batch_manage` | Batch management (candidates: read-only summary of batch-suitable sets in a version / accept: batch acceptance through the same per-goal gate with independent per-goal authorization records / record: look up a batch; failures never affect eligible goals) |
@@ -572,7 +577,7 @@ dsh-graph equips Agents with a comprehensive set of `graph_*` tools (62 in total
 | | `graph_delta` | Read incremental changes since the last processed position by cursor (newly completed / newly blocked / needs decision / dispatchable / normal count; unchanged goals are not listed individually; invalid cursors get a recovery path; read-only) |
 | | `graph_decision_center` | Read the unified user decision queue (goal acceptance / review objection / execution blocked / care escalation; each item carries kind, basis, event evidence, sequence number and options pointing to existing formal tools; normal activity never enters; never decides automatically, read-only) |
 | | `graph_handoff` | Export cross-session handover document (`HANDOFF.md`) |
-| | `graph_claim_supervisor` | Claim supervisor role in new session & update metadata |
+| | `graph_claim_supervisor` | Claim supervisor role in new session & update metadata (a repeated claim from the same session returns only a short idempotent status) |
 | | `graph_claim_request` | Claim a board request note (todo → doing). Identity is the host-injected session; the core layer enforces it equals this workspace's registered supervisor. Not available to subagents. Notes **never auto-execute** |
 | | `graph_ack_request` | Close out a claimed note (doing → done). Same identity rules; `verdict`=accepted/deferred/rejected + `note`, with a human-readable receipt in `done/` |
 | | `graph_help` | Display usage instructions and the 62-tool checklist |
@@ -628,7 +633,7 @@ The plugin serves a set of `/api/dsh-graph/**` REST endpoints in the Web host (u
   | Admitted but unknown path / wrong method | `404` / `405` (only after admission) |
 - **Capability dependency**: everything hinges on the host's public `connection.admit`. When the host does not provide it, the HTTP entry points answer **503 fail-closed** (never a silent anonymous pass-through); the **tool surface is unaffected** (`graph_*` tools do not go through the HTTP entry).
 - **Trailing slash and query**: `/api/dsh-graph` and `/api/dsh-graph/` are different paths (the latter is 404 after admission); `prefix/` on the two asset prefixes enters business handling and yields a 400 (illegal file name); query does not participate in matching.
-- **Verified scope, stated plainly**: the behaviour in this section has been measured on the in-range hosts **DSH `0.2.2-rc.5`, `0.2.3-alpha.2` and `0.2.3-alpha.3`** (real host authentication, real token exchange, real HTTP: anonymous `401`; owner `200` after exchanging a one-time token for a session; `503` fail-closed when the host lacks the public `admit`); the earlier `0.2.1-rc.2` measurement round is historical. The `0.1.x`, `0.2.0` and `0.2.1` lines are no longer supported (see "host compatibility range" above); authentication behaviour on other untested `0.2.3` alpha/rc/stable builds is **UNVERIFIED**.
+- **Verified scope, stated plainly**: the behaviour in this section has been measured on the in-range hosts **DSH `0.3.0-rc.4` and `0.4.0-alpha.1`** (real host authentication, real token exchange, real HTTP: anonymous `401`; owner `200` after exchanging a one-time token for a session; `503` fail-closed when the host lacks the public `admit`); the earlier `0.2.x` line (`0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3`) and `0.2.1-rc.2` measurement rounds are historical and no longer supported (see "host compatibility range" above); authentication behaviour on other untested builds is **UNVERIFIED**.
 
 
 ### Profile-wide settings (subagent defaults)
@@ -657,4 +662,6 @@ All data resides in `.dsh-graph/` within your workspace:
 
 ## License
 
-[MIT](LICENSE)
+MIT —— this project is licensed under the [MIT License](LICENSE) (Copyright © 2026 miuzel); see the package [LICENSE](LICENSE) (identical to the repository-root [LICENSE](../LICENSE)).
+
+本项目以 MIT 许可开源 —— 见 [LICENSE](LICENSE)（MIT License，Copyright © 2026 miuzel）。

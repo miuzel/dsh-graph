@@ -192,6 +192,7 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync 
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import * as testEventChannel from "../../domain/test-event-channel.ts";
 
 /**
  * 测试运行器注入到「测试文件进程」的环境变量。
@@ -581,25 +582,18 @@ export function cleanTestEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return env;
 }
 
-/** `node --test` 汇总行的机械摘要（同时兼容 spec reporter 的 `ℹ` 与 TAP 的 `#`）。 */
-export interface TestSummary {
-  tests: number;
-  suites: number;
-  pass: number;
-  fail: number;
-  cancelled: number;
-  skipped: number;
-  todo: number;
-  /** 是否出现了汇总块。**为 false 就说明 runner 根本没跑到用例**（skip 的典型形态）。 */
-  hasSummary: boolean;
-  /** 输出里是否出现「跳过全部文件」标记 ⇒ 继承 NODE_TEST_CONTEXT 的直接证据。 */
-  runnerSkippedFiles: boolean;
-  /**
-   * 输出里 `ℹ|# tests N` 形态的汇总块个数（g-413）。
-   * 人类可读通道混有测试自己的 `console.log` ⇒ `> 1` 说明该通道含伪造/重复汇总，**不可信**；
-   * 权威计数一律用 {@link parseEventChannel}（带类型事件，测试输出无法伪造）。
-   */
-  summaryBlocks: number;
+/**
+ * `node --test` 汇总行的机械摘要与干净事件通道的解析（g-413）。
+ * g-760：唯一实现已下沉到 `core/domain/test-event-channel.ts`（零依赖，供随包门禁凭证入口复用）；
+ * 本模块保留同名导出与同一语义（受 `g421` 结构性守卫保护），不再另写一份解析口径。
+ */
+export type TestSummary = testEventChannel.TestSummary;
+export type TestFailureEvent = testEventChannel.TestFailureEvent;
+export type EventChannelReading = testEventChannel.EventChannelReading;
+
+/** 解析干净事件通道的 NDJSON 文本（实现唯一真源：core/domain/test-event-channel.ts）。 */
+export function parseEventChannel(text: string): EventChannelReading {
+  return testEventChannel.parseEventChannel(text);
 }
 
 const SKIP_MARKER = /skipping running files/i;
@@ -641,148 +635,6 @@ export function parseTestSummary(out: string, err = ""): TestSummary {
 /** 计数口径：`tests` 必须等于各分项之和（`pass+fail+cancelled+skipped+todo`；todo=0 时即不含 todo 的形态）。 */
 export function tallyOf(s: TestSummary): number {
   return s.pass + s.fail + s.cancelled + s.skipped + s.todo;
-}
-
-/**
- * g-421：`test:fail` 的**实体级**明细（由 `scripts/test-reporter-events.mjs` 以 `type:"failure"`
- * 记录转发；见 {@link EventChannelReading.failures}）。
- *
- * 负向裁决必须能区分两种「失败」：
- *   - **真实 test/subtest 断言失败**：`entityType === "test"` 且**不带**进程级 `exitCode`/`signal`
- *     （error 只有 `message`/`cause` 的 Error 对象）；
- *   - **文件包装失败**：Node 因**文件进程**非零退出 / 被信号杀死而合成的失败 —— 带
- *     `exitCode`（数字）或 `signal`（如 `SIGKILL`）。`test('pass',()=>{}) + process.exitCode = 1`
- *     就属这一类：文件级完成事件照常产出，**但没有任何真实断言失败**。
- */
-export interface TestFailureEvent {
-  /** 事件实体名（真实用例 = 用例名；文件包装失败 = **文件路径**）。 */
-  name: string;
-  /** 事件实体层级（`details.type`：`test` / `suite` / …）。 */
-  entityType: string;
-  /** 失败文本（`details.error.message`，退化取字符串型 `cause`）。 */
-  message: string;
-  /** 事件自报的文件路径（可空）。 */
-  file: string | null;
-  /** **进程级**退出码 —— 仅「文件包装失败」带（真实断言失败为 `null`）。 */
-  exitCode: number | null;
-  /** **进程级**信号 —— 仅「被信号杀死的文件包装失败」带（真实断言失败为 `null`）。 */
-  signal: string | null;
-}
-
-/**
- * **干净事件通道**（`scripts/test-reporter-events.mjs`，NDJSON）的解析结果。
- *
- * 这是 g-413 的权威计数来源：只有 runner 自产的**带类型**事件能进来（测试的 `console.log`
- * 走 `test:stdout`，本通道不转发）⇒ 伪造汇总文本**在结构上**进不了这里。
- */
-export interface EventChannelReading {
-  /** runner 自报的**最后一个**汇总（= 全局级）；`null` ⇒ 没有汇总（未加载 / 被杀 / 未跑完）。 */
-  summary: TestSummary | null;
-  /** reporter 按带类型事件**独立累加**的计数；`null` ⇒ 通道未完成（子进程被杀/崩溃）。 */
-  tally: TestSummary | null;
-  /** 出现过的 runner 汇总条数（文件级 + 最后一条全局级）。 */
-  summaries: number;
-  /**
-   * g-415：**逐文件完成事件** —— `test:summary` 携带 `file` 的那些路径（全局汇总不带 `file`，不计入）。
-   * 闸门据此断言「glob/入参匹配到的文件集合」与「真正产出完成事件的文件集合」一致，
-   * 从而关闭 `--test-shard` / `--test-name-pattern` / 测试内 `process.exit(0)` 早退等**静默少跑**：
-   * 被排除或中途早退的文件**根本不会**产出这条带 `file` 的汇总。
-   */
-  files: string[];
-  /**
-   * g-421：**逐 `test:fail` 的实体级明细**（可被信任的「失败是什么」来源）。
-   * 计数无法区分「真实断言失败」与「文件包装因退出码/信号失败」，本字段可以 —— 见
-   * {@link TestFailureEvent} 与 {@link nestedTestLevelFailures}。
-   */
-  failures: TestFailureEvent[];
-  /** 无法解析/未知类型的行数（`> 0` ⇒ 通道被损坏或截断，计数不可信）。 */
-  badLines: number;
-}
-
-/** 把 runner 汇总的 `{passed,failed}` 与 tally 的 `{pass,fail}` 归一成同一个摘要形状。 */
-function summaryFromCounts(counts: Record<string, unknown>): TestSummary {
-  const num = (...keys: string[]): number => {
-    for (const key of keys) {
-      const value = counts?.[key];
-      if (typeof value === "number" && Number.isFinite(value)) return value;
-    }
-    return 0;
-  };
-  return {
-    tests: num("tests"),
-    suites: num("suites"),
-    pass: num("passed", "pass"),
-    fail: num("failed", "fail"),
-    cancelled: num("cancelled"),
-    skipped: num("skipped"),
-    todo: num("todo"),
-    hasSummary: true,
-    runnerSkippedFiles: false,
-    summaryBlocks: 1,
-  };
-}
-
-/** 解析干净事件通道的 NDJSON 文本（见 {@link EventChannelReading}）。 */
-export function parseEventChannel(text: string): EventChannelReading {
-  let summary: TestSummary | null = null;
-  let tally: TestSummary | null = null;
-  let summaries = 0;
-  let badLines = 0;
-  const files: string[] = [];
-  const failures: TestFailureEvent[] = [];
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (line === "") continue;
-    let record: {
-      type?: unknown;
-      counts?: unknown;
-      file?: unknown;
-      name?: unknown;
-      entityType?: unknown;
-      message?: unknown;
-      exitCode?: unknown;
-      signal?: unknown;
-    };
-    try {
-      record = JSON.parse(line) as typeof record;
-    } catch {
-      badLines += 1;
-      continue;
-    }
-    if (typeof record?.type !== "string") {
-      badLines += 1;
-      continue;
-    }
-    // g-421：实体级失败明细**不带** `counts` ⇒ 必须在下面的 counts 校验之前分支，否则会被算作坏行
-    // （顶层闸门把 `badLines > 0` 当红因 ⇒ 漏掉这里会直接把合法运行判红）。
-    if (record.type === "failure") {
-      failures.push({
-        name: typeof record.name === "string" ? record.name : "",
-        entityType: typeof record.entityType === "string" ? record.entityType : "unknown",
-        message: typeof record.message === "string" ? record.message : "",
-        file: typeof record.file === "string" ? record.file : null,
-        exitCode: typeof record.exitCode === "number" ? record.exitCode : null,
-        signal: typeof record.signal === "string" ? record.signal : null,
-      });
-      continue;
-    }
-    const counts = record.counts;
-    if (typeof counts !== "object" || counts === null) {
-      badLines += 1;
-      continue;
-    }
-    if (record.type === "summary") {
-      summaries += 1;
-      // g-415：只收**带 file** 的逐文件完成事件（全局汇总不带 file ⇒ 不能充当任何文件的完成证据）。
-      if (typeof record.file === "string" && record.file !== "") files.push(record.file);
-      summary = summaryFromCounts(counts as Record<string, unknown>); // 逐条覆盖 ⇒ 留下最后（全局）一条
-    } else if (record.type === "tally") {
-      tally = summaryFromCounts(counts as Record<string, unknown>);
-    } else {
-      badLines += 1;
-    }
-  }
-  return { summary, tally, summaries, files, failures, badLines };
 }
 
 /** g-416：`node --test` 中**独立取值**（`--opt value`）的选项名 —— 其后的 token 不是目标文件。 */

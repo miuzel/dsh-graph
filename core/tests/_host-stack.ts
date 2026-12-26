@@ -7,7 +7,7 @@
  * g-647 起解析**只有两条来源**，都经 `_host-profiles.ts` 的预检（包齐备 / 版本 = profile / 不混栈 / 能力形状）：
  *   ① 显式栈：`DSH_GRAPH_HOST_STACK_DIR` / `G505_HOST_STACK_DIR` / `G507_HOST_STACK_DIR`（任一非空）；
  *   ② 文档固定默认栈：`tmp/host-profiles/<profile>/node_modules/@deepseek-ai`
- *      （profile 由 `DSH_GRAPH_HOST_PROFILE` 指定，缺省 = 参考栈 `0.2.2-rc.5`）。
+ *      （profile 由 `DSH_GRAPH_HOST_PROFILE` 指定，缺省 = 参考栈 `0.3.0-rc.4`）。
  *
  * **已删除的旧行为**（它们正是「隐性混合栈 / 跑半小时才发现不对」的来源）：
  *   · `npm root -g` 全局安装自动发现 —— 结果取决于当前机器装了什么，且不记录版本；
@@ -32,7 +32,7 @@ import {
  * 宿主栈「三件套」的**版本口径**（g-647 取代旧的 rc.1 字面量 pins）。
  *
  * 不再钉死某一个宿主版本 —— 那样每次宿主升级都要改这里，且「钉住 rc.1」会与声明区间
- * `>=0.2.2-rc.5 <0.3.1-0` 分叉。现在只有一条口径：
+ * `>=0.3.0-0 <0.5.0-0` 分叉。现在只有一条口径：
  *   · `dsh-*` 三件套必须**整栈同一发布版本**（= 当前 profile 名），这是宿主自身的发布纪律；
  *   · `cordis` 走自己的版本线（host 包 manifest 的 `~x.y.z` 区间决定），只要求**存在且可读**，
  *     不参与跨包同版本比较（rc.5 的 cordis 是 4.1.0，alpha.2/alpha.3 是 4.2.0-alpha.x）。

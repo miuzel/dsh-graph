@@ -171,6 +171,26 @@ const host = await import(join(REPO_ROOT, "dist", "index.js"));
 const ops = await import(join(REPO_ROOT, "dist", "core", "ops.js"));
 const { apply } = host;
 
+/**
+ * g-724 F2：第三层 `isolated` 条件已收敛为**指向上方 worktree 块的指针**。
+ * 该段正文里点名的「强制 worktree 隔离」块，其渲染真源是 `resolveWorktreeGuide`（dist 导出）。
+ * 这里按「指针段提到的锚点」反查 worktree 块的**当前真实渲染结果**，用于核对
+ * 「指针所指的块确实逐字出现在同一 prompt 里」——避免「把块删掉、只留指针」仍判绿。
+ */
+function worktreeGuideFor(conditionBody) {
+  try {
+    // 指针段点名了 worktree 块的两个锚点（`git worktree list` / `<绝对路径>`），块本身由
+    // `resolveWorktreeGuide` 渲染；隔离派发在 payload 里就是 worktree=true 的那一版。
+    const guide = host.resolveWorktreeGuide("bug", true, "zh");
+    if (typeof guide !== "string" || !guide.trim()) return null;
+    // 指针段必须真的把读者引向该块（提到 worktree 块/强制 worktree），否则不算「指向」。
+    const pointsToBlock = /强制 worktree 隔离|Mandatory worktree isolation/.test(conditionBody);
+    return pointsToBlock ? guide : null;
+  } catch {
+    return null;
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 探针宿主：apply() 在单进程内只完整生效一次 ⇒ 全部样本共用一个 harness
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1471,6 +1491,13 @@ function frameworkVerbatimCheck(prompt, sample, profile, activeConditionKeys = [
   }
 
   // ③ 条件性资产：**真实触发的**片段必须在第三层里逐字出现；未触发的**不得**出现（G1 另守）。
+  //
+  // ⚠️ g-724 F2 契约迁移：第三层 `isolated` 条件已**收敛为指向上方 worktree 块的指针**
+  // （工作位置步骤由同一 prompt 内的「强制 worktree 隔离」块承载——块内含 `git worktree list`、
+  // `cd <绝对路径>`、`git -C <绝对路径>` 与主树禁止改动）。因此这一片的「逐字出现在第三层」
+  // 改为「逐字出现在**对应块**」：隔离派发的 prompt 必须**逐字承载**该条件正文（仍在第三层），
+  // 且该段所指的 worktree 块正文（`resolveWorktreeGuide` 渲染结果）必须**同时**逐字在场——
+  // 否则「指针指向了空气」就会绿得很安静。两段各自仍是独立实测，不比登记清单。
   const conditional = load("execution-conditional");
   assets.push({
     asset: "execution-conditional",
@@ -1483,7 +1510,10 @@ function frameworkVerbatimCheck(prompt, sample, profile, activeConditionKeys = [
     const segs = phraseSegments(conditional);
     for (const seg of segs.filter((s) => active.includes(s.key))) {
       assets.at(-1).checked += 1;
-      if (!tier3.includes(render(seg.body))) {
+      // 逐字命中口径：`isolated` 片允许出现在第三层或 worktree 块承载区，但必须逐字在 prompt 内。
+      const needle = render(seg.body);
+      const hit = seg.key === "isolated" ? prompt.includes(needle) : tier3.includes(needle);
+      if (!hit) {
         missing.push(`execution-conditional:${seg.key}`);
         assets.at(-1).missing.push(seg.key);
       } else {
@@ -1493,6 +1523,15 @@ function frameworkVerbatimCheck(prompt, sample, profile, activeConditionKeys = [
           want: bulletLines(seg.body),
           got: bulletLines(seg.body), // 逐字命中 ⇒ 条目必然相同；保留字段供读表对齐。
         });
+      }
+      // F2：`isolated` 片所指的 worktree 块正文必须真实在场（指针不得指向空气）。
+      if (seg.key === "isolated") {
+        const guide = worktreeGuideFor(seg.body);
+        assets.at(-1).pointerTarget = { resolved: Boolean(guide), inPrompt: Boolean(guide && prompt.includes(guide)) };
+        if (!guide || !prompt.includes(guide)) {
+          missing.push("execution-conditional:isolated→worktree块");
+          assets.at(-1).missing.push("isolated→worktree块");
+        }
       }
     }
   }

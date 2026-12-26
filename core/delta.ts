@@ -26,6 +26,7 @@ import {
 } from "./ops.ts";
 import { goalReviewFacts } from "./review-facts.ts";
 import { careLockStillActive } from "./decisions.ts";
+import { collectTestGateTestedTrees, evaluateGateReuseForAttempt, type TestGateTestedTree } from "./test-gate.ts";
 
 /** 游标版本前缀（格式 `dg1:<position>:<digest16>`）。 */
 export const DELTA_CURSOR_VERSION = "dg1";
@@ -72,6 +73,19 @@ export interface DeltaItem {
   basis: Record<string, any>;
   /** 可追溯的事件引用（delta 窗口内该目标的事件；可派发另含前置目标完成事件）。 */
   evidence: DeltaEventRef[];
+  /** g-760 att-005：该目标已测树 × 层级与凭证复用结论（reviewer 同源真源；无任何凭证时缺省）。 */
+  test_gate?: DeltaTestGateFacts | null;
+}
+
+/** g-760 att-005：主管在增量状态里直接看到的「哪些树测过什么层级 / 凭证是否可复用」。 */
+export interface DeltaTestGateFacts {
+  attempt: string | null;
+  required_level: string;
+  reusable: boolean;
+  credential_id: string | null;
+  reasons: Array<{ code: string; detail: string }>;
+  summary: string;
+  tested_trees: TestGateTestedTree[];
 }
 
 export interface DeltaOk {
@@ -334,6 +348,27 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
     }
   };
 
+  // g-760 att-005：树 × 层级已测记录 + 复用结论（与 reviewer 提示词/主管返回体同一真源；
+  // 只读凭证文件，不记事件。无任何凭证 ⇒ 不附加该字段，保持旧输出逐字不变）。
+  const testGateFor = (goalId: string, attempt: string | null): DeltaTestGateFacts | null => {
+    try {
+      const tested_trees = collectTestGateTestedTrees(root, goalId);
+      if (tested_trees.length === 0) return null;
+      const r = evaluateGateReuseForAttempt(root, goalId, attempt, "supervisor");
+      return {
+        attempt,
+        required_level: r.required_level,
+        reusable: r.decision.reusable,
+        credential_id: r.credential_id,
+        reasons: r.decision.reasons,
+        summary: r.decision.summary,
+        tested_trees,
+      };
+    } catch {
+      return null;
+    }
+  };
+
   const refsFor = (goalId: string, opts2: { windowOnly: boolean; limit?: number } = { windowOnly: true }): DeltaEventRef[] => {
     const list = opts2.windowOnly
       ? (windowByGoal.get(goalId) ?? [])
@@ -571,6 +606,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
       //     窗口内要么迁入 review，要么存在可能翻转可审事实的事件（跨游标：c0 时不可审、
       //     窗口中 receipt 使其可审，状态不变也必须在 completed 出现，与同终点重放 c0 一致）。
       if (baseline || transitionedInWindow(id, "review") || reviewFactsChangedInWindow(id)) {
+        const testGate = testGateFor(id, facts.attempt);
         completed.push({
           goal: id,
           title: g.title,
@@ -589,6 +625,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
             archive_state: facts.archive_state,
           },
           evidence: baseline ? baselineEvidence() : ownWindowRefs,
+          ...(testGate ? { test_gate: testGate } : {}),
         });
         listed.add(id);
       }
@@ -597,6 +634,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
 
     // 2) 新完成：delivered（证据齐全）。
     if (g.status === "delivered" && (baseline || transitionedInWindow(id, "delivered"))) {
+      const testGate = testGateFor(id, g.observation?.attempt ?? null);
       completed.push({
         goal: id,
         title: g.title,
@@ -608,6 +646,7 @@ export function goalDelta(root: string, opts: GoalDeltaOptions = {}): DeltaResul
         observation: observationFor(g),
         basis: { status: g.status },
         evidence: baseline ? baselineEvidence() : ownWindowRefs,
+        ...(testGate ? { test_gate: testGate } : {}),
       });
       listed.add(id);
       continue;
