@@ -113,7 +113,8 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-744: 测试门禁凭证纯域模型 dist/core/domain/test-gate.js 与 IO 层 dist/core/test-gate.js（+2）⇒ 148 + 2 = 150。
 // g-760: 测试门禁凭证真实入口随包提供（dist/core/test-gate-credential.mjs、dist/scripts/test-gate-credential.mjs、
 //        dist/core/domain/test-reporter-events.mjs）+ 域模块 test-event-channel.js / test-gate-config.js（+5）⇒ 150 + 5 = 155。
-const DIST_FILE_COUNT = 155;
+// g-759: 关照快照独立存储编译到 dist/core/care-store.js、迁移 CLI 到 dist/core/cli/care-migrate.js（+2）⇒ 155 + 2 = 157。
+const DIST_FILE_COUNT = 157;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）

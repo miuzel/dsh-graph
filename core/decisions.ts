@@ -23,6 +23,7 @@
  *    （`readEvents(root)` 的下标，同 `core/delta.ts` 口径），可回到事件流逐条核对。
  */
 import { readEvents, readEventsSkipped, type GraphEvent } from "./events.ts";
+import { latestCareStateView } from "./care-store.ts";
 import { STATUSES } from "./machine.ts";
 import { boardProjection, currentAttemptOf, type BoardGoal } from "./ops.ts";
 import { goalReviewFacts } from "./review-facts.ts";
@@ -222,17 +223,16 @@ interface LockedCareTask {
 interface CareSnapshot {
   index: number;
   ev: GraphEvent;
+  /** 快照状态（旧格式内联完整 care_state；新格式为 care_snapshot.summary 有界摘要）。 */
+  state: Record<string, unknown> | null;
+  malformed?: boolean;
 }
 
+/** 最新 care 快照（旧内联 care_state 或新 care_snapshot 引用，按事件流顺序；common 口径在 care-store.ts）。 */
 function latestCareSnapshot(events: GraphEvent[]): CareSnapshot | null {
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const ev = events[i];
-    if (!ev || !String(ev.event ?? "").startsWith("care.")) continue;
-    const cs = ev.details && typeof ev.details === "object" ? (ev.details as Record<string, unknown>).care_state : null;
-    if (!cs || typeof cs !== "object" || Array.isArray(cs)) continue;
-    return { index: i, ev };
-  }
-  return null;
+  const view = latestCareStateView(events);
+  if (!view) return null;
+  return { index: view.index, ev: view.event as GraphEvent, state: view.state, malformed: view.malformed };
 }
 
 function normalizeRootForCompare(root: string): string {
@@ -474,10 +474,9 @@ export function decisionCenter(root: string): DecisionQueueResult {
   // ── 2) 关照升级（最新 care_state 快照，仅 humanLocked=true 的任务） ──────────────
   const snapshot = latestCareSnapshot(events);
   if (snapshot) {
-    const stateRaw = (snapshot.ev.details as Record<string, any>).care_state;
-    const state = stateRaw && typeof stateRaw === "object" && !Array.isArray(stateRaw) ? (stateRaw as Record<string, unknown>) : null;
+    const state = snapshot.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state) ? snapshot.state : null;
     if (!state) {
-      warnings.push({ code: "care_state_malformed", message: "最新 care_state 快照形状非法，已忽略关照升级来源", event_index: snapshot.index });
+      warnings.push({ code: snapshot.malformed ? "care_snapshot_malformed" : "care_state_malformed", message: "最新 care_state 快照形状非法，已忽略关照升级来源", event_index: snapshot.index });
     } else if (state.version !== 1) {
       warnings.push({
         code: "care_state_version_unsupported",

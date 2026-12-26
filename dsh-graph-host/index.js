@@ -370,6 +370,7 @@ import {
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
 import { readEvents, readEventsSkipped, appendEvent } from "./core/events.js";
+import { storeCareSnapshot, careStateSummary, CARE_SNAPSHOT_REF, CARE_STATE_VERSION_SNAPSHOT } from "./core/care-store.js";
 import { evaluateGateReuseForAttempt, recordGateReuseDecision, testGateCounts, collectTestGateTestedTrees, CREDENTIALS_DIR } from "./core/test-gate.js";
 import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revokeBoardNotes } from "./core/board-notes.js";
 // g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
@@ -3419,8 +3420,13 @@ export function createCareRuntime(options = {}) {
     for (let i = events.length - 1; i >= 0; i -= 1) {
       const ev = events[i];
       if (!ev || !String(ev.event ?? "").startsWith("care.")) continue;
+      const ref = ev?.details && typeof ev.details === "object" ? ev.details[CARE_SNAPSHOT_REF] : null;
+      if (ref && typeof ref === "object" && !Array.isArray(ref) && typeof ref.hash === "string") {
+        state = (ref.summary && typeof ref.summary === "object" && !Array.isArray(ref.summary)) ? { ...ref.summary, group: ref.group ?? ref.summary.group ?? null, disciplineSeen: ref.disciplineSeen ?? null } : { version: -1 };
+        break;
+      }
       const candidate = ev?.details?.care_state;
-      if (!candidate || typeof candidate !== "object") continue;
+      if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
       state = candidate;
       break;
     }
@@ -3548,11 +3554,51 @@ export function createCareRuntime(options = {}) {
     entry.seq = Math.max(0, Math.floor(numberOr(state.seq, 0)));
   };
 
-  const appendCareEvent = (entry, event, details, state, actor = null) => appendEventFn(entry.root, {
-    actor: actor ?? `supervisor:${entry.supervisorId ?? "unknown"}`,
-    event,
-    details: { ...details, care_state: state ?? careStateSnapshot(entry) },
-  });
+  // g-759：事件内快照摘要 = loadCareState 同步恢复所需的**有界**字段（锁/计数/group/
+  // 在途巡检/最近 run 摘要）；完整状态（含全量 dormant 历史）在 care/snapshots/<sha256>.json。
+  // 摘要字段若与 normalizePersisted* 默认值等价则省略，保持事件行轻。
+  const careRestoreSummary = (snapshot) => {
+    // 保留原始任务对象（normalizePersistedTask 会丢弃未列字段，而快照里任务字段集合可能比
+    // normalize 输出更宽/新；恢复时 loadCareState 自己再做归一）。深拷贝数组，防调用方后续变异。
+    const tasks = Array.isArray(snapshot.tasks) ? snapshot.tasks.map((t) => (t && typeof t === "object" ? { ...t } : t)) : [];
+    const dormant = Array.isArray(snapshot.dormant) ? snapshot.dormant.map((t) => (t && typeof t === "object" ? { ...t } : t)) : [];
+    // 巡检：在途（queued/delivered/claimed，重启交付/防重发）与最近已解析（<=8 条，
+    // 结论幂等重试依赖 target.outcome/evidenceDigest；careStateSnapshot 本身已把历史裁到 8 条）。
+    const inspections = Array.isArray(snapshot.inspections) ? snapshot.inspections : [];
+    const pending = inspections.filter((i) => i && ["queued", "delivered", "claimed"].includes(String(i.status)));
+    const resolved = inspections.filter((i) => i && ["resolved", "expired", "failed"].includes(String(i.status))).slice(-8);
+    const pendingPlusResolved = [...pending, ...resolved];
+    // 最近 run 只带 loadCareState 需要的字段（run 恢复读取 raw 的完整字段：预算/变化/观察空窗）。
+    const runs = (Array.isArray(snapshot.runs) ? snapshot.runs : []).slice(-8);
+    return {
+      ...snapshot,
+      tasks,
+      dormant,
+      inspections: pendingPlusResolved,
+      runs,
+    };
+  };
+
+  const appendCareEvent = (entry, event, details, state, actor = null) => {
+    const snapshot = state ?? careStateSnapshot(entry);
+    // 完整状态放独立内容寻址快照文件（care/snapshots/<sha256>.json）；事件正文只留轻量摘要
+    // （loadCareState 恢复所需字段：锁/计数 + 完整 group）与引用；快照文件写入失败（磁盘满/只读）
+    // 时退回事件内联旧载荷，避免丢失状态。
+    let payload;
+    try {
+      const stored = storeCareSnapshot(entry.root, snapshot);
+      const ref = { version: CARE_STATE_VERSION_SNAPSHOT, hash: stored.hash, summary: careRestoreSummary(snapshot), group: snapshot.group ?? null, disciplineSeen: snapshot.disciplineSeen ?? null };
+      payload = { ...details, [CARE_SNAPSHOT_REF]: ref };
+    } catch (e) {
+      try { process.stderr.write(`[dsh-graph-host] care 快照写入失败，退回内联载荷：${String(e?.message ?? e).slice(0, 120)}\n`); } catch { /* ignore */ }
+      payload = { ...details, care_state: snapshot };
+    }
+    return appendEventFn(entry.root, {
+      actor: actor ?? `supervisor:${entry.supervisorId ?? "unknown"}`,
+      event,
+      details: payload,
+    });
+  };
 
   /**
    * g-698：读取既有事件流（只读；失败返回空数组，分类器据此走 fail-safe）。

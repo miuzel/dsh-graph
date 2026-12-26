@@ -204,7 +204,7 @@ test("D2：旧 open inspection 的晚 unknown 不覆盖新消息预算目标/实
 
     // 持久化证据：care.outcome 快照里的 inspection target 带 stale metadata（重启恢复同源）。
     const outcomeEvs = readEvents(h.root).filter((e: any) => e.event === "care.outcome");
-    const lastSnap = outcomeEvs.at(-1)?.details?.care_state;
+    const _d2d = outcomeEvs.at(-1)?.details; const lastSnap = _d2d?.care_state ?? _d2d?.care_snapshot?.summary;
     const insSnap = (lastSnap?.inspections ?? []).find((i: any) => i.id === insp.id);
     assert.ok(insSnap, "care.outcome 快照必须含该 inspection");
     const targetA = (insSnap.targets ?? []).find((t: any) => t.child === childId);

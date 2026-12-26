@@ -240,7 +240,8 @@ for (const window of ['append-eio', 'disposed', 'sampling']) {
         await scheduler.advanceTo(Number(initial.next_due_at) + 1000);
         const inspection = readEvents(h.root).filter((e: any) => e.event === 'care.inspection').at(-1)?.details?.inspection;
         assert.ok(inspection); await waitFor(() => sup.status === 'idle', 'inspection delivered');
-        const lastSnapshot = () => readEvents(h.root).filter((e: any) => e.details?.care_state).at(-1)?.details?.care_state;
+        const snapOf = (e: any) => e?.details?.care_state ?? e?.details?.care_snapshot?.summary;
+        const lastSnapshot = () => snapOf(readEvents(h.root).filter((e: any) => e.details?.care_state || e.details?.care_snapshot).at(-1));
         assert.equal(lastSnapshot().root, h.root);
         const issued = lastSnapshot().inspections.find((i: any) => i.id === inspection);
         assert.equal(issued.status, 'queued');
@@ -251,9 +252,9 @@ for (const window of ['append-eio', 'disposed', 'sampling']) {
         if (window === 'append-eio') {
           await waitFor(() => failures > 0, 'expiry EIO injection');
           assert.equal(care.entryOfRoot(h.root).inspections.get(inspection).status, 'expired');
-          const lastCare = readEvents(h.root).filter((e: any) => e.details?.care_state).at(-1);
+          const lastCare = readEvents(h.root).filter((e: any) => e.details?.care_state || e.details?.care_snapshot).at(-1);
           assert.equal(lastCare.event, 'care.run');
-          assert.equal(lastCare.details.care_state.inspections.find((i: any) => i.id === inspection).status, 'claimed');
+          assert.equal(snapOf(lastCare).inspections.find((i: any) => i.id === inspection).status, 'claimed');
           assert.equal(readEvents(h.root).filter((e: any) => e.event === 'care.inspection.expired').length, 0);
           care.dispose();
         }

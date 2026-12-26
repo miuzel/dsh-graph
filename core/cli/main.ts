@@ -57,6 +57,7 @@ const HELP_TEXT = `goal-graph — 轻量目标看板命令行（默认只读；�
   goal list        列出目标（默认不含归档；--all 含归档）
   goal show <id>   显示单个目标（含正文）
   sync             把常驻硬性事实与目标概览投影到 .claude/CLAUDE.md 与 AGENTS.md 的受控区段
+  care-migrate [--dry-run|--apply|--rollback]  关照载荷迁移：旧 events 内联 care_state → 独立快照（--json 机器输出）
   claim <goal-id>  认领目标：把状态推进到 in_progress 并输出轻量任务单（目标 + 判据 + 边界）
   submit [goal-id] 提交：跑全量自检门禁 + Git 变更统计，把目标推进到 review 并写 review.requested
   open [...]       打开当前项目已登录看板（90秒一次性链接，自动302清理URL；可 --state-dir <实例目录>）
@@ -243,6 +244,12 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       writeError: (s) => void err.push(s),
     });
     return { exitCode, stdout: out.join(""), stderr: err.join("") };
+  }
+
+  if (args.command === "care-migrate") {
+    const { runCareMigrateCommand } = await import("./care-migrate.ts");
+    const exitCode = runCareMigrateCommand(args.careArgv ?? [], { write: ctx.write ?? ((t) => process.stdout.write(t)), writeError: ctx.writeError ?? ((t) => process.stderr.write(t)) });
+    return { exitCode, stdout: "", stderr: "" };
   }
 
   if (args.command === "request-hook-poll") {

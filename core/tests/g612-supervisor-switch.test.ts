@@ -53,8 +53,9 @@ test("g-612 B 主管更替时仍 running 的 child 不被误记停止；正常�
     await h1.subagents.sendMessage(h1.parent, dA.child_id, [{ type: "text", text: "G612-SW msgA" }], { signal: sig() });
     await h1.subagents.sendMessage(h1.parent, dB.child_id, [{ type: "text", text: "G612-SW msgB" }], { signal: sig() });
     await sleep(50);
+    const msgSnap = (e: any) => e.details?.care_state ?? e.details?.care_snapshot?.summary;
     const snapWithBoth = readEvents(h1.root).filter((e: any) => e.event === "care.message"
-      && (e.details?.care_state?.tasks ?? []).filter((t: any) => t.runStartedAt != null).length === 2);
+      && ((msgSnap(e)?.tasks ?? []).filter((t: any) => t.runStartedAt != null).length === 2));
     assert.ok(snapWithBoth.length >= 1, "已落盘同时含两个 running 任务的真实快照");
 
     const beforeClaimRuns = readEvents(h1.root).filter((e: any) => e.event === "care.run").length;
@@ -88,9 +89,11 @@ test("g-612 B 主管更替时仍 running 的 child 不被误记停止；正常�
     await waitFor(() => h1.childLive(String(dA.child_id)) !== "running", "A stopped");
     await waitFor(() => h1.childLive(String(dB.child_id)) !== "running", "B stopped");
     await sleep(200);
-    const staleInLastSnapshot = (readEvents(h1.root)
-      .filter((e: any) => String(e.event ?? "").startsWith("care.") && e.details?.care_state)
-      .at(-1)?.details?.care_state?.tasks ?? []).filter((t: any) => t.runStartedAt != null);
+    const lastCareEv = readEvents(h1.root)
+      .filter((e: any) => String(e.event ?? "").startsWith("care.") && (e.details?.care_state ?? e.details?.care_snapshot))
+      .at(-1);
+    const lastCareSnap = lastCareEv ? (lastCareEv.details?.care_state ?? lastCareEv.details?.care_snapshot?.summary) : null;
+    const staleInLastSnapshot = (lastCareSnap?.tasks ?? []).filter((t: any) => t.runStartedAt != null);
     assert.equal(staleInLastSnapshot.length, 0, "快照不得保留会被再次 close 的陈旧 open 任务");
 
     // ⑥ 正常 dispose + recreate（同一 workspace/root；新主管会话 id 与 claim 后一致）。
