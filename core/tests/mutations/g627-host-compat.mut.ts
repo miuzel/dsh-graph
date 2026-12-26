@@ -27,13 +27,13 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
     assert.ok(problems.some((p) => p.includes(needle)), `期望判红且点名「${needle}」（${why}），实得：${JSON.stringify(problems)}`);
   };
 
-  // g-747：下界 0.3.0，上界 0.5.0-0（覆盖 0.3.x 正式线 + 0.4.x 线；0.2.x 线已放弃，0.5.0 整线排除）。
+  // g-747 收口到 0.3.0；1.8.1 起下界改为 0.3.0-0 以覆盖当前 DSH 0.3.0 预发布（0.3.0-rc.4/rc.5），上界 0.5.0-0；0.2.x 线已放弃，0.5.0 整线排除。
   // 下面的变异体**只**保留各自要考的那一处缺陷，其余部分用真源当前上界填平，
   // 避免「上界写旧值」把用例变成另一种缺陷（那会让 ⑤ 之外的分支假红/假绿）。
   const UPPER = (base.manifest.engines!.dsh as string).split(" ")[1].replace(/^</, "");
   assert.equal(UPPER, "0.5.0-0", `变异基线的上界应为 0.5.0-0（实得 ${UPPER}）——若声明再次调整，需同步复核本套件`);
-  assert.equal((base.manifest.engines!.dsh as string).split(" ")[0], ">=0.3.0",
-    "变异基线的下界应为 >=0.3.0 —— 若声明再次调整，需同步复核本套件");
+  assert.equal((base.manifest.engines!.dsh as string).split(" ")[0], ">=0.3.0-0",
+    "变异基线的下界应为 >=0.3.0-0 —— 若声明再次调整，需同步复核本套件");
 
   // ① 只改 engines（peer 未同步）⇒ 真源不唯一
   expectRed((i) => { i.manifest.engines!.dsh = `>=0.2.2-rc.2 <${UPPER}`; }, "真源必须唯一", "只改 engines");
@@ -43,31 +43,31 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
   expectRed((i) => {
     i.manifest.engines!.dsh = `>=0.1.5-rc.2 <${UPPER}`;
     i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.1.5-rc.2 <${UPPER}`;
-  }, "下界必须恰为 0.3.0", "下界退回 0.1.5-rc.2");
-  // ④ 下界抬高到下一线（0.4.0）⇒ 不满足「恰为 0.3.0」，且会排除当前已验证宿主
+  }, "下界必须恰为 0.3.0-0", "下界退回 0.1.5-rc.2");
+  // ④ 下界抬高到下一线（0.4.0）⇒ 不满足「恰为 0.3.0-0」，且会排除当前已验证宿主
   expectRed((i) => {
     i.manifest.engines!.dsh = `>=0.4.0 <${UPPER}`;
     i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.4.0 <${UPPER}`;
-  }, "下界必须恰为 0.3.0", "下界抬高到下一线");
+  }, "下界必须恰为 0.3.0-0", "下界抬高到下一线");
   // ④' 下界回落到 0.2.2-rc.5（g-627 旧下限）⇒ 重新把已放弃的 0.2.x 线纳入声明范围
   expectRed((i) => {
     i.manifest.engines!.dsh = `>=0.2.2-rc.5 <${UPPER}`;
     i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = `>=0.2.2-rc.5 <${UPPER}`;
-  }, "下界必须恰为 0.3.0", "下界退回 0.2.2-rc.5");
+  }, "下界必须恰为 0.3.0-0", "下界退回 0.2.2-rc.5");
   // ⑤ 上界放宽到未实测的下一线
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.3.0 <0.5.1-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.3.0 <0.5.1-0";
+    i.manifest.engines!.dsh = ">=0.3.0-0 <0.5.1-0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.3.0-0 <0.5.1-0";
   }, "上界必须为 0.5.0-0", "上界放宽到 0.5.1-0");
   // ⑤' 上界**收紧回旧值**（`0.3.1-0`）⇒ 同样判红：旧上界会排除已实测的 0.4.x 线
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.3.0 <0.3.1-0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.3.0 <0.3.1-0";
+    i.manifest.engines!.dsh = ">=0.3.0-0 <0.3.1-0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.3.0-0 <0.3.1-0";
   }, "上界必须为 0.5.0-0", "上界收紧回 0.3.1-0");
   // ⑤'' 上界误写成 `<0.5.0`（无 -0，陷阱形态：includePrerelease 下会放行未实测的 0.5.0 预发布线）⇒ 必须判红
   expectRed((i) => {
-    i.manifest.engines!.dsh = ">=0.3.0 <0.5.0";
-    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.3.0 <0.5.0";
+    i.manifest.engines!.dsh = ">=0.3.0-0 <0.5.0";
+    i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = ">=0.3.0-0 <0.5.0";
   }, "上界必须为 0.5.0-0", "上界写成 <0.5.0（0.5.0 预发布陷阱）");
   // ⑥ 旧分支回潮（代码里重新调用已下线 API）
   expectRed((i) => { i.sources[0].text += "\nconst legacy = () => subagents.startContinuable({ provider: \"spawn\" });\n"; },
@@ -84,25 +84,25 @@ test("g-627 负向对照：只改 peer / 只改 engines / 旧分支回潮 / 删�
 
   // ⑧' **跨文件一致性**（评审要求）：三处口径任一处漂移必红且点名。三处 = manifest 下界 /
   //   迁移说明 §1「最低 DSH」/ g624 形态声明的「宿主下限 = `>=<版本>`」。
-  const LOWER = "0.3.0";
+  const LOWER = "0.3.0-0";
   // (a) 只改迁移说明 ⇒ 与 manifest 漂移
-  expectRed((i) => { i.compatDoc = i.compatDoc!.replace("**`0.3.0`**", "**`0.3.0-rc.1`**"); },
+  expectRed((i) => { i.compatDoc = i.compatDoc!.replace("**`0.3.0-0`**", "**`0.3.0-rc.1`**"); },
     "迁移说明「最低 DSH」= 0.3.0-rc.1", "只改迁移说明最低 DSH");
   // (b) 只改 g624 形态声明 ⇒ 与 manifest 漂移（att-001 的自相矛盾正属此形态）
-  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.3.0`", "宿主下限 = `>=0.3.0-rc.1`"); },
+  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.3.0-0`", "宿主下限 = `>=0.3.0-rc.1`"); },
     "形态守卫声明的宿主下限 = 0.3.0-rc.1", "只改 g624 形态声明");
   // (c) 三处**一起**改回 rc.1 ⇒ 下界硬钉仍判红（自洽地错也必须红）
   expectRed((i) => {
     i.manifest.engines!.dsh = `>=${"0.3.0-rc.1"} <${UPPER}`;
     i.manifest.peerDependencies!["@deepseek-ai/dsh-settings"] = i.manifest.engines!.dsh;
-    i.compatDoc = i.compatDoc!.replace("**`0.3.0`**", "**`0.3.0-rc.1`**");
-    i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.3.0`", "宿主下限 = `>=0.3.0-rc.1`");
-  }, "下界必须恰为 0.3.0", "三处一起改回 rc.1（自洽地错）");
+    i.compatDoc = i.compatDoc!.replace("**`0.3.0-0`**", "**`0.3.0-rc.1`**");
+    i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.3.0-0`", "宿主下限 = `>=0.3.0-rc.1`");
+  }, "下界必须恰为 0.3.0-0", "三处一起改回 rc.1（自洽地错）");
   // (d) 迁移说明的「最低 DSH」行被删 ⇒ 无从核对，判红
   expectRed((i) => { i.compatDoc = i.compatDoc!.replace(/^\|\s*最低 DSH\s*\|.*$/m, ""); },
     "缺少可解析的「最低 DSH」行", "删最低 DSH 行");
   // (e) g624 形态声明被删 ⇒ 无从核对，判红
-  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.3.0`", "宿主下限已定"); },
+  expectRed((i) => { i.g624Doc = i.g624Doc!.replace("宿主下限 = `>=0.3.0-0`", "宿主下限已定"); },
     "缺少「宿主下限", "删 g624 形态声明");
 
   // ⑧'' **散文口径**（第三轮返工新增，B1/B2 复发的直接防线）：README 把旧线说成在范围内、

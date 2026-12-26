@@ -22,7 +22,7 @@ import { basename, join, resolve, sep } from "node:path";
 
 /**
  * 声明支持的宿主 profile（与 `dsh-graph-host/package.json` 的 `engines.dsh` =
- * `>=0.3.0 <0.5.0-0` 一一对应；`g466`/`g627` 守卫该区间，本表**不得**超出它）。
+ * `>=0.3.0-0 <0.5.0-0` 一一对应；`g466`/`g627` 守卫该区间，本表**不得**超出它）。
  *
  * 顺序有语义：第一个是「参考栈」——`scripts/run-tests.mjs` 全集默认用它（见 docs/host-test-environment.md）。
  * 两个 profile 都必须能跑真实宿主专题；矩阵**不**把完整全集乘二。

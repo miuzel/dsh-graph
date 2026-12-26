@@ -37,6 +37,7 @@ const CHANGELOG_PATH = join(repoRoot, "CHANGELOG.md");
  */
 const EXPECTED_SECTIONS: Array<{ version: string; bullets: number }> = [
   // v1.8.0 正式版节；alpha.3–alpha.6 为预发布试用版本节（alpha 发布，正式节已收口）。
+  { version: "v1.8.1", bullets: 1 },
   { version: "v1.8.0", bullets: 5 },
   { version: "v1.8.0-alpha.6", bullets: 4 },
   { version: "v1.8.0-alpha.5", bullets: 3 },

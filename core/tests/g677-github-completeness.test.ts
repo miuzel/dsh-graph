@@ -24,7 +24,7 @@ function problemsLicenses(hostLicense: string, rootLicense: string): string[] {
 /** SECURITY.md 必须写实：有支持版本、GitHub 报告渠道、不暴露邮箱、无空 SLA。 */
 function problemsSecurity(md: string): string[] {
   const checks: Array<[string, boolean]> = [
-    ["engine-range", md.includes(">=0.3.0 <0.5.0-0")],
+    ["engine-range", md.includes(">=0.3.0-0 <0.5.0-0")],
     ["github-channel", /Private Vulnerability Reporting/.test(md) && /Security Advisories/.test(md)],
     ["no-email", !/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(md)],
     ["no-sla", !/\b(24|48|72)\s*(小时|hours|h)\b|within\s+\d+\s+(days|business days)/i.test(md)],

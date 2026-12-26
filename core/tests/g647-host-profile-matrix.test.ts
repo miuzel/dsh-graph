@@ -84,8 +84,8 @@ function compareVersions(a: string, b: string): number {
 /**
  * 声明区间判定 —— **与宿主 dsh-app-boot 的 `semver.satisfies(v, range, { includePrerelease: true })`
  * 同口径**（逐字语义，不做任何特判）：
- *   · 下界按普通 semver 比较（`>=L`）：`0.3.0-rc.4 < 0.3.0` ⇒ 判**不满足** `>=0.3.0`；
- *     这正是宿主真实门禁的结论（安装期 `unmetRequirements` 拒装，需要 `allow-version` 豁免）。
+ *   · 下界 `0.3.0-0` 已包含 0.3.0 的预发布：`0.3.0-rc.4` / `0.3.0-rc.5` 直接满足声明（宿主
+ *     `unmetRequirements` 放行，无需 `allow-version`）；0.2.x 线仍低于下界。
  *   · 上界按普通 semver 比较（`<U`）：`U` 写成 `0.5.0-0` 才是「0.5.0 整线（含预发布）全部拒绝」；
  *     写成 `0.5.0` 时 `0.5.0-alpha.1 < 0.5.0` 成立 ⇒ 会误放行未实测的 0.5.0 预发布线。
  *
@@ -142,16 +142,15 @@ test.after(() => {
   }
 });
 
-test("g-647 ①：profile 表恰为声明区间内的两个宿主；参考栈是「区间内需豁免的预发布」", () => {
+test("g-647 ①：profile 表恰为声明区间内的两个宿主；参考栈落在声明区间内", () => {
   assert.deepEqual([...HOST_PROFILES], ["0.3.0-rc.4", "0.4.0-alpha.1"]);
   assert.equal(REFERENCE_HOST_PROFILE, "0.3.0-rc.4", "参考栈 = 0.3.x 实测线（文档固定默认栈）");
-  // 声明区间内（按真实宿主 semver 语义，即 `semver.satisfies(v, ">=0.3.0 <0.5.0-0", {includePrerelease:true})`）：
+  // 声明区间内（按真实宿主 semver 语义，即 `semver.satisfies(v, ">=0.3.0-0 <0.5.0-0", {includePrerelease:true})`）：
   assert.ok(satisfiesDeclaredRange("0.4.0-alpha.1"), "0.4.0-alpha.1 必须落在声明区间内");
   assert.ok(satisfiesDeclaredRange("0.3.0"), "0.3.0 正式版必须落在声明区间内");
-  // 参考栈 `0.3.0-rc.4` 是**预发布**：宿主真实门禁按普通 semver 比较 `0.3.0-rc.4 < 0.3.0` ⇒ 判不满足
-  // `>=0.3.0`（实测安装期被拒、需 allow-version 豁免）。这里如实记录，**不**伪造为「满足区间」。
-  assert.equal(satisfiesDeclaredRange("0.3.0-rc.4"), false,
-    "0.3.0-rc.4 不满足 >=0.3.0（与宿主真实语义一致）：它是声明区间内需 allow-version 豁免的预发布参考栈");
+  // 1.8.1 起下界为 `0.3.0-0`，参考栈 0.3.0-rc.4（及 rc.5）直接落在声明区间内，安装不再被宿主拒绝。
+  assert.ok(satisfiesDeclaredRange("0.3.0-rc.4"), "0.3.0-rc.4 必须落在声明区间内（1.8.1 下界 0.3.0-0）");
+  assert.ok(satisfiesDeclaredRange("0.3.0-rc.5"), "0.3.0-rc.5 必须落在声明区间内（当前 DSH latest）");
   // 反向：声明区间外的版本不是 profile（表不扩大到未实测的 0.5.0 线及以上）。
   for (const outside of ["0.2.2-rc.5", "0.2.3-alpha.3", "0.5.0", "0.5.1-alpha.1", "0.1.5-rc.2"]) {
     assert.equal(isHostProfile(outside), false, `${outside} 不得被当成 profile`);
@@ -164,23 +163,22 @@ test("g-647 ①：profile 表恰为声明区间内的两个宿主；参考栈是
  *
  * g-747 返工：上一版用 `preMatch` 把 `0.3.0-rc.4` 伪造成「满足 >=0.3.0」、把 `0.5.0-alpha.1`
  * 伪造成「不满足 <0.5.0」—— 与宿主 `semver.satisfies(..., {includePrerelease:true})` 相反（假绿）。
- * 现在区间声明收口为 `>=0.3.0 <0.5.0-0`，本用例按**纯 semver 比较**钉住：
- *   · 下界 `0.3.0` 的**预发布**（alpha/rc）小于 `0.3.0` ⇒ 不满足声明区间（安装期会被宿主拒，
- *     需要 `allow-version` 豁免）；参考栈 0.3.0-rc.4 就是这种形态。
+ * 现在区间声明收口为 `>=0.3.0-0 <0.5.0-0`，本用例按**纯 semver 比较**钉住：
+ *   · 下界 `0.3.0-0` 覆盖 0.3.0 的**预发布**（alpha/rc）；参考栈 0.3.0-rc.4 与 rc.5 都直接放行。
  *   · 上界 `0.5.0-0` 把 0.5.0 整线（含预发布）全部拒绝 —— 若写成 `<0.5.0`，`0.5.0-alpha.1` 会被放行。
  *   · `0.3.0+build.1` 的构建元数据不参与比较 ⇒ 与 `0.3.0` 同结论（放行）。
  */
 test("g-747 ③：engines.dsh 边界逐版本断言（宿主真实 semver 语义）", () => {
   /** 声明区间**内**（必须放行）：0.3.x 正式/补丁与 0.4.x 全系（含预发布）。 */
-  const INSIDE = ["0.3.0", "0.3.0+build.1", "0.3.1-alpha.1", "0.3.1", "0.4.0-alpha.1", "0.4.0", "0.4.9", "0.4.9-alpha.1"];
+  const INSIDE = ["0.3.0-0", "0.3.0-alpha.1", "0.3.0-rc.4", "0.3.0-rc.5", "0.3.0", "0.3.0+build.1", "0.3.1-alpha.1", "0.3.1", "0.4.0-alpha.1", "0.4.0", "0.4.9", "0.4.9-alpha.1"];
   /** 声明区间**外**（必须拒绝）：低于下界的 0.2.x 线、0.3.0 的预发布线、0.5.0 整线（含预发布）。 */
-  const OUTSIDE = ["0.2.3-alpha.3", "0.3.0-alpha.1", "0.3.0-rc.4", "0.5.0-0", "0.5.0-alpha.1", "0.5.0", "0.5.1-alpha.1"];
+  const OUTSIDE = ["0.2.3-alpha.3", "0.5.0-0", "0.5.0-alpha.1", "0.5.0", "0.5.1-alpha.1"];
 
   for (const version of INSIDE) {
-    assert.ok(satisfiesDeclaredRange(version), `${version} 必须落在声明区间内（>=0.3.0 <0.5.0-0）`);
+    assert.ok(satisfiesDeclaredRange(version), `${version} 必须落在声明区间内（>=0.3.0-0 <0.5.0-0）`);
   }
   for (const version of OUTSIDE) {
-    assert.equal(satisfiesDeclaredRange(version), false, `${version} 必须落在声明区间外（0.2.x 线已放弃；0.3.0 预发布不满足 >=0.3.0；0.5.0 整线被 <0.5.0-0 排除）`);
+    assert.equal(satisfiesDeclaredRange(version), false, `${version} 必须落在声明区间外（0.2.x 线已放弃；0.5.0 整线被 <0.5.0-0 排除）`);
   }
 
   // ③ 上界端点 `0.5.0` 与整条 0.5.0 预发布线必须被拒绝 —— 防止把上界写成 `<0.5.0`（那会放行 0.5.0-alpha.1）。
@@ -188,9 +186,9 @@ test("g-747 ③：engines.dsh 边界逐版本断言（宿主真实 semver 语义
   assert.equal(satisfiesDeclaredRange("0.5.0-alpha.1"), false, "0.5.0-alpha.1 必须被拒绝（<0.5.0-0 整线排除）");
   // ③b 下界端点 `0.3.0` 自身必须被放行（`>=` 是闭区间）。
   assert.equal(satisfiesDeclaredRange("0.3.0"), true, "下界 0.3.0 自身必须被放行");
-  // ③c 0.3.0 的预发布不满足 `>=0.3.0`（真实 semver：0.3.0-rc.4 < 0.3.0）——参考栈实测需 allow-version 豁免。
-  assert.equal(satisfiesDeclaredRange("0.3.0-rc.4"), false, "0.3.0-rc.4 不满足 >=0.3.0（真实 semver 语义，需豁免）");
-  assert.equal(satisfiesDeclaredRange("0.3.0-alpha.1"), false, "0.3.0-alpha.1 不满足 >=0.3.0");
+  // ③c 1.8.1 起下界 0.3.0-0 覆盖 0.3.0 预发布：参考栈与 alpha 均直接放行（不再需要 allow-version）。
+  assert.equal(satisfiesDeclaredRange("0.3.0-rc.4"), true, "0.3.0-rc.4 满足 >=0.3.0-0");
+  assert.equal(satisfiesDeclaredRange("0.3.0-alpha.1"), true, "0.3.0-alpha.1 满足 >=0.3.0-0");
 
   // ① 反例钉子：若把上界改成 `<0.4.0`，`0.4.0-alpha.1` 会被**误放行**。
   const WOULD_ADMIT_UNDER_WRONG_UPPER = compareVersions("0.4.0-alpha.1", "0.4.0") < 0;

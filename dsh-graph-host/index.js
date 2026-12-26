@@ -928,7 +928,7 @@ export const inject = ["tools"];
  * `0.2.2-rc.3` 又把 spec 的 `request` 嵌套层扁平化（`docs/upgrade-guide/v0.2.1-rc.2/
  * subagent-activation-options`：`request: task` 换成 `...task`，label/signal 保留在 spread 之后）。
  *
- * g-627 收窄（g-747 起宿主下限 = `>=0.3.0 <0.5.0-0`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
+ * g-627 收窄（g-747 起宿主下限 = `>=0.3.0-0 <0.5.0-0`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
  *   · `startContinuable` 旧名回退**删除** —— 只有它能用的宿主是 `≤ 0.2.1-alpha.1`，已在声明范围外；
  *   · 嵌套 `request` 形态**删除** —— 最后用到它的是 `0.2.2-rc.2`，同样在声明范围外。
  * 现只剩一条路径：`startActivation` + **扁平** spec。缺 `startActivation` ⇒ **fail-closed**：
@@ -16380,7 +16380,7 @@ export function apply(ctx, config) {
     //   ① dsh-graph-guide-hint（order 10）—— 本地化资产 guide-hint.<lang>.md；
     //   ② dsh-graph-supervisor-discipline（order 11）—— 本地化资产 discipline.<lang>.md；
     //   ③ dsh-graph-standing-memory（order 92）—— **用户/Agent 动态文本**（记忆库正文）。
-    // 当前声明范围（`engines.dsh` = `>=0.3.0 <0.5.0-0`，见 `package.json`）：范围内的宿主
+    // 当前声明范围（`engines.dsh` = `>=0.3.0-0 <0.5.0-0`，见 `package.json`）：范围内的宿主
     // renderPrompt 均认 `interpolate: false` ⇒ 逐字保留（修复生效）；本插件据此无条件传该字段。
     // 历史描述（**已不在支持范围**，仅解释代码为何仍容忍该字段被忽略）：0.1.5-rc.2 / 0.1.5-rc.3
     // 旧 renderPrompt **忽略**该字段并仍无条件插值；0.2.0-rc.2 / 0.1.6-alpha.1 已认该字段。

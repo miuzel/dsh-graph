@@ -13,7 +13,7 @@
  * 旧代码把 parent/prompt 放进 `request` 后整包交给 rc.3 的 `startActivation` ⇒ `spec.parent`
  * 为 undefined ⇒ 读 `.id` TypeError（正是上面那条真机报错）。
  *
- * **g-627 收窄**（宿主下限 = `>=0.3.0`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
+ * **g-627 收窄**（宿主下限 = `>=0.3.0-0`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
  * 下限取 rc.3 的理由是「只支持真机验证过的版本」—— `0.2.2-rc.1` / `rc.2` **从未做过真机验证**，
  * 声称支持它们本身不实在。它们（连同更早宿主）因此**都在声明范围外**，而嵌套形态的最后使用者正是
  * 它们 ⇒ 嵌套分支删除、收口点只产出扁平形态，与 manifest 下界一致、无自相矛盾。
