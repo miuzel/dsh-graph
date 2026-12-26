@@ -105,6 +105,10 @@ test("g-613 真实宿主 E2E ①：child 空闲 ⇒ attempt 建立+绑定+in_pro
     const registryBefore = new Set(h.reg.list().map((a: any) => String(a.id)));
     const seen: string[] = [];
     const d = makeIdleDispatcher(h, goal, { task_type: "fix" }, "承接 E2E 场景一", seen);
+    // 复用后的新一轮用 fake 按 brief marker 定向 hold：首轮（fixture child）不阻塞、照常结束并进入 idle，
+    // 复用回合保持 running 直到断言完成。0.3.0-rc.4 参考宿主在瞬时 fake 下会在断言前就把新一轮跑完，
+    // 不 hold 时断言看到的是「已跑完的 idle」，无法区分「未开始新一轮」与「已完成」。
+    h.fake.hold("承接 E2E 场景一");
     const started = await h.startChild("expert");
     d.arm();
     await d.settle();
@@ -129,6 +133,7 @@ test("g-613 真实宿主 E2E ①：child 空闲 ⇒ attempt 建立+绑定+in_pro
     // child 真的收到了任务：本次 attempt 的提示词含本次 brief（不是旧轮内容）。
     assert.equal(seen.length, 1, "恰好向该 child 投递一次任务");
     assert.match(seen[0], /承接 E2E 场景一/, "child 收到的就是本次 attempt 的任务（含本次 brief）");
+    await waitFor(() => h.childLive(started.childId) === "running", "复用后 child 开始新一轮");
     assert.equal(h.childLive(started.childId), "running", "复用后 child 进入新一轮");
     assert.deepEqual(new Set(h.reg.list().map((a: any) => String(a.id))),
       new Set([...registryBefore, String(started.childId)]), "完整 registry 仅增加目标 child，未新建其他 agent");
@@ -325,6 +330,8 @@ test("g-613 真实宿主 E2E ⑥：复用不创建 worktree（worktree_reason=re
     // feature 类型 + 干净 git 仓库 ⇒ 全新 spawn 默认建树；而复用路径无论如何都不建树。
     const goal = dispatchableGoal(h, "e2e no worktree", "feature");
     const d = makeIdleDispatcher(h, goal, {}, "复用承接 feature 目标");
+    // 同场景 ①：只 hold 复用回合（按 brief marker），不阻塞用于进入 idle 的首轮。
+    h.fake.hold("复用承接 feature 目标");
     const started = await h.startChild("expert");
     d.arm();
     await d.settle();
@@ -340,6 +347,7 @@ test("g-613 真实宿主 E2E ⑥：复用不创建 worktree（worktree_reason=re
     const rows: any[] = h.attempts(goal);
     assert.equal(rows.length, 1);
     assert.equal(rows[0].worktree, false, "attempt.md 记录 worktree=false");
+    await waitFor(() => h.childLive(started.childId) === "running", "复用后 child 开始新一轮");
     assert.equal(h.childLive(started.childId), "running");
     // 对照：新 spawn 不建树只发生在「feature 默认建树」这一策略之外的路径上；此处断言复用路径未碰 git 工作树。
     assert.equal(events(h).includes("attempt.started"), true);
