@@ -1531,6 +1531,12 @@ harness 组合矩阵 | 平台=win32 | H1=PASS H2=PASS H3=SKIP(需真机/实例) 
 - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
 - **Linux / WSL2**：✅ 已实测（v1.7.0-rel，worktree `.worktrees/v1.7.0-rel`，代码候选提交 `a9137be`）：构建、类型检查、打包与无参全集门禁通过；发布清单数字见 `docs/release-checklist-v1.7.0.md`。
 
+### 7.19 v1.8.0（2026-12-26，正式发布准备）
+
+- **原生 Windows**：⏳ 最终发布包 `dsh-graph-1.8.0.tgz` 的 T1–T5 待主管执行（本候选未启动、未伪造；预发布 `1.8.0-alpha.6` 的既有真机记录不替代最终包）。执行后回填至 `docs/windows-gate-v1.8.0.md`。
+- **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
+- **Linux / WSL2**：✅ 已实测（v1.8.0 候选树 `.worktrees/g-761-att-01`，代码候选提交 `e6ad87b`）：构建、类型检查、打包与无参全集门禁通过；发布清单数字见 `docs/release-checklist-v1.8.0.md`。
+
 ### 7.16 v1.3.1（2026-12-16，承自 g-684 / g-687 发布清单 → g-685 归位）
 
 > 归位理由同 §7.15。原始报告：[windows-gate-v1.3.1.md](windows-gate-v1.3.1.md)。
