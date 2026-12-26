@@ -565,10 +565,10 @@ bwrap 实测确认）；因此「切 worktree」**不会**收窄写入权限。
 - **只建议、不自行改**：排期移动（`backlog`↔`version`↔`standalone`）与新建版本仍须负责人确认，是本指南「不可妥协」第 4 条「调整版本计划」人工 gate 的一部分；supervisor 不擅自调用 `graph_move_goal` 或建版本。
 - **standalone 不是低优先级**：它表示与版本无关的工作，按自身价值与紧急度正常推进，不得因“没有版本”被长期搁置。
 
-## 版本发布规范与自动验证（g-738）
+## 版本发布规范与自动验证
 
 - **规范单一真源**：版本记录 `version.md` 的标准模板与发布流程规范见 `docs/version-md-template.md`——每个版本的 `version.md` 含四个必需小节：`## 范围`、`## 版本共同目标（单一真源）`、`## 发布流程规范`（发布命令序列、版本共同目标清单与验收口径、发布前检查项）、`## 发布前检查项`。主管**不再**自行编写发布手册或翻找历史版本发布记录；发布操作步骤以 `docs/release-handbook.md` §4 为准（与模板同一真源，互不复制）。
-- **发布前自动验证**：版本所有目标交付后、发布前运行 `node scripts/verify-version-release.mjs [--version <slug>]`（只读、fail-closed）——逐项核对版本号一致、README 版本表述、共同目标清单、未交付目标清单、门禁证据与 `pack-packages --check`，输出可读结论；任一项未达成即逐项列出并非零退出，**不得**以空集/缺文件冒充通过。它复用现有真源判定（`AGENTS.md` §5、`g-643`、`pack-packages.mjs --check`），不复制第二套口径。
+- **发布前自动验证**：版本所有目标交付后、发布前运行 `node scripts/verify-version-release.mjs [--version <slug>]`（只读、fail-closed）——逐项核对版本号一致、README 版本表述、共同目标清单、未交付目标清单、门禁证据与 `pack-packages --check`，输出可读结论；任一项未达成即逐项列出并非零退出，**不得**以空集/缺文件冒充通过。它复用 `AGENTS.md` §5、`pack-packages.mjs --check` 等既有真源判定，不复制第二套口径。
 - **红线不变**：发布红线仍以 `AGENTS.md` §5 为权威；自动验证全绿不等于可发布，人工 gate（`delivered`、npm 发布、git tag、registry 登录）仍须负责人确认，不得自行越过。
 
 ## 环境事实与排查
