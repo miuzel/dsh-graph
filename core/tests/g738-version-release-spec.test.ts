@@ -196,7 +196,10 @@ test("g-738 C5：缺门禁证据 → 非零", () => {
   try {
     writeVersion(dir, GOOD_BODY);
     writeGoal(dir, "g-1", "delivered");
-    const r = runVerifier(["--board-root", dir, "--version", SLUG, "--skip-pack-check"]);
+    // 用自己的空 docs 根隔离仓库产物：真实 1.8.0 发布清单已存在时，不能拿它当合成看板的门禁证据。
+    const emptyDocs = join(dir, "docs");
+    mkdirSync(emptyDocs, { recursive: true });
+    const r = runVerifier(["--board-root", dir, "--version", SLUG, "--docs-root", emptyDocs, "--skip-pack-check"]);
     assert.notEqual(r.status, 0, "缺门禁证据必须非零");
     assert.match(r.stdout, /门禁证据/);
   } finally {

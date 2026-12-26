@@ -16,7 +16,7 @@
  *
  * 用法：
  *   node scripts/verify-version-release.mjs [--version <slug>] [--board-root <dir>]
- *                                           [--gate-evidence <file>] [--json] [--skip-pack-check]
+ *                                           [--gate-evidence <file>] [--docs-root <dir>] [--json] [--skip-pack-check]
  *   - 缺省 `--version`：自动选**最新**版本（board 根 `versions/` 中版本号最高者）；
  *   - 缺省 `--board-root`：`<repo>/.dsh-graph`；
  *   - `--skip-pack-check`：跳过 `pack-packages.mjs --check`（例如没有 dist/ 的纯文档检查）。
@@ -55,6 +55,7 @@ function parseArgs(argv) {
     version: null,
     boardRoot: join(repoRoot, ".dsh-graph"),
     gateEvidence: null,
+    docsRoot: join(repoRoot, "docs"),
     json: false,
     skipPackCheck: false,
     help: false,
@@ -64,6 +65,7 @@ function parseArgs(argv) {
     if (a === "--version") out.version = argv[++i];
     else if (a === "--board-root") out.boardRoot = argv[++i];
     else if (a === "--gate-evidence") out.gateEvidence = argv[++i];
+    else if (a === "--docs-root") out.docsRoot = argv[++i];
     else if (a === "--json") out.json = true;
     else if (a === "--skip-pack-check") out.skipPackCheck = true;
     else if (a === "--help" || a === "-h") out.help = true;
@@ -199,10 +201,10 @@ function readVersionGoals(vdir) {
  *  fail-closed：清单存在还不够——必须有**已勾选**的门禁项（`- [x] …` 提到
  *  run-tests / everything 全集 / Windows 真机 / pack-packages --check），
  *  未勾选的模板行（`- [ ]`）不算证据。 */
-function checkChecklistEvidence(slug) {
+function checkChecklistEvidence(slug, docsRoot) {
   const candidates = [`release-checklist-${slug}.md`, `release-checklist-v${slug.replace(/^v/, "")}.md`];
   for (const name of candidates) {
-    const p = join(repoRoot, "docs", name);
+    const p = join(docsRoot, name);
     if (!existsSync(p)) continue;
     const lines = readFileSync(p, "utf8").split("\n");
     const checked = lines.filter((l) => /^\s*-\s*\[[xX]\]/.test(l));
@@ -218,7 +220,7 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
-      "用法：node scripts/verify-version-release.mjs [--version <slug>] [--board-root <dir>] [--gate-evidence <file>] [--json] [--skip-pack-check]",
+      "用法：node scripts/verify-version-release.mjs [--version <slug>] [--board-root <dir>] [--gate-evidence <file>] [--docs-root <dir>] [--json] [--skip-pack-check]",
     );
     return 0;
   }
@@ -322,7 +324,7 @@ function main() {
       }
     }
   } else {
-    const ev = checkChecklistEvidence(slug);
+    const ev = checkChecklistEvidence(slug, args.docsRoot);
     if (!ev.exists) gateDetail = `缺发布清单 docs/${ev.path}（门禁证据无真源）`;
     else if (!ev.hasGate) gateDetail = `发布清单 docs/${ev.path} 没有已勾选（[x]）的门禁证据项`;
     else {
