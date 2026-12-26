@@ -51,6 +51,7 @@
 - [x] `node scripts/pack-packages.mjs` → exit 0（组装 5 个包，版本 1.8.0）
 - [x] `node scripts/pack-packages.mjs --tarballs` → exit 0（产出 `out/*.tgz` 与 `out/SHA256SUMS.txt`）
 - [x] `node scripts/pack-packages.mjs --check` → exit 0
+- [x] 同一候选树二次 `bash scripts/build.sh` + `--tarballs` 后 `out/SHA256SUMS.txt` 与首次逐字一致（五包 sha256 未变）
 
 产物（`out/SHA256SUMS.txt` 真源，候选树 `.worktrees/g-761-att-01/out/`）：
 

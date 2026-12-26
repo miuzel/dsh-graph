@@ -51,7 +51,7 @@ dsh plugin --profile <profile-name> add dsh-graph
 
   本版五个包均需发布。registry 侧发布后以 `npm view <pkg>@1.8.0` 的版本号与 dist 内容/文件清单对账（直发 tarball 时应与本地 sha1/sha256 逐字一致；若出现重打则按内容级 diff 兜底）。
 - **发布记录**：[docs/release-checklist-v1.8.0.md](release-checklist-v1.8.0.md)
-- **可复现性**：`bash scripts/build.sh` → `node scripts/pack-packages.mjs` → `node scripts/pack-packages.mjs --tarballs` → `node scripts/pack-packages.mjs --check` 在候选树复跑通过，`--check` 已校验五包版本统一 `1.8.0`、assets↔files 覆盖与 tarball 资产全部就位。当前候选未打 tag、未发布；本版未单独做第二条独立构建路径的逐字节比对，发布源树为负责人完成人工 gate 后选定并打 tag 的提交。
+- **可复现性**：`bash scripts/build.sh` → `node scripts/pack-packages.mjs` → `node scripts/pack-packages.mjs --tarballs` → `node scripts/pack-packages.mjs --check` 在候选树复跑通过，`--check` 已校验五包版本统一 `1.8.0`、assets↔files 覆盖与 tarball 资产全部就位。同一候选树连续两次 `build` + `--tarballs` 后 `out/SHA256SUMS.txt` 逐字一致（五包 sha256 未变）；当前候选未打 tag、未发布，本版未单独做第二独立工作树/构建路径的逐字节比对，发布源树为负责人完成人工 gate 后选定并打 tag 的提交。
 
 ### 本版在收敛门禁时修掉的问题（透明记录）
 
