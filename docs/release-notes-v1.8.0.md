@@ -36,7 +36,7 @@ dsh plugin --profile <profile-name> add dsh-graph
 
 - **平台真机门禁**：
   - **Linux / WSL2**：✅ 已实测（候选树 `.worktrees/g-761-att-01`，代码候选提交 `e6ad87b`）：构建、类型检查、打包与无参全集门禁通过；`node scripts/run-tests.mjs` 为 `tests=4508 pass=4508 fail=0 skipped=0 cancelled=0 todo=0 exit=0`；g-613 真实宿主 E2E 修复后在 `0.3.0-rc.4` 与 `0.4.0-alpha.1` 均 6/6 通过。
-  - **原生 Windows**：⏳ 最终发布包 `dsh-graph-1.8.0.tgz` 的 T1–T5 待主管执行（本候选未启动、未伪造；预发布包记录不替代最终包）。
+  - **原生 Windows**：✅ 已实测通过（最终发布包 `dsh-graph-1.8.0.tgz`，`sha256:c23f79ffd5912487e5ac11cd7b832d25e9fac6e98d032ce17aff9540e864a921`，2691052 B，128 文件；`win32/x64`，Node `v24.21.0`；DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1` 两次隔离运行）：T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**（T3 生命周期 32 步；H 5/6，H3 显式跳过；T4/T5 通过）；唯一 T1 台账告警由仓库根 `--static-only .` 补跑 **8/0/0**（98 项 / 329 处）闭环；详见 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md)。
   - **原生 macOS**：⚠️ **本版未验证**。
   - 逐项明细见 [docs/platform-gate.md](platform-gate.md)。
 - **发布产物**（`out/SHA256SUMS.txt`）：

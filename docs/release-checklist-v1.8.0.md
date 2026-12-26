@@ -36,10 +36,10 @@
 | 平台 | 本版状态 | 证据 |
 | --- | --- | --- |
 | Linux / WSL2 | ✅ 已实测通过 | 候选树构建、类型检查、打包与无参全集门禁全绿；见 §4、§5 |
-| 原生 Windows | ⏳ 最终包 T1–T5 待主管执行 | 预发布 `1.8.0-alpha.6` 的既有真机记录不替代最终包；最终 `dsh-graph-1.8.0.tgz` 由主管实测后回填 `docs/windows-gate-v1.8.0.md`（本 attempt 未启动、未伪造） |
+| 原生 Windows | ✅ 已实测通过（最终发布包） | 最终 `dsh-graph-1.8.0.tgz`（sha256 `c23f79ff…`，2691052 B）在原生 Windows `win32/x64`、Node `v24.21.0` 上，DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1` 两个隔离 profile 各自 T1–T5 **PASS 通过 21 / 失败 0 / 告警 1**（T3 生命周期 32 步；H 5/6，H3 显式跳过；T4/T5 通过）；仓库根 `--static-only .` 台账补跑 **8/0/0**（98 项 / 329 处）；详见 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md) |
 | 原生 macOS | ⚠️ **本版未验证** | 上一次 macOS 实测为 v1.0.0（2026-11-21），见 [platform-gate §7.14](platform-gate.md) |
 
-> 发布红线（根 `AGENTS.md` §5）要求「每个版本在原生 Windows 完成 T1–T5」。本候选的最终包门禁由主管在候选完成后执行；Windows 项在回填前保持待办，不记作通过。
+> 发布红线（根 `AGENTS.md` §5）要求「每个版本在原生 Windows 完成 T1–T5」。本版最终发布包已由主管在原生 Windows 完成两个 DSH 剖面（`0.3.0-rc.4` / `0.4.0-alpha.1`）的 T1–T5，并以仓库根台账补跑闭环，见 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md)。
 
 ## 4. 构建与打包
 
@@ -72,7 +72,7 @@
 - [x] 无参 `node scripts/run-tests.mjs`（everything 全集；经 g-740 唯一入口 prep 传入参考宿主 `0.3.0-rc.4`）：`tests=4508 pass=4508 fail=0 skipped=0 cancelled=0 todo=0 exit=0`（日志 `tmp/everything-gate-final2.log`）
 - [x] g-613 真实宿主 E2E 套件（修复后）：参考宿主 `0.3.0-rc.4` 与 `0.4.0-alpha.1` 均 `tests=6 pass=6 fail=0 skipped=0 cancelled=0 todo=0 exit=0`
 - [x] `core/tests/g352-narrow-width.test.ts` + `core/tests/g371-changelog-guard.test.ts`：`tests=67 pass=67 fail=0 exit=0`
-- [x] 原生 Windows T1–T5：⏳ 待主管执行最终 1.8.0 包（见 §3、§7）
+- [x] 原生 Windows T1–T5：最终 `dsh-graph-1.8.0.tgz` 在 DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1` 均 **PASS 通过 21 / 失败 0 / 告警 1**（T3 32 步，H 5/6，H3 显式跳过；T4/T5 通过）；仓库根 `--static-only .` 台账补跑 **8/0/0**（98 项 / 329 处）；见 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md)
 
 ## 6. 逐包发布判定（对比上一发布版本）
 
@@ -92,10 +92,11 @@
 
 - [ ] review verdict / `delivered`（v1.8.0 相关目标仍为 review，未自行置 delivered）
 - [ ] git 合并 `main` 并打 tag `v1.8.0`（按手册由负责人执行）
+- [ ] `git push origin main` 与 `git push origin v1.8.0`（评审非阻塞注记：发布步骤须显式包含这两条 push；按手册由负责人执行）
 - [ ] `npm login --registry=https://registry.npmjs.org` 并确认 `npm whoami`
 - [ ] 依次 `npm publish` 五个包（`dsh-graph` / `goal-graph-cli` / `goal-graph-service` / `goal-graph-skills` / `goal-graph-mcp`）
 - [ ] 发布后 `npm view` 核对版本/内容；`gh release create v1.8.0` 使用 release notes
-- [ ] 原生 Windows T1–T5（最终 `dsh-graph-1.8.0.tgz`）由主管执行并回填 `docs/windows-gate-v1.8.0.md`
+- [x] 原生 Windows T1–T5（最终 `dsh-graph-1.8.0.tgz`）已由主管执行并回填 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md)
 
 ## 8. 复跑环境
 

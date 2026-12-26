@@ -1533,7 +1533,7 @@ harness 组合矩阵 | 平台=win32 | H1=PASS H2=PASS H3=SKIP(需真机/实例) 
 
 ### 7.19 v1.8.0（2026-12-26，正式发布准备）
 
-- **原生 Windows**：⏳ 最终发布包 `dsh-graph-1.8.0.tgz` 的 T1–T5 待主管执行（本候选未启动、未伪造；预发布 `1.8.0-alpha.6` 的既有真机记录不替代最终包）。执行后回填至 `docs/windows-gate-v1.8.0.md`。
+- **原生 Windows**：✅ **已实测通过**（最终发布包 `dsh-graph-1.8.0.tgz`，sha256 `c23f79ffd5912487e5ac11cd7b832d25e9fac6e98d032ce17aff9540e864a921`，2691052 B，128 文件；2026-12-26 主管真机回传，原生 `win32/x64`，Node `v24.21.0`；DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1` 两个隔离 profile 内精确 `allow-version`，未改全局 profile）：**PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 **32 步**，harness 组合 **5/6**（H3 显式跳过），T4/T5 通过。唯一 T1 台账层告警由仓库根 `win-smoke-test.mjs --static-only .` 补跑 **8/0/0**（台账 98 项 / 329 处，忽略 0 行）闭环；详见 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md)。
 - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
 - **Linux / WSL2**：✅ 已实测（v1.8.0 候选树 `.worktrees/g-761-att-01`，代码候选提交 `e6ad87b`）：构建、类型检查、打包与无参全集门禁通过；发布清单数字见 `docs/release-checklist-v1.8.0.md`。
 
