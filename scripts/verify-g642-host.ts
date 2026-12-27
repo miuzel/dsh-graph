@@ -2,8 +2,8 @@
  * Run with G505_HOST_STACK_DIR, DSH_HOME and TMPDIR pointing inside a private tmp.
  * Example: node scripts/verify-g642-host.ts 0.4.0-alpha.1
  *
- * g-747：宿主栈白名单收到**当前声明区间**的两条实测线（0.3.x 参考栈 `0.3.0-rc.4` 与 0.4.x
- * `0.4.0-alpha.1`）；0.2.x 线已随声明收口放弃。边界断言改用**真实宿主自带的 semver**
+ * g-747：宿主栈白名单收到**当前声明区间**的实测线（0.3.x 参考栈 `0.3.0-rc.4` 与 0.4.x
+ * `0.4.0-alpha.1` / `0.4.0-rc.1`）；0.2.x 线已随声明收口放弃。边界断言改用**真实宿主自带的 semver**
  * （与宿主门禁同口径），并与日常层 `g647` 的③互为独立两条腿。
  */
 import assert from 'node:assert/strict';
@@ -14,8 +14,8 @@ import { makeRealHost, makeGoal } from '../core/tests/_g610-real-host.ts';
 import { initServiceInstances } from '../core/tests/_host-stack.ts';
 import { transition, setGoalDescription, readSupervisorSession, goalDetail } from '../core/ops.ts';
 const expected = process.argv[2];
-assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(expected),
-  `verify-g642-host: 仅接受声明区间内的实测宿主（0.3.0-rc.4 / 0.4.0-alpha.1），实得 ${expected}`);
+assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1', '0.4.0-rc.1'].includes(expected),
+  `verify-g642-host: 仅接受声明区间内的实测宿主（0.3.0-rc.4 / 0.4.0-alpha.1 / 0.4.0-rc.1），实得 ${expected}`);
 const tmp = resolve('tmp');
 for (const name of ['DSH_HOME', 'TMPDIR', 'G505_HOST_STACK_DIR']) {
   assert.ok(resolve(process.env[name] ?? '').startsWith(tmp + '/'), `${name} must be private`);
@@ -44,7 +44,7 @@ try {
   // 这里用真实 semver（在真实栈上跑）⇒ 两者一致才算边界真的对。
   const SATISFIES = (v: string) => semver.satisfies(v, range, { includePrerelease: true });
   // 区间内：0.3.0 全系（含预发布 alpha/rc）、0.3.x 补丁与 0.4.x 全系（含预发布）。
-  const INSIDE = ['0.3.0-0', '0.3.0-alpha.1', '0.3.0-rc.4', '0.3.0-rc.5', '0.3.0', '0.3.0+build.1', '0.3.1-alpha.1', '0.3.1', '0.4.0-alpha.1', '0.4.0', '0.4.9', '0.4.9-alpha.1'];
+  const INSIDE = ['0.3.0-0', '0.3.0-alpha.1', '0.3.0-rc.4', '0.3.0-rc.5', '0.3.0', '0.3.0+build.1', '0.3.1-alpha.1', '0.3.1', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0', '0.4.9', '0.4.9-alpha.1'];
   const OUTSIDE = ['0.2.3-alpha.3', '0.5.0-0', '0.5.0-alpha.1', '0.5.0', '0.5.1-alpha.1'];
   for (const v of INSIDE) assert.ok(SATISFIES(v), `${v} 必须在声明区间内（实得拒绝；range=${range}）`);
   for (const v of OUTSIDE) assert.equal(SATISFIES(v), false, `${v} 必须在声明区间外（实得放行；range=${range}）`);

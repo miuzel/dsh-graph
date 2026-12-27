@@ -249,7 +249,14 @@ export async function makeRealHost(opts: {
       execute: async () => ({}),
     });
   }
-  const parent = await loop.create(opts.sessionId ?? "sess-super", { provider: "fake", model: "fake-model" }, { cwd: ws });
+  // g-766：0.4.0-rc.1 起 `AgentLoop.create()` 已移除（AgentRegistry 是唯一创建面）。
+  // registry.create 在 0.3.0-rc.4 / 0.4.0-alpha.1 / 0.4.0-rc.1 同形接受
+  // `{ sessionId, agentOptions, meta }` 并返回 `{ agent }`，三线共用一条调用。
+  const parent = (await reg.create({
+    sessionId: opts.sessionId ?? "sess-super",
+    agentOptions: { provider: "fake", model: "fake-model" },
+    meta: { cwd: ws },
+  })).agent;
   // g-723 起纸条默认关闭；真实宿主夹具默认显式开启，保持既有纸条测试的前置语义
   // （需要关闭纸条或验证默认值的用例自行传入含 modules 的 projectYaml）。
   const baseYaml = opts.projectYaml ?? `supervisor:\n  session: ${parent.id}\n`;

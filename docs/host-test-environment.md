@@ -3,15 +3,16 @@
 本文是**真实宿主测试**（`makeRealHost` / `loadHostStack` / 真实 HTTP 链路）的唯一环境说明。
 它回答三个问题：**在哪个宿主上跑**、**怎么准备**、**失配时怎么快速判红**。
 
-## 1. 两个明确 profile（不是「本机当前全局」）
+## 1. 三个明确 profile（不是「本机当前全局」）
 
 插件声明支持 `>=0.3.0-0 <0.5.0-0`（真源：`dsh-graph-host/package.json` 的 `engines.dsh`；g-747 起声明面收口到 0.3.0 下界，覆盖 0.3.x 与 0.4.x 两线；0.2.x 线已放弃，不再声明支持）。声明区间内
-需要真实宿主覆盖的是两个 profile，写在 `core/tests/_host-profiles.ts` 的 `HOST_PROFILES`（唯一真源）：
+需要真实宿主覆盖的是三个 profile，写在 `core/tests/_host-profiles.ts` 的 `HOST_PROFILES`（唯一真源）：
 
 | profile | 说明 | 工具执行能力包 |
 | --- | --- | --- |
 | `0.3.0-rc.4` | **参考栈**（默认）。单参考栈 full 与无参权威入口都用它 | `dsh-tool-registry-native`（`setRoot`） |
 | `0.4.0-alpha.1` | 0.4.x 线：`prepareContinuable()` 改为 `continuable: true`；`dsh-session-store` 独立成包 | `dsh-tool-registry-native`（`setRoot`） |
+| `0.4.0-rc.1` | 0.4.x RC（g-766）：`AgentLoop.create()` 移除，建 Agent 统一走 `AgentRegistry`；其余同 alpha.1 线 | `dsh-tool-registry-native`（`setRoot`） |
 
 历史 profile（`0.2.2-rc.5` / `0.2.3-alpha.2` / `0.2.3-alpha.3`）已随 0.2.x 线放弃，不再列入 `HOST_PROFILES`；
 其 `dsh-tool-executor-native` / `dsh-tool-registry-native` 双供电分支代码仍保留（`installToolRuntimeCapability` 按栈实际形状探测）。
@@ -54,6 +55,7 @@ node scripts/host-profile.mjs install-shared 0.3.0-rc.4   # 共享只读栈，�
 ```bash
 node scripts/host-profile.mjs prep --profile 0.3.0-rc.4 -- node scripts/run-tests.mjs core/tests/g474-child-reuse.test.ts
 node scripts/host-profile.mjs prep --profile 0.4.0-alpha.1 -- node scripts/test-tier.mjs shakedown
+node scripts/host-profile.mjs prep --profile 0.4.0-rc.1 -- node scripts/test-tier.mjs focused/hostProfiles
 node scripts/host-profile.mjs prep --profile 0.3.0-rc.4 -- bash scripts/build.sh
 ```
 
@@ -116,6 +118,7 @@ node scripts/win-smoke-test.mjs --static-only .
 ```bash
 node scripts/host-matrix.mjs                     # 三个 profile 跑观测模板专题
 node scripts/host-matrix.mjs --profile 0.4.0-alpha.1
+node scripts/host-matrix.mjs --profile 0.4.0-rc.1
 node scripts/host-matrix.mjs --suite g505-keepalive.test.ts --suite g506-care.test.ts
 node scripts/host-matrix.mjs --dry-run           # 只打印计划与预检结果
 ```
@@ -137,7 +140,7 @@ node scripts/host-matrix.mjs --dry-run           # 只打印计划与预检结�
 | `g506-care.test.ts` | 关照（到期唤醒、暂停/预算、负向回执等） |
 | `g506-care-bootstrap.test.ts` | 启动自举（17 例） |
 
-合计 93 例，三 profile 各跑一次（见 §9.1-A）。g474 的真实宿主用例就注册在这个集合里 —— 它是
+合计 113 例，三 profile 各跑一次（见 §9.1-A）。g474 的真实宿主用例就注册在这个集合里 —— 它是
 `makeRealHost` 直构真实宿主的，不是纯单测。
 
 其余真实宿主文件**不进默认集合**，归类口径写在 `focused.hostProfiles.extraSuites`（机器可读）：
@@ -291,7 +294,7 @@ g-645 的集成候选在 `g-645-att-01` 工作树的 `39bb8b8`。**难点**：�
 # --cwd 相对本树根解析，候选树是同级目录，故写 ../g-645-att-01。
 node scripts/host-profile.mjs preflight 0.3.0-rc.4        # ① 前置：共享只读栈 profile 就绪
 (cd ../g-645-att-01 && bash scripts/build.sh && node --check dist/lib/client.js)   # ② 候选树自建
-for p in 0.3.0-rc.4 0.4.0-alpha.1; do
+for p in 0.3.0-rc.4 0.4.0-alpha.1 0.4.0-rc.1; do
   node scripts/host-profile.mjs prep --profile "$p" -- node scripts/host-verify.mjs --cwd ../g-645-att-01 --profile "$p" \
     --suite g474-child-reuse.test.ts --suite g505-keepalive.test.ts \
     --suite g506-care.test.ts --suite g506-care-bootstrap.test.ts --label "g-645@39bb8b8"
@@ -330,11 +333,11 @@ g-645 是否可交付由主管在 review 关口裁决，本文不做结论。
 `core/tests/_host-profiles.ts` 的 `ownerAuthSurface()` 对这类 profile 显式 fail-closed，并点名缺口。
 补齐它需要宿主提供公开 mint 面（或另立一个可核验接缝），属**范围外**决定，需主管/负责人裁决。
 
-凭 `connection.admit()` 的 401/403/503 负向用例不受影响（不需要 mint 面），在声明区间的两个 profile 上都可运行。
+凭 `connection.admit()` 的 401/403/503 负向用例不受影响（不需要 mint 面），在声明区间的三个 profile 上都可运行。
 
-### 9.0a g-755：owner-mint 用例的专题归位（当前声明区间两个 profile 均无公开 mint 面）
+### 9.0a g-755：owner-mint 用例的专题归位（当前声明区间三个 profile 均无公开 mint 面）
 
-`HOST_PROFILES` 现为 `0.3.0-rc.4`（参考栈）与 `0.4.0-alpha.1`，二者都是 alpha.2+ 形态、**没有公开 mint 面**
+`HOST_PROFILES` 现为 `0.3.0-rc.4`（参考栈）、`0.4.0-alpha.1` 与 `0.4.0-rc.1`，三者都是 alpha.2+ 形态、**没有公开 mint 面**
 （`ownerAuthSurface()` 判 `HostProfileError`）。g-647 时代「`0.2.2-rc.5` 连接句柄自带 mint 面」的共享栈在
 本机 `tmp/host-stack/0.2.2-rc.5/` 仍可能存在（0.2.x 线已放弃、不在 `HOST_PROFILES`，`prep --profile` 不接受它），
 只能按 `docs/test-tiers.md` §3 专题说明手动运行。
@@ -349,7 +352,7 @@ g-645 是否可交付由主管在 review 关口裁决，本文不做结论。
 
 ### 9.0b g-756：真实宿主鉴权公共夹具（webserver/entry-url 公开入口）
 
-`0.3.0-rc.4` / `0.4.0-alpha.1` 的 `connection` 句柄只有 transport 面（无 `authenticatedUrl` /
+`0.3.0-rc.4` / `0.4.0-alpha.1` / `0.4.0-rc.1` 的 `connection` 句柄只有 transport 面（无 `authenticatedUrl` /
 `authorizeIndex`），`dsh-host-authentication-token` 的 `BrowserAuth` 不导出。g-756 确认**不读任何私有字段
 即可拿到宿主签发的 owner Cookie**，走的是宿主自己公开的登录入口：
 
@@ -370,12 +373,12 @@ g-645 是否可交付由主管在 review 关口裁决，本文不做结论。
 | `tamperSignature / expirePayload / renameCookie` | 仅用于负向样本（在**已签发** Cookie 上做篡改，证明宿主拒绝） |
 | `hostRequest(origin, method, path, headers)` | 真实 socket 请求（真实 Host 头） |
 
-两个 profile 的适配差异：公开登录面**同形**——`0.3.0-rc.4` 与 `0.4.0-alpha.1` 都提供
+三个 profile 的适配差异：公开登录面**同形**——`0.3.0-rc.4`、`0.4.0-alpha.1` 与 `0.4.0-rc.1` 都提供
 `dsh-host-authentication-token`（`apply/inject/Config`）与 `webserver/entry-url` 监听；夹具只依赖这两处
 公开面，不含版本分支、不读 `BrowserAuth`、不自造签名器、不读生产凭据。宿主子代理运行时的可续轮
 能力字段有版本差异（0.3 线读 `prepareContinuable()` 方法，0.4 线读 `continuable: true` 布尔位），
 但两线的 `continuable: true` provider 都只走 `manager.startLocal`；因此 `g610-owner-mint-real-host.test.ts`
-rev-02 的确定性屏障（在 `manager.startLocal` 上 hold，释放前 spawn 不返回）对两个 profile 同形适用，
+rev-02 的确定性屏障（在 `manager.startLocal` 上 hold，释放前 spawn 不返回）对三个 profile 同形适用，
 不再依赖 `prepareContinuable` 或时序等待。
 
 夹具自证套件 `core/tests/g756-host-auth-fixture.test.ts`（6 例，登记 `full`）：① 公开入口 → 真实 303 +
@@ -386,19 +389,19 @@ skip）；⑥ 单一受保护入口不回归。
 
 真实验证记录（本机共享只读栈，`node scripts/host-profile.mjs prep --profile <p> -- node scripts/run-tests.mjs …`）：
 
-| 范围 | 0.3.0-rc.4（参考栈） | 0.4.0-alpha.1 |
-| --- | --- | --- |
-| 夹具自证 `g756-host-auth-fixture.test.ts` | 6/6 pass | 6/6 pass |
-| 8 个 `*-owner-mint.test.ts`（24 例） | 24/24 pass | 24/24 pass（见下注） |
-| `g610-owner-mint-real-host.test.ts` rev-02 连续重跑（att-002 修复后） | 确定通过 | 确定通过 |
-| `g507-http-auth-real-host.test.ts`（3 例非 mint） | 3/3 pass | — |
-| `g610-single-active-real-host.test.ts`（15 例非 mint） | 15/15 pass | — |
+| 范围 | 0.3.0-rc.4（参考栈） | 0.4.0-alpha.1 | 0.4.0-rc.1（g-766） |
+| --- | --- | --- | --- |
+| 夹具自证 `g756-host-auth-fixture.test.ts` | 6/6 pass | 6/6 pass | 6/6 pass |
+| 8 个 `*-owner-mint.test.ts`（24 例） | 24/24 pass | 24/24 pass（见下注） | pass（`focused/auth-surface` 整组 60/60） |
+| `g610-owner-mint-real-host.test.ts` rev-02 连续重跑（att-002 修复后） | 确定通过 | 确定通过 | pass（同组实跑） |
+| `g507-http-auth-real-host.test.ts`（3 例非 mint） | 3/3 pass | — | pass（78 例真实宿主批次） |
+| `g610-single-active-real-host.test.ts`（15 例非 mint） | 15/15 pass | — | pass（78 例真实宿主批次） |
 
 注：g-756 att-002 修复前，`g610-owner-mint-real-host.test.ts` 的 rev-02 在 **0.3.0-rc.4 与
 0.4.0-alpha.1 都会间歇失败**（在途 abandon 断言与 `dispatch_in_flight` 窗口被提前结算的时序竞态，
 原因为 `holdPrepare` 只挂在 `prepareContinuable` 上——0.3 无调用方、0.4 的 `continuable: true`
 provider 也不走它）。修复后该例在两个 profile 上由 `manager.startLocal` 确定性屏障卡住在途窗口，
-连续重跑通过；其余 7 个文件两 profile 稳定全绿。
+连续重跑通过；其余 7 个文件各 profile 稳定全绿（0.4.0-rc.1 在 g-766 复核）。
 
 已迁移：g-755 拆出的 8 个 `*-owner-mint.test.ts`（24 例）改用上述夹具（g507 5 + g610 2 + g612 1+1+1 +
 g667 4+7 + requests-g661 3），移除 `ownerAuthSurface()` 的 `HostProfileError` fail-closed 依赖；分层从
@@ -419,9 +422,9 @@ API `ctx.sandboxPolicy.registerWritableRoot(session, dir)` 为**每个会话**�
 
 ### 9.1 三 profile 实测结果（真实命令 + 真实计数）
 
-两套集合各自独立统计，**不合并成「更大的一个绿」**：
+三套证据各自独立统计，**不合并成「更大的一个绿」**：
 
-**A. 矩阵默认集合**（`focused/hostProfiles` 的 4 个文件 = g474/g505/g506/g506-bootstrap）：
+**A. 矩阵默认集合**（`focused/hostProfiles` 的 5 个文件 = g474/g505/g506/g506-bootstrap/g650）：
 
 ```bash
 node scripts/host-profile.mjs prep -- node scripts/host-matrix.mjs   # 三个 profile 各跑一次（共享只读栈 + 私有运行态）
@@ -429,28 +432,30 @@ node scripts/host-profile.mjs prep -- node scripts/host-matrix.mjs   # 三个 pr
 
 | profile | 结果 | 命令 |
 | --- | --- | --- |
-| `0.2.2-rc.5` | tests 93 / pass 93 / fail 0 / skipped 0 / exit 0 | `node scripts/host-matrix.mjs` |
-| `0.2.3-alpha.2` | tests 93 / pass 93 / fail 0 / skipped 0 / exit 0 | 同上 |
-| `0.2.3-alpha.3` | tests 93 / pass 93 / fail 0 / skipped 0 / exit 0 | 同上 |
+| `0.3.0-rc.4` | tests 113 / pass 113 / fail 0 / skipped 0 / exit 0 | `node scripts/host-matrix.mjs` |
+| `0.4.0-alpha.1` | tests 113 / pass 113 / fail 0 / skipped 0 / exit 0 | 同上 |
+| `0.4.0-rc.1` | tests 113 / pass 113 / fail 0 / skipped 0 / exit 0 | 同上 |
 
-**B. 追加真实宿主集合**（`--suite` 显式指定，共 7 个文件 43 例）：
+g-766 实测（2026-12-27，prep 隔离运行）：`[host-matrix] summary profiles=3 failed=0`。
+矩阵在 prep 下运行时先剥掉 prep 导出的显式栈变量，再按 profile 解析各自共享只读栈（否则每个 profile 都会落到参考栈）。
+
+**B. g-766：0.4.0-rc.1 的其他真实宿主路径**
 
 ```bash
-node scripts/host-profile.mjs prep --profile <profile> -- node scripts/run-tests.mjs \
-  core/tests/g507-http-auth-real-host.test.ts core/tests/g610-single-active-real-host.test.ts \
-  core/tests/g612-pause-budget-realhost.test.ts core/tests/g612-real-host-budget.test.ts \
-  core/tests/g613-reuse-idle-child-real-host.test.ts core/tests/g618-care-wake-compact.test.ts \
-  core/tests/g628-real-cold-child.test.ts
+node scripts/host-profile.mjs prep --profile 0.4.0-rc.1 -- node scripts/test-tier.mjs focused/auth-surface
+node scripts/host-profile.mjs prep --profile 0.4.0-rc.1 -- node scripts/test-tier.mjs integration
 ```
 
-| profile | 结果 | 说明 |
-| --- | --- | --- |
-| `0.2.2-rc.5` | tests 43 / pass 43 / fail 0 / exit 0 | 全绿 |
-| `0.2.3-alpha.2` | tests 43 / pass 36 / **fail 7** / exit 1 | 7 例 = §9 的认证面缺口 |
-| `0.2.3-alpha.3` | tests 43 / pass 36 / **fail 7** / exit 1 | 同上 |
+| 范围 | 结果 |
+| --- | --- |
+| `focused/auth-surface`（14 文件） | tests 60 / pass 60 / fail 0 / exit 0 |
+| 真实宿主批次（g507/g610 鉴权与单活、g756 鉴权夹具、g613、g628-reuse-cwd、g696、g702、g723、g739 等 11 文件） | tests 78 / pass 78 / fail 0 / exit 0 |
+| `integration`（353 文件，含真实宿主/构建链/UI/CLI） | tests 4437 / pass 4437 / fail 0 / exit 0 |
 
-那 7 例是 `g507` B2–B6 与 `g610` rev-02/rev-03 的 owner HTTP 路径（都需要宿主签发 owner cookie），
-在 alpha.2+ 上以 `HostProfileError` 判红并点名缺口 —— 这是**如实失败**，不是跳过，也不是用 mock 顶替。
-因为它们只覆盖「owner cookie 签发」这一能力面，**不进默认矩阵集合**（见 `focused/hostProfiles.extraSuites`）。
+真实安装/启动复核（独立 DSH_HOME，未用 `allow-version`）：`dsh plugin --profile web add link:<候选 dist>` 成功；
+`dsh web --dump-config` 命中 `dsh-graph` 真实 bundle 条目且无 skipped bundle；启动后经登录 URL 完成真实
+token 交换（303）→ 首页 200（含 `dsh-graph/client.js`）→ `/api/dsh-graph?workspace=…`、`care/status`、`decisions` 均 200；匿名请求 401。
+该轮发现并修复的宿主差异：`0.4.0-rc.1` 移除了 `AgentLoop.create()`，测试夹具统一改走 `AgentRegistry.create`
+（旧线同形），普通 fork 改走 `session.readonlyView().fork()` + `ctx.agents.createFromData`（能力探测，三线通过）。
 
-> 口径提醒：A 的 93/93 × 3 与 B 的 43/43 是**专题**级证据，都不是「三宿主全集绿」；单参考栈全集见 §7。
+> 口径提醒：以上是**专题/受影响的真实宿主面**证据；三个 profile 的全集绿仍需各自跑 `full`，单参考栈全集见 §7。

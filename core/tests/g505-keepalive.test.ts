@@ -276,7 +276,8 @@ async function makeRealHost(opts: { adapterDefaults?: boolean } = {}) {
 }
 
 async function makeAgent(host: any, id: string, root: string, options: any = { provider: "observed", model: "observed-model" }) {
-  return host.loop.create(id, options, { cwd: root });
+  // g-766：0.4.0-rc.1 起 `AgentLoop.create()` 已移除，统一走 AgentRegistry.create（三线同形）。
+  return (await host.reg.create({ sessionId: id, agentOptions: options, meta: { cwd: root } })).agent;
 }
 
 /** 建 workspace + graph root（不依赖 runtime/apply 的初始化路径）。 */
