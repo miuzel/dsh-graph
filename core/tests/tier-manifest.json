@@ -364,6 +364,7 @@
         "g739-child-maintenance-real-host.test.ts",
         "g740-host-prep.test.ts",
         "g744-test-gate-credential.test.ts",
+        "g752-criteria-credential-binding.test.ts",
         "prompt-newline-escape-g331.test.ts",
         "requests-g661-real-host-owner-mint.test.ts",
         "requests-g661-real-host.test.ts",

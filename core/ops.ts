@@ -484,6 +484,7 @@ import {
   writeProjectTestGateConfig,
   isValidAcceptanceTier,
   collectTestGateTestedTrees,
+  criteriaDigestOf,
   CREDENTIALS_DIR as TEST_GATE_CREDENTIALS_DIR,
   type AutoTestGateResult,
   type DispatchGateContext,
@@ -6550,6 +6551,25 @@ export const CRITERIA_WARNINGS_NOTE =
 export const REPORT_STATUS_NOTE =
   "已更新看板（仅更新看板，不投递、不唤醒）";
 
+/**
+ * g-752：判据正式修订的序号（每次 criteria.confirmed / criteria.updated 递增）与快照。
+ * 旧目标没有 meta.criteria_revision 时以事件计数回放（`Max(meta, 事件数)`），不改变既有调用形状。
+ */
+function nextCriteriaRevision(root: string, goal: string, meta: Record<string, any>): number {
+  let count = 0;
+  try {
+    for (const ev of readEvents(root)) {
+      if (ev.goal !== goal) continue;
+      if (ev.event === "criteria.confirmed" || ev.event === "criteria.updated") count += 1;
+    }
+  } catch {
+    /* 事件流读取失败按 0 计（meta 仍作为下界） */
+  }
+  const metaRevRaw = Number(meta?.criteria_revision);
+  const metaRev = Number.isFinite(metaRevRaw) && metaRevRaw > 0 ? Math.floor(metaRevRaw) : 0;
+  return Math.max(metaRev, count) + 1;
+}
+
 export interface SetCriteriaResult {
   goal: string;
   /** 判据条数。 */
@@ -6573,6 +6593,9 @@ export function setCriteria(
   if (criteria.length === 0) throw new GraphError("判据列表不能为空");
   const file = findGoalFile(root, id);
   const doc = loadGoal(file);
+  // g-752：先记录修订前的判据快照摘要，再写回新判据。
+  const beforeItems = criteriaItems(doc.body);
+  const previousDigest = criteriaDigestOf(beforeItems);
   const content =
     "\n" + criteria.map((c, i) => `${i + 1}. ${c}`).join("\n") + "\n";
   try {
@@ -6584,6 +6607,12 @@ export function setCriteria(
   if (!doc.meta.rules_snapshot) {
     doc.meta.rules_snapshot = readRulesVersion(root);
   }
+  // g-752：判据修订留可追溯记录（修订序号 + 判据快照摘要）；判据正文仍是可读 Markdown。
+  const afterItems = criteriaItems(doc.body);
+  const criteriaDigest = criteriaDigestOf(afterItems);
+  const criteriaRevision = nextCriteriaRevision(root, id, doc.meta);
+  doc.meta.criteria_revision = criteriaRevision;
+  doc.meta.criteria_digest = criteriaDigest;
   // g-686：**软检查**（永不拒绝）。根因是激励结构——流程项 100% 能打勾＝保底分，
   // 单靠提示词压不住；但硬拒绝可被改写措辞规避、等同噪音。故只提示，并把诊断写进事件 details
   // 供只读审计与回收验收（`scripts/criteria-purity-audit.mjs`）读取。
@@ -6601,6 +6630,10 @@ export function setCriteria(
       purity_warnings: purityWarnings.map((w) => ({ index: w.index, kind: w.kind, rule: w.rule })),
       purity_summary: puritySummary,
       milestone: criteriaMilestone,
+      criteria_revision: criteriaRevision,
+      criteria_digest: criteriaDigest,
+      previous_digest: previousDigest,
+      criteria_items: afterItems,
     },
   });
   return {
@@ -6740,11 +6773,18 @@ export function updateCriteria(
   } else {
     content = rebuildCriteriaSection(raw, normalized);
   }
+  const beforeItems = criteriaItems(doc.body);
+  const previousDigest = criteriaDigestOf(beforeItems);
   try {
     doc.body = replaceSection(doc.body, "质量判据", content);
   } catch {
     doc.body = doc.body.replace(/\n*$/, "") + "\n\n## 质量判据" + content;
   }
+  const afterItems = criteriaItems(doc.body);
+  const criteriaDigest = criteriaDigestOf(afterItems);
+  const criteriaRevision = nextCriteriaRevision(root, id, doc.meta);
+  doc.meta.criteria_revision = criteriaRevision;
+  doc.meta.criteria_digest = criteriaDigest;
   saveGoal(file, doc);
   // D5：始终 criteria.updated，不冒充 criteria.confirmed，不写 rules_snapshot
   appendEvent(root, {
@@ -6755,6 +6795,10 @@ export function updateCriteria(
       criteria_count: normalized.length,
       base_items: base,
       conflicted,
+      criteria_revision: criteriaRevision,
+      criteria_digest: criteriaDigest,
+      previous_digest: previousDigest,
+      criteria_items: afterItems,
     },
   });
   return {
@@ -21709,6 +21753,8 @@ function supervisorGateCredential(root: string, id: string, actor: string, attem
         actor,
         attempt,
         source: r.credential_id ? `<goalDir>/${TEST_GATE_CREDENTIALS_DIR}/${r.credential_id}.json` : null,
+        criteria_digest: r.criteria_digest,
+        criteria_revision: r.criteria_revision,
       });
     }
     const counts = testGateCounts(root, id);

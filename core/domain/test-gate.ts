@@ -83,6 +83,21 @@ export interface TestGateCredential {
   result: TestGateResult;
   /** 产生时间（ISO 8601）。 */
   created_at: string;
+  /**
+   * g-752：产生凭证时的判据快照（摘要 + 修订序号 + 原文列表）。
+   * 旧版凭证没有该字段（读取方按「未绑定」处理：判据在凭证之后有正式修订即拒绝复用）。
+   */
+  criteria?: TestGateCriteriaBinding;
+}
+
+/** 判据快照/版本绑定：凭证只对产生时的判据版本有效。 */
+export interface TestGateCriteriaBinding {
+  /** 判据条目（`criteriaItems` 同源，含 `1. ` 序号）的规范化摘要。 */
+  digest: string;
+  /** 判据正式修订序号（每次 criteria.confirmed / criteria.updated 递增）。 */
+  revision: number;
+  /** 产生凭证时的判据原文快照（与目标文件同源、只读留痕；与判据正文分文件保存）。 */
+  items: string[];
 }
 
 /** 复用判定结果。 */
@@ -102,6 +117,12 @@ export interface CredentialExpectation {
   candidate: TestGateCandidate;
   /** 当前环境指纹。 */
   environment_fingerprint: string;
+  /**
+   * g-752：当前判据快照/版本。提供时凭证必须与之一致：
+   *  - 有绑定但摘要或修订序号不同 ⇒ 拒绝（旧判据下的凭证不得用于新判据）；
+   *  - 凭证缺绑定（旧版凭证）⇒ 拒绝；调用方仅在能证明「凭证之后判据未修订」时才省略该字段。
+   */
+  criteria?: { digest: string; revision: number | null };
 }
 
 /**
@@ -206,6 +227,22 @@ export function evaluateCredentialReuse(
   }
   if (!(c.gate.targets > 0)) {
     reasons.push({ code: "empty_set", detail: "凭证覆盖的测试文件数为 0（空集）" });
+  }
+  if (expect.criteria) {
+    if (!c.criteria || typeof c.criteria.digest !== "string" || !c.criteria.digest) {
+      reasons.push({ code: "criteria_unbound", detail: "凭证未绑定判据快照/版本（旧版凭证或缺少判据绑定）" });
+    } else {
+      if (c.criteria.digest !== expect.criteria.digest) {
+        reasons.push({ code: "criteria_changed", detail: "判据内容已变化（凭证产生的判据快照 ≠ 当前判据快照）" });
+      }
+      if (
+        typeof expect.criteria.revision === "number"
+        && typeof c.criteria.revision === "number"
+        && c.criteria.revision !== expect.criteria.revision
+      ) {
+        reasons.push({ code: "criteria_revision", detail: `判据修订序号已变化（凭证 ${c.criteria.revision} ≠ 当前 ${expect.criteria.revision}）` });
+      }
+    }
   }
   if (reasons.length === 0) {
     return {

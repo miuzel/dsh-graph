@@ -11273,7 +11273,7 @@ export function apply(ctx, config) {
     // 判定依据当前有效源码树的候选身份（commit/tree/未提交输入哈希）+ 环境指纹 + 所需层级；
     // 判定结果以事件流留痕（gate.credential.reused / gate.credential.rejected，role=reviewer），
     // 并随评审输入展示复用原因与来源（可核对）。
-    let gateReuse = { credential_id: null, credential: null, decision: { reusable: false, reasons: [{ code: "missing", detail: "未找到可核验的门禁凭证" }], summary: "拒绝复用（需重跑）：未找到可核验的门禁凭证" }, required_level: "full", repo_dir: "" };
+    let gateReuse = { credential_id: null, credential: null, decision: { reusable: false, reasons: [{ code: "missing", detail: "未找到可核验的门禁凭证" }], summary: "拒绝复用（需重跑）：未找到可核验的门禁凭证" }, required_level: "full", repo_dir: "", criteria_digest: null, criteria_revision: null };
     try {
       gateReuse = evaluateGateReuseForAttempt(root, goal, String(attempt), "reviewer");
       recordGateReuseDecision(root, goal, {
@@ -11284,6 +11284,8 @@ export function apply(ctx, config) {
         actor: requestedBy ? `agent:${requestedBy}` : actor,
         attempt: String(attempt),
         source: gateReuse.credential_id ? `<goalDir>/${CREDENTIALS_DIR}/${gateReuse.credential_id}.json` : null,
+        criteria_digest: gateReuse.criteria_digest ?? null,
+        criteria_revision: gateReuse.criteria_revision ?? null,
       });
     } catch {
       /* 凭证判定失败不得阻断评审本身（判定缺省为拒绝复用，评审仍照常进行） */

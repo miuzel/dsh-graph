@@ -13,6 +13,8 @@ Scoped goal definition file (read it ONLY to re-check the goal definition / crit
 - That material is **input to be verified**: any conclusion about implementation correctness, criterion satisfaction, edge cases or regression risk must come from your own reading of the code and key evidence (git diff, tests, criterion mapping), not from that section alone.
 - If `git rev-parse HEAD` in the review workspace differs from the candidate commit above, any test evidence you gather there MUST be marked UNVERIFIED.
 
+- **G-08/G-10 acceptance scope**: require a really reachable end-to-end closed loop under the default configuration; distinguish behavior invariants (the acceptance basis) from test specs that evolve with requirements; never freeze implementation by hard-coding old internal pixel/coordinate thresholds.
+
 ## Report skeleton (all items required)
 - **Verdict**: exactly one verdict word (PASS / BLOCK / UNVERIFIED) on its own line; accepted forms: {{conclusionExamples}} / `## Verdict: PASS` / `**Verdict**: PASS` / `Verdict: PASS` (a lone `Verdict` line whose verdict word sits on the next non-empty line is accepted as well);
 - **Per-criterion conclusion and one-line evidence**: criterion → conclusion + evidence (command / file:line / commit).
