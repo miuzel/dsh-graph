@@ -1546,7 +1546,7 @@ harness 组合矩阵 | 平台=win32 | H1=PASS H2=PASS H3=SKIP(需真机/实例) 
 ### 7.21 v1.8.2（2026-12-28，正式发布准备）
 
 - **Linux / WSL2**：✅ 已实测（候选树 `.worktrees/g-764-att-01`，代码候选提交 `01d35e9`）：构建、类型检查、打包与无参全集门禁通过（`node scripts/run-tests.mjs`：`tests=4551 pass=4551 fail=0 skipped=0 cancelled=0 todo=0 exit=0`）；构建 / 打包连续两次得到同一组 tarball sha256。逐包判定与产物 sha256 见 `docs/release-checklist-v1.8.2.md`（本页不重复登记发布清单数字）。
-- **原生 Windows**：⚠️ **本版未验证**：最终 1.8.2 候选 tarball 的 T1–T5 尚未在原生 Windows 执行，待负责人/主管补跑（`scripts/win-smoke-test.mjs`）；本版不宣称 Windows 已验证。v1.8.0 原生 Windows 证据见 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md)。
+- **原生 Windows**：✅ **已实测通过**（最终发布候选 `dsh-graph-1.8.2.tgz`，sha256 `72ddd1bc46ba9a319796d25e80e7aff2ce1bdbcfa8dedd12d47cb3448bfe3bf0`，2735285 B，142 文件；原生 `win32/x64`，Node `v24.21.0`）：DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1` 两轮均 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 **32 步**，harness 组合 **5/6**（H3 显式 SKIP）；唯一 T1 台账层告警由候选树 `--static-only .` 补跑 **8/0/0**（台账 120 项 / 371 处）闭环；详见 [windows-gate-v1.8.2.md](windows-gate-v1.8.2.md)。
 - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
 
 ### 7.16 v1.3.1（2026-12-16，承自 g-684 / g-687 发布清单 → g-685 归位）
