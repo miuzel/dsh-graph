@@ -299,6 +299,25 @@ export type {
   ObservationFacts,
   ObservationResultsFacts,
 };
+// g-751（G-14）：宿主执行事实（由既有 attempt 绑定 + 三概念观测纯派生，不改工作流状态）。
+import {
+  deriveHostExecutionFacts,
+  HOST_EXECUTION_STATES,
+  HOST_EXECUTION_LABELS,
+  type HostExecutionFacts,
+  type HostExecutionInput,
+  type HostExecutionState,
+} from "./domain/host-execution.ts";
+export {
+  deriveHostExecutionFacts,
+  HOST_EXECUTION_STATES,
+  HOST_EXECUTION_LABELS,
+};
+export type {
+  HostExecutionFacts,
+  HostExecutionInput,
+  HostExecutionState,
+};
 // g-692：执行结果报文三段的解析/对账/渲染（纯函数；与 g-690/g-691 同一条依赖方向纪律）。
 // 本文件只做**从原子真源映射**（采集结果 + 报文本体），域模块只接受值。
 import {
@@ -19861,6 +19880,8 @@ export interface BoardGoal {
   amended_by?: string | null;
   /** g-697：该目标最新 attempt 的三概念观测（Activity/Progress/Health，各自带证据来源）；无 attempt 为 null */
   observation?: AttemptObservation | null;
+  /** g-751：宿主执行事实（与工作流 status 分开呈现；只读派生，不自动改状态、不唤醒/中断子代理） */
+  host_execution?: HostExecutionFacts | null;
 }
 
 export interface BoardVersion {
@@ -19964,6 +19985,15 @@ function buildBoardGoalItem(
       }
     }
   }
+  // g-751（G-14）：宿主执行事实与工作流状态分开投影（只读；复用 attempt 绑定 + 既有观测）。
+  const hostExecution = deriveHostExecutionFacts({
+    workflow_status: String(meta.status ?? "unknown"),
+    attempt: observation?.attempt ?? (attemptChild.attempt ? String(attemptChild.attempt) : null),
+    child_id: attemptChild.child_id ?? null,
+    parent_session_id: attemptChild.parent_session_id ?? null,
+    observation,
+    started_at: attemptChild.started_at ?? null,
+  });
   // 上下文卡片摘要（自有卡 + 该 goal 引用的共享卡；g-183 scope 区分）
   const cards = goalCards(root, String(meta.id), file);
   return {
@@ -20008,6 +20038,7 @@ function buildBoardGoalItem(
     criteria_items: criteriaItems(doc.body),
     rules_snapshot: meta.rules_snapshot ?? null,
     observation,
+    host_execution: hostExecution,
     updated_at: updatedAt,
     description: extractGoalDescription(doc.body),
     ...(() => {
@@ -20633,8 +20664,21 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
             context_digest: m.context_digest ?? null,
             context_version: m.context_version ?? null,
             // g-697：attempt 状态读取面直接呈现 Activity / Progress / Health（各自带事实来源）。
-            // 纯派生（读完不写盘），不要求智能体手工维护新的综合状态字段。
-            observation: attemptObservation(root, goalId, a, { events: allEvents, goalFile: file }),
+            // g-751：同一份观测 + attempt 绑定派生宿主执行事实（与工作流 status 分开）。
+            ...(() => {
+              const observation = attemptObservation(root, goalId, a, { events: allEvents, goalFile: file });
+              return {
+                observation,
+                host_execution: deriveHostExecutionFacts({
+                  workflow_status: String(doc.meta.status ?? "unknown"),
+                  attempt: a,
+                  child_id: m.child_id ?? null,
+                  parent_session_id: m.parent_session_id ?? null,
+                  observation,
+                  started_at: m.started_at ?? null,
+                }),
+              };
+            })(),
           });
         } catch { /* 跳过 */ }
       }

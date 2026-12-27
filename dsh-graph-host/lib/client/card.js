@@ -616,6 +616,8 @@
             : null,
         // g-697：看板卡片直接呈现三概念观测（Activity / Progress / Health 分开显示）。
         g.observation ? h(ObservationLine, { key: "observation", observation: g.observation }) : null,
+        // g-751（G-14）：宿主执行事实与工作流状态分开显示（已退出/错误退出/无执行者/未知）。
+        g.host_execution ? h(HostExecutionLine, { key: "execution", execution: g.host_execution }) : null,
         reusedBy ? h(ReusedBadge, { childId: g.attempt_child_id, reusedBy }) : null,
         // g-678（负责人 2026-12-16 裁决 ①）：卡片泳道上的快捷交互（📝 定义/润色 · 🚀 执行/派发）
         // **已删除**。dsh-graph 有 DSH 原生 UI 功能，不需要纸条在卡片上兜一圈：DSH 宿主里由原生 UI

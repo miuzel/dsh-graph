@@ -1151,6 +1151,46 @@
         row("health", "observation.health"));
     }
 
+    // ===== g-751（G-14）：宿主执行事实的只读渲染（与工作流 status 分开显示）=====
+    // 数据真源是 core/domain/host-execution.ts（随 BoardGoal.host_execution / attempt 下发）；
+    // 客户端只显示，不重新判定；needs_check 只是「待核对」提示，不冒充 blocked。
+    function hostExecutionLabel(execution) {
+      const key = `execution.${execution?.state}`;
+      const label = dgT(key);
+      return label === key ? String(execution?.state ?? "") : label;
+    }
+
+    function hostExecutionText(execution) {
+      if (!execution || typeof execution !== "object") return "";
+      const label = hostExecutionLabel(execution);
+      const check = execution.needs_check === true ? `（${dgT("execution.needsCheck")}）` : "";
+      return `${dgT("execution.title")}：${label}${check}${execution.summary ? " — " + execution.summary : ""}`;
+    }
+
+    function HostExecutionLine(props) {
+      const text = hostExecutionText(props?.execution);
+      if (!text) return null;
+      return h("div", {
+        className: "dg-execution-line",
+        style: { ...S.meta, fontSize: 11, marginTop: 2 },
+      }, text);
+    }
+
+    function HostExecutionPanel(props) {
+      const e = props?.execution;
+      if (!e || typeof e !== "object") return null;
+      const evidence = observationEvidenceText(e.evidence);
+      return h("div", {
+        className: "dg-execution-panel",
+        style: { ...S.meta, fontSize: 12, marginTop: 4 },
+      },
+        h("span", { style: { fontWeight: 600 } }, `${dgT("execution.title")}：`),
+        h("span", null, `${hostExecutionLabel(e)}${e.needs_check === true ? `（${dgT("execution.needsCheck")}）` : ""}${e.summary ? " — " + e.summary : ""}`),
+        evidence
+          ? h("span", { style: { opacity: 0.7 } }, `（${dgT("observation.source")}：${evidence}）`)
+          : null);
+    }
+
     // ===== g-650：关照弹窗的**唯一**一句能力提示（客户端镜像）=====
     // 判据 8（负责人裁定）：能力自检明细不进产品弹窗，改由设置页诊断区 + 帮助文档承载。
     // 弹窗内只保留「真正影响本次判断」的一条：进展证据不可读 ⇒ 本次巡检结论必然是 unknown，

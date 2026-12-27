@@ -25,8 +25,9 @@
 import { readEvents, readEventsSkipped, type GraphEvent } from "./events.ts";
 import { latestCareStateView } from "./care-store.ts";
 import { STATUSES } from "./machine.ts";
-import { boardProjection, currentAttemptOf, type BoardGoal } from "./ops.ts";
+import { boardProjection, currentAttemptOf, type BoardGoal, type HostExecutionFacts } from "./ops.ts";
 import { goalReviewFacts } from "./review-facts.ts";
+import type { ObservationEvidence } from "./domain/observation.ts";
 
 export const DECISION_CENTER_VERSION = 1;
 
@@ -117,7 +118,48 @@ export interface DecisionQueueResult {
   by_kind: Record<DecisionKind, number>;
   /** 其余在看板上、但无需用户裁决的目标计数（不逐条列出，避免普通活动打断用户）。 */
   normal: { goals: number };
+  /**
+   * g-751（G-14）：**只读的宿主执行异常/待核对候选**（`source: system-observed`）。
+   * 仅收录工作流状态仍为 in_progress、但宿主执行事实无法确认有运行中执行者的目标：
+   * 执行子代理已退出 / 宿主错误退出 / 无运行执行者 / 活动未知。
+   * 它们不是 blocked、不是用户裁决项（不进 items、不提供动作、不自动写状态）；
+   * 等待子代理 / idle / 长时间无事件不在此列。
+   */
+  execution_alerts: ExecutionAlert[];
+  /**
+   * g-751（G-14）：**陈旧 review**（目标位于已发布版本的 review 状态）不混入当前版本裁决队列；
+   * 只在此处以只读引用列出并标注，既有 review 记录与 delivered 人工 gate 语义不变。
+   */
+  stale_reviews: StaleReviewRef[];
   warnings: DecisionWarning[];
+}
+
+/** 只读的宿主执行异常/待核对候选（系统观测，不是模型写的 blocked）。 */
+export interface ExecutionAlert {
+  goal: string;
+  title: string;
+  source: "system-observed";
+  state: HostExecutionFacts["state"];
+  label: string;
+  summary: string;
+  workflow_status: string;
+  needs_check: true;
+  attempt: string | null;
+  child_id: string | null;
+  parent_session_id: string | null;
+  last_activity_at: string | null;
+  evidence: ObservationEvidence[];
+}
+
+/** 陈旧 review 的只读引用（按版本标注，不删除既有 review 记录）。 */
+export interface StaleReviewRef {
+  goal: string;
+  title: string;
+  kind: "goal_acceptance" | "review_objection";
+  version: string;
+  version_status: string;
+  source: "system-observed";
+  reason: string;
 }
 
 const FLOW_EVENTS = new Set([
@@ -339,22 +381,45 @@ export function decisionCenter(root: string): DecisionQueueResult {
   ];
   const goalById = new Map<string, BoardGoal>();
   for (const g of ordered) if (!goalById.has(g.id)) goalById.set(g.id, g);
+  // g-751：目标所属版本与版本状态（用于把陈旧 review 从当前版本裁决队列中分离/标注）。
+  const goalVersion = new Map<string, { slug: string; status: string }>();
+  for (const v of board.versions) {
+    for (const g of v.goals) {
+      if (!goalVersion.has(g.id)) goalVersion.set(g.id, { slug: v.slug, status: v.status });
+    }
+  }
 
   const rawItems: Array<Omit<DecisionItem, "seq">> = [];
   const usedGoals = new Set<string>();
+  const staleReviews: StaleReviewRef[] = [];
 
   // ── 1) 目标验收 / 评审异议 / 执行阻塞（看板状态 + 事件流） ──────────────────────
   for (const g of [...goalById.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
     const id = g.id;
     const list = eventsByGoal.get(id) ?? [];
     if (g.status === "review") {
+      const flow = latestFlowEvent(list);
+      // g-751：已发布版本里遗留的 review 目标属于陈旧 review（版本生命周期事实），
+      // 不混入当前版本裁决队列；只保留只读引用与标注（既有 review 记录不删除）。
+      const vinfo = goalVersion.get(id);
+      if (vinfo && vinfo.status === "released") {
+        staleReviews.push({
+          goal: id,
+          title: g.title,
+          kind: flow && flow.ev.event === "review.objected" ? "review_objection" : "goal_acceptance",
+          version: vinfo.slug,
+          version_status: vinfo.status,
+          source: "system-observed",
+          reason: `目标位于已发布版本 ${vinfo.slug} 的 review 状态；不混入当前版本裁决队列（既有 review 记录保留，未自动修改状态）`,
+        });
+        continue;
+      }
       // g-699 att-002：可审事实不成立（当前轮未收尾 / 异常收尾 / 阻断 / 归档阻断等）时，
       // 这不是用户可裁决事项：不呈报 goal_acceptance / review_objection，也不给 accept 选项。
       // 省略（而非列成异常项）：决策队列的闭集只收「必须由用户授权/裁决」的事项，目标仍留在
       // 看板上，并在 graph_delta.unreviewable 里带证据可见。仅对真实 review 状态应用。
       const reviewFacts = String(g.status) === "review" ? goalReviewFacts(root, id) : null;
       if (reviewFacts && !reviewFacts.reviewable) continue;
-      const flow = latestFlowEvent(list);
       const reqInfo = reviewRequestInfo(list);
       const lastReviewTrans = lastEventOf(list, "goal.transition", (ev) => String(ev.details?.to ?? "") === "review");
       const lastReviewTransInfo = lastReviewTrans
@@ -612,6 +677,29 @@ export function decisionCenter(root: string): DecisionQueueResult {
   const by_kind = Object.fromEntries(DECISION_KINDS.map((k) => [k, 0])) as Record<DecisionKind, number>;
   for (const item of items) by_kind[item.kind] += 1;
 
+  // ── 4) g-751：宿主执行异常/待核对候选（只读、系统观测；不是 blocked、不是用户裁决项） ──
+  const executionAlerts: ExecutionAlert[] = [];
+  for (const g of [...goalById.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    if (String(g.status ?? "") !== "in_progress") continue;
+    const h = g.host_execution;
+    if (!h || h.needs_check !== true) continue;
+    executionAlerts.push({
+      goal: g.id,
+      title: g.title,
+      source: "system-observed",
+      state: h.state,
+      label: h.label,
+      summary: h.summary,
+      workflow_status: String(g.status ?? ""),
+      needs_check: true,
+      attempt: h.attempt,
+      child_id: h.child_id,
+      parent_session_id: h.parent_session_id,
+      last_activity_at: h.last_activity_at,
+      evidence: Array.isArray(h.evidence) ? h.evidence : [],
+    });
+  }
+
   return {
     ok: true,
     kind: "decision_center",
@@ -621,6 +709,8 @@ export function decisionCenter(root: string): DecisionQueueResult {
     items,
     by_kind,
     normal: { goals: Math.max(0, goalById.size - usedGoals.size) },
+    execution_alerts: executionAlerts,
+    stale_reviews: staleReviews.sort((a, b) => (a.goal < b.goal ? -1 : a.goal > b.goal ? 1 : 0)),
     warnings,
   };
 }
