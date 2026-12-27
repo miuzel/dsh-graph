@@ -1,7 +1,7 @@
 # DSH 0.4.0 宿主兼容适配记录（g-747 / g-766）
 
 > 面向维护者与升级用户。本文记录 **0.4.0-alpha.1 与 0.4.0-rc.1** 上的适配点与实测边界；当前声明区间
-> 真源是 `dsh-graph-host/package.json` 的 `engines.dsh`（`>=0.3.0-0 <0.5.0-0`），
+> 真源是 `dsh-graph-host/package.json` 的 `engines.dsh`（精确区间以该字段为准），
 > 历史移除清单见 [host-compat-v0.25.0.md](host-compat-v0.25.0.md)。
 
 ## 1. 结论先说
@@ -9,7 +9,7 @@
 | 项 | 0.3.x 参考栈 | 0.4.x alpha | 0.4.x RC（g-766） |
 | --- | --- | --- | --- |
 | 实测版本 | `0.3.0-rc.4`（1.8.1 起直接满足声明） | `0.4.0-alpha.1` | `0.4.0-rc.1` |
-| 区间判定（宿主真实 semver） | 满足 `>=0.3.0-0 <0.5.0-0`（1.8.1 起包含预发布，无需 `allow-version`） | 同 | 同 |
+| 区间判定（宿主真实 semver） | 满足 `engines.dsh`（1.8.1 起包含预发布，无需 `allow-version`） | 同 | 同 |
 | 可续轮 provider 能力 | `continuable === true` 布尔位（0.3.0 线起） | 同形 | 同形 |
 | `startActivation` spec | 扁平 spec + `delivery: "parent"` | 同形 | 同形（`dsh-subagent` 契约夹具已冻结 `0.4.0-rc.1` tarball 指纹） |
 | `SessionStore` | `dsh-session-store` 独立包（0.4 起拆出） | 同 | 同 |
@@ -51,7 +51,7 @@
 
 ## 4. 实测边界与未验证点
 
-- `0.3.0-rc.4` 是预发布：1.8.1 起声明下限为 `0.3.0-0`，宿主 `semver.satisfies(v, ">=0.3.0-0 <0.5.0-0", { includePrerelease: true })`
+- `0.3.0-rc.4` 是预发布：1.8.1 起声明下限以预发布形式声明，宿主按 `semver.satisfies(v, engines.dsh 的范围串, { includePrerelease: true })`
   对 `0.3.0-rc.4` / `0.3.0-rc.5` 返回 `true`，安装不再被拒、无需 `allow-version`。旧版 1.8.0 的 `>=0.3.0` 下限会拒绝 0.3.0 预发布（1.8.1 已修复）。
 - 真实 owner cookie HTTP 用例已用宿主公开登录入口（`webserver/entry-url`）实测；更早 profile 上
   `ownerAuthSurface()` 的 fail-closed 说明保留在环境文档。

@@ -38,7 +38,7 @@ dsh plugin --profile <name> add dsh-graph
 
 推荐经上述 DSH 官方插件安装器（plugin-manager）安装，该路径已在实测宿主上验证。已知限制：在声明区间内、宿主携带**预发布**版本 cordis（如 `4.2.0-alpha.2`）时，直接用 `npm install` 安装本插件可能因 npm 严格 peer 解析报 `ERESOLVE`（npm 不把预发布版匹配进 caret 范围）——请改用宿主官方安装器，勿把 `--legacy-peer-deps` 当作常规用法。
 
-兼容声明不等于逐版验证：声明范围为 `>=0.3.0-0 <0.5.0-0`（覆盖 0.3.x 与 0.4.x 线，含预发布：当前 DSH `0.3.0-rc.4` / `0.3.0-rc.5` 与 `0.4.0-alpha.1` / `0.4.0-alpha.2` / `0.4.0-rc.1` 可直接安装，无需 `allow-version`）；`0.3.0-rc.4`、`0.4.0-alpha.1` 与 `0.4.0-rc.1` 已实测；`0.2.x` 线（含 `0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`）已随声明收口放弃、不再声明支持；`0.5.0` 整线（含 `0.5.0-alpha.1` 等预发布）被 `<0.5.0-0` 排除；未逐版实测的版本均 **UNVERIFIED**。精确版本证据与真实模型验证边界见 [兼容矩阵](docs/g642-compatibility-investigation.md) 与 [0.4.0 兼容适配记录](docs/host-compat-0.4.0.md)。
+兼容声明不等于逐版验证：声明范围以 `dsh-graph-host/package.json` 的 `engines.dsh` 为准（覆盖 0.3.x 与 0.4.x 线，含预发布；精确区间只在该真源维护）：当前 DSH `0.3.0-rc.4` / `0.3.0-rc.5` 与 `0.4.0-alpha.1` / `0.4.0-alpha.2` / `0.4.0-rc.1` 可直接安装，无需 `allow-version`；`0.3.0-rc.4`、`0.4.0-alpha.1` 与 `0.4.0-rc.1` 已实测；`0.2.x` 线（含 `0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`）已随声明收口放弃、不再支持；`0.5.0` 整线（含 `0.5.0-alpha.1` 等预发布）不在声明范围内；未逐版实测的版本均 **UNVERIFIED**。精确版本证据与真实模型验证边界见 [兼容矩阵](docs/g642-compatibility-investigation.md) 与 [0.4.0 兼容适配记录](docs/host-compat-0.4.0.md)。
 
 需要 Node ≥ 22。依赖说明、宿主兼容范围（`engines.dsh` 声明与实测宿主）、侧边栏用法、数据目录等完整内容，见 **[dsh-graph-host/README.md](dsh-graph-host/README.md)**（仓库内完整使用文档；npm 包内 README 是稳定极简版，完整文档从这里看）。升级宿主后若 Web 看板半边不激活（`web boot: … did not activate`），见该 README 的「[升级残留自检与清理](dsh-graph-host/README.md#升级残留自检与清理)」。
 

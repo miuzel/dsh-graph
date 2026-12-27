@@ -151,21 +151,63 @@ test("g-466 判据：宿主兼容真源唯一（engines.dsh == peerDependencies�
   assert.deepEqual(badgeProblems(surfaces, range), []);
 });
 
-function derivedRangeProblems(installs: Surface[], diagrams: Surface[], range: string): string[] {
-  const floor = range.split(' ')[0];
-  return [
-    ...installs.filter(({text}) => {
-      const ranges = [...(text ?? '').matchAll(/`(>=\S+ <\S+)`/g)].map(m => m[1]);
-      return ranges.length !== 2 || ranges.some(value => value !== range);
-    }),
-    ...diagrams.filter(({text}) => {
-      const labels = [...(text ?? '').matchAll(/DSH (?:&gt;|>)=(\d+\.\d+\.\d+[-.\w]*)/g)];
-      return labels.length === 0 || labels.some(m => `>=${m[1]}` !== floor);
-    }),
-  ].map(({label}) => label);
+/** 用户文档 / 架构图副本中**不得**再出现的宿主区间字面量形态（完整 `>=X <Y`）。 */
+const HOST_RANGE_LITERAL = /`(>=\S+ <\S+)`/g;
+
+/** 安装指南：必须以 `engines.dsh` 为唯一权威来源，且不得逐处复制区间字面量。 */
+function installProblems(install: Surface): string[] {
+  if (install.text === null) return [`${install.label}: 文件缺失或不可读`];
+  const problems: string[] = [];
+  if (!install.text.includes("engines.dsh")) {
+    problems.push(`${install.label}: 必须以 engines.dsh 为权威来源（缺少引用）`);
+  }
+  for (const m of install.text.matchAll(HOST_RANGE_LITERAL)) {
+    problems.push(`${install.label}: 不得逐处复制宿主兼容区间字面量 ${m[1]}（改为引用 engines.dsh）`);
+  }
+  return problems;
 }
 
-test('g-642: package installation guides and rendered diagrams track the manifest', () => {
+/** 架构图 JSON 源里的 DSH 节点 sublabel（HTML/SVG 副本必须与它一致）。 */
+function architectureSublabel(jsonText: string): string | null {
+  try {
+    const spec = JSON.parse(jsonText) as { components?: Array<{ id?: string; sublabel?: string }> };
+    return spec.components?.find((c) => c.id === "dsh_web")?.sublabel ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 架构图四份副本（JSON 源 + HTML/SVG 导出）：不得硬编码宿主区间字面量，应引用 `engines.dsh`，
+ * 且 HTML/SVG 必须逐字体现 JSON 源的 sublabel（防导出副本与源漂移）。
+ */
+function diagramProblems(diagrams: Surface[]): string[] {
+  const problems: string[] = [];
+  const json = diagrams.find((d) => d.label.endsWith(".json"));
+  const sublabel = json?.text ? architectureSublabel(json.text) : null;
+  if (!sublabel) problems.push(`${json?.label ?? "architecture.json"}: 找不到 dsh_web 节点的 sublabel`);
+  for (const d of diagrams) {
+    if (d.text === null) {
+      problems.push(`${d.label}: 文件缺失或不可读`);
+      continue;
+    }
+    if (!d.text.includes("engines.dsh")) {
+      problems.push(`${d.label}: 架构图必须指向 engines.dsh（不再硬编码版本区间）`);
+    }
+    if (/DSH\s*(?:&gt;|>)?=?\s*\d+\.\d+\.\d+/.test(d.text) || /`(?:>=|<)[^`]*\d+\.\d+\.\d+/.test(d.text)) {
+      problems.push(`${d.label}: 架构图仍硬编码宿主版本/区间字面量（应改为引用 engines.dsh）`);
+    }
+    if (sublabel && d.label !== json?.label) {
+      const escaped = sublabel.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      if (!d.text.includes(sublabel) && !d.text.includes(escaped)) {
+        problems.push(`${d.label}: 未体现 JSON 源的 dsh_web sublabel「${sublabel}」（副本与源漂移）`);
+      }
+    }
+  }
+  return problems;
+}
+
+test('g-642: package installation guides and rendered diagrams reference engines.dsh without copying the range', () => {
   const range = JSON.parse(readFileSync(HOST_PKG, 'utf8')).engines.dsh;
   const readSurface = (label: string): Surface => ({ label, text: readOrNull(join(repoRoot, label)) });
   const installs = ['dsh-graph', 'goal-graph-service'].map(p => readSurface(`docs/packages/${p}/INSTALL.md`));
@@ -175,10 +217,52 @@ test('g-642: package installation guides and rendered diagrams track the manifes
     'docs/assets/design-philosophy.architecture.light.svg',
     'docs/assets/design-philosophy.architecture.dark.svg',
   ].map(readSurface);
-  assert.deepEqual(derivedRangeProblems(installs, diagrams, range), []);
-  const staleInstall = {...installs[0], text: installs[0].text!.replace(range, '>=0.2.2-rc.3 <0.2.3-0')};
-  const staleDiagram = {...diagrams[2], text: diagrams[2].text!.replace(range.split(' ')[0].slice(2), '0.2.2-rc.3')};
-  assert.deepEqual(derivedRangeProblems([staleInstall], [staleDiagram], range), [staleInstall.label, staleDiagram.label]);
+  assert.deepEqual(installs.flatMap(installProblems), []);
+  assert.deepEqual(diagramProblems(diagrams), []);
+
+  // 负向对照（仅改内存副本）：复制旧区间 / 删掉 engines.dsh 引用 / 架构图写死旧版本 必须点名。
+  const staleInstall = {...installs[0], text: installs[0].text!.replace("见 `engines.dsh`", "`>=0.2.2-rc.3 <0.2.3-0`")};
+  assert.deepEqual(installProblems(staleInstall), [
+    `${staleInstall.label}: 不得逐处复制宿主兼容区间字面量 >=0.2.2-rc.3 <0.2.3-0（改为引用 engines.dsh）`,
+  ]);
+  const noRefInstall = {...installs[0], text: installs[0].text!.replaceAll("engines.dsh", "package.json")};
+  assert.deepEqual(installProblems(noRefInstall), [`${noRefInstall.label}: 必须以 engines.dsh 为权威来源（缺少引用）`]);
+  const staleJson = {...diagrams[0], text: diagrams[0].text!.replace("DSH 版本见 engines.dsh", "DSH >=0.2.2-rc.3")};
+  const staleHtml = {...diagrams[1], text: diagrams[1].text!.replace("DSH 版本见 engines.dsh", "DSH >=0.2.2-rc.3")};
+  const staleProblems = diagramProblems([staleJson, staleHtml, diagrams[2], diagrams[3]]);
+  assert.ok(staleProblems.some((p) => p.includes("硬编码") && p.includes(staleJson.label)));
+  assert.ok(staleProblems.some((p) => p.includes("硬编码") && p.includes(staleHtml.label)));
+  // 合法改写（引用仍在、措辞变化）不得误红。
+  const reworded = {...installs[0], text: installs[0].text!.replace("逐字相等", "完全一致")};
+  assert.deepEqual(installProblems(reworded), []);
+  assert.ok(range.startsWith(">="), "engines.dsh 必须是 >=X <Y 形态");
+});
+
+test('g-763: current user-facing docs keep engines.dsh as the single authoritative range source', () => {
+  const range = JSON.parse(readFileSync(HOST_PKG, "utf8")).engines.dsh;
+  const docs = [
+    "README.md",
+    "SECURITY.md",
+    "dsh-graph-host/README.md",
+    "docs/packages/dsh-graph/INSTALL.md",
+    "docs/packages/goal-graph-service/INSTALL.md",
+    "docs/host-compat-0.4.0.md",
+    "docs/host-test-environment.md",
+  ];
+  const problems = (surfaces: Surface[]): string[] =>
+    surfaces.flatMap(({label, text}) => {
+      if (text === null) return [`${label}: 文件缺失或不可读`];
+      const found = text.includes(range) ? [`${label}: 逐处复制宿主区间字面量 "${range}"（改为引用 engines.dsh）`] : [];
+      if (!text.includes("engines.dsh")) found.push(`${label}: 缺少 engines.dsh 引用`);
+      return found;
+    });
+  const real = docs.map(p => ({label: p, text: readOrNull(join(repoRoot, p))}));
+  assert.deepEqual(problems(real), []);
+  // 负向对照：把区间字面量塞回 README 必须点名；删掉 engines.dsh 引用同样点名。
+  const injected = {...real[0], text: real[0].text! + `\n范围：\`${range}\`\n`};
+  assert.ok(problems([injected]).some((p) => p.includes("README.md") && p.includes("逐处复制")));
+  const noRef = {...real[0], text: real[0].text!.replaceAll("engines.dsh", "package.json")};
+  assert.ok(problems([noRef]).some((p) => p.includes("缺少 engines.dsh 引用")));
 });
 
 // =====================================================================================
