@@ -14025,6 +14025,44 @@ function observeOversize(
   });
 }
 
+/**
+ * g-753（G-12）：完成交付后尚未进入 review 时的**下一步提示**（只读、无副作用）。
+ *
+ * 为什么需要它：自动截获 attempt 交付（`subagent/end`）只落结果，不改目标状态；而
+ * `graph_transition(to="review")` 是进入负责人裁决队列的唯一显式意图入口。执行者/主管
+ * 在最后一条汇报里说「本轮完成 / 已提交 review」却漏调 `graph_transition` 时，目标会
+ * 静默停在 `in_progress` 或 `planning` —— 看板与裁决队列都看不见。这里给完成态汇报与
+ * 手工补写结果返回一句明确的下一步（含 `planning` 不能直达 review 的合法路径），
+ * **不自动迁移、不新增第二套门禁**：真正提交仍走既有 `transition` 与 review 准入。
+ *
+ * 返回 null：目标已是 review/delivered/blocked，或不是可迁移的排期目标。
+ */
+export function reviewSubmitNextStep(root: string, goalId: string): string | null {
+  try {
+    const file = findGoalFile(root, goalId);
+    if (basename(file) !== "goal.md") return null;
+    const status = String(loadGoal(file).meta.status ?? "");
+    if (status === "in_progress") {
+      return (
+        `目标仍在 in_progress，尚未进入 review（负责人裁决队列不可见）：本轮完成后请调用 `
+        + `graph_transition(goal="${goalId}", to="review") 提交交付；`
+        + `若准入被拒，会列出缺项且不改变目标状态，补齐后再提交。`
+      );
+    }
+    if (status === "planning" || status === "collecting" || status === "ready") {
+      return (
+        `目标仍在 ${status}，不能直接进入 review（负责人裁决队列不可见）：请先调用 `
+        + `graph_transition(goal="${goalId}", to="in_progress")（进入执行需判据已登记确认），`
+        + `完成后调用 graph_transition(goal="${goalId}", to="review")；`
+        + `review 准入被拒会列出缺项且不改变目标状态。`
+      );
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** 更新 attempt 的一句最新状态，追加 attempt.status_reported 事件。 */
 export function reportStatus(
   root: string,

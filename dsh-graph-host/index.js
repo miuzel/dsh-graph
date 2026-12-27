@@ -87,6 +87,7 @@ import {
   // g-437 P1：非隔离 attempt 的引擎侧区间锚点（派发时的仓库 HEAD）
   readRepoHead,
   reportStatus,
+  reviewSubmitNextStep,
   reportSupervisorStatus,
   REPORT_STATUS_NOTE,
   CRITERIA_WARNINGS_NOTE,
@@ -12044,7 +12045,10 @@ export function apply(ctx, config) {
       run: (a, ex) => {
         const r = rootFor(ex);
         appendGoalComment(r, a.goal, a.text, actorOf(ex));
-        return { ok: true, goal: a.goal };
+        // g-753（G-12）：评论常被用来写交付证据/宣告提交；目标若尚未进入 review，
+        // 返回一句只读提示（不自动迁移、不写盘），让「说交了但没交」有可见的下一步。
+        const next = reviewSubmitNextStep(r, a.goal);
+        return { ok: true, goal: a.goal, ...(next ? { next_step: next } : {}) };
       },
     },
     {
@@ -12085,7 +12089,10 @@ export function apply(ctx, config) {
           actor: typeof a.actor === "string" && a.actor.trim() ? a.actor : actorOf(ex),
         });
         if (!res.written) throw new GraphError(`graph_write_results 写入失败：${res.reason ?? "unknown"}`);
-        return { ok: true, ...res };
+        // g-753（G-12）：主管/用户手工补写结果后，紧接着的合法下一步是提交 review；
+        // 目标若尚未进入 review，在返回里给出该提示（同样不自动迁移）。
+        const next = reviewSubmitNextStep(r, a.goal);
+        return { ok: true, ...res, ...(next ? { next_step: next } : {}) };
       },
     },
     {
@@ -12381,7 +12388,14 @@ export function apply(ctx, config) {
         description: sT("reportStatus"),
         parameters: params({ goal: str, attempt: str, status: str, state: ATTEMPT_STATUS_STATE_SCHEMA }, ["goal", "attempt", "status"]),
       },
-      run: (a, ex) => { reportStatus(rootFor(ex), a.goal, a.attempt, a.status, actorOf(ex), a.state); return { ok: true, note: REPORT_STATUS_NOTE }; },
+      run: (a, ex) => {
+        const r = rootFor(ex);
+        reportStatus(r, a.goal, a.attempt, a.status, actorOf(ex), a.state);
+        // g-753（G-12）：本轮完成（state=done）时目标却还不在 review ⇒ 在返回里给出
+        // 进入 review 的明确下一步（不自动迁移；准入缺项由既有 graph_transition 列出）。
+        const next = a.state === "done" ? reviewSubmitNextStep(r, a.goal) : null;
+        return { ok: true, note: REPORT_STATUS_NOTE, ...(next ? { next_step: next } : {}) };
+      },
     },
     {
       def: {

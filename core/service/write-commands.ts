@@ -42,6 +42,7 @@ import {
   removeMemory,
   renameGoal,
   reportSupervisorStatus,
+  reviewSubmitNextStep,
   REPORT_STATUS_NOTE,
   setGoalBudget,
   setGoalTags,
@@ -166,9 +167,12 @@ const WRITE_MODE_COMMAND_LIST: WriteCommand[] = [
       if (!detail.attempts.some((entry: any) => entry.id === attempt)) {
         throw new ServiceError("E_INPUT", "attempt 必须真实存在于该目标");
       }
-      return writeAttemptResults(ctx.graphRoot, {
+      const res = writeAttemptResults(ctx.graphRoot, {
         goal, attempt, text: str(a.text, "text"), source: "manual", actor: MCP_WRITE_ACTOR,
       });
+      // g-753（G-12）：手工补写结果后的合法下一步是提交 review；未进入 review 时给出提示。
+      const next = reviewSubmitNextStep(ctx.graphRoot, goal);
+      return { ...res, ...(next ? { next_step: next } : {}) };
     },
   },
   {
@@ -294,7 +298,9 @@ const WRITE_MODE_COMMAND_LIST: WriteCommand[] = [
     run: (ctx, a) => {
       const id = assertGoalId(a.goal);
       appendGoalComment(ctx.graphRoot, id, str(a.text, "text"), MCP_WRITE_ACTOR);
-      return { ok: true, goal: id };
+      // g-753（G-12）：评论常承载交付证据；目标未进入 review 时返回只读下一步提示。
+      const next = reviewSubmitNextStep(ctx.graphRoot, id);
+      return { ok: true, goal: id, ...(next ? { next_step: next } : {}) };
     },
   },
   {
@@ -308,7 +314,8 @@ const WRITE_MODE_COMMAND_LIST: WriteCommand[] = [
     run: (ctx, a) => {
       const id = assertGoalId(a.goal);
       appendGoalComment(ctx.graphRoot, id, str(a.text, "text"), MCP_WRITE_ACTOR);
-      return { ok: true, goal: id };
+      const next = reviewSubmitNextStep(ctx.graphRoot, id);
+      return { ok: true, goal: id, ...(next ? { next_step: next } : {}) };
     },
   },
   {

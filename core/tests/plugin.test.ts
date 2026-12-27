@@ -88,6 +88,10 @@ test("全部 graph_* 工具在 mock ctx 下可执行且输出无损 JSON", async
   assert.match(rs.note, /仅更新看板/, "g-750（G-13）：graph_report_status 返回说明明确仅更新看板");
   assert.match(rs.note, /不投递/, "g-750（G-13）：明确不投递");
   assert.match(rs.note, /不唤醒/, "g-750（G-13）：明确不唤醒");
+  // g-753（G-12）：状态仍 in_progress 时的完成态汇报返回只读 next_step（不自动迁移）。
+  const rsDone = await call("graph_report_status", { goal, attempt: att.attempt, status: "本轮完成", state: "done" });
+  assert.match(rsDone.next_step, /graph_transition\(goal="[^"]+", to="review"\)/, "g-753：完成态汇报给出提交 review 的下一步");
+  assert.equal(loadGoal(findGoalFile(root, goal)).meta.status, "in_progress", "g-753：next_step 不自动迁移状态");
   await call("graph_abandon_attempt", { goal, attempt: att.attempt, reason: "放弃测试" });
   const rss = await call("graph_report_supervisor_status", { status: "主管调度中" });
   assert.match(rss.note, /仅更新看板/, "g-750（G-13）：graph_report_supervisor_status 返回说明明确仅更新看板");
