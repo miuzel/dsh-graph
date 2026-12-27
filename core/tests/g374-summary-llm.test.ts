@@ -115,7 +115,7 @@ test("g-374 F5 反回声：卡片字段齐全但历史贫瘠时，摘要不得�
   }
   assert.ok(!overviewLine.includes("att-001") || overviewLine.includes("无法"), "改动概要不得以 attempt 编号充当内容");
   // 结构性负控：渲染器里必须存在这句「无从提炼」的兜底（改成回显卡片字段即红）
-  const src = readFileSync(join(import.meta.dirname, "../ops.ts"), "utf8");
+  const src = readFileSync(join(import.meta.dirname, "../results-digest.ts"), "utf8");
   assert.ok(src.includes("无法从详情提炼改动概要"), "兜底文案必须存在于写入器源码（负控锚点）");
 });
 
@@ -482,7 +482,7 @@ test("g-374 F5 归因红线：summarizer 角色工具面不含结果写入工具
   }
   assert.ok(!profile.requiredTools.includes("graph_write_results"));
   // 结构性负控：源码注释必须钉住这条红线（删掉注释/放开工具面即红）
-  const src = readFileSync(join(import.meta.dirname, "../ops.ts"), "utf8");
+  const src = readFileSync(join(import.meta.dirname, "../role-profiles.ts"), "utf8");
   assert.match(src, /归因红线/, "角色定义处必须留下归因红线注释（负控锚点）");
 });
 

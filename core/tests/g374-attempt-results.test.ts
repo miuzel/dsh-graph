@@ -141,7 +141,7 @@ test("g-374 F1：原子写残留断言**非恒真**（must-fix① 反恒真对�
 
 test("g-374 F1：临时名真源——本路径 atomicWrite 用同目录 `.tmp-<uuid>`（不是 `<file>.tmp.<pid>`）", () => {
   // 钉住真源，避免注释/断言再次引用别的写路径的命名。
-  const opsSrc = readFileSync(new URL("../ops.ts", import.meta.url), "utf8");
+  const opsSrc = readFileSync(new URL("../goal-store.ts", import.meta.url), "utf8");
   assert.match(opsSrc, /const tmp = join\(dir, `\.tmp-\$\{randomUUID\(\)\}`\);/, "ops.ts atomicWrite 的临时名真源");
   assert.doesNotMatch(opsSrc, /\.tmp\.\$\{process\.pid\}/, "本路径不得使用 `<file>.tmp.<pid>` 命名");
   // 旧断言在真实名字上的空转已在上一条用例实测（`.tmp.` 过滤命中 0 项）；这里给出正向证据：

@@ -333,7 +333,7 @@ const readClientFile = (name: string) => readFileSync(join(clientDir, name), "ut
 
 test("g-339 判据5/6：core 真源常量 + 客户端副本 / i18n / drag-prompts 阈值一致性", () => {
   assert.deepEqual({ ...MEMORY_LIMITS }, { standing: 200, on_demand: 1000 }, "core 侧真源常量");
-  assert.deepEqual(coreSourceProblems(readFileSync(join(repoRoot, "core/ops.ts"), "utf8")), [], "core 源码不变量");
+  assert.deepEqual(coreSourceProblems([readFileSync(join(repoRoot, "core/ops.ts"), "utf8"), readFileSync(join(repoRoot, "core/memory.ts"), "utf8")].join("\n")), [], "core 源码不变量");
 
   const { zh, en } = loadClientDicts(readClientFile("i18n.js"));
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), "客户端 i18n zh/en 键集对称");
@@ -388,8 +388,8 @@ test("g-339 判据5：build 产物同步（dist 客户端副本与 server-i18n �
   assert.ok(distServer.includes("ordinary memory limit 1000 characters"), "dist server-i18n 英文已同步");
   assert.doesNotMatch(distServer, /\b500\b/, "dist server-i18n 无残留 500");
 
-  const distOps = readFileSync(join(distRoot, "core/ops.js"), "utf8");
-  assert.deepEqual(coreSourceProblems(distOps), [], "dist/core/ops.js 与 core 源码不变量一致");
+  const distOps = [readFileSync(join(distRoot, "core/ops.js"), "utf8"), readFileSync(join(distRoot, "core/memory.js"), "utf8")].join("\n");
+  assert.deepEqual(coreSourceProblems(distOps), [], "dist/core/ops.js + memory.js 与 core 源码不变量一致");
 });
 
 // =====================================================================================
@@ -503,8 +503,10 @@ test("g-339 负向对照：客户端副本 / i18n 文案 / host 文案改回旧�
 });
 
 test("g-339 负向对照：core 真源 / 注入同源不变量改坏即红（镜像源码）", () => {
-  const realOps = readFileSync(join(repoRoot, "core/ops.ts"), "utf8");
-  assert.deepEqual(coreSourceProblems(realOps), [], "真实 core/ops.ts 满足不变量");
+  const realOpsRaw = readFileSync(join(repoRoot, "core/ops.ts"), "utf8");
+  const realMemoryRaw = readFileSync(join(repoRoot, "core/memory.ts"), "utf8");
+  const realOps = [realOpsRaw, realMemoryRaw].join("\n");
+  assert.deepEqual(coreSourceProblems(realOps), [], "真实 core/ops.ts + memory.ts 满足不变量");
 
   const backTo500 = realOps.replace("on_demand: 1000,", "on_demand: 500,");
   assert.notEqual(backTo500, realOps);
@@ -520,5 +522,6 @@ test("g-339 负向对照：core 真源 / 注入同源不变量改坏即红（镜
   const budgetDrift = realOps.replace("MEMORY_INJECT_TOTAL_BUDGET = 4000", "MEMORY_INJECT_TOTAL_BUDGET = 8000");
   assert.ok(coreSourceProblems(budgetDrift).some((p) => p.includes("总预算常量")), "总预算漂移必红");
 
-  assert.equal(readFileSync(join(repoRoot, "core/ops.ts"), "utf8"), realOps, "负向对照污染了真实 core/ops.ts");
+  assert.equal(readFileSync(join(repoRoot, "core/ops.ts"), "utf8"), realOpsRaw, "负向对照污染了真实 core/ops.ts");
+  assert.equal(readFileSync(join(repoRoot, "core/memory.ts"), "utf8"), realMemoryRaw, "负向对照污染了真实 core/memory.ts");
 });

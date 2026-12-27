@@ -106,18 +106,22 @@ test("A1 一处收口：helper 齐备且 core 产品源码里分隔符手术只�
   assert.ok(CORPUS.length >= 10, `扫描面不得不当缩小（实际 ${CORPUS.length} 个文件）`);
   const ops = CORPUS.find((f) => f.path === "core/ops.ts");
   assert.ok(ops, "core/ops.ts 必须存在");
+  const relPath = CORPUS.find((f) => f.path === "core/rel-path.ts");
+  assert.ok(relPath, "core/rel-path.ts 必须存在");
   for (const name of [
     "normalizeRelPath", "relPathSegments", "relPathStartsWithSegments", "relEscapesRoot", "relOwnership",
     "classifyGoalRel", "archiveTargetRel", "unarchiveTargetRel",
     "locationProblemsForRel", "moveTransitionProblemFor",
   ]) {
-    assert.match(ops!.text, new RegExp(`export function ${name}\\b`), `helper ${name} 必须导出一处收口`);
+    const helperSrc = [relPath!.text, ops!.text].join("\n");
+    const needle = `export function ${name}`;
+    assert.equal(helperSrc.split(needle).length - 1, 1, `helper ${name} 必须恰好导出一处收口`);
   }
-  assert.ok(ops!.text.includes(SURGERY_BEGIN) && ops!.text.includes(SURGERY_END), "必须存在收口标记区间");
+  assert.ok(relPath!.text.includes(SURGERY_BEGIN) && relPath!.text.includes(SURGERY_END), "必须存在收口标记区间");
   // 注释里写明了 rel 的来源与安全前提（判据 1 的显式要求）
-  assert.match(ops!.text, /来源与安全前提/, "helper 注释必须写明 rel 的来源与安全前提");
-  assert.match(ops!.text, /sanitizeAttachmentPath/, "安全前提必须点名「附件名已拒绝反斜杠」的依据");
-  assert.match(ops!.text, /assertVersionSlug|isVersionSlug/, "安全前提必须点名「版本 slug 已拒绝分隔符」的依据");
+  assert.match(relPath!.text, /来源与安全前提/, "helper 注释必须写明 rel 的来源与安全前提");
+  assert.match(relPath!.text, /sanitizeAttachmentPath/, "安全前提必须点名「附件名已拒绝反斜杠」的依据");
+  assert.match(relPath!.text, /assertVersionSlug|isVersionSlug/, "安全前提必须点名「版本 slug 已拒绝分隔符」的依据");
   // 四处站点各自改走纯函数（不再自行切分）
   assert.match(ops!.text, /archiveTargetRel\(loc, id, srcDir !== null\)/, "archiveGoal 必须走纯函数");
   assert.match(ops!.text, /unarchiveTargetRel\(loc, id, srcDir !== null/, "unarchiveGoal 必须走纯函数");
@@ -324,13 +328,13 @@ test("A4 正向：真实 core 产品源码 0 问题；站点全量归类且与�
     assert.ok(!s.relDerived && s.normalized, `未登记站点必须已被显式归一化：${s.file}:${s.line} ${s.text}`);
   }
   // 收口区间内的站点不进入判定集合（唯一出口）；标记本身写在注释里 ⇒ 用原文定位
-  const ops = CORPUS.find((f) => f.path === "core/ops.ts")!;
-  const lines = ops.text.split(/\r?\n/);
+  const relPath = CORPUS.find((f) => f.path === "core/rel-path.ts")!;
+  const lines = relPath.text.split(/\r?\n/);
   const begin = lines.findIndex((l) => l.includes(SURGERY_BEGIN)) + 1;
   const end = lines.findIndex((l) => l.includes(SURGERY_END)) + 1;
   assert.ok(begin > 0 && end > begin, "收口标记区间必须存在且有内容");
   assert.ok(
-    !v.sites.some((s) => s.file === "core/ops.ts" && s.line > begin && s.line < end),
+    !v.sites.some((s) => s.file === "core/rel-path.ts" && s.line > begin && s.line < end),
     "收口区间内的分隔符手术不得进入判定集合",
   );
   // 对照：isBacklogFile 的双分隔符写法（`/` 与 `\` 两条）作为正确范式在册
@@ -447,7 +451,8 @@ test("A4 负向对照（真实语料变异）：向真实 core/ops.ts 注入违�
     path: ops.path,
     text: `${ops.text}\nexport function g429Mutant(root: string, file: string): string {\n  const rel = relative(root, file);\n  return rel.split("/")[0];\n}\n`,
   }];
-  const vm = judgeRelSeparatorGuard(injected);
+  const others = CORPUS.filter((f) => f.path !== ops.path);
+  const vm = judgeRelSeparatorGuard([...injected, ...others]);
   assert.equal(vm.problems.length, 1, "真实语料注入违规必须恰好红一处");
   assert.match(vm.problems[0], /\[unregistered\].*g429Mutant/s);
 
@@ -457,7 +462,7 @@ test("A4 负向对照（真实语料变异）：向真实 core/ops.ts 注入违�
     'return rel.startsWith("backlog/");',
   );
   assert.notEqual(degradedText, ops.text, "前置：变异必须真的改到源码");
-  const vd = judgeRelSeparatorGuard([{ path: ops.path, text: degradedText }]);
+  const vd = judgeRelSeparatorGuard([{ path: ops.path, text: degradedText }, ...others]);
   assert.ok(vd.problems.some((p) => p.includes("[allowlist-without-backslash]")), "删掉反斜杠对照必须判红");
   assert.ok(vd.problems.some((p) => p.includes("[stale-allowlist]")), "删掉后清单条目陈旧必须判红");
 });

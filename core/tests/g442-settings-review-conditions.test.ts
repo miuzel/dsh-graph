@@ -1284,7 +1284,7 @@ test("g-442 P2①（UI）：`regions: []` 渲染为非法态（无「显式空�
 
 test("g-442 P2②：畸形谓词收敛为**唯一**真源（core 只有一处实现，读写引擎共用）", () => {
   const policySrc = readFileSync(join(repoRoot, "core/review-policy.ts"), "utf8");
-  const opsSrc = readFileSync(join(repoRoot, "core/ops.ts"), "utf8");
+  const opsSrc = [readFileSync(join(repoRoot, "core/ops.ts"), "utf8"), readFileSync(join(repoRoot, "core/project-config.ts"), "utf8")].join("\n");
   // 唯一判定实现：item 级检查只允许出现在 diagnoseConfigList 里
   const countOccurrences = (hay: string, needle: string) => hay.split(needle).length - 1;
   assert.equal(countOccurrences(policySrc, 'startsWith("invalid:")'), 1, "item 级判定只允许一处（diagnoseConfigList）");

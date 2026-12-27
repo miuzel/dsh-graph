@@ -587,43 +587,85 @@ const OS_SITE_ROWS = [
   ["core/events.ts", "unlinkSync", 2, ["withMemoryLock"],
    "记忆锁清理",
    "ws:T3.memory_roundtrip"],
-  ["core/ops.ts", "atomicReplace", 4, ["writeProjectConfig", "atomicWrite", "setGoalTags"],
-   "原子替换：项目配置 / 目标文件 / 标签写",
-   "ws:T3.tags_write,ws:T3.tags_cas_overwrite,pg:P4.b"],
-  ["core/ops.ts", "atomicWrite", 8, ["saveGoal", "writeSupervisorSession", "raiseSeqFloor", "atomicWrite", "storeAttachment", "writeAttemptResults", "refreshGoalResults"],
-   "原子写（临时文件 + replaceFileAtomic）",
+  ["core/goal-store.ts", "atomicReplace", 2, ["atomicWrite"],
+   "目标文件原子写（临时文件 + replaceFileAtomic + 目录 fsync；由 cards/ops 共用）",
+   "pg:P4.b,ws:T3.tags_write"],
+  ["core/goal-store.ts", "atomicWrite", 2, ["saveGoal", "atomicWrite"],
+   "目标文件保存 / 原子写原语（g-183）",
    "ws:T3.tags_write,ws:T3.init_create,pg:P4.b"],
-  ["core/ops.ts", "caseAlias", 3, ["resolveAttachmentPath", "storeAttachment"],
+  ["core/goal-store.ts", "openSync", 1, ["atomicWrite"],
+   "原子写临时文件独占创建（wx）",
+   "ws:T3.tags_write"],
+  ["core/goal-store.ts", "fsyncSync", 1, ["atomicWrite"],
+   "原子写前 fsync（落盘保证）",
+   "pg:P4.b,ws:T3.tags_write"],
+  ["core/goal-store.ts", "rmSync", 2, ["atomicWrite"],
+   "原子写失败/异常时的临时文件清理",
+   "ws:T3.tags_write"],
+  ["core/cards.ts", "atomicWrite", 1, ["storeAttachment"],
+   "附件落盘的原子写（复用 goal-store 原语）",
+   "ws:T3.attachments_store_delete,pg:P4.b"],
+  ["core/cards.ts", "caseAlias", 3, ["resolveAttachmentPath", "storeAttachment"],
    "附件路径的卷大小写别名解析（g-364）",
    "exempt:需真实大小写不敏感卷或注入；平台语义由 pg:P1 探测，注入复现见 core/tests/g364-*"],
+  ["core/cards.ts", "lstatSync", 1, ["tryLstat"],
+   "附件路径 symlink/存在性探测（只读）",
+   "ws:T3.attachments_store_delete"],
+  ["core/cards.ts", "mkdirSync", 6, ["addCard", "createSharedCard", "convertOwnedToShared", "convertSharedToOwned", "ensureAttachmentsRoot", "resolveAttachmentPath"],
+   "卡片 / 共享卡 / 附件目录创建（幂等）",
+   "ws:T3.cards_own_and_shared,ws:T3.attachments_store_delete"],
+  ["core/cards.ts", "pathSep", 3, ["storeAttachment", "deleteAttachment", "attachmentProblems"],
+   "附件相对路径的 / 归一（split(sep).join('/')）",
+   "ws:T3.attachments_store_delete,ws:T3.lifecycle_move_dir_with_extras"],
+  ["core/cards.ts", "realpathSync", 5, ["ensureAttachmentsRoot", "resolveAttachmentPath", "reassertContainedParent", "resolveExistingAttachmentReal", "attachmentProblems"],
+   "附件根 / 路径的 realpath 越界与 symlink 校验",
+   "ws:T3.attachments_store_delete"],
+  ["core/cards.ts", "renameSync", 2, ["deleteAttachment"],
+   "附件文件搬迁 / 删除清理",
+   "ws:T3.attachments_store_delete"],
+  ["core/cards.ts", "rmSync", 10, ["addCard", "convertOwnedToShared", "convertSharedToOwned", "deleteSharedCard", "deleteAttachment", "deleteCard"],
+   "卡片 / 共享卡 / 附件文件删除与回滚清理",
+   "ws:T3.cards_own_and_shared,ws:T3.attachments_store_delete,ws:T3.dir_delete_archived"],
+  ["core/execution-profile.ts", "crlf", 2, ["readPromptAssetPhrases", "buildAcceptedLines"],
+   "提示词资产与规则文本的 CRLF 归一（纯字符串，无 FS 语义）",
+   "exempt:字符串归一、无平台分叉；Windows 真机由 T3 全链路读写间接覆盖"],
+  ["core/execution-profile.ts", "platformBranch", 1, ["resolveShellTool"],
+   "shell 工具名的平台回落（g-473；有探针时不走平台）",
+   "exempt:shell 名平台回落仅是无探针时的默认值、无 FS/错误码语义；判定由 T1 派发可用层（静态、跨平台同结论）覆盖，见 docs/platform-gate.md §3.4.6"],
+  ["core/project-config.ts", "atomicReplace", 1, ["writeProjectConfig"],
+   "项目配置原子替换",
+   "ws:T3.tags_write,ws:T3.tags_cas_overwrite,pg:P4.b"],
+  ["core/review-format.ts", "crlf", 2, ["renderReviewExecutorClaims", "neutralizeReviewClaimText"],
+   "评审声明文本的 CRLF 归一（纯字符串，无 FS 语义）",
+   "exempt:字符串归一、无平台分叉；Windows 真机由 T3 全链路读写间接覆盖"],
+  ["core/ops.ts", "atomicReplace", 1, ["setGoalTags"],
+   "原子替换：项目配置 / 目标文件 / 标签写",
+   "ws:T3.tags_write,ws:T3.tags_cas_overwrite,pg:P4.b"],
+  ["core/ops.ts", "atomicWrite", 5, ["writeSupervisorSession", "raiseSeqFloor", "writeAttemptResults", "refreshGoalResults"],
+   "原子写（临时文件 + replaceFileAtomic）",
+   "ws:T3.tags_write,ws:T3.init_create,pg:P4.b"],
   ["core/ops.ts", "chmodSync", 2, ["setGoalTags"],
    "标签写保留原 mode（Windows 分支跳过 fchmod）",
    "ws:T3.tags_write"],
-  ["core/ops.ts", "crlf", 7, ["sanitizeResultsHeaderValue", "writeAttemptResults", "refreshGoalResults", "readPromptAssetPhrases", "buildAcceptedLines", "neutralizeReviewClaimText", "renderReviewExecutorClaims"],
+  ["core/ops.ts", "crlf", 3, ["sanitizeResultsHeaderValue", "writeAttemptResults", "refreshGoalResults"],
    "用户文本 CRLF 归一（纯字符串，无 FS 语义）",
    "exempt:字符串归一、无平台分叉；Windows 真机由 T3 全链路读写间接覆盖"],
   ["core/ops.ts", "fstatSync", 5, ["acquireTagsLock", "releaseTagsLock", "setGoalTags"],
    "锁 / 标签临时文件的 fd 同一性核对",
    "ws:T3.tx_lock_reclaim,ws:T3.tags_write"],
-  ["core/ops.ts", "fsyncSync", 1, ["atomicWrite"],
-   "原子写前 fsync（落盘保证）",
-   "pg:P4.b,ws:T3.tags_write"],
   ["core/ops.ts", "lockFile", 2, ["getTagsLockPaths", "acquireTagsLock"],
    "标签锁路径/获取（目录形态锁 + wx owner）",
    "ws:T3.tags_write,ws:T3.tx_lock_reclaim"],
-  ["core/ops.ts", "lstatSync", 16, ["tryLstat", "renameDirInto", "acquireTagsLock", "releaseTagsLock", "setGoalTags"],
+  ["core/ops.ts", "lstatSync", 15, ["renameDirInto", "acquireTagsLock", "releaseTagsLock", "setGoalTags"],
    "锁目录 / 目标目录探测（symlink 与目录判定）",
    "ws:T3.tags_write,ws:T3.tx_lock_reclaim,ws:T3.failure_nonempty_target"],
-  ["core/ops.ts", "mkdirSync", 23, ["init", "writeHandoff", "raiseSeqFloor", "createGoal", "rebuild", "addCard", "createSharedCard", "convertOwnedToShared", "convertSharedToOwned", "ensureAttachmentsRoot", "resolveAttachmentPath", "startAttempt", "renameDirInto", "moveGoal", "archiveGoal", "unarchiveGoal", "postponeGoal", "acquireTagsLock", "persistReviewRecord"],
+  ["core/ops.ts", "mkdirSync", 17, ["init", "writeHandoff", "raiseSeqFloor", "createGoal", "rebuild", "startAttempt", "renameDirInto", "moveGoal", "archiveGoal", "unarchiveGoal", "postponeGoal", "acquireTagsLock", "persistReviewRecord"],
    "板 / 目标 / 卡片 / 附件目录创建（幂等）",
    "ws:T3.init_create,ws:T3.cards_own_and_shared,ws:T3.attachments_store_delete"],
-  ["core/ops.ts", "openSync", 4, ["atomicWrite", "acquireTagsLock", "setGoalTags"],
+  ["core/ops.ts", "openSync", 3, ["acquireTagsLock", "setGoalTags"],
    "标签临时文件独占创建（O_EXCL / wx）",
    "ws:T3.tags_write,ws:T3.tags_cas_conflict"],
-  ["core/ops.ts", "pathSep", 3, ["storeAttachment", "deleteAttachment", "attachmentProblems"],
-   "附件相对路径的 / 归一（split(sep).join('/')）",
-   "ws:T3.attachments_store_delete,ws:T3.lifecycle_move_dir_with_extras"],
-  ["core/ops.ts", "platformBranch", 3, ["acquireTagsLock", "setGoalTags", "resolveShellTool"],
+  ["core/ops.ts", "platformBranch", 2, ["acquireTagsLock", "setGoalTags"],
    "Windows / POSIX 分支：标签锁（文件锁语义）+ shell 工具名的平台回落（g-473；有探针时不走平台）",
    "ws:T3.tags_write,ws:T3.tx_lock_reclaim,exempt:shell 名平台回落仅是无探针时的默认值、无 FS/错误码语义；判定由 T1 派发可用层（静态、跨平台同结论）覆盖，见 docs/platform-gate.md §3.4.6"],
   ["core/ops.ts", "posixConstants", 3, ["acquireTagsLock", "setGoalTags"],
@@ -632,7 +674,7 @@ const OS_SITE_ROWS = [
   ["core/ops.ts", "processLiveness", 1, ["acquireTagsLock"],
    "标签锁陈旧回收的持有者存活探测",
    "ws:T3.tx_lock_reclaim"],
-  ["core/ops.ts", "realpathSync", 16, ["assertContainedPath", "ensureAttachmentsRoot", "resolveAttachmentPath", "reassertContainedParent", "resolveExistingAttachmentReal", "attachmentProblems", "frozenCandidateRepo", "collectAttemptFacts", "assertNoActiveExecutionChild", "canonicalWorkspaceDir"],
+  ["core/ops.ts", "realpathSync", 11, ["assertContainedPath", "frozenCandidateRepo", "collectAttemptFacts", "assertNoActiveExecutionChild", "canonicalWorkspaceDir"],
    "附件 / root 的 realpath 越界与 symlink 校验；g-610 clean 按真实 canonical 路径核归属" +
    "（g-630：`assertNoSymlinkPath` 的实现下沉到 core/cli/goal-files.ts，见该文件台账行）；" +
    "g-749 frozenCandidateRepo / collectAttemptFacts 的 realpath：工作树路径与 git toplevel 比较（junction/8.3 短名/大小写/`/tmp` 别名）；" +
@@ -712,13 +754,13 @@ const OS_SITE_ROWS = [
    "g-630：目标文件读写前的 symlink 拒收（由 ops 转调同一实现；Windows 上 realpath 对 8.3 短名/" +
    "大小写差异的行为与 POSIX 不同，故与 ops 同口径登记，不因下沉而失去 Windows 覆盖）",
    "ws:T3.attachments_store_delete"],
-  ["core/ops.ts", "renameSync", 11, ["deleteAttachment", "renameDirInto", "moveGoal", "archiveGoal", "unarchiveGoal", "postponeGoal", "acquireTagsLock", "releaseTagsLock", "setGoalTags"],
+  ["core/ops.ts", "renameSync", 9, ["renameDirInto", "moveGoal", "archiveGoal", "unarchiveGoal", "postponeGoal", "acquireTagsLock", "releaseTagsLock", "setGoalTags"],
    "目录/文件搬迁（g-427：NTFS 拒绝用目录替换已存在目录）",
    "ws:T3.lifecycle_move_dir_with_extras,ws:T3.lifecycle_archive_version_form,ws:T3.lifecycle_unarchive_version_form,ws:T3.layout_s1_to_version,ws:T3.attachments_store_delete"],
   ["core/ops.ts", "rmdirSync", 7, ["renameDirInto", "moveGoal", "acquireTagsLock", "releaseTagsLock"],
    "残留空目录清理 / 标签锁隔离目录删除",
    "ws:T3.layout_s1_to_backlog,ws:T3.tx_lock_reclaim"],
-  ["core/ops.ts", "rmSync", 18, ["addCard", "convertOwnedToShared", "convertSharedToOwned", "deleteSharedCard", "atomicWrite", "deleteAttachment", "deleteCard", "startAttempt", "deleteGoal", "acquireTagsLock", "setGoalTags"],
+  ["core/ops.ts", "rmSync", 6, ["startAttempt", "deleteGoal", "acquireTagsLock", "setGoalTags"],
    "目标目录删除 / trash 清理 / 失败回滚清理",
    "ws:T3.dir_delete_archived,ws:T3.attachments_store_delete,ws:T3.flat_archive_delete"],
   ["core/ops.ts", "statSync", 12, ["versionSlugDiagnostics", "readAttemptResultsFile", "buildBoardGoalItem", "setGoalTags", "collectionTreeDir", "frozenCandidateRepo", "sharedWorkdirBoardRoots"],
@@ -1292,7 +1334,7 @@ export const DISPATCH_WIRING_REQUIRED = Object.freeze([
 /** 静态审计派发可用性；`files` = [{path, text}]（与台账层同一形状，便于自检正反例）。 */
 export function auditDispatchToolPortability(files) {
   const problems = [];
-  const targets = files.filter((f) => /(^|\/)ops\.(ts|js)$/.test(f.path));
+  const targets = files.filter((f) => /(^|\/)(ops|execution-profile)\.(ts|js)$/.test(f.path));
   for (const f of targets) {
     const lines = String(f.text).split("\n");
     for (let i = 0; i < lines.length; i += 1) {
@@ -1305,10 +1347,13 @@ export function auditDispatchToolPortability(files) {
         detail: `${f.path}:${i + 1} 出现带引号的 "bash" 但不在候选表/平台回落内：${line.trim().slice(0, 120)}`,
       });
     }
-    for (const req of DISPATCH_WIRING_REQUIRED) {
-      if (!req.re.test(String(f.text))) {
-        problems.push({ kind: "missing_wiring", path: f.path, detail: `${f.path}：${req.why}（${req.id}）` });
-      }
+  }
+  // 槽位/候选/占位符/诊断/事件可以分散在 ops 与 execution-profile 模块，
+  // 是同一份产品代码的接线；按聚合文本核对，硬编码 shell 名仍逐文件逐行判。
+  const combined = targets.map((f) => String(f.text)).join("\n");
+  for (const req of DISPATCH_WIRING_REQUIRED) {
+    if (!req.re.test(combined)) {
+      problems.push({ kind: "missing_wiring", path: "core/ops+execution-profile", detail: `${req.why}（${req.id}）` });
     }
   }
   return { problems, scanned: files.length, targets: targets.map((f) => f.path) };
@@ -1324,13 +1369,15 @@ function checkDispatchToolPortability(dir) {
   let files = null;
   let where = "";
   if (sourceRoot) {
-    files = collectProductSourceFiles(sourceRoot).filter((f) => /(^|\/)ops\.(ts|js)$/.test(f.path));
+    files = collectProductSourceFiles(sourceRoot).filter((f) => /(^|\/)(ops|execution-profile)\.(ts|js)$/.test(f.path));
     where = "产品源码";
   } else {
     const pkgDir = resolvePackageDir(dir);
     const ops = join(pkgDir, "core", "ops.js");
+    const profile = join(pkgDir, "core", "execution-profile.js");
     if (existsSync(ops)) {
       files = [{ path: "core/ops.js", text: readFileSync(ops, "utf8") }];
+      if (existsSync(profile)) files.push({ path: "core/execution-profile.js", text: readFileSync(profile, "utf8") });
       where = `已安装包编译产物 ${rel(pkgDir, ops)}`;
     }
   }

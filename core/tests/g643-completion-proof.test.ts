@@ -494,7 +494,7 @@ test("g-643 ⑤ 白名单唯一真源：client 不得复制第二份扩展名清
   const goalModal = readRepo("dsh-graph-host/lib/client/goal-modal.js");
   assert.doesNotMatch(goalModal, /\.(png|jpe?g|gif|webp)\b/i, "goal-modal 不得按扩展名判断可预览");
   // 服务器 inline 判定与白名单同源：attachmentContentType 是唯一判定入口
-  const ops = readRepo("core/ops.ts");
+  const ops = readRepo("core/cards.ts");
   assert.match(ops, /export const INLINE_IMAGE_EXTS/, "白名单常量必须导出且唯一");
   const count = (ops.match(/INLINE_IMAGE_EXTS\s*[:=]/g) || []).length;
   assert.equal(count, 1, "白名单常量只能定义一次");

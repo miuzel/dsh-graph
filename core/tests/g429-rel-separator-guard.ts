@@ -94,7 +94,7 @@ export const SEPARATOR_SITES_ALLOWLIST: SiteAllowEntry[] = [
     reason: DUAL_SEPARATOR_REASON,
   },
   {
-    file: "core/ops.ts",
+    file: "core/cards.ts",
     symbol: "sanitizeAttachmentPath",
     op: "split",
     arg: '"/"',
@@ -104,7 +104,7 @@ export const SEPARATOR_SITES_ALLOWLIST: SiteAllowEntry[] = [
       "（`s.includes(\"\\\\\")` ⇒ 抛错），故不存在 Windows 反斜杠形态；非 relative() 产物。",
   },
   {
-    file: "core/ops.ts",
+    file: "core/cards.ts",
     symbol: "resolveAttachmentPath",
     op: "split",
     arg: '"/"',

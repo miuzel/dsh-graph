@@ -294,7 +294,7 @@ test("g-473 判据 5 负向对照①：修复前的硬编码 bash 清单在 pwsh
 });
 
 test("g-473 判据 5 负向对照②：core/ops.ts 里带引号的 \"bash\" 只允许出现在候选表与平台回落两处", () => {
-  const src = readFileSync(join(import.meta.dirname, "../ops.ts"), "utf8");
+  const src = [readFileSync(join(import.meta.dirname, "../execution-profile.ts"), "utf8"), readFileSync(join(import.meta.dirname, "../role-profiles.ts"), "utf8")].join("\n");
   // 与验收判据 1 的 grep 同口径（`grep -rn '"bash"' core/ops.ts`）
   const hits = src
     .split("\n")

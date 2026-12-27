@@ -456,10 +456,10 @@ async function withMutantCopy(
     cpSync(join(repoRoot, "core"), join(work, "core"), { recursive: true });
     cpSync(join(repoRoot, "prompts"), join(work, "prompts"), { recursive: true });
     symlinkSync(join(repoRoot, "node_modules"), join(work, "node_modules"));
-    const src = readFileSync(join(work, "core", "ops.ts"), "utf8");
+    const src = readFileSync(join(work, "core", "cards.ts"), "utf8");
     const mutated = mutate(src);
     // 对照组传恒等变异（原文返回）⇒ 只在该情况下跳过「变异必须生效」的断言
-    if (mutated !== src) writeFileSync(join(work, "core", "ops.ts"), mutated);
+    if (mutated !== src) writeFileSync(join(work, "core", "cards.ts"), mutated);
     await body(work);
   } finally {
     rmSync(work, { recursive: true, force: true });

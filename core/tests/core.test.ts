@@ -885,8 +885,8 @@ test("g-132 回归：块内被 # 注释的字段行不干扰读取/写回（保�
   assert.equal(readProjectConfig(root).executor.provider, "xiaomi");
 });
 
-test("g-132 源契约：config 读写函数 + 三态继承语义在 core/ops.ts 落位", () => {
-  const src = readFileSync(join(process.cwd(), "core", "ops.ts"), "utf8");
+test("g-132 源契约：config 读写函数 + 三态继承语义在 core/ops.ts 兼容门面与 project-config 模块落位", () => {
+  const src = [readFileSync(join(process.cwd(), "core", "ops.ts"), "utf8"), readFileSync(join(process.cwd(), "core", "project-config.ts"), "utf8"), readFileSync(join(process.cwd(), "core", "role-profiles.ts"), "utf8")].join("\n");
   assert.match(src, /export function readProjectConfig/);
   assert.match(src, /export function writeProjectConfig/);
   assert.match(src, /export function readPromptOverride/);

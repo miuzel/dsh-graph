@@ -1692,8 +1692,10 @@ test("g-154 生成 bundle 契约：card-drawer.js 含 cardFile 开放/复制逻�
 
 // g-154：编译产物 dsh-graph-host/core/ops.js 含 goalCards cardFile 字段（防止 sync-core 遗漏）
 test("g-154 编译产物契约：dsh-graph-host/core/ops.js goalCards 输出含 cardFile 字段", () => {
-  const compiledOps = readFileSync(
-    join(import.meta.dirname, "../../dist/core/ops.js"), "utf8");
+  const compiledOps = [
+    readFileSync(join(import.meta.dirname, "../../dist/core/ops.js"), "utf8"),
+    readFileSync(join(import.meta.dirname, "../../dist/core/cards.js"), "utf8"),
+  ].join("\n");
   assert.ok(
     /cardFile:\s*cardFilePath/.test(compiledOps),
     "编译 ops.js: goalCards 输出含 cardFile: cardFilePath");

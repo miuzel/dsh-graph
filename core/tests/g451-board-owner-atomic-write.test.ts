@@ -41,7 +41,7 @@ import { cleanWorktree, listWorktrees, prepareAttemptWorktree, readBoardOwner } 
 
 const REPO_ROOT = join(import.meta.dirname, "../..");
 const WORKTREE_SOURCE = join(REPO_ROOT, "core/worktree.ts");
-const OPS_SOURCE = join(REPO_ROOT, "core/ops.ts");
+const OPS_SOURCE = join(REPO_ROOT, "core/goal-store.ts");
 const MARKER = "dsh-graph-board-owner.json";
 
 function git(cwd: string, ...args: string[]): string {

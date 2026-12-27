@@ -109,7 +109,7 @@ test("g-496 L-A2：主管指南与全部注入资产都在公共层（含 superv
 // ============================================================ B. core 只依赖公共层
 
 test("g-496 L-B：core 只依赖公共层——源码无宿主插件路径，且真读到公共层资产", async () => {
-  const opsRaw = readFileSync(join(repoRoot, "core/ops.ts"), "utf8");
+  const opsRaw = readFileSync(join(repoRoot, "core/execution-profile.ts"), "utf8");
   // 结构性检查只看**可执行代码**：注释里说明迁移历史（「此前 core 走 ../dsh-graph-host/prompts/
   // 是所有权倒置」）是正当文档，不是依赖。故先剥掉行注释与块注释再判。
   const ops = opsRaw
@@ -118,7 +118,7 @@ test("g-496 L-B：core 只依赖公共层——源码无宿主插件路径，且
 
   // ① 结构性铁律：core 的**代码**绝不出现宿主插件资产目录。
   assert.ok(!ops.includes("dsh-graph-host"),
-    "core/ops.ts 代码不得引用 dsh-graph-host（公共内核不得依赖宿主适配器）");
+    "core 提示词资产模块代码不得引用 dsh-graph-host（公共内核不得依赖宿主适配器）");
   // ② 单一公共层定位，两形态同形。
   assert.ok(ops.includes('new URL("../prompts/", import.meta.url)'), "必须用公共层相对定位");
   assert.equal((ops.match(/new URL\("\.\.\/prompts\/", import\.meta\.url\)/g) ?? []).length, 1,

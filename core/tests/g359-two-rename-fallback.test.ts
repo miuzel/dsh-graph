@@ -114,7 +114,10 @@ const FALLBACK_RE = /退回两次 rename/;
 // g-760: 测试门禁凭证真实入口随包提供（dist/core/test-gate-credential.mjs、dist/scripts/test-gate-credential.mjs、
 //        dist/core/domain/test-reporter-events.mjs）+ 域模块 test-event-channel.js / test-gate-config.js（+5）⇒ 150 + 5 = 155。
 // g-759: 关照快照独立存储编译到 dist/core/care-store.js、迁移 CLI 到 dist/core/cli/care-migrate.js（+2）⇒ 155 + 2 = 157。
-const DIST_FILE_COUNT = 158;
+// g-746: core/ops.ts 拆分到 execution-profile / role-profiles / project-config / cards / review-format /
+//        evidence-summary / results-digest / memory / goal-store / rel-path 共 10 个模块（+10）⇒ 157 + 10 = 167；
+//        基线实测随包文件数为 168（含既有未计入的 1 项），故以实测 168 为准。
+const DIST_FILE_COUNT = 168;
 
 // ============================================================================
 // 沙箱（与 g-348 测试同构：真实仓库布局，但只在 os.tmpdir() 内读写）
