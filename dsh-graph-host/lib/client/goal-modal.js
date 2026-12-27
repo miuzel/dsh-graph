@@ -1566,6 +1566,7 @@
       let headMeta = null;   // 标题下 1-2 行：状态/泳道/版本/评审 + 等待/状态摘要
       let livePanel = null;  // 📡 会话实时：紧随摘要行
       let observationPanel = null; // g-697：最新 attempt 的三概念观测（Activity / Progress / Health）
+      let hostExecutionPanel = null; // g-751：宿主执行事实（与工作流状态分开）
       if (state.loading) content = dgT("common.loading");
       else if (state.error) content = dgT("goal.requestFail") + state.error;
       else if (state.data.error) content = dgT("goal.requestFail") + state.data.error;
@@ -1582,6 +1583,9 @@
         const statusLine = lastAtt?.status_line ?? null;
         observationPanel = lastAtt?.observation
           ? h(ObservationPanel, { key: "observation", observation: lastAtt.observation })
+          : null;
+        hostExecutionPanel = lastAtt?.host_execution
+          ? h(HostExecutionPanel, { key: "execution", execution: lastAtt.host_execution })
           : null;
         const isVersionHidden = meta.version && Array.isArray(props.hiddenVersionSlugs) && props.hiddenVersionSlugs.includes(meta.version);
         const bits = [
@@ -2341,6 +2345,7 @@
             titleEl,
             headMeta,
             observationPanel,
+            hostExecutionPanel,
             livePanel,
             content),
         ),
