@@ -60,7 +60,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createGoal, init, setCriteria, setGoalDirective } from "../ops.ts";
+import { abandonAttempt, createGoal, init, setCriteria, setGoalDirective } from "../ops.ts";
 import { apply } from "../../dist/index.js";
 
 /** 汉字判定：判据给定的 U+3400–U+4DBF ∪ U+4E00–U+9FFF（CJK 扩展 A + 统一表意文字主区）。 */
@@ -192,6 +192,11 @@ async function startAttempt(h: Harness, goal: string, args: Record<string, unkno
   assert.ok(res?.attempt, "派发必须产生 attempt（准入通过）");
   const request = h.captured[before];
   assert.ok(request, "必须捕获到恰好一次子代理派发请求");
+  // g-748（G-09）：共享物理工作目录并发准入——本夹具顺序派发多个目标，每次捕获 prompt 后
+  // 结算本 attempt（终态）再继续，不影响本文件对 prompt/brief 的断言。
+  abandonAttempt(h.root, goal, {
+    actor: "human:test", attempt: res.attempt, reason: "fixture: settle for next dispatch", liveCheck: () => "gone",
+  });
   return { res, prompt: String(request.prompt?.[0]?.text ?? ""), attempt: String(res.attempt) };
 }
 

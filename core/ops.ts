@@ -13159,6 +13159,74 @@ export function assertNotReviewerIdentity(
 }
 
 /**
+ * g-748（G-06）：子代理身份 → 其**归属目标**（绑定为 attempt 的 child_id，或 attempt.bound/
+ * attempt.child_bound 事件的 child_id）。用于把 executor 的 `graph_transition` 收窄到**本目标**：
+ * 「Worker 本目标提交 review」是既有设计（不禁止），但不得越权迁移**其他目标**。
+ *
+ * 只读；任一源都取不到 ⇒ 返回空集合（调用方按「无法确认归属」保守处理，不猜）。
+ */
+export function goalsOwnedByChild(root: string, ids: Array<string | null | undefined>): Set<string> {
+  const wanted = new Set(ids.filter((id): id is string => typeof id === "string" && id.length > 0));
+  const owned = new Set<string>();
+  if (wanted.size === 0) return owned;
+  // 源 1：事件流 attempt.bound / attempt.child_bound 的 child_id → goal
+  try {
+    for (const ev of readEvents(root)) {
+      if (ev.event !== "attempt.bound" && ev.event !== "attempt.child_bound") continue;
+      const cid = String(ev.details?.child_id ?? "");
+      if (cid && wanted.has(cid) && ev.goal) owned.add(String(ev.goal));
+    }
+  } catch { /* 事件流不可读 ⇒ 仍可走 attempt.md 源 */ }
+  // 源 2：各目标 attempt.md 的 child_id
+  for (const goalFile of listGoalFiles(root)) {
+    if (basename(goalFile) !== "goal.md") continue;
+    let gid = "";
+    try { gid = String(loadGoal(goalFile).meta.id ?? ""); } catch { continue; }
+    if (!gid) continue;
+    const attDir = join(goalDirOf(goalFile), "attempts");
+    if (!existsSync(attDir)) continue;
+    let hit = false;
+    for (const a of readdirSync(attDir).filter((d) => d.startsWith("att-"))) {
+      const f = join(attDir, a, "attempt.md");
+      if (!existsSync(f)) continue;
+      try {
+        const m = loadGoal(f).meta as Record<string, any>;
+        if (m.child_id && wanted.has(String(m.child_id))) { hit = true; break; }
+      } catch { /* 坏文件跳过 */ }
+    }
+    if (hit) owned.add(gid);
+  }
+  return owned;
+}
+
+/**
+ * g-748（G-06）窄修：**executor 子代理**的 `graph_transition` 只允许作用于其**本目标**（归属由
+ * {@link goalsOwnedByChild} 解析）。越权迁移**其他目标**一律拒绝且零副作用；本目标提交 review
+ * 既有设计不受影响；最终交付 `delivered` 已由 `assertNotReviewerIdentity` / Human Gate 等既有守卫
+ * 另行约束，本函数不再重复造门禁。
+ *
+ * 只在宿主工具入口可判定子代理身份（HTTP 侧 `human:gui` 无真实子代理身份，不覆盖、不声称覆盖）。
+ */
+export function assertChildTransitionOwnsGoal(
+  root: string,
+  goalId: string,
+  ids: Array<string | null | undefined>,
+): void {
+  const owned = goalsOwnedByChild(root, ids);
+  if (owned.size === 0) {
+    throw new GraphError(
+      `无法确认子代理对该目标的归属（child 未绑定到目标 ${goalId}）：拒绝越权迁移其他目标`,
+    );
+  }
+  if (!owned.has(goalId)) {
+    throw new GraphError(
+      `执行子代理只能迁移自己的目标（本子代理归属：${[...owned].sort().join("、") || "无"}），` +
+        `不得越权迁移其他目标 ${goalId}；请由主管/负责人处置`,
+    );
+  }
+}
+
+/**
  * accept 时的可见标注（**不阻断**）：strict 目标若当前候选没有可审计的独立评审 PASS 记录，
  * 追加一条 `review.independent_missing` 事件如实留痕。默认 accept 映射逐字不变。
  * 可见化自身失败绝不能影响 accept 结果 —— 但也不静默：写 stderr 留痕。
@@ -19569,6 +19637,176 @@ export function assertNoActiveExecutionChild(root: string, goalId: string, opts:
         `idle 只代表“已登记未终结”，不能据此创建第二个 child。请先完成或按既有授权处理`,
     );
   }
+}
+
+/**
+ * g-748：工作目录的**规范化物理路径**（realpath 优先；解析失败回落字面绝对路径）。
+ * 用于「同一物理工作目录」的并发写入判等：软链 / 相对路径 / 大小写别名都归一到同一键。
+ */
+export function canonicalWorkspaceDir(dir: string): string {
+  const abs = resolve(dir);
+  try { return realpathSync(abs); } catch { return abs; }
+}
+
+/**
+ * g-748：共享工作目录并发准入的「可信结束事件」判定。
+ * 比 g-610 `assertNoActiveExecutionChild` 多认 `attempt.dispatch_failed`（派发失败已结算：
+ * child 未启动 ⇒ 无并发写入风险）。事件流损坏时 fail-closed（按「不能证明已终结」处理）。
+ */
+function attemptHasSharedWorkdirEndEvent(root: string, goalId: string, attemptId: string): boolean {
+  try {
+    if (readEventsCorrupted(root)) return false;
+    return readEvents(root).some((e) => e.goal === goalId && e.details?.attempt === attemptId && (
+      ["attempt.abandoned", "attempt.unbound", "attempt.detached", "attempt.superseded"].includes(e.event)
+      || (e.event === "attempt.results_written" && e.details?.source === "subagent/end")
+      || e.event === "attempt.dispatch_failed"
+    ));
+  } catch {
+    // 读失败 ⇒ 无法证明已终结；fail-closed 视为仍占用。
+    return false;
+  }
+}
+
+/**
+ * g-748 判据 3：该 attempt 是否**仍占用共享工作目录的写入面**（终态才放行，**不以 idle 代替终态**）。
+ *
+ *  - `result !== "pending"` ⇒ 终态放行；
+ *  - 可信结束事件（abandoned / unbound / detached / superseded / results_written(subagent/end) /
+ *    dispatch_failed）⇒ 放行；
+ *  - `dispatch_in_flight === true` ⇒ 占用（首次 spawn 尚未结算）；
+ *  - **无 child**（正常 spawn 前失败 / 旧 pending 残留）：按既有
+ *    `assertNoActiveExecutionChild` 语义放行（不新增永久锁）；
+ *  - **有 child**：`live=running / idle / unknown` ⇒ 占用（idle 只代表「已登记未终结」）；
+ *    `live=gone` ⇒ 放行（旧残留 child 已不存在，不永久占死共享目录）；无 `liveCheck` ⇒
+ *    无法确认，保守按占用处理。
+ *  - 本函数**不处理** `detached === true` / collector：调用方已按非写入形跳过。
+ */
+function attemptOccupiesSharedWorkdir(
+  root: string,
+  goalId: string,
+  attemptId: string,
+  meta: Record<string, any>,
+  liveCheck?: ExecutionLiveCheck,
+): boolean {
+  const result = String(meta.result ?? "pending");
+  if (result !== "pending") return false;
+  if (attemptHasSharedWorkdirEndEvent(root, goalId, attemptId)) return false;
+  if (meta.dispatch_in_flight === true) return true;
+  const childId = meta.child_id ? String(meta.child_id) : null;
+  if (!childId) return false;
+  if (!liveCheck) return true;
+  let live: "running" | "idle" | "gone" | "unknown";
+  try { live = liveCheck(childId); } catch { live = "unknown"; }
+  return live !== "gone";
+}
+
+/**
+ * g-748：定位共享工作目录涉及的全部看板根。
+ *
+ * 默认只扫当前看板 root；当请求要写入的物理工作区与当前看板所属工作区不同（别名根 / 外部
+ * workspace）时，还扫描该工作区顶层所有 `.dsh-graph*` 看板根，避免「跨看板共享同一物理目录」
+ * 时只扫本看板而漏判。无法列目录时只扫当前看板（该边界在帮助/结果中如实说明）。
+ */
+function sharedWorkdirBoardRoots(root: string, targetDir: string): string[] {
+  const roots = [root];
+  // 同一工作区可能有多个看板根（默认 `.dsh-graph` 与自定义 `.dsh-graph-b` 等）共享同一物理目录；
+  // 无论当前看板根是否就是目标 workspace 的默认根，都要扫描目标 workspace 顶层的全部看板根。
+  try {
+    const seen = new Set(roots.map((r) => canonicalWorkspaceDir(r)));
+    for (const ent of readdirSync(targetDir, { withFileTypes: true })) {
+      if (!ent.name.startsWith(".dsh-graph")) continue;
+      const candidate = join(targetDir, ent.name);
+      try { if (!statSync(candidate).isDirectory()) continue; } catch { continue; }
+      const key = canonicalWorkspaceDir(candidate);
+      if (seen.has(key)) continue;
+      // 只把确实带看板骨架的目录当看板根，避免把无关同名目录当数据源。
+      if (!existsSync(join(candidate, "events.jsonl"))
+        && !existsSync(join(candidate, "goals"))
+        && !existsSync(join(candidate, "versions"))
+        && !existsSync(join(candidate, "backlog"))) continue;
+      seen.add(key);
+      roots.push(candidate);
+    }
+  } catch { /* 外部 workspace 不可列 ⇒ 仅扫当前看板 */ }
+  return roots;
+}
+
+/**
+ * g-748（G-09）：**共享工作目录写入 attempt 的并发准入**（同一物理目录只允许一个活跃写入 attempt）。
+ *
+ * 根因（devshelf-review Round 2 事故）：两个不同 goal 的 `worktree=false` Worker 在**同一物理
+ * 工作目录**真实并发编辑（约 7 分钟），造成混合提交与归档失真。此前 `graph_start_attempt` 只按
+ * 「目标 + attempt」管生命周期，不校验同一物理目录是否已有其它活跃 attempt。
+ *
+ * 本守卫只约束**真正有写入风险**的活跃 attempt —— `worktree=false`（落盘 `worktree: false`）
+ * 或 worktree 路径解析到同一物理目录：
+ *  - 扫描本看板（必要时含目标 workspace 内其它看板根）全部目标的 attempt；
+ *  - 跳过非写入形：collector（`executor === "agent:collect"`）、已 detached（`detached === true`）、
+ *    `result` 已终态、已有可证明的结束事件、无 child 的孤立 pending、child 已 gone 的残留；
+ *    目标处于 `review` **不整体跳过**——只有终态 attempt 才放行（review 期间 Worker 仍可能编辑）；
+ *  - 与**请求要写入的物理目录**（`targetDir`，realpath 归一）比较：命中即抛 `GraphConflictError`，
+ *    文案回带已有 `goal / attempt / child` 标识并**建议等待其结束或改用 `worktree: true` 隔离**。
+ *
+ * 零副作用：本函数只读（不建 attempt、不迁移状态、不启动子代理），在派发的同步临界区内调用，
+ * 拒绝发生在 `prepareAttemptWorktree` / `startAttempt` 之前。
+ *
+ * 不新建分布式锁：判定复用既有 attempt 生命周期（attempt.md + `dispatch_in_flight` + 终态 result /
+ * 结束事件），「终态才放行」——**不以 idle 代替终态**。独立 worktree（路径不同）的并行不受影响。
+ */
+export function assertNoConcurrentSharedWorkdirWrite(
+  root: string,
+  opts: { targetDir: string; workspaceDir?: string; liveCheck?: ExecutionLiveCheck },
+): void {
+  const targetKey = canonicalWorkspaceDir(opts.targetDir);
+  const active: Array<{ goal: string; attempt: string; child: string | null }> = [];
+  for (const boardRoot of sharedWorkdirBoardRoots(root, opts.targetDir)) {
+    // 当前看板的 worktree=false attempt 落在调用方指定的 workspace（默认 root 父目录）；
+    // 其它看板的 worktree=false attempt 落在该看板所属工作区（其 root 的父目录）。
+    const sharedKey = boardRoot === root
+      ? canonicalWorkspaceDir(opts.workspaceDir ?? dirname(root))
+      : canonicalWorkspaceDir(dirname(boardRoot));
+    for (const goalFile of listGoalFiles(boardRoot)) {
+      if (basename(goalFile) !== "goal.md") continue; // backlog 扁平 .md 没有 attempts/ 目录
+      let gid = "";
+      try {
+        gid = String((loadGoal(goalFile).meta as Record<string, any>).id ?? "");
+      } catch { continue; }
+      if (!gid) continue;
+      const attDir = join(goalDirOf(goalFile), "attempts");
+      if (!existsSync(attDir)) continue;
+      for (const a of readdirSync(attDir).filter((d) => d.startsWith("att-")).sort()) {
+        const f = join(attDir, a, "attempt.md");
+        if (!existsSync(f)) continue;
+        let meta: Record<string, any>;
+        try { meta = loadGoal(f).meta as Record<string, any>; } catch { continue; }
+        // 非写入风险形：collector 不写代码；已 detached/superseded 不算占用。
+        if (meta.executor === "agent:collect") continue;
+        if (meta.detached === true) continue;
+        const wt = meta.worktree;
+        // 只关心「写共享物理目录」的 attempt：worktree===false（落盘布尔）或 worktree.path 解析到
+        // 同一物理目录。独立 worktree（worktree 为对象且路径不同）不进入比较 ⇒ 不阻止独立并行。
+        let attemptDir: string | null = null;
+        if (wt === false) {
+          attemptDir = sharedKey;
+        } else if (wt && typeof wt === "object" && typeof (wt as any).path === "string") {
+          attemptDir = canonicalWorkspaceDir(String((wt as any).path));
+        }
+        if (!attemptDir || attemptDir !== targetKey) continue;
+        if (!attemptOccupiesSharedWorkdir(boardRoot, gid, a, meta, opts.liveCheck)) continue;
+        active.push({
+          goal: gid,
+          attempt: a,
+          child: meta.child_id ? String(meta.child_id) : null,
+        });
+      }
+    }
+  }
+  if (active.length === 0) return;
+  const ids = active.map((x) => `${x.goal}/${x.attempt}${x.child ? `（child ${x.child}）` : ""}`).join("、");
+  throw new GraphConflictError(
+    `拒绝派发：同一物理工作目录（${targetKey}）已有未完成的写入 attempt：${ids}；` +
+      `请等待其结束/放弃后重试，或改用 worktree: true 隔离后再派发（并发写入同一物理目录会造成混合提交与归档失真）`,
+  );
 }
 
 export function archiveGoal(

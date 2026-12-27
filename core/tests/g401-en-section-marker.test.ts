@@ -51,12 +51,12 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   addCard, createGoal, fillCard, init, recordAttemptHandoff, reviewCard,
   setCriteria, setGoalDirective, writeProjectConfig,
-  abandonAttempt, goalDetail,
+  abandonAttempt, goalDetail, listGoalFiles,
 } from "../ops.ts";
 import { apply, formatAttemptPrompt } from "../../dist/index.js";
 
@@ -295,6 +295,21 @@ function closePriorAttempts(root: string, goal: string): void {
         actor: "human:test", attempt: a.id, reason: "fixture: prior attempt ended",
         liveCheck: () => "gone",
       });
+    }
+  }
+  // g-748（G-09）：共享物理工作目录并发准入要求同一目录只允许一个活跃写入 attempt；
+  // 本夹具顺序派发多个**不同目标**到同一 workspace，故把 root 下其它目标仍 pending 的
+  // attempt 也一并按既有授权结算，才放行下一次派发（不改变本文件对 prompt 的断言）。
+  for (const f of listGoalFiles(root)) {
+    const gid = basename(dirname(f));
+    if (gid === goal) continue;
+    for (const a of goalDetail(root, gid).attempts) {
+      if (a.result === "pending" && a.worktree === false) {
+        abandonAttempt(root, gid, {
+          actor: "human:test", attempt: a.id, reason: "fixture: prior shared attempt ended",
+          liveCheck: () => "gone",
+        });
+      }
     }
   }
 }

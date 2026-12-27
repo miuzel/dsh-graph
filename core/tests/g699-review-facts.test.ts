@@ -158,11 +158,11 @@ function realHostHarness(prefix: string) {
 
 type H = ReturnType<typeof realHostHarness>;
 
-async function beginDelivery(h: H, goal: string, label: string) {
+async function beginDelivery(h: H, goal: string, label: string, opts: { worktree?: boolean } = {}) {
   const dispatched: any = await h.callTool("graph_start_attempt", {
     goal,
     attempt_brief: `g699 review facts ${label}`,
-    worktree: false,
+    worktree: opts.worktree ?? false,
   });
   assert.ok(dispatched.attempt, "真实派发必须产出 attempt");
   assert.ok(dispatched.child_id, "真实派发必须启动 child");
@@ -434,7 +434,9 @@ test("g-699-att-002 ⑤ 负向对照：dist 私有副本把可审判据改回 st
   const h = realHostHarness("negative");
   try {
     const bad = h.makeGoal("不可审 review");
-    const badRun = await beginDelivery(h, bad, "neg-bad");
+    // g-748（G-09）：bad 需保持「running ⇒ 不可审」但不必占用共享物理目录；改为独立
+    // worktree，good 仍走共享目录（commitIn 的候选绑定语义不变）。
+    const badRun = await beginDelivery(h, bad, "neg-bad", { worktree: true });
     await enterReview(h, bad);
     assert.ok(badRun.attempt);
 
@@ -585,7 +587,9 @@ test("g-699 返工 反例：窗口内无任何可审事实变化不得进 comple
 
     // 场景 B：不可审 review（running），窗口内只有无关事件 ⇒ 不进 completed（也不进 unreviewable？按既有口径：有窗口事件则列入 unreviewable，不得 completed）。
     const goalB = h.makeGoal("不可审无变化目标");
-    const dB = await beginDelivery(h, goalB, "nb");
+    // g-748（G-09）：goalB 保持 running（不可审）但走独立 worktree，不占共享物理目录；
+    // goalC 仍走共享目录（commitIn 的候选绑定语义不变）。
+    const dB = await beginDelivery(h, goalB, "nb", { worktree: true });
     await enterReview(h, goalB);
     assert.equal(goalReviewFacts(h.root, goalB).reviewable, false);
     const cB = (goalDelta(h.root) as DeltaOk).cursor;

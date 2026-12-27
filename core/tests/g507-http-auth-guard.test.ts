@@ -283,6 +283,9 @@ test("g-507 S5：迁移清单上的旧套件全部经唯一门禁入口驱动（
     // 不得交付（g-693 att-008 的 P0）。它真实装配插件入口并经 `webGraphRoute("POST", /accept)`
     // 断言零副作用，属于**新增合法项**，不是放宽匹配。
     "g696-real-host-e2e.test.ts",
+    // g-748：共享工作目录并发准入 + G-06 窄修——经唯一入口驱动 HTTP `/start-execution`
+    // （软链别名 409）与工具 entrypoint，同为经入口驱动的证据套件。
+    "g748-shared-workdir-concurrency.test.ts",
   ]);
   // 清单不得漏（有端点引用 + 装配入口 + 已适配）的套件
   const missingFromList = outsideList.filter(
