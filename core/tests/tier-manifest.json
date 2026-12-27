@@ -264,6 +264,7 @@
         "g693-lifecycle.test.ts",
         "g693-review-gate.test.ts",
         "g693-state-prep-guard.test.ts",
+        "g753-review-submit-friction.test.ts",
         "g694-archive-state.test.ts",
         "g695-review-evidence-input.test.ts",
         "g695-candidate-consistency-source.test.ts",

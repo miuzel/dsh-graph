@@ -128,7 +128,18 @@ export function assertTransition(
       throw new GraphError(`blocked 只能解除回原状态 ${back}，不允许到 ${to}`);
     }
   } else if (!EDGES[from as Status].has(to as Status)) {
-    throw new GraphError(`非法迁移：${from} → ${to}`);
+    // g-753（G-12）：review 是负责人裁决队列的入口，但部分状态不能直达。
+    // 保留「非法迁移：from → to」前缀（既有测试与调用方按此匹配），追加合法下一步，
+    // 避免「已完工补登 review」被一句裸拒绝卡在 planning。
+    let next = "";
+    if (to === "review") {
+      if (from === "planning" || from === "collecting" || from === "ready") {
+        next = "；目标尚在准备态，不能直接进入 review：请先 graph_transition(to=\"in_progress\")（进入执行需判据已登记确认），再 graph_transition(to=\"review\")";
+      } else if (from === "draft") {
+        next = "；目标尚在 draft，不能直接进入 review：请先迁到 planning，再 in_progress，最后 to=\"review\"";
+      }
+    }
+    throw new GraphError(`非法迁移：${from} → ${to}${next}`);
   }
 
   if (to === "blocked") {
