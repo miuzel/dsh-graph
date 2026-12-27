@@ -2,7 +2,9 @@
  * g-702：会话身份分层的工具可见面（唯一分类真源）。
  *
  * 三层口径（roadmap v1.6.0-F）：
- *  · 普通会话（非主管、非子代理）：帮助 / 只读查询 / 显式接管（`graph_claim_supervisor`）；
+ *  · 普通会话（非主管、非子代理）：帮助 / 只读查询 / 显式接管（`graph_claim_supervisor`）/
+ *    只读看板（`graph_board`、`graph_query_goal`）/ 创建 backlog 目标（`graph_create_goal`，
+ *    仅不指定 version；带 version 的排期创建仍属主管写边界）；
  *  · 项目主管（project.yaml 的 `supervisor.session` 等于本会话 id）：在普通层之上增加
  *    日常项目管理、派发、评审、验收工具；
  *  · 维护场景（本模块的 `MAINTENANCE_TOOLS`）：修复、特殊解绑、配置、历史管理 —— **不对
@@ -32,10 +34,17 @@ export type SessionSurfaceOptions = { maintenance?: boolean };
 /** 维护通道开关工具名（仅当前主管会话可调用；子代理不可见）。 */
 export const MAINTENANCE_MODE_TOOL = "graph_maintenance_mode";
 
-/** 普通会话可见：帮助、只读查询、显式接管入口。 */
+/**
+ * 普通会话可见：帮助、只读查询、只读看板、显式接管入口、backlog 创建。
+ * `graph_create_goal` 的写边界由 `needsSupervisorWriteAuth` 收紧：普通会话只允许不指定
+ * version 的 backlog 创建；带 version（排期/独立目标）仍须当前主管会话。
+ */
 export const NORMAL_SESSION_TOOLS: readonly string[] = Object.freeze([
   "graph_help",
   "graph_get_settings",
+  "graph_board",
+  "graph_query_goal",
+  "graph_create_goal",
   "graph_decision_center",
   "graph_list_shared_cards",
   "graph_list_subagents",
@@ -48,7 +57,6 @@ export const NORMAL_SESSION_TOOLS: readonly string[] = Object.freeze([
 /** 主管会话额外可见：日常项目管理、派发、评审、验收（不含低频维护类）。 */
 export const SUPERVISOR_DAILY_TOOLS: readonly string[] = Object.freeze([
   // 目标与判据
-  "graph_create_goal",
   "graph_set_criteria",
   "graph_set_goal_scope",
   "graph_transition",
@@ -187,8 +195,15 @@ export const SUPERVISOR_WRITE_TOOLS: readonly string[] = Object.freeze(
   ),
 );
 
-/** 某工具是否需要「当前主管会话」写授权（单一判定；含 detach_only 的既有 owner 授权分支）。 */
+/**
+ * 某工具是否需要「当前主管会话」写授权（单一判定；含 detach_only 的既有 owner 授权分支）。
+ *
+ * g-762：`graph_create_goal` 属普通层可见，但**仅在指定 version 时**需要当前主管授权
+ * （普通会话只可创建 backlog 目标；排期/独立目标仍属主管写边界）。省略 version 时返回
+ * false；子代理仍由 host 守卫按既有语义拒绝（见 `dsh-graph-host/index.js`）。
+ */
 export function needsSupervisorWriteAuth(name: string, args?: Record<string, unknown> | null): boolean {
+  if (name === "graph_create_goal") return args?.version !== undefined;
   if (!SUPERVISOR_WRITE_TOOLS.includes(name)) return false;
   // graph_delete_card 的 detach_only 分支走既有 owner/主管授权（authorizeSharedCardLink）；
   // 普通删除分支没有其他授权，必须由主管写守卫拦截。

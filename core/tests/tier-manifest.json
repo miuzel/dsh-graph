@@ -283,7 +283,8 @@
         "g732-file-open-sidebar.test.ts",
         "g736-goal-image-attachment.test.ts",
         "g743-instance-tmpdir.test.ts",
-        "g748-shared-workdir-concurrency.test.ts"
+        "g748-shared-workdir-concurrency.test.ts",
+        "g762-normal-session-surface.test.ts"
       ]
     },
     "integration": {

@@ -396,6 +396,8 @@ import { goalDelta } from "./core/delta.js";
 import { decisionCenter } from "./core/decisions.js";
 // g-701（v1.6.0-E）：版本级批量协作 —— 批量管理操作（逐目标经 resolveAccept 单目标门禁，逐目标独立授权记录）。
 import { batchAccept, batchCandidates, batchRecord } from "./core/batch.js";
+// g-762：普通会话只读看板 —— 复用服务层现有只读查询实现（同一脱敏/路径剥离口径）。
+import { queryBoard, queryGoal } from "./core/service/queries.js";
 // g-743：隔离 DSH Web 实例子代理 TMPDIR 跨沙箱不可见 —— 会话级登记「该 workspace 所属隔离实例的
 // TMPDIR」为额外可写根（`ctx.sandboxPolicy.registerWritableRoot`，宿主公开 API），不改宿主/正式 profile。
 import { ensureInstanceTmpGrant, instanceTmpDirFromEnv, probeWorkspaceGitRoots } from "./instance-tmpdir.js";
@@ -11588,7 +11590,19 @@ export function apply(ctx, config) {
   //   · reviewer 被既有 assertNotReviewerIdentity 拒绝的工具（resolve_accept / batch_manage(accept)
   //     / transition→delivered）不抢占其既有错误形状，交由 handler 抛既有错误（仍零副作用）。
   const assertSupervisorWriteAuthorization = (toolName, args, exec) => {
-    if (!needsSupervisorWriteAuth(toolName, args ?? null)) return;
+    // g-762：新增只读看板工具只面向普通会话/主管；子代理既有可调用集合不变（不因新增工具扩大）。
+    if (
+      (toolName === "graph_board" || toolName === "graph_query_goal")
+      && isChildSession(exec?.agent)
+    ) {
+      throw new GraphError(
+        `工具「${toolName}」不对子代理开放（子代理既有可调用集合不变）：已拒绝且零副作用`,
+      );
+    }
+    // g-762：graph_create_goal 对普通会话仅放行「不指定 version」的 backlog 创建；
+    // 子代理仍按既有角色契约拒绝（即使未指定 version 也不得创建目标）。
+    const childCreateGoal = toolName === "graph_create_goal" && isChildSession(exec?.agent);
+    if (!childCreateGoal && !needsSupervisorWriteAuth(toolName, args ?? null)) return;
     const agent = exec?.agent;
     if (isChildAccessibleWriteTool(toolName) && isChildSession(agent)) return;
     // 只读解析 root，不 init（拒绝路径零副作用）
@@ -11728,9 +11742,38 @@ export function apply(ctx, config) {
       run: (a, ex) => subagentControl("message", a, ex),
     },
     {
+      // g-762：普通会话只读看板投影（复用服务层只读查询实现；只读、不写盘、不跨 workspace）。
+      def: {
+        name: "graph_board",
+        description: "只读读取当前 workspace 的看板投影（版本/独立/backlog 目标状态、主管状态、共享卡摘要等只读信息）；不写盘、不跨 workspace。",
+        parameters: params({ includeArchived: bool, lazy: bool }, []),
+      },
+      run: (a, ex) => {
+        const root = rootFor(ex);
+        const ws = requireWorkspace(ex);
+        return queryBoard(
+          { graphRoot: root, executionWorkspace: ws },
+          { includeArchived: a.includeArchived === true, lazy: a.lazy === true },
+        );
+      },
+    },
+    {
+      // g-762：普通会话只读单个目标详情（描述/判据/状态/裁决与执行摘要/事件等；脱敏内部字段）。
+      def: {
+        name: "graph_query_goal",
+        description: "只读读取单个目标的详情投影（描述/判据/状态/裁决与执行摘要/卡片/attempt 摘要/结果摘要等只读信息）；脱敏内部字段与绝对路径，不写盘、不跨 workspace。",
+        parameters: params({ goal: str }, ["goal"]),
+      },
+      run: (a, ex) => {
+        const root = rootFor(ex);
+        const ws = requireWorkspace(ex);
+        return queryGoal({ graphRoot: root, executionWorkspace: ws }, a.goal);
+      },
+    },
+    {
       def: {
         name: "graph_create_goal",
-        description: "创建目标（默认进 backlog；带 version 则排期入版本）。可选 type 指定类型（feature/bug/task/improvement/patch/chore，默认 task；patch/chore 为微小改动快速通道）。返回目标 id。",
+        description: "创建目标（默认进 backlog；带 version 则排期入版本）。普通会话仅可创建 backlog 目标（不指定 version）；指定 version 须当前主管会话。可选 type 指定类型（feature/bug/task/improvement/patch/chore，默认 task；patch/chore 为微小改动快速通道）。返回目标 id。",
         parameters: params({ title: str, version: str, type: str }, ["title"]),
       },
       run: (a, ex) => ({ goal: createGoal(rootFor(ex), { title: a.title, version: a.version, type: a.type, actor: actorOf(ex) }) }),
