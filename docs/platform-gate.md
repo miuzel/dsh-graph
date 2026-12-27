@@ -1543,6 +1543,12 @@ harness 组合矩阵 | 平台=win32 | H1=PASS H2=PASS H3=SKIP(需真机/实例) 
 - **原生 Windows**：⚠️ **本版未重跑 T1–T5**（本版只调整宿主兼容声明与版本号；v1.8.0 原生 Windows 证据见 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md)）。本版不宣称 Windows 已验证。
 - **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
 
+### 7.21 v1.8.2（2026-12-28，正式发布准备）
+
+- **Linux / WSL2**：✅ 已实测（候选树 `.worktrees/g-764-att-01`，代码候选提交 `01d35e9`）：构建、类型检查、打包与无参全集门禁通过（`node scripts/run-tests.mjs`：`tests=4551 pass=4551 fail=0 skipped=0 cancelled=0 todo=0 exit=0`）；构建 / 打包连续两次得到同一组 tarball sha256。逐包判定与产物 sha256 见 `docs/release-checklist-v1.8.2.md`（本页不重复登记发布清单数字）。
+- **原生 Windows**：⚠️ **本版未验证**：最终 1.8.2 候选 tarball 的 T1–T5 尚未在原生 Windows 执行，待负责人/主管补跑（`scripts/win-smoke-test.mjs`）；本版不宣称 Windows 已验证。v1.8.0 原生 Windows 证据见 [windows-gate-v1.8.0.md](windows-gate-v1.8.0.md)。
+- **原生 macOS**：⚠️ **本版未验证**（上一次 macOS 实测记录为 v1.0.0，2026-11-21，见 §7.14）。
+
 ### 7.16 v1.3.1（2026-12-16，承自 g-684 / g-687 发布清单 → g-685 归位）
 
 > 归位理由同 §7.15。原始报告：[windows-gate-v1.3.1.md](windows-gate-v1.3.1.md)。
