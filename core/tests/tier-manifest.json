@@ -280,7 +280,8 @@
         "g730-read-path-perf.test.ts",
         "g732-file-open-sidebar.test.ts",
         "g736-goal-image-attachment.test.ts",
-        "g743-instance-tmpdir.test.ts"
+        "g743-instance-tmpdir.test.ts",
+        "g748-shared-workdir-concurrency.test.ts"
       ]
     },
     "integration": {
@@ -789,6 +790,10 @@
         },
         {
           "file": "g652-ensure-gitignores.test.ts",
+          "g713-family": "isolation"
+        },
+        {
+          "file": "g748-shared-workdir-concurrency.test.ts",
           "g713-family": "isolation"
         },
         {

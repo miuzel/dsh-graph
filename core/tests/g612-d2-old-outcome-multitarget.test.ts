@@ -50,7 +50,9 @@ test("D2：旧 open inspection 的晚 unknown 不覆盖新消息预算目标/实
     const goalB = await makeGoal(h, "D2 owner old outcome B");
     await h.tools.get("graph_set_goal_budget").execute({ goal: goalB, budget_seconds: 30 }, exec());
     h.fake.hold("D2-CHILD-B");
-    const dB: any = await h.dispatch(goalB, "D2-CHILD-B real care", { worktree: false });
+    // g-748（G-09）：同一物理工作目录只允许一个活跃共享写入 attempt ⇒ 第二个 goal 用独立
+    // worktree 隔离，保持「一批多 target、两个 running child」的关照语义不变。
+    const dB: any = await h.dispatch(goalB, "D2-CHILD-B real care", { worktree: true });
     const childB = String(dB.child_id ?? "");
     const attemptB = String(dB.attempt ?? "att-001");
     assert.ok(childB);

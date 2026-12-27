@@ -97,6 +97,7 @@ import {
   bindAttemptChild,
   settleAttemptDispatchInFlight,
   assertNoActiveExecutionChild,
+  assertNoConcurrentSharedWorkdirWrite,
   withLocalLock,
   moveGoal,
   amendGoal,
@@ -259,6 +260,7 @@ import {
   reviewRecordViews,
   goalReviewState,
   assertNotReviewerIdentity,
+  assertChildTransitionOwnsGoal,
   reviewerBindingForIdentity,
   formatSummaryPrompt,
   formatAttemptReportSkeleton,
@@ -10535,6 +10537,16 @@ export function apply(ctx, config) {
     // 进入锁后也必然看到“首次启动未结算”而拒绝；不同 goal/workspace 锁名不同，可并行。
     const reservation = withLocalLock(root, "execution-" + goal, () => {
       assertNoActiveExecutionChild(root, goal, { liveCheck: childLiveState, action: "派发执行", includeLocalActive: true });
+      // g-748（G-09）：共享工作目录写入 attempt 的并发准入——同一物理目录只允许一个活跃写入 attempt。
+      // 仅对「本次要写共享物理目录」（非隔离：worktree=false 或类型默认不建树）的派发检查：独立 worktree
+      // 的并行不受影响。零副作用：只读扫描，拒绝发生在建树/迁移/建 attempt/启动子代理之前。
+      if (!isWorktree) {
+        assertNoConcurrentSharedWorkdirWrite(root, {
+          targetDir: workspace,
+          workspaceDir: workspace,
+          liveCheck: childLiveState,
+        });
+      }
       // 预测下一 attempt ID（用于 prompt 中精准渲染 attempt 编号）
       // g-414：预测是**只读**的——容忍 attempts/ 不存在（首次派发等价于空目录计数 ⇒ 仍得 att-001），
       // 绝不为「预测」预建目录。计数口径与 core startAttempt 的 `count(att-*)+1` 逐字一致；
@@ -11757,6 +11769,11 @@ export function apply(ctx, config) {
         // g-436：复核子代理身份不得把目标直接推进 delivered（Human Gate 归于主管/负责人）。
         if (String(a.to) === "delivered") {
           assertNotReviewerIdentity(r, [ex?.agent?.id, ex?.agent?.session?.id], "graph_transition(to=delivered)");
+        }
+        // g-748（G-06）：执行子代理（有 parentSession 的子代理）只能迁移**本目标**；越权迁移
+        // 其他目标一律拒绝且零副作用（本目标提交 review 的既有设计不受影响）。
+        if (isChildSession(ex?.agent)) {
+          assertChildTransitionOwnsGoal(r, a.goal, [ex?.agent?.id, ex?.agent?.session?.id]);
         }
         transition(r, a.goal, a.to, { reason: a.reason, actor: actorOf(ex) });
         return { ok: true };
@@ -14081,6 +14098,10 @@ export function apply(ctx, config) {
           const body = await readBody(req);
           const { goal, to, reason, force } = body;
           if (!goal || !to) return json(res, 400, { error: "missing goal or to" });
+          // g-748（G-06）边界声明（如实、不声称覆盖）：本 HTTP 端点按既有 `human:gui` 身份处理，
+          // 仅由 owner 鉴权保护；它不携带可判定的子代理身份，因此**不执行** `assertChildTransitionOwnsGoal`
+          // 的归属检查。G-06 的越权窄修只覆盖能判定真实子代理身份的正常工具通道（graph_transition）；
+          // 本端点不是子代理通道，其安全边界仍是既有 owner 鉴权，不在此处另造门禁。
           transition(rootForReq(req, body), goal, to, { reason, force, actor: "human:gui" });
           json(res, 200, { ok: true });
         } catch (e) {

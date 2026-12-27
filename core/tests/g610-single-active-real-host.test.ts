@@ -88,7 +88,12 @@ test("g-610 真实宿主：不同 goal 可并行启动（锁按 goal 隔离）",
   try {
     const g1 = await makeGoal(h, "parallel goal one");
     const g2 = await makeGoal(h, "parallel goal two");
-    const [r1, r2] = await Promise.all([h.dispatch(g1, "one"), h.dispatch(g2, "two")]);
+    // g-748（G-09）：同一物理工作目录的共享写入并发被拒（工作目录是共享资源，必须串行）；
+    // 本用例验证的是「不同 goal 之间无全局锁」⇒ 用独立 worktree（各自物理目录）并行。
+    const [r1, r2] = await Promise.all([
+      h.dispatch(g1, "one", { worktree: true }),
+      h.dispatch(g2, "two", { worktree: true }),
+    ]);
     assert.ok(r1.child_id && r2.child_id, "两个 goal 各自启动 child");
     assert.notEqual(r1.child_id, r2.child_id);
     // 两路都在首个子代理尚未结束时完成派发（证明没有跨 goal 的全局锁；运行进度由宿主调度）。
@@ -164,7 +169,9 @@ test("g-610 真实宿主：running child 时 archive/delete 不执行；自然�
 
     // ② 正常完成：child 自然结束 → 在 in_progress 阶段授权解绑 → 交付 → archive/delete 成功
     const g2 = await makeGoal(h, "normal completed then archive", "task", true);
-    const a2: any = await h.dispatch(g2, "normal");
+    // g-748（G-09）：① 的遗留 delivered 目标仍绑定 running child（pending attempt）⇒ 仍占用共享
+    // 物理目录写入面；本用例主验证 archive/delete 语义，g2 改走独立 worktree 并行，不改变断言。
+    const a2: any = await h.dispatch(g2, "normal", { worktree: true });
     await waitFor(() => h.childLive(a2.child_id) === "running", "child2 running");
     h.fake.release();
     await waitFor(() => readEvents(h.root).some((e) => e.event === "attempt.results_written"
@@ -175,6 +182,12 @@ test("g-610 真实宿主：running child 时 archive/delete 不执行；自然�
       { goal: g2, attempt: a2.attempt, token: att2.binding_token, reason: "natural end" }, exec,
     );
     markDeliveredAsStatePrep(h.root, g2);
+    // g-748：g2 改用独立 worktree 保持「遗留 running child 占共享目录」下的 archive/delete 语义；
+    // 删除前按既有 worktree 归属门禁清理该树，避免 delete 因未清理工作树被拒（不改本用例主断言）。
+    const row2 = listWorktrees(h.root, g2).find((c) => c.attempt === a2.attempt);
+    assert.ok(row2, "g2 的独立 worktree 候选可见");
+    const cl: any = await h.tools.get("graph_clean_worktree").execute({ id: row2!.id, confirm: true }, exec);
+    assert.equal(cl.ok, true, "自然结束+解绑后允许清理 g2 的工作树");
     const ar: any = await archive.execute({ goal: g2 }, exec);
     assert.equal(ar.ok, true, "结束+解绑后允许归档");
     const dr: any = await del.execute({ goal: g2 }, exec);

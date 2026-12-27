@@ -38,6 +38,7 @@ function createHarness() {
 }
 import {
   ATTEMPT_BRIEF_SOURCE_VALUES,
+  abandonAttempt,
   createGoal,
   findGoalFile,
   goalDetail,
@@ -272,25 +273,37 @@ test("g-251 判据 2/3（HTTP + 空描述）：非门禁路径来源记 fallback
 test("g-251 判据 4：四条真实派发路径恰好覆盖来源闭集四值，未知来源在持久化边界抛错", async () => {
   const h = createHarness();
   const observed = new Set<string>();
+  // g-748（G-09）：本用例顺序派发四条路径（共享物理工作目录）——每次派发后结算该 attempt（终态），
+  // 共享目录并发准入才放行下一次派发；不影响本用例对来源闭集的断言。
+  const settle = (goal: string, attempt: string) => abandonAttempt(h.root, goal, {
+    actor: "human:gui", attempt, reason: "fixture: settle for next dispatch", liveCheck: () => "gone",
+  });
 
   // ① brief
   const a = prepare(h, { title: "闭集-brief", description: "描述" });
-  observed.add((await h.call("graph_start_attempt", { goal: a.goal, attempt_brief: "显式 brief" })).brief_source);
+  const ra: any = await h.call("graph_start_attempt", { goal: a.goal, attempt_brief: "显式 brief" });
+  observed.add(ra.brief_source);
+  settle(a.goal, ra.attempt);
 
   // ② directive
   const b = prepare(h, { title: "闭集-directive", description: "描述" });
   setGoalDirective(h.root, b.goal, "directive 内容", "human:gui");
-  observed.add((await h.call("graph_start_attempt", { goal: b.goal })).brief_source);
+  const rb: any = await h.call("graph_start_attempt", { goal: b.goal });
+  observed.add(rb.brief_source);
+  settle(b.goal, rb.attempt);
 
   // ③ auto_from_desc
   const c = prepare(h, { title: "闭集-auto", description: "描述自动合成" });
-  observed.add((await h.call("graph_start_attempt", { goal: c.goal })).brief_source);
+  const rc: any = await h.call("graph_start_attempt", { goal: c.goal });
+  observed.add(rc.brief_source);
+  settle(c.goal, rc.attempt);
 
   // ④ fallback（空描述 + HTTP 非门禁路径）
   const d = createGoal(h.root, { title: "闭集-fallback", version: "v1.0", actor: "human:gui" });
   setCriteria(h.root, d, ["判据 A"], "human:gui");
   const httpRes = await restCall(routeOf(h, "/api/dsh-graph/start-execution"), { goal: d, workspace: h.ws });
   observed.add(httpRes.payload.brief_source);
+  settle(d, httpRes.payload.attempt);
 
   assert.deepEqual([...observed].sort(), [...ATTEMPT_BRIEF_SOURCE_VALUES].sort(),
     "四条真实路径必须恰好覆盖来源闭集（多出野生来源或某值不可达都视为漂移）");

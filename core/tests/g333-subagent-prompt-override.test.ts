@@ -36,6 +36,7 @@ import { join } from "node:path";
 import vm from "node:vm";
 import {
   init,
+  abandonAttempt,
   createGoal,
   setCriteria,
   loadGoal,
@@ -160,6 +161,11 @@ async function postSettings(handler: any, ws: string, body: any) {
 async function dispatchTool(registered: any[], ws: string, goal: string, captured: { prompt?: string }) {
   const tool = registered.find((d) => d.name === "graph_start_attempt");
   const res = await tool.execute({ goal, worktree: false, attempt_brief: "g-333 端到端校验" }, execCtx(ws));
+  // g-748（G-09）：同一 workspace 共享目录并发准入——本夹具顺序派发多个目标，每次捕获 prompt 后
+  // 结算本 attempt（终态）再继续，不影响本文件对 prompt/meta 的断言。
+  abandonAttempt(join(ws, ".dsh-graph"), goal, {
+    actor: "human:gui", attempt: res.attempt, reason: "fixture: settle for next dispatch", liveCheck: () => "gone",
+  });
   return { res, prompt: captured.prompt as string };
 }
 

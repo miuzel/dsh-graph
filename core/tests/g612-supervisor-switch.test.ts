@@ -41,8 +41,10 @@ test("g-612 B 主管更替时仍 running 的 child 不被误记停止；正常�
     const goalB = await makeGoal(h1, "g612 switch b");
     h1.fake.hold("G612-SW-A");
     h1.fake.hold("G612-SW-B");
+    // g-748（G-09）：同一物理工作目录只允许一个活跃共享写入 attempt ⇒ 第二个 goal 用独立
+    // worktree 隔离，保持「两个目标各有真实 running child」的语义不变。
     const dA: any = await h1.dispatch(goalA, "G612-SW-A child", { worktree: false });
-    const dB: any = await h1.dispatch(goalB, "G612-SW-B child", { worktree: false });
+    const dB: any = await h1.dispatch(goalB, "G612-SW-B child", { worktree: true });
     await waitFor(() => h1.childLive(String(dA.child_id)) === "running", "A running");
     await waitFor(() => h1.childLive(String(dB.child_id)) === "running", "B running");
 

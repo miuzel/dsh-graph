@@ -67,9 +67,9 @@ const setBudget = (h: any, goal: string, seconds: number | null) =>
   h.tools.get("graph_set_goal_budget").execute({ goal, budget_seconds: seconds }, { agent: h.parent, signal: sig() });
 
 /** 真实派发并等待 child 真 running（期间**不**触发任何 care 采样）。 */
-async function dispatchHeld(h: any, goal: string, marker: string) {
+async function dispatchHeld(h: any, goal: string, marker: string, opts: { worktree?: boolean } = {}) {
   h.fake.hold(marker);
-  const d: any = await h.dispatch(goal, marker, { worktree: false });
+  const d: any = await h.dispatch(goal, marker, { worktree: opts.worktree ?? false });
   const childId = String(d.child_id ?? "");
   assert.ok(childId, "真实 child 必须已派发");
   await waitFor(() => (h.childLive(childId) === "running" ? true : null), "child running");
@@ -80,7 +80,23 @@ async function stopAndRun(h: any, childId: string) {
   h.fake.releaseAll();
   await waitFor(() => (h.childLive(childId) !== "running" ? true : null), "child stopped");
   await sleep(250);
-  return waitFor(async () => runOf(await careOf(h), childId), "run recorded");
+  const run = await waitFor(async () => runOf(await careOf(h), childId), "run recorded");
+  // g-748（G-09）：共享物理工作目录的并发准入只认**落盘终态**（attempt.result 终态或可信
+  // 结束事件），不以 child idle 代替终态。本测试在 stopAndRun 后会再派发同目录的新目标，
+  // 故等该 child 的 attempt 真正 settled 后再返回，消除 settle 事件落盘的时序竞态。
+  const goalId = String((run as any)?.goal ?? "");
+  if (goalId) {
+    await waitFor(() => {
+      const a = (h.attempts(goalId) ?? []).find((x: any) => String(x.child_id ?? "") === childId);
+      if (!a) return true;
+      if (String(a.result ?? "pending") !== "pending") return true;
+      return readEvents(h.root).some((e: any) => e.goal === goalId && e.details?.attempt === a.id && (
+        (e.event === "attempt.results_written" && e.details?.source === "subagent/end")
+        || ["attempt.abandoned", "attempt.unbound", "attempt.detached", "attempt.superseded", "attempt.dispatch_failed"].includes(e.event)
+      ));
+    }, "attempt settled");
+  }
+  return run;
 }
 
 /**
@@ -537,9 +553,11 @@ test("att011-E 默认来源忠实 + 运行中项目阈值变化不冒充起点 +
     await waitFor(async () => Number(taskOf(await careOf(h), r1.childId)?.effective_budget_seconds) === 60, "E1 project 60");
 
     // E2：另一 goal 显式 120；运行中清空回继承 ⇒ 起点仍 120/goal。
+    // g-748（G-09）：同一物理工作目录只允许一个活跃共享写入 attempt ⇒ E2 用独立 worktree 隔离，
+    // 保持「两个 goal 两个 running child」的关照语义不变。
     const g2 = await makeGoal(h, "att011 E clear inherit");
     assert.equal((await setBudget(h, g2, 120) as any).new_seconds, 120);
-    const r2 = await dispatchHeld(h, g2, "ATT011-E2-CHILD");
+    const r2 = await dispatchHeld(h, g2, "ATT011-E2-CHILD", { worktree: true });
     await waitFor(async () => taskOf(await careOf(h), r2.childId), "E2 first sampling");
     const t2: any = taskOf(await careOf(h), r2.childId);
     assert.equal(Number(t2.effective_budget_seconds), 120);
