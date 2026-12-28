@@ -96,7 +96,7 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
 | `focused/auth-surface` | 6 | g-383/g-507：未鉴权即读看板、token 落盘明文、并发写撕裂 |
 | `focused/event-first` | 6 | g-384/g-394/g-395/g-450/g-451：事件流与 frontmatter 漂移、并发写撕裂 |
 | `focused/care-budget` | 27 | g-346/g-506/g-610/g-612/g-616/g-628：关照触发把预算/锁/子代理状态弄坏 |
-| `focused/hostProfiles` | 4 | g-647：真实宿主 profile 矩阵的**默认集合**（见 §3.1） |
+| `focused/hostProfiles` | 5 | g-647：真实宿主 profile 矩阵的**默认集合**（见 §3.1） |
 
 **专题内容与层级文件重叠是正常的、有意的**：同一文件既可能在 `shakedown`（日常回归梯度的一部分），
 也可能属于某个专题（按需调用的验证脚本）。两者是不同维度的东西，不是重复登记。
@@ -108,24 +108,24 @@ shakedown  ⊊  integration  ⊊  full          everything = full ∪ microTests
 
 ### 3.1 真实宿主 profile 矩阵（与层级正交）
 
-真实宿主用例「在哪个宿主演」不再是「本机当前全局」，而是声明区间的两个明确 profile
-（`0.3.0-rc.4` 参考栈 / `0.4.0-alpha.1`），真源是 `core/tests/_host-profiles.ts`；环境准备、预检判红条件、
+真实宿主用例「在哪个宿主演」不再是「本机当前全局」，而是声明区间的三个明确 profile
+（`0.3.0-rc.4` 参考栈 / `0.4.0-alpha.1` / `0.4.0-rc.1`），真源是 `core/tests/_host-profiles.ts`；环境准备、预检判红条件、
 矩阵入口与 g-645 复验命令见 [真实宿主测试环境](host-test-environment.md)。
 
-- **矩阵 ≠ 全集**：两个 profile 只跑真实宿主**专题**（`node scripts/host-matrix.mjs`），
-  **不**把 `full` 乘二；单参考栈 full 仍是无参 `node scripts/run-tests.mjs`。
-- `focused/hostProfiles` 是矩阵**默认集合**（`g474`/`g505`/`g506`/`g506-bootstrap`，共 93 例），
+- **矩阵 ≠ 全集**：每个 profile 只跑真实宿主**专题**（`node scripts/host-matrix.mjs`），
+  **不**把 `full` 按 profile 数乘开；单参考栈 full 仍是无参 `node scripts/run-tests.mjs`。
+- `focused/hostProfiles` 是矩阵**默认集合**（`g474`/`g505`/`g506`/`g506-bootstrap`/`g650`，共 113 例），
   与 `integration`/`full` 重叠是正常的；它**不是**层级、不被任何层 include。
 - 默认集合之外的真实宿主文件（`g507`/`g610`/`g612-pause`/`g618`/`g628-cold`）在 manifest 的
   `focused.hostProfiles.extraSuites` 里逐条写明归类理由（认证面缺口 / 真实等待慢），
   用 `--suite` 显式加入，**不**隐式塞进默认集合。
-- **owner-mint 专题（g-755 → g-756 收口）**：`0.3.0-rc.4` / `0.4.0-alpha.1` 都是 alpha.2+ 形态、没有
+- **owner-mint 专题（g-755 → g-756 收口）**：`0.3.0-rc.4` / `0.4.0-alpha.1` / `0.4.0-rc.1` 都是 alpha.2+ 形态、没有
   旧 `connection` 句柄的 owner mint 面；g-756 起改用**真实宿主登录夹具** `core/tests/_host-auth.ts`
   （经 `webserver/entry-url` 公开入口拿带 launch token 的登录 URL → 真实 HTTP GET → 宿主 303 + 签发的
   owner Cookie），不再依赖 `ownerAuthSurface()`。g-755 按用例粒度拆出的 8 个 `*-owner-mint.test.ts`
   （24 例，断言等价或更严：g507 B4 由内部 reason 字面量改为「503 + no-store + 拒绝语义」）迁回 `integration`（`full` 通过 include 覆盖），并登记进 `focused/auth-surface`；
   `focused/owner-mint` 专题已撤。夹具自证 `g756-host-auth-fixture.test.ts`（6 例）归 `full`。
-  两个 profile 均可运行（真实验证记录见环境文档 §9.0b）。
+  三个 profile 均可运行（真实验证记录见环境文档 §9.0b）。
 - **全部产物在仓库 `tmp/` 内**：矩阵与跨树复验入口都在运行前自检 `TMPDIR`（及 `DSH_HOME`）必须解析到
   仓库 `tmp/` 下，不满足即 fail-closed 并给出可照抄的修复值；**没有**「指到仓库外」这种模式。
   详见 [真实宿主测试环境 §7.1](host-test-environment.md)。

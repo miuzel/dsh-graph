@@ -397,8 +397,11 @@ function standingSourceProblems(src: string): string[] {
 
 test("g-252 负向对照：预算上界 / 停报 / 提示有界被改回旧行为时必红", () => {
   const opsPath = join(repoRoot, "core/ops.ts");
-  const real = readFileSync(opsPath, "utf8");
-  assert.deepEqual(standingSourceProblems(real), [], "真实 core/ops.ts 满足 g-252 不变量");
+  const configPath = join(repoRoot, "core/project-config.ts");
+  const realOps = readFileSync(opsPath, "utf8");
+  const realConfig = readFileSync(configPath, "utf8");
+  const real = [realOps, realConfig].join("\n");
+  assert.deepEqual(standingSourceProblems(real), [], "真实 core/ops.ts + project-config.ts 满足 g-252 不变量");
 
   // 改坏 1：恢复 `isConstraint(m) ||` OR 放行（即 g-240 遗留形态）
   const reverted = real.replace(
@@ -417,5 +420,6 @@ test("g-252 负向对照：预算上界 / 停报 / 提示有界被改回旧行�
   assert.ok(standingSourceProblems(silent).some((p) => p.includes("缺少显式停报")), "去掉停报必红");
 
   // hermetic：负向对照逐字未变
-  assert.equal(readFileSync(opsPath, "utf8"), real, "负向对照污染了真实 core/ops.ts");
+  assert.equal(readFileSync(opsPath, "utf8"), realOps, "负向对照污染了真实 core/ops.ts");
+  assert.equal(readFileSync(configPath, "utf8"), realConfig, "负向对照污染了真实 core/project-config.ts");
 });

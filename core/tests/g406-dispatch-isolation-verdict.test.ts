@@ -243,14 +243,34 @@ test("g-406 判据 1/2：批量并发 N=2（两种顺序）返回语义与实际
 test("g-406 判据 1/2：批量并发 N=5（chore/task/patch/feature/bug）逐 attempt 一致，隔离型启动前已注册", async () => {
   const h = createHarness({ gitRepo: true });
   const entries = MIX_N5.map((spec, i) => ({ ...spec, goal: mkGoal(h.root, `批量 N5 目标 ${i + 1}`, spec.type) }));
-  const responses = await Promise.all(entries.map((e, i) => h.dispatch({ goal: e.goal, attempt_brief: `批量派发 ${i + 1}` })));
+  // g-748（G-09 新口径）：同一物理工作目录只允许一个活跃共享写入 attempt ⇒ 并发批量中，
+  // 三个非隔离（chore/task/patch 都落 type_default 写主工作区）只允许**恰好一条**成功，其余
+  // 被并发准入拒绝（GraphConflictError，零副作用）；两个隔离型（feature/bug）并行不受阻。
+  const settled = await Promise.allSettled(entries.map((e, i) => h.dispatch({ goal: e.goal, attempt_brief: `批量派发 ${i + 1}` })));
+  const ok = settled.map((r, i) => ({ r, e: entries[i] })).filter((x) => x.r.status === "fulfilled") as Array<{ r: PromiseFulfilledResult<any>; e: typeof entries[number] }>;
+  const rejected = settled.map((r, i) => ({ r, e: entries[i] })).filter((x) => x.r.status === "rejected") as Array<{ r: PromiseRejectedResult; e: typeof entries[number] }>;
 
-  entries.forEach((e, i) => {
-    checkAgainstReality(h, e.goal, e.type, responses[i]);
-    assert.equal(responses[i].isolated, e.expectIsolated, `${e.type} 隔离判定应与类型默认一致`);
-  });
-  // 5 个子代理全部启动，且隔离型都在「启动时已注册」
-  assert.equal(h.spawnedAt.length, 5);
+  // 隔离型（feature/bug）必须全部成功 ⇒ 独立 worktree 并行不被阻止
+  const isoOk = ok.filter((x) => x.e.expectIsolated);
+  assert.equal(isoOk.length, 2, `两个隔离型必须并行成功（实际 ${isoOk.length}）`);
+  for (const x of isoOk) {
+    checkAgainstReality(h, x.e.goal, x.e.type, x.r.value);
+    assert.equal(x.r.value.isolated, true, `${x.e.type} 隔离判定应与类型默认一致`);
+  }
+  // 非隔离型（chore/task/patch）恰好一条成功，其余被并发准入拒绝
+  const sharedOk = ok.filter((x) => !x.e.expectIsolated);
+  assert.equal(sharedOk.length, 1, `同物理目录共享写入并发只能成功一条（实际成功 ${sharedOk.length}）`);
+  assert.equal(rejected.length, 2, `其余非隔离派发必须被并发准入拒绝（实际拒绝 ${rejected.length}）`);
+  for (const x of rejected) {
+    assert.match(String(x.r.reason?.message ?? ""), /共享物理目录|同一物理目录|并发/, `拒绝须说明并发写入原因：${x.r.reason?.message}`);
+    assert.deepEqual(goalDetail(h.root, x.e.goal).attempts, [], `被拒目标不得创建 attempt：${x.e.goal}`);
+  }
+  for (const x of sharedOk) {
+    checkAgainstReality(h, x.e.goal, x.e.type, x.r.value);
+    assert.equal(x.r.value.isolated, false, `${x.e.type} 隔离判定应与类型默认一致`);
+  }
+  // 成功启动的子代理数 = 隔离型 2 + 共享型 1；隔离型都在「启动时已注册」
+  assert.equal(h.spawnedAt.length, 3);
   assert.equal(git(h.ws, ["status", "--porcelain"]), "");
 });
 

@@ -344,6 +344,13 @@ skill.created`
 > g-170：`criteria.updated` 由 GUI 判据编辑保存（POST /api/dsh-graph/set-criteria）记录，
 > details 含 `criteria_count` / `base_items` / `conflicted`；编辑绝不自动记录 `criteria.confirmed`
 > （执行确认仍走既有 setCriteria/accept 路径）。
+>
+> g-752（G-01）：判据正式修订（`criteria.confirmed` / `criteria.updated`）details 另含
+> `criteria_revision` / `criteria_digest` / `previous_digest` / `criteria_items`（修订后快照），
+> goal.md frontmatter 记录 `criteria_revision` / `criteria_digest`；判据正文仍是可读 Markdown。
+> 测试门禁凭证 `<goalDir>/credentials/<id>.json` 含可选 `criteria` 绑定
+> `{ digest, revision, items }`；复用判定与判据快照/版本绑定（不一致即拒绝，旧版未绑定凭证仅在
+> 凭证之后判据未修订时兼容）。验收结果/凭证与判据分文件保存，不写回判据文本。
 
 原则：**任何状态迁移必须伴随事件**；events.jsonl 是唯一真相源，goal.md 的
 frontmatter 状态可视为事件流的物化投影，允许从事件流重建。

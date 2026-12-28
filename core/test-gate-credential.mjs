@@ -487,6 +487,14 @@ const result = {
   log_ref: logRef,
 };
 
+// g-752：凭证绑定产生时的判据快照/版本（判据正文仍在 goal.md 的 Markdown；凭证与判据分离保存）。
+const criteriaState = coreGate.readGoalCriteriaState
+  ? coreGate.readGoalCriteriaState(root, goal, goalFile)
+  : null;
+const criteriaBinding = criteriaState && coreGate.criteriaBindingFromState
+  ? coreGate.criteriaBindingFromState(criteriaState)
+  : undefined;
+
 const credential = coreGate.buildTestGateCredential({
   id,
   goal,
@@ -499,6 +507,7 @@ const credential = coreGate.buildTestGateCredential({
   result,
   created_at: createdDom.toISOString(),
   env: process.env,
+  criteria: criteriaBinding,
 });
 coreGate.writeTestGateCredential(root, goalDir, credential, { actor: `agent:${role}` });
 
@@ -513,5 +522,7 @@ process.stdout.write(JSON.stringify({
   command: displayCommand,
   candidate: credential.candidate,
   environment_fingerprint: credential.environment.fingerprint,
+  criteria_digest: credential.criteria?.digest ?? null,
+  criteria_revision: credential.criteria?.revision ?? null,
 }, null, 2) + "\n");
 process.exitCode = cleanPass ? 0 : (typeof run.code === "number" && run.code !== 0 ? run.code : 1);

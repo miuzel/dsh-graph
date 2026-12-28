@@ -50,7 +50,9 @@ test("D2：旧 open inspection 的晚 unknown 不覆盖新消息预算目标/实
     const goalB = await makeGoal(h, "D2 owner old outcome B");
     await h.tools.get("graph_set_goal_budget").execute({ goal: goalB, budget_seconds: 30 }, exec());
     h.fake.hold("D2-CHILD-B");
-    const dB: any = await h.dispatch(goalB, "D2-CHILD-B real care", { worktree: false });
+    // g-748（G-09）：同一物理工作目录只允许一个活跃共享写入 attempt ⇒ 第二个 goal 用独立
+    // worktree 隔离，保持「一批多 target、两个 running child」的关照语义不变。
+    const dB: any = await h.dispatch(goalB, "D2-CHILD-B real care", { worktree: true });
     const childB = String(dB.child_id ?? "");
     const attemptB = String(dB.attempt ?? "att-001");
     assert.ok(childB);
@@ -204,7 +206,7 @@ test("D2：旧 open inspection 的晚 unknown 不覆盖新消息预算目标/实
 
     // 持久化证据：care.outcome 快照里的 inspection target 带 stale metadata（重启恢复同源）。
     const outcomeEvs = readEvents(h.root).filter((e: any) => e.event === "care.outcome");
-    const lastSnap = outcomeEvs.at(-1)?.details?.care_state;
+    const _d2d = outcomeEvs.at(-1)?.details; const lastSnap = _d2d?.care_state ?? _d2d?.care_snapshot?.summary;
     const insSnap = (lastSnap?.inspections ?? []).find((i: any) => i.id === insp.id);
     assert.ok(insSnap, "care.outcome 快照必须含该 inspection");
     const targetA = (insSnap.targets ?? []).find((t: any) => t.child === childId);

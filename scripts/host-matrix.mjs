@@ -112,12 +112,18 @@ const profiles = args.profiles ?? [...P.HOST_PROFILES];
 const templates = observationTemplates();
 let failures = 0;
 
+// g-766：矩阵在 prep 里运行时，prep 会导出 DSH_GRAPH_HOST_STACK_DIR=<参考栈>（供单 profile 入口使用）；
+// 但对矩阵这会导致**每个 profile 都解析到同一份参考栈**（预检报「栈与 profile 不一致」）。
+// 矩阵的职责是按 profile 解析各自共享只读栈，故解析前一律剥掉显式栈/旧变量。
+const matrixResolveEnv = { ...process.env };
+for (const key of ["DSH_GRAPH_HOST_STACK_DIR", "G505_HOST_STACK_DIR", "G507_HOST_STACK_DIR"]) delete matrixResolveEnv[key];
+
 for (const profile of profiles) {
   // ① 预检先行：任何 profile 的问题都在跑测试**之前**报出来。
   let binding;
   let report;
   try {
-    binding = P.resolveSharedHostProfile(profile, process.env);
+    binding = P.resolveSharedHostProfile(profile, matrixResolveEnv);
     report = P.preflightHostProfile(binding);
   } catch (error) {
     process.stderr.write(`[host-matrix] profile=${profile} PREFLIGHT-FAIL ${error?.message ?? error}\n`);

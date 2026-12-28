@@ -67,6 +67,7 @@ import {
   setCriteria,
   subagentModePrompt,
   writeProjectConfig,
+  abandonAttempt,
 } from "../ops.ts";
 import { apply } from "../../dist/index.js";
 
@@ -191,6 +192,9 @@ async function dispatch(h: Harness, opts: DispatchOpts) {
   const request = h.captured[before];
   assert.ok(request, "必须捕获到恰好一次子代理派发请求");
   const attemptMeta = loadGoal(join(h.root, "versions", "v-g390", "goals", goal, "attempts", res.attempt, "attempt.md")).meta as any;
+  // g-748（G-09）：本夹具顺序派发多个独立目标；每次捕获 prompt 后结算本 attempt（终态），
+  // 共享物理目录准入才允许下一次派发，不影响本文件对 prompt/mode 的断言。
+  abandonAttempt(h.root, goal, { actor: "human:test", attempt: res.attempt, reason: "fixture: settle for next dispatch", liveCheck: () => "gone" });
   return { goal, attempt: res.attempt as string, prompt: String(request.prompt?.[0]?.text ?? ""), toolFilter: request.toolFilter, attemptMeta };
 }
 

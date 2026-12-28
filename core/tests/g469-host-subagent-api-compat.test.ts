@@ -327,7 +327,8 @@ test("g-469 D② 结构守卫：构建产物 dist/index.js 与源同形（派发
 
 /**
  * 冻结的 tarball 指纹：证据必须来自该份真实宿主包（换包时须显式更新本表并在提交说明里写清来源）。
- * g-747：契约证据覆盖当前声明区间的 0.3.x 参考线 `0.3.0-rc.4` 与 0.4.x 线 `0.4.0-alpha.1`
+ * g-747：契约证据覆盖当前声明区间的 0.3.x 参考线 `0.3.0-rc.4` 与 0.4.x 线 `0.4.0-alpha.1`；
+ * g-766 增补 0.4.x RC `0.4.0-rc.1`（同线复核，冻结 tarball 指纹）
  * （g-627 下限收窄后 `0.2.2-rc.5` / `0.2.3-alpha.2` 已不在声明区间，保留为**历史已证**样本）。
  * 输入均来自 npm registry 精确版本官方 tarball；其他版本不由本夹具声称已验证。
  */
@@ -336,12 +337,14 @@ const FROZEN_TARBALLS: Record<string, string> = {
   "0.2.3-alpha.2": "f64cc9010c402a33ed464b54a39205fad8d353bebd003ed35ee951b29603ae17",
   "0.3.0-rc.4": "ffd555fe4baa50b2bcfcc44fcc5102de13ca305285eec61977ec658cb3dfd9b1",
   "0.4.0-alpha.1": "0e82408abdc52472a93ae12b97585a38089e9d896fca8fecadf0696da0ff396c",
+  "0.4.0-rc.1": "fd344764f0f0ffc75468492ac8b979d21249b509e7864fa115550a225a606c4f",
 };
 const EXPECTED: Record<string, { startActivation: boolean; startContinuable: boolean; impl: string }> = {
   "0.2.2-rc.5": { startActivation: true, startContinuable: false, impl: "startActivation" },
   "0.2.3-alpha.2": { startActivation: true, startContinuable: false, impl: "startActivation" },
   "0.3.0-rc.4": { startActivation: true, startContinuable: false, impl: "startActivation" },
   "0.4.0-alpha.1": { startActivation: true, startContinuable: false, impl: "startActivation" },
+  "0.4.0-rc.1": { startActivation: true, startContinuable: false, impl: "startActivation" },
 };
 
 function readFixture(): any {

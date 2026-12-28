@@ -387,7 +387,7 @@ test("g-501 判据3：注册面不新增工具名（55 红线）——保底通�
   const ws = makeWorkspace("");
   const h = makeHostMock(ws.ws);
   apply(h.ctx, {});
-  assert.equal(h.registered.length, 62, `注册数应为 62（g-701 扩至 62；实得 ${h.registered.length}）`);
+  assert.equal(h.registered.length, 64, `注册数应为 64（g-701 扩至 64；实得 ${h.registered.length}）`);
   assert.equal(new Set(h.registered).size, h.registered.length, "无重名工具");
   // 未新增共享池专属工具名：否则会被模块映射表的命名面前缀（/_shared_cards?$/）吞并 ⇒ 关模块时保底入口一并消失
   const sharedish = h.registered.filter((n) => /_shared_cards?$/.test(n)).sort();
@@ -456,10 +456,10 @@ async function withMutantCopy(
     cpSync(join(repoRoot, "core"), join(work, "core"), { recursive: true });
     cpSync(join(repoRoot, "prompts"), join(work, "prompts"), { recursive: true });
     symlinkSync(join(repoRoot, "node_modules"), join(work, "node_modules"));
-    const src = readFileSync(join(work, "core", "ops.ts"), "utf8");
+    const src = readFileSync(join(work, "core", "cards.ts"), "utf8");
     const mutated = mutate(src);
     // 对照组传恒等变异（原文返回）⇒ 只在该情况下跳过「变异必须生效」的断言
-    if (mutated !== src) writeFileSync(join(work, "core", "ops.ts"), mutated);
+    if (mutated !== src) writeFileSync(join(work, "core", "cards.ts"), mutated);
     await body(work);
   } finally {
     rmSync(work, { recursive: true, force: true });

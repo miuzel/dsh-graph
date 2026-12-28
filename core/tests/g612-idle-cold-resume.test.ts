@@ -141,7 +141,7 @@ async function setup(opts: {
   await waitFor(() => (task() ? true : null), "care task sampled");
   const inspections = () => readEvents(h.root).filter((e: any) => e.event === "care.inspection");
   const careEvents = (name: string) => readEvents(h.root).filter((e: any) => e.event === name);
-  const lastCareState = (name: string) => careEvents(name).at(-1)?.details?.care_state ?? null;
+  const lastCareState = (name: string) => { const d = careEvents(name).at(-1)?.details; return d?.care_state ?? d?.care_snapshot?.summary ?? null; };
   const shutdown = async () => {
     try { care.dispose(); } catch { /* disposed */ }
     h.fake.releaseAll();

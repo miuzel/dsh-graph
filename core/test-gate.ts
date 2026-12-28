@@ -25,6 +25,7 @@ import {
   type AutoTestGatePlan,
 } from "./domain/test-gate-config.ts";
 import { findGoalFile as findGoalFileImpl } from "./cli/goal-files.ts";
+import { criteriaItems, parseDoc } from "./domain/model.ts";
 import {
   evaluateCredentialReuse,
   isWellFormedCredential,
@@ -34,6 +35,7 @@ import {
   type CredentialExpectation,
   type CredentialReuseDecision,
   type TestGateCandidate,
+  type TestGateCriteriaBinding,
   type TestGateCredential,
   type TestGateEnvironment,
   type TestGateResult,
@@ -382,6 +384,8 @@ export function writeTestGateCredential(
       tree: credential.candidate.tree,
       input_digest: credential.candidate.input_digest,
       environment_fingerprint: credential.environment.fingerprint,
+      criteria_digest: credential.criteria?.digest ?? null,
+      criteria_revision: credential.criteria?.revision ?? null,
       log_ref: credential.result.log_ref,
       created_at: credential.created_at,
     },
@@ -578,6 +582,9 @@ export function recordGateReuseDecision(
     actor?: string;
     attempt?: string | null;
     source?: string | null;
+    /** g-752：本次复用判定所依据的当前判据快照/版本。 */
+    criteria_digest?: string | null;
+    criteria_revision?: number | null;
   },
 ): void {
   const ev = input.decision.reusable ? GATE_EVENT_REUSED : GATE_EVENT_REJECTED;
@@ -599,6 +606,10 @@ export function recordGateReuseDecision(
       environment_fingerprint: input.credential?.environment.fingerprint ?? null,
       command: input.credential?.gate.command ?? null,
       log_ref: input.credential?.result.log_ref ?? null,
+      credential_criteria_digest: input.credential?.criteria?.digest ?? null,
+      credential_criteria_revision: input.credential?.criteria?.revision ?? null,
+      criteria_digest: input.criteria_digest ?? input.credential?.criteria?.digest ?? null,
+      criteria_revision: input.criteria_revision ?? input.credential?.criteria?.revision ?? null,
     },
   });
 }
@@ -700,10 +711,12 @@ export function decideTestGateReuse(
 ): { credential: TestGateCredential | null; credential_id: string | null; decision: CredentialReuseDecision; expectation: CredentialExpectation } {
   const candidate = computeCandidateIdentity(opts.repoDir);
   const env = computeEnvironmentFingerprint(opts.env ?? process.env);
+  const criteriaState = readGoalCriteriaState(root, opts.goal);
   const expectation: CredentialExpectation = {
     level: opts.required_level,
     candidate,
     environment_fingerprint: env.fingerprint,
+    ...(criteriaState ? { criteria: { digest: criteriaState.digest, revision: criteriaState.revision } } : {}),
   };
   // 候选凭证池（按 created_at 升序，最新优先评估）。
   let pool: TestGateCredential[] = [];
@@ -738,7 +751,16 @@ export function decideTestGateReuse(
   let latestRejected: { credential: TestGateCredential; decision: CredentialReuseDecision } | null = null;
   for (let i = pool.length - 1; i >= 0; i--) {
     const c = pool[i];
-    const d = evaluateCredentialReuse(c, expectation);
+    // g-752：旧版凭证（无 criteria 绑定）仅在能证明「凭证之后判据未修订」时按未绑定兼容处理；
+    // 判据有正式修订后，旧凭证必须按 criteria_unbound 拒绝。
+    const expectForCredential = c.criteria
+      ? expectation
+      : (() => {
+          if (!expectation.criteria || criteriaRevisedAfterCredential(root, opts.goal, c)) return expectation;
+          const { criteria: _omit, ...rest } = expectation;
+          return rest;
+        })();
+    const d = evaluateCredentialReuse(c, expectForCredential);
     if (d.reusable) {
       best = { credential: c, decision: d };
       break;
@@ -768,6 +790,8 @@ export function buildTestGateCredential(input: {
   result: TestGateResult;
   created_at: string;
   env?: Record<string, string | undefined>;
+  /** g-752：产生凭证时的判据快照绑定（真实入口写入；缺省不写入以保留旧调用形状）。 */
+  criteria?: TestGateCriteriaBinding;
 }): TestGateCredential {
   const candidate = computeCandidateIdentity(input.repoDir);
   const environment = computeEnvironmentFingerprint(input.env ?? process.env);
@@ -787,8 +811,91 @@ export function buildTestGateCredential(input: {
     environment,
     result: input.result,
     created_at: input.created_at,
+    ...(input.criteria ? { criteria: input.criteria } : {}),
   };
   return credential;
+}
+
+/* ============================================================================
+ * g-752：判据快照/版本（G-01）
+ *  - 判据正文仍是可读 Markdown；验收凭证/事件只引用摘要、修订序号与只读快照；
+ *  - 摘要基于 criteriaItems（与目标文件同源），任何判据文本变化都会改变摘要；
+ *  - 修订序号由每次 criteria.confirmed / criteria.updated 递增（meta.criteria_revision 与事件计数取较大值，
+ *    旧目标无 meta 时以事件计数回放，保持兼容）。
+ * ========================================================================== */
+
+/** 判据条目摘要（稳定、可跨进程复算；基于 criteriaItems 的原始条目含序号）。 */
+export function criteriaDigestOf(items: string[]): string {
+  const normalized = (items ?? []).map((s) => String(s ?? "").trim()).filter(Boolean);
+  return "crit-" + sha256(JSON.stringify(normalized)).slice(0, 24);
+}
+
+/** 判据正式修订事件名（与别处写入方一致；用于修订序号回放与「凭证之后是否修订」判定）。 */
+const CRITERIA_REVISION_EVENTS = ["criteria.confirmed", "criteria.updated"] as const;
+
+function criteriaRevisionFromEvents(root: string, goal: string): number {
+  try {
+    let n = 0;
+    for (const ev of readEvents(root) as any[]) {
+      if (ev?.goal === goal && (CRITERIA_REVISION_EVENTS as readonly string[]).includes(String(ev.event))) n += 1;
+    }
+    return n;
+  } catch {
+    return 0;
+  }
+}
+
+export interface GoalCriteriaState {
+  items: string[];
+  digest: string;
+  revision: number;
+}
+
+/** 读取目标的当前判据快照（判据原文、摘要、修订序号）。读不到/坏文件 ⇒ null。 */
+export function readGoalCriteriaState(root: string, goal: string, goalFile?: string): GoalCriteriaState | null {
+  try {
+    const file = goalFile ?? findGoalFileImpl(root, goal);
+    const doc = parseDoc(readFileSync(file, "utf8"));
+    const items = criteriaItems(doc.body);
+    const digest = criteriaDigestOf(items);
+    const metaRevRaw = Number(doc.meta?.criteria_revision);
+    const metaRev = Number.isFinite(metaRevRaw) && metaRevRaw > 0 ? Math.floor(metaRevRaw) : 0;
+    const revision = Math.max(metaRev, criteriaRevisionFromEvents(root, goal));
+    return { items, digest, revision };
+  } catch {
+    return null;
+  }
+}
+
+/** 判据快照绑定（日志/凭证共用形状）。 */
+export function criteriaBindingFromState(state: GoalCriteriaState): TestGateCriteriaBinding {
+  return { digest: state.digest, revision: state.revision, items: [...state.items] };
+}
+
+/**
+ * 旧版凭证（无 criteria 绑定）是否可沿用：仅当事件流能证明「该凭证创建之后没有任何判据正式修订」。
+ * 无法找到该凭证的 created 事件（无法证明）⇒ 返回 true（按已修订处理、拒绝绑定缺失的旧凭证）。
+ */
+function criteriaRevisedAfterCredential(root: string, goal: string, credential: TestGateCredential): boolean {
+  try {
+    const events = readEvents(root) as any[];
+    let credIndex = -1;
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i];
+      if (ev?.goal !== goal || ev.event !== GATE_EVENT_CREATED) continue;
+      if (String(ev?.details?.credential_id ?? "") !== String(credential.id ?? "")) continue;
+      credIndex = i;
+      break;
+    }
+    if (credIndex < 0) return true;
+    for (let i = credIndex + 1; i < events.length; i++) {
+      const ev = events[i];
+      if (ev?.goal === goal && (CRITERIA_REVISION_EVENTS as readonly string[]).includes(String(ev.event))) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 /** 解析目标目录（`<root>/…/goals/<goal>/goal.md` 的父目录）。 */
@@ -936,7 +1043,7 @@ export function evaluateGateReuseForAttempt(
   attempt: string | null | undefined,
   role: string,
   opts: { env?: Record<string, string | undefined>; repoDir?: string; required_level?: string } = {},
-): { found: boolean; credential_id: string | null; credential: TestGateCredential | null; decision: CredentialReuseDecision; required_level: string; repo_dir: string } {
+): { found: boolean; credential_id: string | null; credential: TestGateCredential | null; decision: CredentialReuseDecision; required_level: string; repo_dir: string; criteria_digest: string | null; criteria_revision: number | null } {
   let goalDir: string | null = null;
   try {
     goalDir = goalDirFor(root, goal);
@@ -960,8 +1067,11 @@ export function evaluateGateReuseForAttempt(
       decision: { reusable: false, reasons: [{ code: "missing", detail: "未找到可核验的门禁凭证" }], summary: "拒绝复用（需重跑）：未找到可核验的门禁凭证" },
       required_level: required,
       repo_dir: opts.repoDir ?? resolve(dirname(root)),
+      criteria_digest: null,
+      criteria_revision: null,
     };
   }
+  const criteriaState = readGoalCriteriaState(root, goal);
   const r = decideTestGateReuse(root, goalDir, {
     goal,
     attempt: attempt ?? null,
@@ -969,7 +1079,16 @@ export function evaluateGateReuseForAttempt(
     required_level: required,
     env: opts.env,
   });
-  return { found: r.credential !== null, credential_id: r.credential_id, credential: r.credential, decision: r.decision, required_level: required, repo_dir: repoDir };
+  return {
+    found: r.credential !== null,
+    credential_id: r.credential_id,
+    credential: r.credential,
+    decision: r.decision,
+    required_level: required,
+    repo_dir: repoDir,
+    criteria_digest: criteriaState?.digest ?? null,
+    criteria_revision: criteriaState?.revision ?? null,
+  };
 }
 
 /* ============================================================================

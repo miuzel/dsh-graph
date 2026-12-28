@@ -55,6 +55,7 @@ import {
   collectTestGateTestedTrees,
   autoConfigureProjectTestGate,
   writeProjectTestGateConfig,
+  readGoalCriteriaState,
   GATE_EVENT_CREATED,
   GATE_EVENT_REJECTED,
   GATE_EVENT_REUSED,
@@ -335,6 +336,12 @@ test("g-744 判据1/3/4：小型独立模拟项目真实三角色流程 —— �
     assert.equal(cred!.gate.command, "node --test core/tests/calc.test.mjs core/tests/extra.test.mjs");
     assert.equal(cred!.gate.level, "integration");
     assert.match(cred!.gate.config_digest, /^cfg-/, "套件/配置版本已记录");
+    // g-752：凭证绑定产生时的判据快照/版本（与 goal.md 判据正文分离保存）。
+    const critState = readGoalCriteriaState(root, goal)!;
+    assert.ok(cred!.criteria, "真实入口产出的凭证必须绑定判据快照/版本");
+    assert.equal(cred!.criteria!.digest, critState.digest, "凭证判据摘要 = 当前判据摘要");
+    assert.equal(cred!.criteria!.revision, critState.revision, "凭证判据修订序号 = 当前判据修订序号");
+    assert.deepEqual(cred!.criteria!.items, critState.items, "凭证保存判据原文快照（只读留痕）");
     assert.ok(readFileSync(cred!.result.log_ref, "utf8").includes("add"), "日志引用指向真实输出");
 
     // ② Reviewer：`graph_start_review` 真实入口 —— 默认复用有效凭证、不重复跑全量门禁；评审输入展示可复用与来源。

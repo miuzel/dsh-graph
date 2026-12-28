@@ -442,7 +442,7 @@ test("g-494 边界：不新增依赖、不改开关语义与默认值、不改�
     }, `${id} 默认语义按模块区分`);
   }
   // 真裁剪判定仍是同一函数（未被界面裁剪改道）
-  assert.match(readFileSync(join(repoRoot, "core/ops.ts"), "utf8"), /export function resolveModuleSwitches\(/,
+  assert.match(readFileSync(join(repoRoot, "core/role-profiles.ts"), "utf8"), /export function resolveModuleSwitches\(/,
     "resolveModuleSwitches 仍是唯一判定入口");
 
   // 构建接线：module-gate 必须在 drag-prompts **之前**（工厂作用域），否则 client 侧引用不到

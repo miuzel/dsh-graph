@@ -81,7 +81,7 @@ test("g-374 F6：骨架是单一真源——正文只在 prompts/attempt-report-
     assert.ok(!text.includes(ATTEMPT_REPORT_SKELETON_BEGIN), `${name} 不得复制骨架标记`);
   }
   // 代码侧（core/ops.ts）**不得**再内联骨架条目正文 —— 只允许读取 + 装配。
-  const ops = readFileSync(join(import.meta.dirname, "../ops.ts"), "utf8");
+  const ops = readFileSync(join(import.meta.dirname, "../review-format.ts"), "utf8");
   assert.ok(ops.includes("readCorePromptAsset(\"attempt-report-skeleton\""), "core 必须从资产读取骨架正文");
   for (const line of skeletonLines) assert.ok(!ops.includes(line), `core/ops.ts 不得内联骨架条目：${line.slice(0, 30)}`);
   // begin/end 标记仍**由逻辑提供**（常量声明），但不是正文：除两个常量声明行外不得再出现标记字面量。

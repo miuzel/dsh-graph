@@ -53,11 +53,11 @@
 脚本（`tmp/` 一次性探针，不入库；等价断言在 `core/tests/g702-tool-surface-real-host.test.ts`）：
 
 ```
-normal: graph_visible=9 has_help=true has_claim=true has_create_goal=false has_start_attempt=false has_rebuild=false has_clean_worktree=false
-supervisor: graph_visible=55 has_help=true has_claim=true has_create_goal=true has_start_attempt=true has_rebuild=false has_clean_worktree=false
-claim-before: graph_visible=9 has_help=true has_claim=true has_create_goal=false has_start_attempt=false has_rebuild=false has_clean_worktree=false
+normal: graph_visible=12 has_help=true has_claim=true has_create_goal=true has_start_attempt=false has_rebuild=false has_clean_worktree=false
+supervisor: graph_visible=57 has_help=true has_claim=true has_create_goal=true has_start_attempt=true has_rebuild=false has_clean_worktree=false
+claim-before: graph_visible=12 has_help=true has_claim=true has_create_goal=true has_start_attempt=false has_rebuild=false has_clean_worktree=false
 claim-result: supervisor_session=sess-claimant project_yaml_supervisor=sess-claimant
-claim-after: graph_visible=55 has_help=true has_claim=true has_create_goal=true has_start_attempt=true has_rebuild=false has_clean_worktree=false
+claim-after: graph_visible=57 has_help=true has_claim=true has_create_goal=true has_start_attempt=true has_rebuild=false has_clean_worktree=false
 ```
 
 同一套真实宿主测试在 `0.2.2-rc.5` 与 `0.2.3-alpha.3` 两个 profile 上均通过（5/5）。
@@ -68,14 +68,15 @@ claim-after: graph_visible=55 has_help=true has_claim=true has_create_goal=true 
 
 | 身份 | 可见 `graph_*` 工具 | 数量 |
 |---|---|---|
-| 普通会话（非主管、非子代理） | 帮助 / 只读查询 / 显式接管 | 9 |
-| 项目主管（`supervisor.session === session.id`） | 普通层 + 日常项目管理 / 派发 / 评审 / 验收 / 记忆 / 协同交接 / 状态 + 维护通道开关 | 55 |
+| 普通会话（非主管、非子代理） | 帮助 / 只读查询 / 只读看板 / 显式接管 / backlog 创建 | 12 |
+| 项目主管（`supervisor.session === session.id`） | 普通层 + 日常项目管理 / 派发 / 评审 / 验收 / 记忆 / 协同交接 / 状态 + 维护通道开关 | 57 |
 | 低频维护类（普通与主管默认隐藏；主管显式开启维护通道后临时可见） | 修复 / 特殊解绑 / 配置 / 历史管理 | 7 |
 
-- **普通层（9）**：`graph_help`、`graph_get_settings`、`graph_decision_center`、`graph_list_shared_cards`、
-  `graph_list_subagents`、`graph_list_worktrees`、`graph_memory_recall`、`graph_validate`、
-  `graph_claim_supervisor`。
-- **主管日常层（46，与普通层合计 55）**：目标与判据（create/set_criteria/scope/transition/move/
+- **普通层（12）**：`graph_help`、`graph_get_settings`、`graph_board`、`graph_query_goal`、
+  `graph_create_goal`（仅不指定 version 的 backlog 创建；带 version 仍须当前主管）、
+  `graph_decision_center`、`graph_list_shared_cards`、`graph_list_subagents`、`graph_list_worktrees`、
+  `graph_memory_recall`、`graph_validate`、`graph_claim_supervisor`。
+- **主管日常层（45，与普通层合计 57）**：目标与判据（set_criteria/scope/transition/move/
   rename/type/tags/budget/relation/amend/description/directive/comment/archive/postpone）、
   卡片与附件（add/fill/review/delete/convert×2/attach/detach/store/delete/bind_collect）、
   派发执行评审验收（start_attempt/message_subagent/start_review/resolve_accept/
@@ -85,7 +86,7 @@ claim-after: graph_visible=55 has_help=true has_claim=true has_create_goal=true 
 - **维护类（7）**：`graph_rebuild`、`graph_clean_worktree`、`graph_unbind_goal_child`、
   `graph_abandon_attempt`、`graph_update_settings`、`graph_delete_goal`、`graph_unarchive_goal`。
 
-分类表与真实注册面**精确相等**（62 个工具、三层全覆盖、不重叠、无残留；g-700 新增只读 `graph_decision_center` 归普通层，g-701 新增 `graph_batch_manage` 归主管日常层，g-729 新增 `graph_maintenance_mode` 归主管日常层），由
+分类表与真实注册面**精确相等**（64 个工具、三层全覆盖、不重叠、无残留；g-700 新增只读 `graph_decision_center` 归普通层，g-701 新增 `graph_batch_manage` 归主管日常层，g-729 新增 `graph_maintenance_mode` 归主管日常层，g-762 新增只读 `graph_board`/`graph_query_goal` 并放行普通层 backlog 创建 `graph_create_goal`），由
 `g702-tool-surface.test.ts` 从 `dsh-graph-host/index.js` 的注册真源校验；新增工具未归类即判红。
 
 ---
@@ -107,10 +108,10 @@ claim-after: graph_visible=55 has_help=true has_claim=true has_create_goal=true 
    撤销模块层，关闭的模块工具不会重新露出。
 4. `graph_claim_supervisor` 成功后调用 `applySessionToolSurface(ex.agent, { root, supervisor: true })`：
    撤销旧普通层限制并追加主管层限制（同层同 root 幂等，不重复叠加）。
-5. **注册面无条件**：62 个 `graph_*` 工具照常全部注册（与 g-480 模块裁剪叠加时同理）。
+5. **注册面无条件**：64 个 `graph_*` 工具照常全部注册（与 g-480 模块裁剪叠加时同理）。
 6. **维护通道（g-729）**：默认 deny = 7 个 `MAINTENANCE_TOOLS`（普通/主管均隐藏）。
    - 当前主管调用 `graph_maintenance_mode { action: "enable" | "disable", reason? }`：enable 撤销维护
-     deny 并让本会话临时可见 7 个维护工具（62 全可见）；disable 恢复隐藏（55）；重复调用幂等。
+     deny 并让本会话临时可见 7 个维护工具（64 全可见）；disable 恢复隐藏（57）；重复调用幂等。
    - 工具自身属主管日常层且受主管写守卫；普通会话不可见、子代理默认 deny（含本开关与 7 个维护
      工具，`executor standard` 亦如此，不改 g-473 的 `toolFilterForRole` 语义）；旧主管/子代理/
      普通会话直接调用被写守卫拒绝且零副作用。
@@ -127,7 +128,8 @@ claim-after: graph_visible=55 has_help=true has_claim=true has_create_goal=true 
 `graph_resolve_accept` 只做了 reviewer 身份检查，旧主管/普通会话可直接批量验收）。
 
 - 写工具分类的**单一真源**在 `core/tool-surface.ts`：
-  - 普通层 9 个（帮助 / 只读 / 显式接管）与只读隐藏工具 `graph_delta` 不进入写守卫；
+  - 普通层 12 个（帮助 / 只读 / 只读看板 / 显式接管 / backlog 创建）与只读隐藏工具 `graph_delta` 不进入写守卫；
+    其中 `graph_create_goal` 仅在指定 version 时要求当前主管会话（普通会话只可建 backlog）。
   - 既有显式授权工具（`graph_claim_request` / `graph_ack_request` / `graph_care_outcome` /
     `graph_attach_shared_card` / `graph_detach_shared_card` / `graph_unbind_goal_child` /
     `graph_abandon_attempt`）保持各自既有校验与错误形状/owner 语义，不重复拦截；
@@ -179,12 +181,12 @@ claim-after: graph_visible=55 has_help=true has_claim=true has_create_goal=true 
 - `core/tests/g702-tool-surface.test.ts`（shakedown）：分类表与注册真源精确相等；严格宿主 mock 下
   普通/主管/子代理/无 cwd/能力缺失降级/claim 升级/注册面不变；写工具分类单一真源、旧主管/普通
   会话/子代理直接调用隐藏写工具拒绝且零副作用、executor 子代理不被误伤、reviewer 既有错误形状保持。
-- `core/tests/g729-maintenance-channel.test.ts`（shakedown）：维护通道分类、默认暴露（9/55）、
-  主管 enable/disable（62↔55）与幂等、非主管/子代理/旧主管拒绝零副作用、claim 后旧主管维护面
+- `core/tests/g729-maintenance-channel.test.ts`（shakedown）：维护通道分类、默认暴露（12/57）、
+  主管 enable/disable（64↔57）与幂等、非主管/子代理/旧主管拒绝零副作用、claim 后旧主管维护面
   撤去、会话销毁 effect 清理、提示词仅主管注入。
 - `core/tests/g702-tool-surface-real-host.test.ts`（integration）：真实 `0.2.2-rc.5` 宿主栈上的
   判据 2/3/4/5/7 端到端（`0.2.3-alpha.3` 同套件实测通过）；返回工新增真实宿主复现场景：
   初始主管 A → B claim → A/普通 C 直接调用批量验收与裁决被拒且零副作用、当前主管 B 成功；
   g-729 维护通道真实宿主 enable/disable 动态显隐与普通会话拒绝零副作用。
 - 既有 `g480-modules.test.ts` / `g501-shared-card-lifecycle.test.ts`：夹具把模块裁剪测试会话登记为
-  主管，模块裁剪断言与注册计数（62）保持有效；身份分层由本专项测试覆盖。
+  主管，模块裁剪断言与注册计数（64）保持有效；身份分层由本专项测试覆盖。

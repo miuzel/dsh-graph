@@ -87,6 +87,7 @@ import {
   // g-437 P1：非隔离 attempt 的引擎侧区间锚点（派发时的仓库 HEAD）
   readRepoHead,
   reportStatus,
+  reviewSubmitNextStep,
   reportSupervisorStatus,
   REPORT_STATUS_NOTE,
   CRITERIA_WARNINGS_NOTE,
@@ -97,6 +98,7 @@ import {
   bindAttemptChild,
   settleAttemptDispatchInFlight,
   assertNoActiveExecutionChild,
+  assertNoConcurrentSharedWorkdirWrite,
   withLocalLock,
   moveGoal,
   amendGoal,
@@ -259,6 +261,7 @@ import {
   reviewRecordViews,
   goalReviewState,
   assertNotReviewerIdentity,
+  assertChildTransitionOwnsGoal,
   reviewerBindingForIdentity,
   formatSummaryPrompt,
   formatAttemptReportSkeleton,
@@ -370,6 +373,7 @@ import {
 } from "./core/care.js";
 import { resolveRoot, resolveCanonicalRoot, _clearCanonicalRootCache } from "./core/root.js";
 import { readEvents, readEventsSkipped, appendEvent } from "./core/events.js";
+import { storeCareSnapshot, careStateSummary, CARE_SNAPSHOT_REF, CARE_STATE_VERSION_SNAPSHOT } from "./core/care-store.js";
 import { evaluateGateReuseForAttempt, recordGateReuseDecision, testGateCounts, collectTestGateTestedTrees, CREDENTIALS_DIR } from "./core/test-gate.js";
 import { adoptChannelAuthority, archiveBoardNotes, releaseChannelAuthority, revokeBoardNotes } from "./core/board-notes.js";
 // g-661：看板纸条（request notes）在插件侧的**唯一**权威与轮询策略。
@@ -392,6 +396,8 @@ import { goalDelta } from "./core/delta.js";
 import { decisionCenter } from "./core/decisions.js";
 // g-701（v1.6.0-E）：版本级批量协作 —— 批量管理操作（逐目标经 resolveAccept 单目标门禁，逐目标独立授权记录）。
 import { batchAccept, batchCandidates, batchRecord } from "./core/batch.js";
+// g-762：普通会话只读看板 —— 复用服务层现有只读查询实现（同一脱敏/路径剥离口径）。
+import { queryBoard, queryGoal } from "./core/service/queries.js";
 // g-743：隔离 DSH Web 实例子代理 TMPDIR 跨沙箱不可见 —— 会话级登记「该 workspace 所属隔离实例的
 // TMPDIR」为额外可写根（`ctx.sandboxPolicy.registerWritableRoot`，宿主公开 API），不改宿主/正式 profile。
 import { ensureInstanceTmpGrant, instanceTmpDirFromEnv, probeWorkspaceGitRoots } from "./instance-tmpdir.js";
@@ -928,7 +934,7 @@ export const inject = ["tools"];
  * `0.2.2-rc.3` 又把 spec 的 `request` 嵌套层扁平化（`docs/upgrade-guide/v0.2.1-rc.2/
  * subagent-activation-options`：`request: task` 换成 `...task`，label/signal 保留在 spread 之后）。
  *
- * g-627 收窄（g-747 起宿主下限 = `>=0.3.0-0 <0.5.0-0`，见 `dsh-graph-host/package.json` 的 `engines.dsh`）：
+ * g-627 收窄（宿主下限与上界以 `dsh-graph-host/package.json` 的 `engines.dsh` 为准）：
  *   · `startContinuable` 旧名回退**删除** —— 只有它能用的宿主是 `≤ 0.2.1-alpha.1`，已在声明范围外；
  *   · 嵌套 `request` 形态**删除** —— 最后用到它的是 `0.2.2-rc.2`，同样在声明范围外。
  * 现只剩一条路径：`startActivation` + **扁平** spec。缺 `startActivation` ⇒ **fail-closed**：
@@ -3419,8 +3425,13 @@ export function createCareRuntime(options = {}) {
     for (let i = events.length - 1; i >= 0; i -= 1) {
       const ev = events[i];
       if (!ev || !String(ev.event ?? "").startsWith("care.")) continue;
+      const ref = ev?.details && typeof ev.details === "object" ? ev.details[CARE_SNAPSHOT_REF] : null;
+      if (ref && typeof ref === "object" && !Array.isArray(ref) && typeof ref.hash === "string") {
+        state = (ref.summary && typeof ref.summary === "object" && !Array.isArray(ref.summary)) ? { ...ref.summary, group: ref.group ?? ref.summary.group ?? null, disciplineSeen: ref.disciplineSeen ?? null } : { version: -1 };
+        break;
+      }
       const candidate = ev?.details?.care_state;
-      if (!candidate || typeof candidate !== "object") continue;
+      if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
       state = candidate;
       break;
     }
@@ -3548,11 +3559,51 @@ export function createCareRuntime(options = {}) {
     entry.seq = Math.max(0, Math.floor(numberOr(state.seq, 0)));
   };
 
-  const appendCareEvent = (entry, event, details, state, actor = null) => appendEventFn(entry.root, {
-    actor: actor ?? `supervisor:${entry.supervisorId ?? "unknown"}`,
-    event,
-    details: { ...details, care_state: state ?? careStateSnapshot(entry) },
-  });
+  // g-759：事件内快照摘要 = loadCareState 同步恢复所需的**有界**字段（锁/计数/group/
+  // 在途巡检/最近 run 摘要）；完整状态（含全量 dormant 历史）在 care/snapshots/<sha256>.json。
+  // 摘要字段若与 normalizePersisted* 默认值等价则省略，保持事件行轻。
+  const careRestoreSummary = (snapshot) => {
+    // 保留原始任务对象（normalizePersistedTask 会丢弃未列字段，而快照里任务字段集合可能比
+    // normalize 输出更宽/新；恢复时 loadCareState 自己再做归一）。深拷贝数组，防调用方后续变异。
+    const tasks = Array.isArray(snapshot.tasks) ? snapshot.tasks.map((t) => (t && typeof t === "object" ? { ...t } : t)) : [];
+    const dormant = Array.isArray(snapshot.dormant) ? snapshot.dormant.map((t) => (t && typeof t === "object" ? { ...t } : t)) : [];
+    // 巡检：在途（queued/delivered/claimed，重启交付/防重发）与最近已解析（<=8 条，
+    // 结论幂等重试依赖 target.outcome/evidenceDigest；careStateSnapshot 本身已把历史裁到 8 条）。
+    const inspections = Array.isArray(snapshot.inspections) ? snapshot.inspections : [];
+    const pending = inspections.filter((i) => i && ["queued", "delivered", "claimed"].includes(String(i.status)));
+    const resolved = inspections.filter((i) => i && ["resolved", "expired", "failed"].includes(String(i.status))).slice(-8);
+    const pendingPlusResolved = [...pending, ...resolved];
+    // 最近 run 只带 loadCareState 需要的字段（run 恢复读取 raw 的完整字段：预算/变化/观察空窗）。
+    const runs = (Array.isArray(snapshot.runs) ? snapshot.runs : []).slice(-8);
+    return {
+      ...snapshot,
+      tasks,
+      dormant,
+      inspections: pendingPlusResolved,
+      runs,
+    };
+  };
+
+  const appendCareEvent = (entry, event, details, state, actor = null) => {
+    const snapshot = state ?? careStateSnapshot(entry);
+    // 完整状态放独立内容寻址快照文件（care/snapshots/<sha256>.json）；事件正文只留轻量摘要
+    // （loadCareState 恢复所需字段：锁/计数 + 完整 group）与引用；快照文件写入失败（磁盘满/只读）
+    // 时退回事件内联旧载荷，避免丢失状态。
+    let payload;
+    try {
+      const stored = storeCareSnapshot(entry.root, snapshot);
+      const ref = { version: CARE_STATE_VERSION_SNAPSHOT, hash: stored.hash, summary: careRestoreSummary(snapshot), group: snapshot.group ?? null, disciplineSeen: snapshot.disciplineSeen ?? null };
+      payload = { ...details, [CARE_SNAPSHOT_REF]: ref };
+    } catch (e) {
+      try { process.stderr.write(`[dsh-graph-host] care 快照写入失败，退回内联载荷：${String(e?.message ?? e).slice(0, 120)}\n`); } catch { /* ignore */ }
+      payload = { ...details, care_state: snapshot };
+    }
+    return appendEventFn(entry.root, {
+      actor: actor ?? `supervisor:${entry.supervisorId ?? "unknown"}`,
+      event,
+      details: payload,
+    });
+  };
 
   /**
    * g-698：读取既有事件流（只读；失败返回空数组，分类器据此走 fail-safe）。
@@ -10489,6 +10540,16 @@ export function apply(ctx, config) {
     // 进入锁后也必然看到“首次启动未结算”而拒绝；不同 goal/workspace 锁名不同，可并行。
     const reservation = withLocalLock(root, "execution-" + goal, () => {
       assertNoActiveExecutionChild(root, goal, { liveCheck: childLiveState, action: "派发执行", includeLocalActive: true });
+      // g-748（G-09）：共享工作目录写入 attempt 的并发准入——同一物理目录只允许一个活跃写入 attempt。
+      // 仅对「本次要写共享物理目录」（非隔离：worktree=false 或类型默认不建树）的派发检查：独立 worktree
+      // 的并行不受影响。零副作用：只读扫描，拒绝发生在建树/迁移/建 attempt/启动子代理之前。
+      if (!isWorktree) {
+        assertNoConcurrentSharedWorkdirWrite(root, {
+          targetDir: workspace,
+          workspaceDir: workspace,
+          liveCheck: childLiveState,
+        });
+      }
       // 预测下一 attempt ID（用于 prompt 中精准渲染 attempt 编号）
       // g-414：预测是**只读**的——容忍 attempts/ 不存在（首次派发等价于空目录计数 ⇒ 仍得 att-001），
       // 绝不为「预测」预建目录。计数口径与 core startAttempt 的 `count(att-*)+1` 逐字一致；
@@ -11227,7 +11288,7 @@ export function apply(ctx, config) {
     // 判定依据当前有效源码树的候选身份（commit/tree/未提交输入哈希）+ 环境指纹 + 所需层级；
     // 判定结果以事件流留痕（gate.credential.reused / gate.credential.rejected，role=reviewer），
     // 并随评审输入展示复用原因与来源（可核对）。
-    let gateReuse = { credential_id: null, credential: null, decision: { reusable: false, reasons: [{ code: "missing", detail: "未找到可核验的门禁凭证" }], summary: "拒绝复用（需重跑）：未找到可核验的门禁凭证" }, required_level: "full", repo_dir: "" };
+    let gateReuse = { credential_id: null, credential: null, decision: { reusable: false, reasons: [{ code: "missing", detail: "未找到可核验的门禁凭证" }], summary: "拒绝复用（需重跑）：未找到可核验的门禁凭证" }, required_level: "full", repo_dir: "", criteria_digest: null, criteria_revision: null };
     try {
       gateReuse = evaluateGateReuseForAttempt(root, goal, String(attempt), "reviewer");
       recordGateReuseDecision(root, goal, {
@@ -11238,6 +11299,8 @@ export function apply(ctx, config) {
         actor: requestedBy ? `agent:${requestedBy}` : actor,
         attempt: String(attempt),
         source: gateReuse.credential_id ? `<goalDir>/${CREDENTIALS_DIR}/${gateReuse.credential_id}.json` : null,
+        criteria_digest: gateReuse.criteria_digest ?? null,
+        criteria_revision: gateReuse.criteria_revision ?? null,
       });
     } catch {
       /* 凭证判定失败不得阻断评审本身（判定缺省为拒绝复用，评审仍照常进行） */
@@ -11527,7 +11590,19 @@ export function apply(ctx, config) {
   //   · reviewer 被既有 assertNotReviewerIdentity 拒绝的工具（resolve_accept / batch_manage(accept)
   //     / transition→delivered）不抢占其既有错误形状，交由 handler 抛既有错误（仍零副作用）。
   const assertSupervisorWriteAuthorization = (toolName, args, exec) => {
-    if (!needsSupervisorWriteAuth(toolName, args ?? null)) return;
+    // g-762：新增只读看板工具只面向普通会话/主管；子代理既有可调用集合不变（不因新增工具扩大）。
+    if (
+      (toolName === "graph_board" || toolName === "graph_query_goal")
+      && isChildSession(exec?.agent)
+    ) {
+      throw new GraphError(
+        `工具「${toolName}」不对子代理开放（子代理既有可调用集合不变）：已拒绝且零副作用`,
+      );
+    }
+    // g-762：graph_create_goal 对普通会话仅放行「不指定 version」的 backlog 创建；
+    // 子代理仍按既有角色契约拒绝（即使未指定 version 也不得创建目标）。
+    const childCreateGoal = toolName === "graph_create_goal" && isChildSession(exec?.agent);
+    if (!childCreateGoal && !needsSupervisorWriteAuth(toolName, args ?? null)) return;
     const agent = exec?.agent;
     if (isChildAccessibleWriteTool(toolName) && isChildSession(agent)) return;
     // 只读解析 root，不 init（拒绝路径零副作用）
@@ -11667,9 +11742,38 @@ export function apply(ctx, config) {
       run: (a, ex) => subagentControl("message", a, ex),
     },
     {
+      // g-762：普通会话只读看板投影（复用服务层只读查询实现；只读、不写盘、不跨 workspace）。
+      def: {
+        name: "graph_board",
+        description: "只读读取当前 workspace 的看板投影（版本/独立/backlog 目标状态、主管状态、共享卡摘要等只读信息）；不写盘、不跨 workspace。",
+        parameters: params({ includeArchived: bool, lazy: bool }, []),
+      },
+      run: (a, ex) => {
+        const root = rootFor(ex);
+        const ws = requireWorkspace(ex);
+        return queryBoard(
+          { graphRoot: root, executionWorkspace: ws },
+          { includeArchived: a.includeArchived === true, lazy: a.lazy === true },
+        );
+      },
+    },
+    {
+      // g-762：普通会话只读单个目标详情（描述/判据/状态/裁决与执行摘要/事件等；脱敏内部字段）。
+      def: {
+        name: "graph_query_goal",
+        description: "只读读取单个目标的详情投影（描述/判据/状态/裁决与执行摘要/卡片/attempt 摘要/结果摘要等只读信息）；脱敏内部字段与绝对路径，不写盘、不跨 workspace。",
+        parameters: params({ goal: str }, ["goal"]),
+      },
+      run: (a, ex) => {
+        const root = rootFor(ex);
+        const ws = requireWorkspace(ex);
+        return queryGoal({ graphRoot: root, executionWorkspace: ws }, a.goal);
+      },
+    },
+    {
       def: {
         name: "graph_create_goal",
-        description: "创建目标（默认进 backlog；带 version 则排期入版本）。可选 type 指定类型（feature/bug/task/improvement/patch/chore，默认 task；patch/chore 为微小改动快速通道）。返回目标 id。",
+        description: "创建目标（默认进 backlog；带 version 则排期入版本）。普通会话仅可创建 backlog 目标（不指定 version）；指定 version 须当前主管会话。可选 type 指定类型（feature/bug/task/improvement/patch/chore，默认 task；patch/chore 为微小改动快速通道）。返回目标 id。",
         parameters: params({ title: str, version: str, type: str }, ["title"]),
       },
       run: (a, ex) => ({ goal: createGoal(rootFor(ex), { title: a.title, version: a.version, type: a.type, actor: actorOf(ex) }) }),
@@ -11711,6 +11815,11 @@ export function apply(ctx, config) {
         // g-436：复核子代理身份不得把目标直接推进 delivered（Human Gate 归于主管/负责人）。
         if (String(a.to) === "delivered") {
           assertNotReviewerIdentity(r, [ex?.agent?.id, ex?.agent?.session?.id], "graph_transition(to=delivered)");
+        }
+        // g-748（G-06）：执行子代理（有 parentSession 的子代理）只能迁移**本目标**；越权迁移
+        // 其他目标一律拒绝且零副作用（本目标提交 review 的既有设计不受影响）。
+        if (isChildSession(ex?.agent)) {
+          assertChildTransitionOwnsGoal(r, a.goal, [ex?.agent?.id, ex?.agent?.session?.id]);
         }
         transition(r, a.goal, a.to, { reason: a.reason, actor: actorOf(ex) });
         return { ok: true };
@@ -11998,7 +12107,10 @@ export function apply(ctx, config) {
       run: (a, ex) => {
         const r = rootFor(ex);
         appendGoalComment(r, a.goal, a.text, actorOf(ex));
-        return { ok: true, goal: a.goal };
+        // g-753（G-12）：评论常被用来写交付证据/宣告提交；目标若尚未进入 review，
+        // 返回一句只读提示（不自动迁移、不写盘），让「说交了但没交」有可见的下一步。
+        const next = reviewSubmitNextStep(r, a.goal);
+        return { ok: true, goal: a.goal, ...(next ? { next_step: next } : {}) };
       },
     },
     {
@@ -12039,7 +12151,10 @@ export function apply(ctx, config) {
           actor: typeof a.actor === "string" && a.actor.trim() ? a.actor : actorOf(ex),
         });
         if (!res.written) throw new GraphError(`graph_write_results 写入失败：${res.reason ?? "unknown"}`);
-        return { ok: true, ...res };
+        // g-753（G-12）：主管/用户手工补写结果后，紧接着的合法下一步是提交 review；
+        // 目标若尚未进入 review，在返回里给出该提示（同样不自动迁移）。
+        const next = reviewSubmitNextStep(r, a.goal);
+        return { ok: true, ...res, ...(next ? { next_step: next } : {}) };
       },
     },
     {
@@ -12335,7 +12450,14 @@ export function apply(ctx, config) {
         description: sT("reportStatus"),
         parameters: params({ goal: str, attempt: str, status: str, state: ATTEMPT_STATUS_STATE_SCHEMA }, ["goal", "attempt", "status"]),
       },
-      run: (a, ex) => { reportStatus(rootFor(ex), a.goal, a.attempt, a.status, actorOf(ex), a.state); return { ok: true, note: REPORT_STATUS_NOTE }; },
+      run: (a, ex) => {
+        const r = rootFor(ex);
+        reportStatus(r, a.goal, a.attempt, a.status, actorOf(ex), a.state);
+        // g-753（G-12）：本轮完成（state=done）时目标却还不在 review ⇒ 在返回里给出
+        // 进入 review 的明确下一步（不自动迁移；准入缺项由既有 graph_transition 列出）。
+        const next = a.state === "done" ? reviewSubmitNextStep(r, a.goal) : null;
+        return { ok: true, note: REPORT_STATUS_NOTE, ...(next ? { next_step: next } : {}) };
+      },
     },
     {
       def: {
@@ -14035,6 +14157,10 @@ export function apply(ctx, config) {
           const body = await readBody(req);
           const { goal, to, reason, force } = body;
           if (!goal || !to) return json(res, 400, { error: "missing goal or to" });
+          // g-748（G-06）边界声明（如实、不声称覆盖）：本 HTTP 端点按既有 `human:gui` 身份处理，
+          // 仅由 owner 鉴权保护；它不携带可判定的子代理身份，因此**不执行** `assertChildTransitionOwnsGoal`
+          // 的归属检查。G-06 的越权窄修只覆盖能判定真实子代理身份的正常工具通道（graph_transition）；
+          // 本端点不是子代理通道，其安全边界仍是既有 owner 鉴权，不在此处另造门禁。
           transition(rootForReq(req, body), goal, to, { reason, force, actor: "human:gui" });
           json(res, 200, { ok: true });
         } catch (e) {
@@ -16380,7 +16506,7 @@ export function apply(ctx, config) {
     //   ① dsh-graph-guide-hint（order 10）—— 本地化资产 guide-hint.<lang>.md；
     //   ② dsh-graph-supervisor-discipline（order 11）—— 本地化资产 discipline.<lang>.md；
     //   ③ dsh-graph-standing-memory（order 92）—— **用户/Agent 动态文本**（记忆库正文）。
-    // 当前声明范围（`engines.dsh` = `>=0.3.0-0 <0.5.0-0`，见 `package.json`）：范围内的宿主
+    // 当前声明范围（精确区间以 `package.json` 的 `engines.dsh` 为准）：范围内的宿主
     // renderPrompt 均认 `interpolate: false` ⇒ 逐字保留（修复生效）；本插件据此无条件传该字段。
     // 历史描述（**已不在支持范围**，仅解释代码为何仍容忍该字段被忽略）：0.1.5-rc.2 / 0.1.5-rc.3
     // 旧 renderPrompt **忽略**该字段并仍无条件插值；0.2.0-rc.2 / 0.1.6-alpha.1 已认该字段。

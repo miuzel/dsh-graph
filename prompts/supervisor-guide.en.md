@@ -159,6 +159,12 @@ generated artifacts); concurrency and crash-recovery expectations;
 and integration/merge discipline. Write the owner's answer into the project's persistent goal/supervisor
 memory and follow it in subsequent reviews; **do not hard-code this project's choices as general rules**.
 
+#### G-08/G-10 Acceptance Scope (Planning and Review)
+
+- **Reachable end-to-end under default configuration**: the criteria and review target is the complete path a user can actually reach under the default configuration and default entry point; never claim closure from internal functions, test backdoors, or non-default switches alone. A difference unreachable by default must first be fixed in the default configuration or explicitly declared out of scope in the criteria.
+- **Behavior invariants are not evolvable test specs**: planning and review freeze only user-observable behavior invariants (safety, data correctness, external contracts, reachability, boundaries); concrete test implementation, file names and expected values are test specs that evolve with requirements and must not become permanent criteria; when requirements change, update the test specs, not the behavior invariants.
+- **Do not freeze old internal thresholds**: never hard-code old implementation-internal pixel/coordinate/color thresholds or brittle implementation details into criteria; UI acceptance rests on behavior invariants such as real reachability under the default configuration, key interactions and accessibility, and only external contract numbers explicitly required by the owner are hard constraints.
+
 #### Review Grading and Convergence Rules
 
 - **Output grading**: review conclusions have four levels—

@@ -21,10 +21,15 @@ function problemsLicenses(hostLicense: string, rootLicense: string): string[] {
   return out;
 }
 
-/** SECURITY.md 必须写实：有支持版本、GitHub 报告渠道、不暴露邮箱、无空 SLA。 */
+/**
+ * SECURITY.md 必须写实：指向宿主兼容真源 `engines.dsh`（不在本文复制区间字面量）、
+ * 有 GitHub 报告渠道、不暴露邮箱、无空 SLA。
+ */
 function problemsSecurity(md: string): string[] {
+  const duplicatedRange = />=\d+\.\d+\.\d+[^\s`]*\s+<[^\s`]+/;
   const checks: Array<[string, boolean]> = [
-    ["engine-range", md.includes(">=0.3.0-0 <0.5.0-0")],
+    ["engine-source", md.includes("engines.dsh")],
+    ["engine-range-not-duplicated", !duplicatedRange.test(md)],
     ["github-channel", /Private Vulnerability Reporting/.test(md) && /Security Advisories/.test(md)],
     ["no-email", !/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(md)],
     ["no-sla", !/\b(24|48|72)\s*(小时|hours|h)\b|within\s+\d+\s+(days|business days)/i.test(md)],
@@ -69,10 +74,12 @@ test("g-677 根 LICENSE 与 dsh-graph-host/LICENSE 逐字节一致（防漂移�
 test("g-677 SECURITY.md 写实且不泄露邮箱/不空承诺 SLA", () => {
   const md = read("SECURITY.md");
   assert.deepEqual(problemsSecurity(md), []);
-  // 负向对照：注入邮箱 / 假 SLA / 删掉渠道，各自必须被点名。
+  // 负向对照：注入邮箱 / 假 SLA / 删掉渠道 / 复制区间字面量 / 删掉真源引用，各自必须被点名。
   assert.ok(problemsSecurity(md + "\ncontact: a@b.com").includes("no-email"));
   assert.ok(problemsSecurity(md + "\nWe respond within 48 hours.").includes("no-sla"));
   assert.ok(problemsSecurity(md.replace(/Private Vulnerability Reporting/g, "issues")).includes("github-channel"));
+  assert.ok(problemsSecurity(md + "\n宿主范围：`>=0.3.0-0 <0.5.0-0`。").includes("engine-range-not-duplicated"));
+  assert.ok(problemsSecurity(md.replaceAll("engines.dsh", "package.json")).includes("engine-source"));
 });
 
 test("g-677 dependabot.yml 覆盖 npm + github-actions 且限流齐全", () => {

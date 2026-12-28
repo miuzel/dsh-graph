@@ -553,7 +553,8 @@ test("g506 bootstrap 多 workspace：各 root 只布防自己的主管，foreign
     assert.equal(sentA.length, 0, "A 无任务不得被 B 的到期牵连");
     const delivered = careEvents(events);
     assert.equal(delivered.length, 1);
-    assert.equal(delivered[0].details?.care_state?.root, b.root, "care 事件归属 B root");
+    const bSnap = delivered[0].details?.care_state ?? delivered[0].details?.care_snapshot?.summary;
+    assert.equal(bSnap?.root, b.root, "care 事件归属 B root");
   } finally {
     runtime.dispose();
     host.adapter.releaseAll();
@@ -946,7 +947,7 @@ test("g506 生产路径：默认 workspace 指向别的 root 时，真实 graph_
     await waitFor(() => readEvents(target.root).some((e: any) => e.event === "care.inspection"), "real care.inspection", 5000);
     const careEv = readEvents(target.root).filter((e: any) => e.event === "care.inspection");
     assert.equal(careEv.length, 1, "成功 claim 后真实 timer 恰好投递一次");
-    assert.equal(careEv[0].details?.care_state?.supervisor, sup.id);
+    assert.equal((careEv[0].details?.care_state ?? careEv[0].details?.care_snapshot?.summary)?.supervisor, sup.id);
     assert.equal(sent.length, 1, "真实 agent.send 一次");
     assert.equal(sent[0].source?.kind, "dsh-graph-care");
     assert.equal(sent[0].role, "user");
@@ -1029,7 +1030,8 @@ test("g-612 A 人工锁跨自然 idle→正常重启→同 child 冷唤醒保持
     const idle = first.runtime.statusFor(root);
     assert.equal((idle.tasks ?? []).some((t: any) => t.child === child.id), false, "idle 后任务不参与调度/无倒计时");
     assert.equal(first.events.filter((e: any) => e.event === "care.inspection").length, 3, "idle 本身不新增巡检");
-    const idleSnap = first.events.filter((e: any) => e.event === "care.run").at(-1)?.details?.care_state;
+    const idleRun = first.events.filter((e: any) => e.event === "care.run").at(-1);
+    const idleSnap = idleRun?.details?.care_state ?? idleRun?.details?.care_snapshot?.summary;
     assert.equal((idleSnap?.dormant ?? []).find((d: any) => d.child === child.id)?.humanLocked, true,
       "idle 的 run metadata 快照必须保留人工锁（历史不改写、崩溃/重启可恢复）");
   } finally {

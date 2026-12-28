@@ -138,13 +138,14 @@ function indexPathIn(cache: string, root: string): string {
 // ---------------------------------------------------------------------------
 
 test("g-630 判据 5：目标文件枚举/读取只有一份实现，ops 转调 cli/goal-files.ts", () => {
-  const opsSrc = readFileSync(join(repoRoot, "core", "ops.ts"), "utf8");
+  const opsSrc = readFileSync(join(repoRoot, "core", "goal-store.ts"), "utf8");
+  const mainOpsSrc = readFileSync(join(repoRoot, "core", "ops.ts"), "utf8");
   const leafSrc = readFileSync(join(repoRoot, "core", "cli", "goal-files.ts"), "utf8");
   // ops 必须把这三件事委派给叶子模块（不得再自己 for 循环一套枚举/解析）。
   assert.match(opsSrc, /from "\.\/cli\/goal-files\.ts"/, "ops 必须引用唯一的叶子实现");
   assert.match(opsSrc, /return listGoalFilesImpl\(root, opts\)/, "ops.listGoalFiles 必须转调叶子实现");
   assert.match(opsSrc, /return findGoalFileImpl\(root, id\)/, "ops.findGoalFile 必须转调叶子实现");
-  assert.match(opsSrc, /return readRulesVersionImpl\(root\)/, "ops.readRulesVersion 必须转调叶子实现");
+  assert.match(mainOpsSrc, /return readRulesVersionImpl\(root\)/, "ops.readRulesVersion 必须转调叶子实现");
   assert.match(opsSrc, /assertNoSymlinkPathImpl\(file, forWrite\)/, "symlink 守卫必须转调叶子实现");
   assert.match(leafSrc, /export function listGoalFiles/, "叶子实现必须提供 listGoalFiles");
   // 事件流：索引模块必须经 core readEvents 做权威校验，不得自建第二套「整档解析」。

@@ -65,6 +65,16 @@
       'observation.health.waiting': '正常等待（无需干预）',
       'observation.health.needs_attention': '需要干预',
       'observation.health.unknown': '无法判断（不冒充正常）',
+      // g-751（G-14）：宿主执行事实（与工作流状态分开显示；闭集与 core/domain/host-execution.ts 同键）
+      'execution.title': '宿主执行',
+      'execution.running': '执行子代理运行中',
+      'execution.waiting': '等待中（不判为阻塞）',
+      'execution.exited': '执行子代理已退出',
+      'execution.host_error_exit': '宿主错误退出',
+      'execution.no_running_executor': '无运行执行者',
+      'execution.unknown': '执行状态未知（待核对）',
+      'execution.not_applicable': '不适用（未进入执行）',
+      'execution.needsCheck': '待核对',
 
       // === 阶段列标题 ===
       'stage.describe': '描述',
@@ -1849,6 +1859,16 @@
       'observation.health.waiting': 'Normal wait (no intervention needed)',
       'observation.health.needs_attention': 'Needs intervention',
       'observation.health.unknown': 'Unknown (not assumed normal)',
+      // g-751 (G-14): host execution facts (separate from workflow status; same closed set as core/domain/host-execution.ts)
+      'execution.title': 'Host execution',
+      'execution.running': 'Executor agent running',
+      'execution.waiting': 'Waiting (not treated as blocked)',
+      'execution.exited': 'Executor agent exited',
+      'execution.host_error_exit': 'Host error exit',
+      'execution.no_running_executor': 'No running executor',
+      'execution.unknown': 'Execution state unknown (needs check)',
+      'execution.not_applicable': 'Not applicable (not executing)',
+      'execution.needsCheck': 'needs check',
 
       // === Stage column headers ===
       'stage.describe': 'Describe',

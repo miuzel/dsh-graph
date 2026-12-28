@@ -3,9 +3,9 @@
  *
  * 覆盖：
  *  · 分类：graph_maintenance_mode 为主管日常层（普通会话不可见），7 个维护工具默认仅主管写开关可临时显现；
- *  · 默认暴露：普通会话 9 个；主管默认 55 个（62 − 7 维护）；子代理（含 executor standard 夹具）
+ *  · 默认暴露：普通会话 12 个；主管默认 57 个（64 − 7 维护）；子代理（含 executor standard 夹具）
  *    默认不含维护工具与维护通道开关；
- *  · 显隐切换：当前主管 enable 后本会话 62 个可见，disable 后恢复隐藏；enable/disable 幂等；
+ *  · 显隐切换：当前主管 enable 后本会话 64 个可见，disable 后恢复隐藏；enable/disable 幂等；
  *  · 权限：非主管（普通/子代理/旧主管）调用被拒且零副作用（文件/事件/可见面均不变）；
  *  · 身份变化：新主管 claim 后旧主管维护可见面被真正撤去；会话结束 effect 清理限制；
  *  · 提示词：维护通道提示只注入当前主管会话。
@@ -147,17 +147,17 @@ test("g-729 分类真源：维护通道开关属主管日常层；默认隐藏 7
   assert.equal(toolSurfaceTierOf(MAINTENANCE_MODE_TOOL), "daily");
   assert.ok(!NORMAL_SESSION_TOOLS.includes(MAINTENANCE_MODE_TOOL), "普通会话不可见开关");
   assert.ok(ALL_SESSION_SURFACE_TOOLS.includes(MAINTENANCE_MODE_TOOL));
-  assert.equal(ALL_SESSION_SURFACE_TOOLS.length, 62, "注册/分类面 62");
+  assert.equal(ALL_SESSION_SURFACE_TOOLS.length, 64, "注册/分类面 64");
   assert.ok(SUPERVISOR_WRITE_TOOLS.includes(MAINTENANCE_MODE_TOOL), "开关受主管写授权守卫");
   assert.equal(needsSupervisorWriteAuth(MAINTENANCE_MODE_TOOL, {}), true);
 
   assert.deepEqual(sessionDeniedTools("supervisor"), [...MAINTENANCE_TOOLS], "主管默认 deny 维护类");
   assert.deepEqual(sessionDeniedTools("supervisor", { maintenance: true }), [], "开启后 deny 清空");
-  assert.equal(sessionVisibleTools("supervisor").length, 55, "主管默认可见 55（62 − 7）");
-  assert.equal(sessionVisibleTools("supervisor", { maintenance: true }).length, 62, "开启后 62 全可见");
+  assert.equal(sessionVisibleTools("supervisor").length, 57, "主管默认可见 57（64 − 7）");
+  assert.equal(sessionVisibleTools("supervisor", { maintenance: true }).length, 64, "开启后 64 全可见");
   // 普通会话即使传 maintenance 也不受影响
   assert.deepEqual(sessionVisibleTools("normal", { maintenance: true }), [...NORMAL_SESSION_TOOLS]);
-  assert.equal(sessionVisibleTools("normal", { maintenance: true }).length, 9, "普通会话恒为 9");
+  assert.equal(sessionVisibleTools("normal", { maintenance: true }).length, 12, "普通会话恒为 12");
   // g-473 语义不回归：executor standard 仍不裁剪
   assert.equal(toolFilterForRole("executor", "standard"), undefined, "executor standard 不裁剪（g-473 不变）");
   assert.equal(toolFilterForRole("supervisor", "standard"), undefined);
@@ -167,17 +167,17 @@ test("g-729 显隐切换：主管默认隐藏 7 维护，enable 后全可见，d
   const { ws, root } = makeWorkspace("supervisor:\n  session: sup-1\n");
   const h = makeHostMock(ws);
   apply(h.ctx, {});
-  assert.equal(h.registered.length, 62, "注册面恒为 62");
+  assert.equal(h.registered.length, 64, "注册面恒为 64");
   const sup = createAgent(h, { id: "sup-1" });
   const before = graphNames(sup);
-  assert.equal(before.length, 55, "主管默认视觉面 55（62 − 7 维护）");
+  assert.equal(before.length, 57, "主管默认视觉面 57（64 − 7 维护）");
   for (const name of MAINTENANCE_TOOLS) assert.ok(!before.includes(name), `${name} 默认隐藏`);
 
   const res: any = await callTool(h, MAINTENANCE_MODE_TOOL, { action: "enable", reason: "负责人要求清理" }, sup);
   assert.equal(res.ok, true);
   assert.equal(res.maintenance, true);
   const enabled = graphNames(sup);
-  assert.equal(enabled.length, 62, "enable 后 62 个 graph 工具全部可见");
+  assert.equal(enabled.length, 64, "enable 后 64 个 graph 工具全部可见");
   for (const name of [...MAINTENANCE_TOOLS, MAINTENANCE_MODE_TOOL]) assert.ok(enabled.includes(name), `${name} 开启后可见`);
 
   // 幂等 enable：不重复 restrict/不改变可见面
@@ -191,7 +191,7 @@ test("g-729 显隐切换：主管默认隐藏 7 维护，enable 后全可见，d
   assert.equal(off.ok, true);
   assert.equal(off.maintenance, false);
   const disabled = graphNames(sup);
-  assert.equal(disabled.length, 55, "disable 后恢复 55");
+  assert.equal(disabled.length, 57, "disable 后恢复 57");
   for (const name of MAINTENANCE_TOOLS) assert.ok(!disabled.includes(name), `${name} 恢复隐藏`);
   assert.ok(disabled.includes(MAINTENANCE_MODE_TOOL), "开关自身仍可见");
   // 幂等 disable
@@ -218,9 +218,9 @@ test("g-729 权限：普通会话、子代理、旧主管调用开启/关闭一�
   const child = createAgent(h, { id: "child-exec-1", parent: "sup-1" });
   const other = createAgent(h, { id: "old-sup" });
 
-  assert.deepEqual(graphNames(normal), [...NORMAL_SESSION_TOOLS].sort(), "普通会话恰见 9 个普通层工具");
+  assert.deepEqual(graphNames(normal), [...NORMAL_SESSION_TOOLS].sort(), "普通会话恰见 12 个普通层工具");
   assert.ok(!graphNames(normal).includes(MAINTENANCE_MODE_TOOL), "普通会话不可见维护通道开关");
-  assert.ok(!graphNames(normal).includes("graph_create_goal"), "普通会话不可见日常层");
+  assert.ok(!graphNames(normal).includes("graph_start_attempt"), "普通会话不可见日常层");
   // executor standard 夹具（standard 无角色 allow）：仍不可见维护工具与开关
   assert.equal(toolFilterForRole("executor", "standard"), undefined);
   const childGraph = graphNames(child);
@@ -269,17 +269,17 @@ test("g-729 身份变化：新主管 claim 后旧主管维护可见面被真正�
   const A = createAgent(h, { id: "sup-a" });
   const B = createAgent(h, { id: "sup-b" });
   await callTool(h, MAINTENANCE_MODE_TOOL, { action: "enable" }, A);
-  assert.equal(graphNames(A).length, 62, "A 开启后可见 62");
-  assert.equal(graphNames(B).length, 9, "B claim 前普通层 9");
+  assert.equal(graphNames(A).length, 64, "A 开启后可见 64");
+  assert.equal(graphNames(B).length, 12, "B claim 前普通层 12");
 
   const claimed: any = await callTool(h, "graph_claim_supervisor", {}, B);
   assert.equal(claimed.supervisor_session, "sup-b");
   assert.equal(readSupervisorSession(root), "sup-b");
   assert.equal(claimed.maintenance?.enabled, true, "g-739：claim 成功后自动开启维护通道");
-  assert.equal(graphNames(B).length, 62, "g-739：B claim 后维护通道自动开启（主管层 55 + 维护 7 = 62）");
+  assert.equal(graphNames(B).length, 64, "g-739：B claim 后维护通道自动开启（主管层 57 + 维护 7 = 64）");
   for (const name of MAINTENANCE_TOOLS) assert.ok(graphNames(B).includes(name), `新主管 B claim 后可见 ${name}`);
   const aAfter = graphNames(A);
-  assert.equal(aAfter.length, 55, "A 的维护通道被撤去（维护类重新隐藏）");
+  assert.equal(aAfter.length, 57, "A 的维护通道被撤去（维护类重新隐藏）");
   for (const name of MAINTENANCE_TOOLS) assert.ok(!aAfter.includes(name), `旧主管 A 不再可见 ${name}`);
   // 旧主管仍不能调用开关，且零副作用
   const aBeforeBytes = graphNames(A);
@@ -292,9 +292,9 @@ test("g-729 身份变化：新主管 claim 后旧主管维护可见面被真正�
   // 会话结束 effect 清理：B 开启→关闭（存在 maintenance deny 层）→模拟 ctx dispose ⇒ restrict 被释放
   await callTool(h, MAINTENANCE_MODE_TOOL, { action: "enable" }, B);
   await callTool(h, MAINTENANCE_MODE_TOOL, { action: "disable" }, B);
-  assert.equal(graphNames(B).length, 55);
+  assert.equal(graphNames(B).length, 57);
   B.ctx.__dispose();
-  assert.equal(graphNames(B).length, 62, "会话销毁后身份层 restrict 被 effect 撤销（维护类不再残留隐藏层）");
+  assert.equal(graphNames(B).length, 64, "会话销毁后身份层 restrict 被 effect 撤销（维护类不再残留隐藏层）");
 });
 
 test("g-729 提示词：维护通道提示只注入当前主管会话（普通/子代理不注入）", () => {

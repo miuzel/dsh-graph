@@ -24,7 +24,8 @@ test('g628 real rc3 resident ancestry and cross-tree identity', async () => {
     assert.equal(h.subagents.rootOf(nestedAgent), h.subagents.rootOf(h.parent), 'nested child and root share exact runtime root');
     assert.equal(probe.ownsId(nested.childId, h.parent), 'no', 'same tree but different direct parent');
     assert.equal(probe.ownsId(nested.childId, directAgent), 'yes', 'nested direct parent');
-    const other = await h.ctx.get('agentLoop').create('matrix-other-root', {provider: 'fake', model: 'fake-model'}, {cwd: h.ws});
+    // g-766：0.4.0-rc.1 起 AgentLoop.create 已移除，建 root 走 AgentRegistry（三线同形）。
+    const other = (await h.reg.create({sessionId: 'matrix-other-root', agentOptions: {provider: 'fake', model: 'fake-model'}, meta: {cwd: h.ws}})).agent;
     assert.notEqual(h.subagents.rootOf(other), h.subagents.rootOf(h.parent));
     assert.equal(probe.ownsId(direct.childId, other), 'no', 'cross tree');
     // Reproduce the public fork controller's seed/create path using the genuine host
@@ -32,9 +33,18 @@ test('g628 real rc3 resident ancestry and cross-tree identity', async () => {
     const sourceEvents = directAgent.session.snapshotEvents();
     assert.ok(sourceEvents.length > 0, 'fork source has real events');
     const boundary = sourceEvents[sourceEvents.length - 1].seq;
-    const seed = h.modules.session.buildForkSeed(sourceEvents, boundary);
-    await h.reg.create({sessionId: 'matrix-ordinary-fork', seed, inheritedEventCount: boundary + 1,
-      meta: {cwd: h.ws, isSeeded: true}, agentOptions: {provider: 'fake', model: 'fake-model'}});
+    // g-766：0.4.x 线 AgentRegistry.create 拒绝带 seed 的初始历史（只能用 createFromData）。
+    // 能力探测：session 暴露 readonlyView().fork 时走真实 fork 创建面（与宿主 fork controller 同形），
+    // 旧线（无 readonlyView）保留 seeded create 形态；两条都是宿主真实公开入口。
+    const readonly = typeof directAgent.session.readonlyView === 'function' ? directAgent.session.readonlyView() : null;
+    if (readonly && typeof readonly.fork === 'function' && typeof h.reg.createFromData === 'function') {
+      const data = await readonly.fork('matrix-ordinary-fork', {at: boundary, meta: {cwd: h.ws}});
+      await h.reg.createFromData(data, {mode: 'create', agentOptions: {provider: 'fake', model: 'fake-model'}});
+    } else {
+      const seed = h.modules.session.buildForkSeed(sourceEvents, boundary);
+      await h.reg.create({sessionId: 'matrix-ordinary-fork', seed, inheritedEventCount: boundary + 1,
+        meta: {cwd: h.ws, isSeeded: true}, agentOptions: {provider: 'fake', model: 'fake-model'}});
+    }
     const fork = h.reg.get('matrix-ordinary-fork');
     assert.ok(fork, 'fork agent is genuinely resident');
     assert.equal(h.subagents.rootOf(fork), fork, 'ordinary fork is an independent root');

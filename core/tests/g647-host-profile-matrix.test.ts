@@ -2,7 +2,7 @@
  * g-647：真实宿主 profile 矩阵的**结构守卫**（不启动任何宿主、不联网、不安装）。
  *
  * 守这四件事：
- *  ① profile 表**必须**恰好是声明区间内的两个宿主（`0.3.0-rc.4` / `0.4.0-alpha.1`），
+ *  ① profile 表**必须**恰好是声明区间内的已实测宿主（`0.3.0-rc.4` / `0.4.0-alpha.1` / `0.4.0-rc.1`），
  *     且每个都落在 `dsh-graph-host/package.json` 的 `engines.dsh` 内（防止「声明区间」与「矩阵」分叉）；
  *  ② 栈解析**只有两个来源**（显式环境变量 / 文档固定默认栈），且默认栈根必须在仓库 `tmp/` 内
  *     —— 旧的「本机全局自动发现」不得回归（那是隐性混合栈与不可复现证据的来源）；
@@ -142,11 +142,12 @@ test.after(() => {
   }
 });
 
-test("g-647 ①：profile 表恰为声明区间内的两个宿主；参考栈落在声明区间内", () => {
-  assert.deepEqual([...HOST_PROFILES], ["0.3.0-rc.4", "0.4.0-alpha.1"]);
+test("g-647 ①：profile 表恰为声明区间内的已实测宿主；参考栈落在声明区间内", () => {
+  assert.deepEqual([...HOST_PROFILES], ["0.3.0-rc.4", "0.4.0-alpha.1", "0.4.0-rc.1"]);
   assert.equal(REFERENCE_HOST_PROFILE, "0.3.0-rc.4", "参考栈 = 0.3.x 实测线（文档固定默认栈）");
   // 声明区间内（按真实宿主 semver 语义，即 `semver.satisfies(v, ">=0.3.0-0 <0.5.0-0", {includePrerelease:true})`）：
   assert.ok(satisfiesDeclaredRange("0.4.0-alpha.1"), "0.4.0-alpha.1 必须落在声明区间内");
+  assert.ok(satisfiesDeclaredRange("0.4.0-rc.1"), "0.4.0-rc.1 必须落在声明区间内");
   assert.ok(satisfiesDeclaredRange("0.3.0"), "0.3.0 正式版必须落在声明区间内");
   // 1.8.1 起下界为 `0.3.0-0`，参考栈 0.3.0-rc.4（及 rc.5）直接落在声明区间内，安装不再被宿主拒绝。
   assert.ok(satisfiesDeclaredRange("0.3.0-rc.4"), "0.3.0-rc.4 必须落在声明区间内（1.8.1 下界 0.3.0-0）");
@@ -170,7 +171,7 @@ test("g-647 ①：profile 表恰为声明区间内的两个宿主；参考栈落
  */
 test("g-747 ③：engines.dsh 边界逐版本断言（宿主真实 semver 语义）", () => {
   /** 声明区间**内**（必须放行）：0.3.x 正式/补丁与 0.4.x 全系（含预发布）。 */
-  const INSIDE = ["0.3.0-0", "0.3.0-alpha.1", "0.3.0-rc.4", "0.3.0-rc.5", "0.3.0", "0.3.0+build.1", "0.3.1-alpha.1", "0.3.1", "0.4.0-alpha.1", "0.4.0", "0.4.9", "0.4.9-alpha.1"];
+  const INSIDE = ["0.3.0-0", "0.3.0-alpha.1", "0.3.0-rc.4", "0.3.0-rc.5", "0.3.0", "0.3.0+build.1", "0.3.1-alpha.1", "0.3.1", "0.4.0-alpha.1", "0.4.0-rc.1", "0.4.0", "0.4.9", "0.4.9-alpha.1"];
   /** 声明区间**外**（必须拒绝）：低于下界的 0.2.x 线、0.3.0 的预发布线、0.5.0 整线（含预发布）。 */
   const OUTSIDE = ["0.2.3-alpha.3", "0.5.0-0", "0.5.0-alpha.1", "0.5.0", "0.5.1-alpha.1"];
 
@@ -345,6 +346,9 @@ test("g-647 ⑥：全部临时产物的前置是「在仓库 tmp/ 内」，且�
   assert.match(verify, /requireInsideRepoTmp/, "跨树复验同样要求「在仓库 tmp/ 内」");
   assert.match(verify, /--cwd/, "跨树复验必须能指向目标树");
   assert.match(verify, /目标树未构建/, "目标树未构建时必须拒绝运行（不能测别人的 dist）");
+  // g-766：矩阵在 prep 下运行时必须剥掉 prep 导出的显式栈变量，否则每个 profile 都会解析到同一份参考栈
+  assert.match(matrix, /delete matrixResolveEnv/, "矩阵解析 profile 前必须清理显式栈环境变量");
+  assert.match(matrix, /resolveSharedHostProfile\(profile, matrixResolveEnv\)/, "矩阵必须按 profile 解析各自共享栈");
 });
 
 test("g-647 ⑦：文档不得残留已废弃的 TMPDIR 口径（仓库外 / --tmpdir inside）", () => {
@@ -404,7 +408,7 @@ test("g-647 ⑧：宿主矩阵与跨树复验的 TMPDIR 前置口径一致（都
 test("g-647 ④：环境文档与分层文档登记矩阵入口，focused/hostProfiles 只作观测模板", () => {
   const envDoc = readFileSync(join(repoRoot, "docs", "host-test-environment.md"), "utf8");
   for (const needle of [
-    "0.3.0-rc.4", "0.4.0-alpha.1",
+    "0.3.0-rc.4", "0.4.0-alpha.1", "0.4.0-rc.1",
     "node scripts/host-matrix.mjs", "node scripts/host-profile.mjs install",
     "g-645-att-01", "39bb8b8", "参考栈",
   ]) {

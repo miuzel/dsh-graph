@@ -160,8 +160,8 @@ test("g-496 C2：发布形态**删掉** prompts/ ⇒ 明确失败，绝不回读
 
 // ============================================================ D. 结构性
 
-test("g-496 D：core/ops.ts 只含批准的两项定位，无 cwd 探测 / 目录搜索 / 第二处正文副本", () => {
-  const ops = readFileSync(join(repoRoot, "core/ops.ts"), "utf8");
+test("g-496 D：core 提示词资产模块只含批准的两项定位，无 cwd 探测 / 目录搜索 / 第二处正文副本", () => {
+  const ops = readFileSync(join(repoRoot, "core/execution-profile.ts"), "utf8");
   // 单一公共层定位（源/发布两形态同形）。
   assert.ok(ops.includes('new URL("../prompts/", import.meta.url)'), "公共层定位必须存在");
   // 结构性铁律：core **绝不**定位宿主插件目录（所有权倒置守卫，g-496）。
@@ -172,8 +172,12 @@ test("g-496 D：core/ops.ts 只含批准的两项定位，无 cwd 探测 / 目�
   assert.doesNotMatch(ops, /readdirSync\([^)]*prompts/, "不得对 prompts 目录做搜索式定位");
   assert.doesNotMatch(ops, /DSH_GRAPH_PROMPT|PROMPT_DIR\s*=\s*process\.env/, "不得引入环境变量开关");
   // 正文真源仍在 md：骨架与模式策略不得在 core 里内联。
-  assert.ok(ops.includes('readCorePromptAsset("attempt-report-skeleton"'), "骨架必须从资产读取");
-  assert.ok(ops.includes('readCorePromptAsset("subagent-mode"'), "模式策略必须从资产读取");
+  const promptReaders = [
+    readFileSync(join(repoRoot, "core/review-format.ts"), "utf8"),
+    readFileSync(join(repoRoot, "core/role-profiles.ts"), "utf8"),
+  ].join("\n");
+  assert.ok(promptReaders.includes('readCorePromptAsset("attempt-report-skeleton"'), "骨架必须从资产读取");
+  assert.ok(promptReaders.includes('readCorePromptAsset("subagent-mode"'), "模式策略必须从资产读取");
 });
 
 test("g-496 D2：模式策略表仍是可变导出、standard 为空、minimal 来自资产（API 兼容）", () => {

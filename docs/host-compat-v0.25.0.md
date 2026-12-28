@@ -25,7 +25,7 @@
 
 ## 2. 升级步骤
 
-1. 确认宿主版本：必须满足 manifest 的 `>=0.3.0-0 <0.5.0-0`；0.2.x 线已不再声明。隔离验证时所有 CLI 命令都必须显式指定私有 DSH_HOME 与工作区，不使用主 profile。
+1. 确认宿主版本：必须满足 manifest 的 `engines.dsh`；0.2.x 线已不再声明。隔离验证时所有 CLI 命令都必须显式指定私有 DSH_HOME 与工作区，不使用主 profile。
 2. 升级插件（任一方式）：
    - `dsh plugin --profile <profile> add dsh-graph@<version>`（重新 `add` 会覆盖既有条目）；
    - 或手工把 profile `package.json` 里的 `dsh-graph` 依赖改到新版本后重启宿主。
