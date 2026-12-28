@@ -21,10 +21,10 @@
 | 平台 | 本版状态 | 证据 |
 | --- | --- | --- |
 | Linux / WSL2 | ✅ 已实测 | 构建、类型检查、打包、无参全集 `everything` 通过；见 §4、§5 |
-| 原生 Windows | ⚠️ **本版未验证** | 本版未在原生 Windows 跑 `scripts/win-smoke-test.mjs` T1–T5；上一次 Windows 实测为 v1.8.2（[windows-gate-v1.8.2.md](windows-gate-v1.8.2.md)） |
+| 原生 Windows | ✅ **已实测通过** | 最终发布候选 `dsh-graph-1.8.3.tgz`（sha256 `1ca72b3b…d808`，2737165 B）在原生 `win32/x64`、Node `v24.21.0` 上跑 `scripts/win-smoke-test.mjs`：DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1` 两轮均 **PASS 通过 21 / 失败 0 / 告警 1**，T3 生命周期 32 步，H 组合 5/6（H3 显式 SKIP）；唯一 T1 台账告警由候选树 `--static-only .` 补跑 8/0/0（台账 120 项/371 处）闭环；详见 [windows-gate-v1.8.3.md](windows-gate-v1.8.3.md) |
 | 原生 macOS | ⚠️ 本版未验证 | 上一次 macOS 实测为 v1.0.0，2026-11-21 |
 
-> 本版为补丁版本，未重跑 Windows 真机门禁，**不宣称 Windows 已验证**；发布/合并/打 tag/push 与 npm 发布仍是人工 gate（见 §8）。
+> Windows 已用最终发布候选 tarball 在原生 Windows 实跑通过（见 [windows-gate-v1.8.3.md](windows-gate-v1.8.3.md)）；发布/合并/打 tag/push 与 npm 发布仍是人工 gate（见 §8）。
 
 ## 4. 构建与打包
 
@@ -74,7 +74,7 @@
 
 ## 8. 未验证项与人工 gate（待负责人）
 
-- [ ] 原生 Windows 真机 T1–T5（本版未验证）
+- [x] 原生 Windows 真机 T1–T5（DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1` 两轮 21/0/1 PASS，台账补跑 8/0/0；见 [windows-gate-v1.8.3.md](windows-gate-v1.8.3.md)）
 - [ ] 原生 macOS 未验证
 - [ ] 发布提交合并到 `main`、打 annotated tag `v1.8.3` 并 push（由负责人执行）
 - [ ] `npm publish` 三个变更包 `dsh-graph` / `goal-graph-cli` / `goal-graph-service`（由负责人执行；跳过 `goal-graph-skills`、`goal-graph-mcp`）
