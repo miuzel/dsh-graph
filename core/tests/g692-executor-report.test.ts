@@ -778,3 +778,40 @@ test("g-749 G-02：structured 中文括号槽位可抽出；负向对照：真�
   const prose = extractExplicitStructuredClaims(parseExecutorReport("## 结果\n\n- 基线（见下）\n"));
   assert.equal(prose.length, 0, "非 sha 值不得被抽成声明");
 });
+
+/* ============================================================================
+ * g-768：git.worktree 对账路径规范化（同一工作树的不同书写不算冲突）
+ *
+ * 缺陷：自述常写成仓库相对形态 `.worktrees/g-1-att-01`（旧报文抽取器给的就是这个），
+ * 采集值是绝对路径 `/x/.worktrees/g-1-att-01` —— 逐字比较会把同一工作树误报成冲突。
+ * 规范化为带斜杠边界的路径后缀比较；不同 `<name>` 仍 conflict（不得过度宽容到只比 basename）。
+ * ========================================================================== */
+
+test("g-768 对账：git.worktree 相对/绝对路径同一工作树判 agree；不同工作树仍 conflict", () => {
+  const collectedWt = collected("/x/.worktrees/g-1-att-01");
+  const rows = (claimed: string) => reconcileReportFacts(
+    [{ key: "git.worktree", value: claimed, excerpt: "worktree `.worktrees/g-1-att-01`" }],
+    { "git.worktree": collectedWt },
+  );
+  const row = (claimed: string) => rows(claimed).find((r) => r.key === "git.worktree")!;
+
+  // ① 仓库相对形态 ↔ 绝对采集值：同一工作树 ⇒ agree。
+  assert.equal(row(".worktrees/g-1-att-01").state, "agree", "相对路径与绝对路径同一工作树必须 agree");
+  // ② 带反引号/加粗/尾部斜杠的书写也要归一。
+  assert.equal(row("`.worktrees/g-1-att-01/`").state, "agree", "反引号与尾部斜杠必须归一");
+  assert.equal(row("**/x/.worktrees/g-1-att-01**").state, "agree", "加粗标记必须归一");
+  // ③ 负向对照：不同工作树仍必须 conflict（不得只比 basename 的过度宽容）。
+  assert.equal(row(".worktrees/g-2-att-01").state, "conflict", "不同工作树仍判 conflict");
+  assert.equal(row("/y/.worktrees/g-1-att-01").state, "conflict", "不同父路径的不同工作树仍判 conflict");
+  // ④ 冲突行仍保留两侧原值。
+  const conflictRow = row(".worktrees/g-2-att-01");
+  assert.equal(conflictRow.claimed, ".worktrees/g-2-att-01");
+  assert.equal(conflictRow.collected, "/x/.worktrees/g-1-att-01");
+});
+
+test("g-768 抽取：旧报文里的 worktree 自述（绝对路径/反引号形态）可抽出", () => {
+  const claims = extractLegacyMachineClaims("worktree: `/x/.worktrees/g-1-att-01`\n");
+  const wt = claims.find((c) => c.key === "git.worktree");
+  assert.ok(wt, "必须抽出 git.worktree 自述");
+  assert.equal(wt!.value, "/x/.worktrees/g-1-att-01", "绝对路径形态也要能抽出，供对账归一");
+});

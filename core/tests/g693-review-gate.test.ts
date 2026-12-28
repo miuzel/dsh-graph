@@ -92,7 +92,7 @@ function realRepo(ws: string) {
  * 关键：`worktree.head` 写 `repo.base`（= 派发锚点，真实派发时就是基线），
  * **不写** `repo.cand` —— 候选必须由收尾采集产生，否则测的就不是生产路径。
  */
-function setup(prefix = "g693-gate", baseDir?: string) {
+function setup(prefix = "g693-gate", baseDir?: string, opts: { deliveryMode?: "deliverable" | "assessment" } = {}) {
   const ws = mkdtempSync(join(baseDir ?? tmpdir(), `dsh-graph-${prefix}-`));
   const root = join(ws, ".dsh-graph");
   init(root);
@@ -101,7 +101,10 @@ function setup(prefix = "g693-gate", baseDir?: string) {
   setCriteria(root, goal, ["判据 1：真实入口不得绕过完成条件 ✅已验"], "human:gui");
   const repo = realRepo(ws);
   transition(root, goal, "in_progress", { actor: "human:gui" });
-  const attempt = startAttempt(root, goal, { executor: "agent:exec", actor: "human:gui" });
+  const attempt = startAttempt(root, goal, {
+    executor: "agent:exec", actor: "human:gui",
+    ...(opts.deliveryMode !== undefined ? { deliveryMode: opts.deliveryMode } : {}),
+  });
   const goalDir = dirname(findGoalFile(root, goal));
   const attFile = join(goalDir, "attempts", attempt, "attempt.md");
   const doc = loadGoal(attFile);
@@ -1593,5 +1596,137 @@ test("g-693 att-007 阻断② 负向对照：材料齐全的交付仍然通过�
     assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "delivered");
   } finally {
     rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+/* ============================================================================
+ * g-768：评估型交付（delivery_mode=assessment）贯通真实入口
+ *
+ * 缺陷：评估型目标（只交评估结论、不要求代码改动）收尾时 `candidate == baseline`，
+ * 被 `candidate_binding` 缺口误挡在 review 之外。现在 `delivery_mode=assessment` 显式声明
+ * 后，候选与基线相同不记该缺项；未声明/非法值仍按原口径拒绝（fail-closed）。
+ * ========================================================================== */
+
+test("g-768 评估型交付：delivery_mode=assessment + 候选==基线 ⇒ 真实入口可进 review 并交付", () => {
+  const s = setup("g768-assessment", undefined, { deliveryMode: "assessment" });
+  try {
+    assert.equal((loadGoal(s.attFile).meta as any).delivery_mode, "assessment", "前置：attempt 记录必须落盘 delivery_mode");
+    // 执行树退回基线：评估型本轮没有代码改动。
+    git(join(s.ws, "repo"), ["reset", "--hard", s.base]);
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    // ① 归档不报 delivery_gaps，且生命周期 canEnterReview=true（评估型口径）。
+    const v = attemptArchive(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.ok(
+      !v.gaps.some((g) => g.code === "delivery_gaps"),
+      `评估型交付不得报 delivery_gaps，实际 ${v.gaps.map((g) => `${g.code}:${g.detail}`).join(",")}`,
+    );
+    assert.equal(v.state, "reviewable", `评估型材料齐全且收尾 ⇒ reviewable，实际 ${v.state}`);
+    const life = attemptLifecycle(s.root, s.goal, s.attempt, { transitionLegal: true });
+    assert.equal(life.canEnterReview, true, "评估型交付可进待审");
+    assert.ok(
+      life.delivery_notes.some((n) => n.includes("评估")),
+      "评估型不判缺项但必须留显式 note",
+    );
+    // ② 真实工具入口：transition→review 放行。
+    toolTransition(s.root, { goal: s.goal, to: "review" });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "review");
+    // ③ 真实 HTTP 入口：accept 放行并最终 delivered。
+    assert.deepEqual(httpAccept(s.root, { goal: s.goal }), { ok: true });
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "delivered");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-768 评估型交付负向对照：未声明 delivery_mode 时候选==基线仍拒绝（原口径逐字不变）", () => {
+  const s = setup("g768-no-assessment");
+  try {
+    assert.equal((loadGoal(s.attFile).meta as any).delivery_mode, undefined, "未传时不落盘 delivery_mode");
+    git(join(s.ws, "repo"), ["reset", "--hard", s.base]);
+    writeAttemptResults(s.root, {
+      goal: s.goal, attempt: s.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "completed", actor: "system:results",
+    });
+    assert.throws(
+      () => toolTransition(s.root, { goal: s.goal, to: "review" }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "未声明评估模式时零改动仍不得进 review",
+    );
+    assert.equal(loadGoal(findGoalFile(s.root, s.goal)).meta.status, "in_progress");
+  } finally {
+    rmSync(s.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-768 评估型交付：材料不全仍拒绝（评估模式不放宽交付记录要求）", () => {
+  // 缺必填「结果」段。
+  const s1 = setup("g768-assessment-noreport", undefined, { deliveryMode: "assessment" });
+  try {
+    git(join(s1.ws, "repo"), ["reset", "--hard", s1.base]);
+    writeAttemptResults(s1.root, {
+      goal: s1.goal, attempt: s1.attempt,
+      text: "## 验证与未验证\n\n跑了 focused。\n\n## 风险与裁决\n\n无。\n",
+      source: "subagent/end", stopReason: "completed", actor: "system:results",
+    });
+    assert.throws(
+      () => toolTransition(s1.root, { goal: s1.goal, to: "review" }),
+      (e: unknown) => e instanceof GraphError && /report_sections/.test((e as Error).message),
+      "缺必填结果段时即使评估模式也必须拒绝",
+    );
+  } finally {
+    rmSync(s1.ws, { recursive: true, force: true });
+  }
+  // 异常收尾（stop=error）。
+  const s2 = setup("g768-assessment-error", undefined, { deliveryMode: "assessment" });
+  try {
+    git(join(s2.ws, "repo"), ["reset", "--hard", s2.base]);
+    writeAttemptResults(s2.root, {
+      goal: s2.goal, attempt: s2.attempt, text: FULL_REPORT, source: "subagent/end",
+      stopReason: "error", actor: "system:results",
+    });
+    assert.throws(
+      () => toolTransition(s2.root, { goal: s2.goal, to: "review" }),
+      (e: unknown) => e instanceof GraphError && /拒绝进入 review/.test((e as Error).message),
+      "异常收尾时即使评估模式也必须拒绝",
+    );
+  } finally {
+    rmSync(s2.ws, { recursive: true, force: true });
+  }
+});
+
+test("g-768 startAttempt 拒绝非法 deliveryMode；合法值持久化落盘", () => {
+  const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g768-invalid-mode-"));
+  const root = join(ws, ".dsh-graph");
+  init(root);
+  const goal = createGoal(root, { title: "g768 非法交付模式", actor: "human:gui" });
+  moveGoal(root, goal, { to: "standalone", actor: "human:gui" });
+  setCriteria(root, goal, ["判据 1：非法 delivery_mode 必须拒绝 ✅已验"], "human:gui");
+  transition(root, goal, "in_progress", { actor: "human:gui" });
+  try {
+    assert.throws(
+      () => startAttempt(root, goal, {
+        executor: "agent:exec", actor: "human:gui", deliveryMode: "bogus" as any,
+      }),
+      (e: unknown) => e instanceof GraphError && /delivery_mode 只允许/.test((e as Error).message),
+      "非法 deliveryMode 必须抛错拒绝（fail-closed）",
+    );
+    // 非法被拒后不得留下 attempt 目录（零副作用）。
+    const goalDir = dirname(findGoalFile(root, goal));
+    assert.equal(loadGoal(findGoalFile(root, goal)).meta.attempts ?? null, null, "拒绝不得产生 attempt 记录");
+    void goalDir;
+    // 合法值：落盘并可读回。
+    const att = startAttempt(root, goal, {
+      executor: "agent:exec", actor: "human:gui", deliveryMode: "assessment",
+    });
+    const attFile = join(dirname(findGoalFile(root, goal)), "attempts", att, "attempt.md");
+    assert.equal((loadGoal(attFile).meta as any).delivery_mode, "assessment");
+    // 事件流也留痕。
+    const ev = readEvents(root).find((e) => e.event === "attempt.started" && e.goal === goal);
+    assert.equal((ev!.details as any).delivery_mode, "assessment", "attempt.started 事件必须记 delivery_mode");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
   }
 });

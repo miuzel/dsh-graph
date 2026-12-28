@@ -6601,6 +6601,13 @@ const ATTEMPT_ACCEPTANCE_TIER_SCHEMA = {
   nullable: true,
   description: "唯一最低最终验收层（shakedown/integration/full/everything）：作为测试门禁凭证的「所需层级」来源（较高层凭证可覆盖较低所需层）；传 null 或省略表示未提供。普通项目（无 core/tests/tier-manifest.json、test_gate.level 为自定义层级如 test）请省略此参数，由项目 test_gate.level 解析；传 full 无法由 test 层凭证覆盖（不会静默降低，层级不足仍拒绝），会在返回体 test_gate.level_warning 给出冲突提示。",
 };
+/** g-768：交付模式（评估型交付 = 本轮不要求代码改动，只交评估结论）。 */
+const ATTEMPT_DELIVERY_MODE_SCHEMA = {
+  type: "string",
+  enum: ["deliverable", "assessment"],
+  nullable: true,
+  description: "交付模式：deliverable=有交付物（默认，未声明）；assessment=评估型交付（本轮不要求代码改动，候选与基线相同不记「候选绑定」缺项，但仍要求结果文件完整与收尾）。只传 ASCII 枚举值；不确定/默认请传 null 或省略。非法值拒绝。",
+};
 const ATTEMPT_STATUS_STATE_SCHEMA = {
   type: "string",
   enum: ["working", "blocked", "done", "error"],
@@ -7661,7 +7668,7 @@ function acceptanceFactLine(value) {
   ].join("\n");
 }
 
-function validateAttemptPromptFields({ taskType, baselineCommit, sourceAttempt, acceptanceItems, acceptanceTier } = {}) {
+function validateAttemptPromptFields({ taskType, baselineCommit, sourceAttempt, acceptanceItems, acceptanceTier, deliveryMode } = {}) {
   if (taskType !== undefined && taskType !== null && !hasTaskType(taskType)) {
     return "task_type 必须是 merge、rewrite 或 fix；空值请传 null 或省略";
   }
@@ -7673,6 +7680,11 @@ function validateAttemptPromptFields({ taskType, baselineCommit, sourceAttempt, 
   if (acceptanceTier !== undefined && acceptanceTier !== null) {
     if (typeof acceptanceTier !== "string" || !["shakedown", "integration", "full", "everything"].includes(acceptanceTier)) {
       return "acceptance_tier 只允许 shakedown/integration/full/everything；空值请传 null 或省略";
+    }
+  }
+  if (deliveryMode !== undefined && deliveryMode !== null) {
+    if (deliveryMode !== "deliverable" && deliveryMode !== "assessment") {
+      return "delivery_mode 只允许 deliverable 或 assessment；空值请传 null 或省略";
     }
   }
   if (acceptanceItems !== undefined && acceptanceItems !== null) {
@@ -10284,6 +10296,7 @@ export function apply(ctx, config) {
     source_attempt,
     acceptance_items,
     acceptance_tier,
+    delivery_mode,
     provider,
     model,
     reasoning_effort,
@@ -10307,6 +10320,7 @@ export function apply(ctx, config) {
       sourceAttempt: source_attempt,
       acceptanceItems: acceptance_items,
       acceptanceTier: acceptance_tier,
+      deliveryMode: delivery_mode,
     });
     if (structuredFieldError) throw new GraphError(structuredFieldError);
     if (mode !== undefined && mode !== null && mode !== "") {
@@ -10757,6 +10771,7 @@ export function apply(ctx, config) {
         sourceAttempt: source_attempt,
         acceptanceItems: acceptance_items,
         acceptanceTier: acceptance_tier,
+        deliveryMode: delivery_mode,
         templateVersion,
         promptHash,
         contextDigest,
@@ -12719,7 +12734,7 @@ export function apply(ctx, config) {
       def: {
         name: "graph_start_attempt",
         description: sT("tool.graph_start_attempt"),
-        parameters: params({ goal: str, card: str, executor: str, provider: str, model: str, reasoning_effort: str, mode: str, execution_profile: { type: "string", enum: [...EXECUTION_PROFILES] }, worktree: { type: "boolean" }, attempt_brief: str, task_type: ATTEMPT_TASK_TYPE_SCHEMA, baseline_commit: ATTEMPT_OPTIONAL_STRING_SCHEMA, source_attempt: ATTEMPT_OPTIONAL_STRING_SCHEMA, acceptance_items: ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA, acceptance_tier: ATTEMPT_ACCEPTANCE_TIER_SCHEMA, child_id: ATTEMPT_REUSE_CHILD_ID_SCHEMA }, ["goal"]),
+        parameters: params({ goal: str, card: str, executor: str, provider: str, model: str, reasoning_effort: str, mode: str, execution_profile: { type: "string", enum: [...EXECUTION_PROFILES] }, worktree: { type: "boolean" }, attempt_brief: str, task_type: ATTEMPT_TASK_TYPE_SCHEMA, baseline_commit: ATTEMPT_OPTIONAL_STRING_SCHEMA, source_attempt: ATTEMPT_OPTIONAL_STRING_SCHEMA, acceptance_items: ATTEMPT_ACCEPTANCE_ITEMS_SCHEMA, acceptance_tier: ATTEMPT_ACCEPTANCE_TIER_SCHEMA, delivery_mode: ATTEMPT_DELIVERY_MODE_SCHEMA, child_id: ATTEMPT_REUSE_CHILD_ID_SCHEMA }, ["goal"]),
       },
       run: async (a, ex) => {
         // 校验 attempt_brief 类型（g-150 review 问题 4）
@@ -12732,6 +12747,7 @@ export function apply(ctx, config) {
           sourceAttempt: a.source_attempt,
           acceptanceItems: a.acceptance_items,
           acceptanceTier: a.acceptance_tier,
+          deliveryMode: a.delivery_mode,
         });
         if (structuredFieldError) throw new GraphError(structuredFieldError);
         if (a.mode !== undefined && a.mode !== null && a.mode !== "") {
@@ -12842,6 +12858,7 @@ export function apply(ctx, config) {
           source_attempt: a.source_attempt,
           acceptance_items: a.acceptance_items,
           acceptance_tier: a.acceptance_tier,
+          delivery_mode: a.delivery_mode,
           provider: a.provider,
           model: a.model,
           reasoning_effort: a.reasoning_effort,
@@ -12876,6 +12893,8 @@ export function apply(ctx, config) {
           baseline_ref: execRes.baseline_ref ?? null,
           baseline_version: execRes.baseline_version ?? null,
           baseline_fallback_reason: execRes.baseline_fallback_reason ?? null,
+          // g-768：交付模式（白名单构造——不在此登记主管就看不到本次派发的 delivery_mode）。
+          delivery_mode: a.delivery_mode ?? null,
           // g-686（负责人裁决方案 B）：结果面**并列展示**「判据 n 条 / 边界 m 条」——让判据变少的
           // 真实情况可见。**只展示、不加任何门禁**：criteria_boundaries 是纯计数，fast_track ④
           // 的 `allCriteriaVerified` 语义一字未动。
@@ -14998,7 +15017,7 @@ export function apply(ctx, config) {
         try {
           if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
           const body = await readBody(req);
-          const { goal, provider, model, reasoning_effort, mode, worktree, attempt_brief, task_type, baseline_commit, source_attempt, acceptance_tier, acceptance_items, execution_profile } = body;
+          const { goal, provider, model, reasoning_effort, mode, worktree, attempt_brief, task_type, baseline_commit, source_attempt, acceptance_tier, delivery_mode, acceptance_items, execution_profile } = body;
           if (!goal) return json(res, 400, { error: "missing goal" });
           const rRoot = rootForReq(req, body);
           const ws = workspaceOf(req, body) ?? dirname(rRoot);
@@ -15021,6 +15040,7 @@ export function apply(ctx, config) {
             source_attempt,
             acceptance_items,
             acceptance_tier,
+            delivery_mode,
             provider,
             model,
             reasoning_effort,
@@ -15058,6 +15078,8 @@ export function apply(ctx, config) {
           baseline_ref: execRes.baseline_ref ?? null,
           baseline_version: execRes.baseline_version ?? null,
           baseline_fallback_reason: execRes.baseline_fallback_reason ?? null,
+            // g-768：交付模式（同工具入口，两处白名单同时登记）。
+            delivery_mode: execRes.delivery_mode ?? delivery_mode ?? null,
             // g-613：复用面同样两处登记（同工具入口）。
             ...(execRes.reused === true ? {
               reused: true,

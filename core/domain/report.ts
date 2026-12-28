@@ -662,6 +662,32 @@ function numbersOf(s: string): number[] {
 }
 
 /**
+ * 工作树路径的归一（g-768）：去首尾空白、两侧反引号/加粗标记与尾部 `/`，统一为正斜杠。
+ */
+function normWorktreePath(raw: string): string {
+  return raw.trim()
+    .replace(/^[*`]+|[*`]+$/g, "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "");
+}
+
+/**
+ * 工作树一致判定（g-768）：同一工作树的不同书写不算冲突，不同工作树仍 conflict。
+ *
+ * 自述常见写成仓库相对形态 `.worktrees/g-1-att-01`（旧报文抽取器给的就是这个），
+ * 而采集值是绝对路径 `/x/.worktrees/g-1-att-01` —— 逐字比较会把同一工作树误报成冲突。
+ * 判定按**带斜杠边界的路径后缀**（不是裸 basename）：不同 `<name>` 仍不相等。
+ */
+function sameWorktree(claim: string, collected: string): boolean {
+  const a = normWorktreePath(claim);
+  const b = normWorktreePath(collected);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return b.endsWith("/" + a) || a.endsWith("/" + b);
+}
+
+/**
  * 把自述值与被采集结果**逐项对账**（纯函数）。
  *
  * 设计取舍（判据 3）：
@@ -705,7 +731,9 @@ export function reconcileReportFacts(
       ? sameCommit(claim.value, colValue)
       : key === "git.changed_paths"
         ? numbersOf(claim.value).join(",") === numbersOf(colValue).join(",")
-        : claim.value.trim() === colValue.trim();
+        : key === "git.worktree"
+          ? sameWorktree(claim.value, colValue)
+          : claim.value.trim() === colValue.trim();
     rows.push({
       key,
       state: agree ? "agree" : "conflict",

@@ -71,6 +71,18 @@ settled      显式收尾       ← 只有显式提交动作才产生，保留�
 | `state_transition` | 调用方传入的 **既有状态机判定结论** `transition_legal` | `false` 或无法判定（`null`）⇒ 不成立 |
 | `delivery_record` | 结果文件存在、非占位、未被截断、来源不是 `child_error`/`abandon`/`detach`/`history` | 任一不满足 ⇒ 不成立 |
 
+**评估型交付（g-768，`delivery_mode="assessment"`）**：派发时显式声明
+`graph_start_attempt(delivery_mode="assessment")` 的 attempt，本轮**不要求代码改动**
+（只交评估结论）。此时：
+
+- `candidate_binding` 不再因「候选 == 基线」判缺，改为一条显式 `delivery_notes`
+  （评估型本来就无交付物）；**基线与候选都必须是真实采集值**，任一端未采集（`null`/`unknown`）
+  仍判缺 —— 没采到与确实没改动是两回事；
+- 其余两项（`state_transition` / `delivery_record`）与「必填结果段」「自述与采集对账」
+  **一概不放宽**：评估型同样要正常收尾、结果材料齐全；
+- 未声明（默认 = deliverable）或任何未知/非法取值一律按原口径处理（候选 == 基线仍判缺，
+  fail-closed）；`graph_start_attempt` 传非法 `delivery_mode` 直接拒绝。
+
 **不通过时状态怎么表示**：`delivery_ok=false` + `delivery_gaps[]` + 逐项 `delivery_reasons[]`，
 生命周期停在 `turn_ended`（本轮结束但未通过），**不前进**；`canEnterReview=false`。
 
