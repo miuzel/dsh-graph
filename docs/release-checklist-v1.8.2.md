@@ -63,15 +63,17 @@
 
 ## 7. 发布产物
 
-| 包 | 文件 | sha256 | bytes | files | 判定 |
-| --- | --- | --- | --- | --- | --- |
-| `dsh-graph` | `dsh-graph-1.8.2.tgz` | `72ddd1bc46ba9a319796d25e80e7aff2ce1bdbcfa8dedd12d47cb3448bfe3bf0` | 2735285 | 142 | 发布候选 |
-| `goal-graph-cli` | `goal-graph-cli-1.8.2.tgz` | `e51e582fdfcade0c2c130080f328f337154cb18205e55a35f8935c8c719f5ca3` | 2587828 | 159 | 发布候选 |
-| `goal-graph-service` | `goal-graph-service-1.8.2.tgz` | `554b3e352087c939364e4f60319a05360d501ea1d4286b3e23d2c3f88da3f4cd` | 2520063 | 148 | 发布候选 |
-| `goal-graph-skills` | `goal-graph-skills-1.8.2.tgz` | `7523f63d33822e2cc26a1821ef834681326d46a46d8fb02fab762d0b7028054d` | 130489 | 14 | 发布候选 |
-| `goal-graph-mcp` | `goal-graph-mcp-1.8.2.tgz` | `9ff60dd1f0d28cb5ea7ea671cabd62b82f054b1f740ef841c0834b8d63d3458e` | 8756 | 7 | 跳过（不发布） |
+| 包 | 文件 | sha256 | sha1 | bytes | files | 判定 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `dsh-graph` | `dsh-graph-1.8.2.tgz` | `72ddd1bc46ba9a319796d25e80e7aff2ce1bdbcfa8dedd12d47cb3448bfe3bf0` | `4e3ad74be9d263399050dcdfbe58038e0ec84bb5` | 2735285 | 142 | 发布候选 |
+| `goal-graph-cli` | `goal-graph-cli-1.8.2.tgz` | `e51e582fdfcade0c2c130080f328f337154cb18205e55a35f8935c8c719f5ca3` | `c01675afce3a30266b93b460092218bbba84360a` | 2587828 | 159 | 发布候选 |
+| `goal-graph-service` | `goal-graph-service-1.8.2.tgz` | `554b3e352087c939364e4f60319a05360d501ea1d4286b3e23d2c3f88da3f4cd` | `c2950835348181f2543806809a83f354b052a4d3` | 2520063 | 148 | 发布候选 |
+| `goal-graph-skills` | `goal-graph-skills-1.8.2.tgz` | `7523f63d33822e2cc26a1821ef834681326d46a46d8fb02fab762d0b7028054d` | `a294e311fb0d3d5abd2c8c1211326d09f921fdc1` | 130489 | 14 | 发布候选 |
+| `goal-graph-mcp` | `goal-graph-mcp-1.8.2.tgz` | `9ff60dd1f0d28cb5ea7ea671cabd62b82f054b1f740ef841c0834b8d63d3458e` | `e0da9bdd87a09a5809c16c616a5537cdd56a1d56` | 8756 | 7 | 跳过（不发布） |
 
 本候选 `out/` 保留了五个 tarball 与 `out/SHA256SUMS.txt`（含跳过包的本地候选产物，仅为可复现核对；发布范围见上表）。
+
+跨工作树复现核对（2026-12-28）：在第二独立工作树（detached `fc76094`，`.worktrees/release-v1.8.2-verify`）重新 `bash scripts/build.sh` → `pack-packages.mjs` → `--tarballs`，五个 tarball sha256 与上表逐字一致（核对后已移除该临时工作树）。
 
 ## 8. 未验证项与人工 gate（待负责人）
 
