@@ -55,6 +55,12 @@ Git 事实与机器证据由引擎自动组装。这是 v1.5.0 最重要的用�
   | `claimed_only` | 只有自述（采集未采集）——**不是**冲突 |
   | `collected_only` | 只有采集（自述没写）——**不**回填成「自述值」 |
 
+- **工作树路径归一（g-768）**：`git.worktree` 的自述常写成仓库相对形态 `.worktrees/g-1-att-01`
+  （旧报文抽取器给的就是这个），采集值是绝对路径 `/x/.worktrees/g-1-att-01`——逐字比较会把
+  同一工作树误报成冲突。对账前统一去掉两侧反引号/加粗标记、首尾空白与尾部 `/`，再按
+  **带斜杠边界的路径后缀**比较：同一工作树的相对/绝对书写判 `agree`，不同工作树（不同 `<name>`
+  或不同父路径）仍判 `conflict`（不降到只比 basename 的过度宽容）。
+
 - `conflict` 行在机读段里形如
   `- [conflict] key=git.changed_paths claimed=3 collected=5 excerpt=<原文>`：
   **`claimed` 与 `collected` 同时在场**，行内**没有**任何 `resolved` / `winner` / `preferred` 字段。

@@ -328,6 +328,76 @@ test("g-693 判据 3：缺任一项都不进待审，且逐项说明原因", () 
   }
 });
 
+/* ============================================================================
+ * g-768：评估型交付（delivery_mode=assessment）口径
+ *
+ * 评估型交付「本轮不要求代码改动」：候选与基线相同**不**记 candidate_binding 缺项。
+ * 但只有**显式声明** assessment 且两端都是真实采集值才生效；未知/非法值一律按未声明
+ * 处理（仍报缺项，fail-closed）；任一端未采集时仍报缺项（没采到 ≠ 确实没改动）。
+ * ========================================================================== */
+
+test("g-768 评估型交付：assessment + 候选==基线 ⇒ 不记 candidate_binding（改为 note）", () => {
+  const same = "aaaaaaa1111111111111111111111111111111111";
+  const assessment = checkDeliveryCompleteness(deliveryInput({
+    candidate_commit: same,
+    delivery_mode: "assessment",
+  }));
+  assert.equal(assessment.ok, true, "评估型交付候选==基线必须通过（无交付物）");
+  assert.deepEqual(assessment.gaps, []);
+  assert.ok(
+    assessment.notes.some((n) => n.includes("评估") && n.includes("候选与基线相同")),
+    `必须留一条显式 note 交代评估型口径，实际 notes=${JSON.stringify(assessment.notes)}`,
+  );
+
+  // 负向对照 1：未声明 delivery_mode ⇒ 仍报缺项（既有口径逐字不变）。
+  const declared = checkDeliveryCompleteness(deliveryInput({ candidate_commit: same }));
+  assert.deepEqual(declared.gaps, ["candidate_binding"], "未声明评估模式时仍按「无交付物」判缺");
+  // 负向对照 2：deliverable ⇒ 同未声明。
+  const deliverable = checkDeliveryCompleteness(deliveryInput({
+    candidate_commit: same, delivery_mode: "deliverable",
+  }));
+  assert.deepEqual(deliverable.gaps, ["candidate_binding"]);
+  // 负向对照 3：未知/非法值 ⇒ 按未声明处理（不猜不宽容）。
+  for (const bogus of ["bogus", "Assessment", " ", ""]) {
+    const b = checkDeliveryCompleteness(deliveryInput({ candidate_commit: same, delivery_mode: bogus }));
+    assert.deepEqual(b.gaps, ["candidate_binding"], `非法 delivery_mode=${JSON.stringify(bogus)} 必须按未声明处理`);
+  }
+});
+
+test("g-768 评估型交付：任一端未采集时即使声明 assessment 仍记 candidate_binding", () => {
+  const same = "aaaaaaa1111111111111111111111111111111111";
+  const noBase = checkDeliveryCompleteness(deliveryInput({
+    baseline_commit: null, candidate_commit: same, delivery_mode: "assessment",
+  }));
+  assert.deepEqual(noBase.gaps, ["candidate_binding"], "基线未采集 ⇒ 仍报缺项");
+  const noCand = checkDeliveryCompleteness(deliveryInput({
+    candidate_commit: null, delivery_mode: "assessment",
+  }));
+  assert.deepEqual(noCand.gaps, ["candidate_binding"], "候选未采集 ⇒ 仍报缺项");
+  const unknownCand = checkDeliveryCompleteness(deliveryInput({
+    candidate_commit: "unknown", delivery_mode: "assessment",
+  }));
+  assert.deepEqual(unknownCand.gaps, ["candidate_binding"], "unknown 是未采集占位，不是「确实没改动」");
+});
+
+test("g-768 评估型交付：只免 candidate_binding —— 其余缺项（迁移/交付记录）照旧报", () => {
+  const same = "aaaaaaa1111111111111111111111111111111111";
+  const bad = checkDeliveryCompleteness(deliveryInput({
+    candidate_commit: same, delivery_mode: "assessment",
+    transition_legal: false, results_placeholder: true,
+  }));
+  assert.deepEqual([...bad.gaps].sort(), ["delivery_record", "state_transition"], "评估模式不放宽其它两项");
+
+  // 投影层：评估型 + 材料齐全 + 已收尾 ⇒ canEnterReview=true。
+  const ok = checkDeliveryCompleteness(deliveryInput({ candidate_commit: same, delivery_mode: "assessment" }));
+  const st = projectLifecycle({
+    dispatched: true, started: true, last_activity_at: null, blocked: false,
+    stop_reason: "completed", turn_ended_seen: true, delivery: ok,
+  });
+  assert.equal(st.delivery_ok, true);
+  assert.equal(st.canEnterReview, true, "评估型交付材料齐全可进待审");
+});
+
 test("g-693 判据 3：缺项闭集与文案齐备（读取方可见），且 ok 与 gaps 恒一致", () => {
   for (const g of DELIVERY_GAPS) {
     assert.ok(DELIVERY_GAP_LABELS[g] && DELIVERY_GAP_LABELS[g].length > 0, `${g} 必须有可读文案`);

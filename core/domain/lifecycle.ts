@@ -181,6 +181,16 @@ export interface DeliveryCheckInput {
   results_truncated: boolean;
   /** 结果来源：`child_error` / `abandon` / `detach` / `history` 等**不是**子代理交付。 */
   results_source: string | null;
+  /**
+   * 交付模式（g-768）：`"assessment"` 表示**评估型交付**（本轮不要求代码改动，只交评估结论）。
+   *
+   * 只影响「候选 == 基线」这一条对 `candidate_binding` 的判定：
+   *  - `"assessment"` 且基线与候选**都真实采集**（非 null/unknown）且**相同** ⇒ 不记缺项，
+   *    改为一条 note（评估型本来就无交付物）；
+   *  - 未声明 / 其它任何取值（含未知/非法串）⇒ 逐字沿用原行为（候选==基线仍记缺项，fail-closed）。
+   * 任一端**未采集**时即使声明了 assessment 仍记缺项（没采到与「确实没改动」是两回事）。
+   */
+  delivery_mode?: string | null;
 }
 
 /**
@@ -196,6 +206,8 @@ export function checkDeliveryCompleteness(input: DeliveryCheckInput): DeliveryCh
   const gaps: DeliveryGap[] = [];
   const reasons: string[] = [];
   const notes: string[] = [];
+  // g-768：只有显式声明 `assessment` 才改变「候选==基线」的口径；未知/非法值一律按未声明处理。
+  const assessment = input?.delivery_mode === "assessment";
 
   // ① 候选绑定正确：两端都是机器采集值，且候选确实比基线新（无改动 ⇒ 无可交付物）。
   const base = norm(input?.baseline_commit);
@@ -211,8 +223,12 @@ export function checkDeliveryCompleteness(input: DeliveryCheckInput): DeliveryCh
           : "候选未采集（执行树 HEAD 取不到）",
     );
   } else if (sameCommit(base as string, cand as string)) {
-    gaps.push("candidate_binding");
-    reasons.push("候选与基线相同（没有可交付的改动）");
+    if (assessment) {
+      notes.push("交付模式为评估（assessment，无交付物）：候选与基线相同，不要求代码改动");
+    } else {
+      gaps.push("candidate_binding");
+      reasons.push("候选与基线相同（没有可交付的改动）");
+    }
   }
 
   // ② 状态迁移合法：既有状态机的结论，本模块不重新发明一套。

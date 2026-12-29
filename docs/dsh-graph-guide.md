@@ -244,6 +244,12 @@ goal-graph claim g-42 --json     # 结构化（供脚本/Agent 读取）
 
 #### 进入「待审」的交付完成条件（g-693）
 
+**评估型交付（g-768，无代码改动）**：只评估、不改代码的目标在派发时显式传
+`graph_start_attempt(..., delivery_mode="assessment")`（默认 `deliverable` / 未声明）。
+声明后「候选 == 基线」不再记 `candidate_binding` 缺项（改为一条可见 note），
+但**结果材料仍要齐全**（必填「结果」段、非占位/截断、正常收尾、无对账冲突）；
+未声明或传非法 `delivery_mode` 的零改动交付仍按 g-693 原口径拒绝（不给普通目标开后门）。
+
 **唯一真源**：`core/ops.ts` 的 `reviewDeliveryBlock`（`transition` 的 `to === "review"` 分支）。
 判定复用 g-693 的 `attemptLifecycle(...).canEnterReview`，**不重算**交付口径；
 `force` **不豁免**（与 g-682 同口径 —— force 只豁免判据三项）。

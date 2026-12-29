@@ -6303,6 +6303,13 @@ export function startAttempt(
     acceptanceItems?: string[] | null;
     /** g-744：唯一最低最终验收层（shakedown/integration/full/everything；缺省不落盘）。 */
     acceptanceTier?: string | null;
+    /**
+     * g-768：交付模式（`deliverable` | `assessment`；缺省不落盘 = 未声明）。
+     *
+     * `assessment` 表示**评估型交付**（本轮不要求代码改动，只交评估结论）：候选与基线相同
+     * 不记 `candidate_binding` 缺项。未知/非法值一律拒绝（fail-closed，不猜不兜底）。
+     */
+    deliveryMode?: "deliverable" | "assessment" | null;
     templateVersion?: string | null;
     promptHash?: string | null;
     contextDigest?: string | null;
@@ -6336,6 +6343,11 @@ export function startAttempt(
   if (opts.acceptanceTier !== undefined && opts.acceptanceTier !== null) {
     if (typeof opts.acceptanceTier !== "string" || !["shakedown", "integration", "full", "everything"].includes(opts.acceptanceTier)) {
       throw new GraphError("acceptanceTier 只允许 shakedown/integration/full/everything；空值请传 null 或省略");
+    }
+  }
+  if (opts.deliveryMode !== undefined && opts.deliveryMode !== null) {
+    if (opts.deliveryMode !== "deliverable" && opts.deliveryMode !== "assessment") {
+      throw new GraphError("delivery_mode 只允许 deliverable 或 assessment；空值请传 null 或省略");
     }
   }
   if (opts.acceptanceItems !== undefined && opts.acceptanceItems !== null) {
@@ -6427,6 +6439,10 @@ export function startAttempt(
   if (opts.acceptanceTier !== undefined) {
     meta.acceptance_tier = opts.acceptanceTier !== null ? String(opts.acceptanceTier).trim() : null;
   }
+  // g-768：交付模式（评估型交付免「候选==基线」的 candidate_binding 缺项；缺省不落盘）。
+  if (opts.deliveryMode !== undefined) {
+    meta.delivery_mode = opts.deliveryMode;
+  }
   // g-241：持久化模板版本、prompt hash、上下文快照 digest 及上下文版本
   if (opts.templateVersion && opts.templateVersion.trim()) {
     meta.template_version = opts.templateVersion.trim();
@@ -6482,6 +6498,7 @@ export function startAttempt(
     ...(opts.sourceAttempt !== undefined ? { source_attempt: opts.sourceAttempt !== null ? opts.sourceAttempt.trim() : null } : {}),
     ...(opts.acceptanceItems !== undefined ? { acceptance_items: opts.acceptanceItems !== null ? opts.acceptanceItems.map((it) => it.trim()) : null } : {}),
     ...(opts.acceptanceTier !== undefined ? { acceptance_tier: opts.acceptanceTier !== null ? String(opts.acceptanceTier).trim() : null } : {}),
+    ...(opts.deliveryMode !== undefined ? { delivery_mode: opts.deliveryMode } : {}),
     ...(opts.templateVersion && opts.templateVersion.trim() ? { template_version: opts.templateVersion.trim() } : {}),
     ...(opts.promptHash && opts.promptHash.trim() ? { prompt_hash: opts.promptHash.trim() } : {}),
     ...(opts.contextDigest && opts.contextDigest.trim() ? { context_digest: opts.contextDigest.trim() } : {}),
@@ -7416,6 +7433,8 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
         results_placeholder: placeholder,
         results_truncated: cut.truncated,
         results_source: source,
+        // g-768：交付模式取自 attempt 记录（评估型交付不要求代码改动）。
+        delivery_mode: typeof attMeta?.delivery_mode === "string" ? attMeta.delivery_mode : null,
       });
       const activity = attemptActivityFacts(root, goalId, attempt);
       // g-693 att-008：本段（生命周期的落盘口径）同样必须走**唯一推导点** `deriveTurnEnd`。
@@ -7535,6 +7554,7 @@ export function writeAttemptResults(root: string, opts: WriteAttemptResultsOptio
           results_placeholder: placeholder,
           results_truncated: cut.truncated,
           results_source: source,
+          delivery_mode: typeof attMeta?.delivery_mode === "string" ? attMeta.delivery_mode : null,
         }),
         // 本轮是否已结束：子代理交付认 `subagent/end`；manual **只有**在「无 child 的真自做」或
         // 「此前确已收尾」时才算结束（g-693 att-008）。否则「有 child 仍在跑 + 主管补一句说明」
@@ -8988,13 +9008,21 @@ function selectAttemptCandidate(input: {
 }): AttemptCandidateChoice {
   const { meta, frozen } = input;
   const base = typeof (meta as any)?.baseline_commit === "string" ? String((meta as any).baseline_commit).trim() : "";
+  // g-768：评估型交付（delivery_mode=assessment）允许「候选 == 基线」且**仍要带上真实提交号**
+  // 交给完整性检查 —— 那里会据此给出评估型 note（而不是被「usable=false 一律降级」吞掉）。
+  // 未声明/其它取值时逐字沿用原行为。
+  const assessmentMode = (meta as any)?.delivery_mode === "assessment";
   if (frozen.commit) {
     if (frozen.source !== "frozen" || candidateBaseMatches(meta)) {
       // **同锚 ≠ 有改动**：候选与基线相同说明「这一执行树上看不到与基线不同的位置」。
       // 引擎无法区分「这一轮没改动」「执行发生在别的树」「夹具没有提交」——在这种情形下
       // 拿它当拒绝理由，正是本轮要修的误伤。因此 `usable=false`（由调用方降为一条显式 note）。
       const sameAsAnchor = base !== "" && sameCommitValue(base, frozen.commit);
-      return { commit: sameAsAnchor ? null : frozen.commit, source: frozen.source, usable: !sameAsAnchor };
+      return {
+        commit: sameAsAnchor && !assessmentMode ? null : frozen.commit,
+        source: frozen.source,
+        usable: !sameAsAnchor,
+      };
     }
     // 基线不符：这份固化值证明的是旧基线，不能当当前事实。
   }
@@ -9010,6 +9038,9 @@ function selectAttemptCandidate(input: {
     //    「收尾了却零提交」的完整拒绝仍由 `delivery_record` 与 lifecycle 的 turn/abort/blocked
     //    共同兜住；而 `candidate_binding` 仅凭「执行树 HEAD == 锚点」无法区分
     //    「没改动」与「执行发生在别处/夹具没有提交」，拿它当拒绝理由正是本轮要修的误伤。
+    //    g-768：评估型交付（delivery_mode=assessment）要带上这份现场采集的 HEAD，
+    //    否则「未冻结候选」的只读路径会把评估型误判成候选未采集。
+    if (assessmentMode) return { commit: head, source: "live", usable: false };
     return { commit: null, source: "live", usable: false };
   }
   if (frozen.commit) return { commit: null, source: frozen.source, usable: false };
@@ -9249,6 +9280,8 @@ export function attemptLifecycle(
     results_placeholder: staleResults ? false : resultsInfo.placeholder,
     results_truncated: staleResults ? false : resultsInfo.truncated,
     results_source: staleResults ? null : resultsInfo.source,
+    // g-768：交付模式取自 attempt meta（评估型交付不要求代码改动）。
+    delivery_mode: typeof meta?.delivery_mode === "string" ? meta.delivery_mode : null,
   });
   if (staleResults) {
     delivery = {
@@ -9615,6 +9648,7 @@ function archiveDeliveryInput(
 ): DeliveryCheckInput {
   let baseline: string | null = null;
   let candidate: string | null = null;
+  let deliveryMode: string | null = null;
   try {
     const goalFile = findGoalFile(root, goalId);
     if (basename(goalFile) === "goal.md") {
@@ -9624,6 +9658,8 @@ function archiveDeliveryInput(
         baseline = typeof meta?.baseline_commit === "string" ? meta.baseline_commit : null;
         // g-693：与 attemptLifecycle / 写入器**同一解析**（固化值优先），不再用派发锚点 wt.head。
         candidate = resolveAttemptCandidate(meta).commit;
+        // g-768：交付模式（评估型交付不要求代码改动）。
+        deliveryMode = typeof meta?.delivery_mode === "string" ? meta.delivery_mode : null;
       }
     }
   } catch {
@@ -9632,6 +9668,7 @@ function archiveDeliveryInput(
   return {
     baseline_commit: baseline,
     candidate_commit: candidate,
+    delivery_mode: deliveryMode,
     // 三态：调用方给了结论就用它；没给 ⇒ undefined（尚未尝试迁移，不计缺项）。
     transition_legal: typeof transitionLegal === "boolean" ? transitionLegal : undefined,
     results_present: facts.present,
@@ -12911,6 +12948,8 @@ export function goalDetail(root: string, goalId: string): Record<string, any> {
             baseline_fallback_reason: m.baseline_fallback_reason ?? null,
             source_attempt: m.source_attempt ?? null,
             acceptance_items: Array.isArray(m.acceptance_items) ? m.acceptance_items : (m.acceptance_items === null ? null : null),
+            // g-768：交付模式只读透出（旧记录缺该字段 ⇒ null，不按其它字段反推）。
+            delivery_mode: m.delivery_mode ?? null,
             template_version: m.template_version ?? null,
             prompt_hash: m.prompt_hash ?? null,
             context_digest: m.context_digest ?? null,

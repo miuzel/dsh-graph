@@ -305,6 +305,46 @@ test("g-241 判据 2：startAttempt 持久化 4 项任务事实与 reasoning_eff
   assert.equal(ev4.details.acceptance_items, undefined);
 });
 
+// g-768：delivery_mode 持久化与读取投影（未传不落盘；null 显式落盘；非法值拒绝）。
+test("g-768 delivery_mode：meta/事件/goalDetail 三处同值，省略不落盘、null 落盘、非法拒绝", () => {
+  const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g768-delivery-mode-"));
+  const root = join(ws, ".dsh-graph");
+  init(root);
+  const goalId = createGoal(root, { title: "delivery_mode 持久化", version: "v1.0", actor: "test" });
+  setCriteria(root, goalId, ["判据 1"], "test");
+  const attPath = (id: string) => join(root, "versions", "v1.0", "goals", goalId, "attempts", id, "attempt.md");
+
+  // assessment：meta + 事件 + goalDetail 同值。
+  const att1 = startAttempt(root, goalId, { executor: "agent:exec", actor: "human:gui", deliveryMode: "assessment" });
+  assert.equal(loadGoal(attPath(att1)).meta.delivery_mode, "assessment");
+  const ev1 = readEvents(root).find((e) => e.event === "attempt.started" && e.details.attempt === att1);
+  assert.equal(ev1.details.delivery_mode, "assessment");
+  const att1Detail = goalDetail(root, goalId).attempts.find((a: any) => a.id === att1);
+  assert.equal(att1Detail.delivery_mode, "assessment", "goalDetail 必须只读透出 delivery_mode");
+
+  // 显式 null：落盘为 null。
+  const att2 = startAttempt(root, goalId, { executor: "agent:exec", actor: "human:gui", deliveryMode: null });
+  assert.equal(loadGoal(attPath(att2)).meta.delivery_mode, null);
+  const ev2 = readEvents(root).find((e) => e.event === "attempt.started" && e.details.attempt === att2);
+  assert.equal(ev2.details.delivery_mode, null);
+
+  // 省略：不落盘字段；goalDetail 旧记录缺字段返回 null。
+  const att3 = startAttempt(root, goalId, { executor: "agent:exec", actor: "human:gui" });
+  assert.equal(loadGoal(attPath(att3)).meta.delivery_mode, undefined);
+  const ev3 = readEvents(root).find((e) => e.event === "attempt.started" && e.details.attempt === att3);
+  assert.equal(ev3.details.delivery_mode, undefined);
+  const att3Detail = goalDetail(root, goalId).attempts.find((a: any) => a.id === att3);
+  assert.equal(att3Detail.delivery_mode, null);
+
+  // 非法值：抛错且零副作用（不产生新 attempt）。
+  const before = goalDetail(root, goalId).attempts.length;
+  assert.throws(
+    () => startAttempt(root, goalId, { executor: "agent:exec", actor: "human:gui", deliveryMode: "bogus" as any }),
+    /delivery_mode 只允许 deliverable 或 assessment/,
+  );
+  assert.equal(goalDetail(root, goalId).attempts.length, before, "拒绝不得产生 attempt");
+});
+
 test("g-241 判据 2：旧 attempt 兼容性——缺少 4 项事实时 goalDetail 安全返回 null，旧 attempt 可读不崩溃", () => {
   const ws = mkdtempSync(join(tmpdir(), "dsh-graph-g241-compat-"));
   const root = join(ws, ".dsh-graph");
@@ -809,4 +849,43 @@ test("g-283 HTTP 入口同路径：worktree=false 不建树且 attempt 记录 wo
   const detail = goalDetail(root, goalId);
   assert.equal(detail.attempts.length, 1);
   assert.equal(detail.attempts[0].worktree, false);
+});
+
+test("g-768 宿主入口：graph_start_attempt/HTTP 透传 delivery_mode，非法值 400 且零副作用", async () => {
+  const { ws, root, toolsByName, execContext } = createHarness({ gitRepo: true });
+  writeFileSync(join(root, "project.yaml"), "supervisor:\n  session: sess-super\n", "utf8");
+  const goalId = createGoal(root, { title: "delivery_mode 透传", version: "v1.0", type: "task", actor: "human:gui" });
+  setCriteria(root, goalId, ["判据：delivery_mode 透传正确"], "human:gui");
+
+  // 工具入口：合法值 assessment 透传到 attempt meta + 响应体。
+  const toolRes = await toolsByName.get("graph_start_attempt")!.execute(
+    { goal: goalId, attempt_brief: "评估型交付", worktree: false, delivery_mode: "assessment" },
+    execContext,
+  );
+  assert.equal(toolRes.delivery_mode, "assessment", "工具响应必须回传 delivery_mode（白名单构造）");
+  const attDoc = loadGoal(join(root, "versions", "v1.0", "goals", goalId, "attempts", toolRes.attempt, "attempt.md"));
+  assert.equal(attDoc.meta.delivery_mode, "assessment", "attempt meta 必须落盘 delivery_mode");
+
+  // 工具入口：非法值拒绝（零副作用，不产生新 attempt）。
+  const before = goalDetail(root, goalId).attempts.length;
+  await assert.rejects(
+    () => toolsByName.get("graph_start_attempt")!.execute(
+      { goal: goalId, attempt_brief: "非法模式", worktree: false, delivery_mode: "bogus" },
+      execContext,
+    ),
+    /delivery_mode 只允许 deliverable 或 assessment/,
+  );
+  assert.equal(goalDetail(root, goalId).attempts.length, before, "非法 delivery_mode 不得产生 attempt");
+
+  // HTTP 入口：非法值 400（同校验路径）。
+  const handler = handlerFor(routeDefs) /* /api/dsh-graph/start-execution */;
+  const req = fakeReq("POST", "/api/dsh-graph/start-execution?workspace=" + encodeURIComponent(ws), {
+    goal: goalId, attempt_brief: "非法模式", worktree: false, delivery_mode: "bogus",
+  });
+  const res = fakeRes();
+  const p = handler(req, res);
+  req._emit();
+  await p;
+  assert.equal(res._code, 400, "HTTP 非法 delivery_mode 必须 400");
+  assert.ok(String(res._body.error).includes("delivery_mode 只允许 deliverable 或 assessment"), "错误文案要点名字段与合法取值");
 });
